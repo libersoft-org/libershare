@@ -571,8 +571,26 @@ export class CatalogService {
 
 	private readonly imageFetches = new Map<string, Promise<CatalogImage>>();
 	private readonly imageFailures = new Map<string, number>();
-	/** Image fetches run one at a time: peers allow few streams, and each holds the whole file. */
-	private imageQueue: Promise<unknown> = Promise.resolve();
+	/** Image fetches per network, at most {@link CATALOG_IMAGE_LIMITS.fetchesPerNetwork} at once: peers allow few streams, and each holds the whole file. */
+	private readonly imageSlots = new Map<string, { running: number; waiting: Array<() => void> }>();
+
+	private async inImageSlot<T>(networkID: string, body: () => Promise<T>): Promise<T> {
+		let slots = this.imageSlots.get(networkID);
+		if (!slots) {
+			slots = { running: 0, waiting: [] };
+			this.imageSlots.set(networkID, slots);
+		}
+		const own = slots;
+		if (own.running >= CATALOG_IMAGE_LIMITS.fetchesPerNetwork) await new Promise<void>(resolve => own.waiting.push(resolve));
+		own.running++;
+		try {
+			return await body();
+		} finally {
+			own.running--;
+			own.waiting.shift()?.();
+			if (own.running === 0 && own.waiting.length === 0) this.imageSlots.delete(networkID);
+		}
+	}
 
 	/** Disk space left above the catalog's free-space floor allows storing `bytes` more. */
 	private async roomFor(bytes: number): Promise<boolean> {
@@ -606,9 +624,7 @@ export class CatalogService {
 		if ((this.imageFailures.get(id) ?? 0) > this.now()) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
 		let fetching = this.imageFetches.get(id);
 		if (!fetching) {
-			const run = this.imageQueue.then(() => this.fetchImage(entry, hash, ref));
-			this.imageQueue = run.catch(() => {});
-			fetching = run
+			fetching = this.inImageSlot(networkID, () => this.fetchImage(entry, hash, ref))
 				.catch(error => {
 					this.imageFailures.set(id, this.now() + CATALOG_IMAGE_LIMITS.retryAfterMs);
 					throw error;

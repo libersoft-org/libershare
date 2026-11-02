@@ -180,12 +180,13 @@ describe('catalog service image', () => {
 		expect(getCatalogImage(db, KEY, ref.hash)?.data).toEqual(PNG);
 	});
 
-	it('fetches one image at a time and does not ask again right after every peer failed', async () => {
+	it('fetches at most two images of a network at a time and does not ask again right after every peer failed', async () => {
 		const ref = storeUploadedImage(database(), KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
 		const otherRef = storeUploadedImage(database(), KEY, { data: new Uint8Array(PNG.length).fill(7), mime: 'image/png', width: 1, height: 1 }, 0);
+		const thirdRef = storeUploadedImage(database(), KEY, { data: new Uint8Array(PNG.length).fill(9), mime: 'image/png', width: 1, height: 1 }, 0);
 		const db = database();
 		const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
-		await store.admit(KEY, [await signedEvent(founder, { kind: 'put', body: { ...putBody('a'), images: [ref, otherRef] } })], { sourcePeer: 's', allowPending: false });
+		await store.admit(KEY, [await signedEvent(founder, { kind: 'put', body: { ...putBody('a'), images: [ref, otherRef, thirdRef] } })], { sourcePeer: 's', allowPending: false });
 		rebuildCatalogState(db, KEY, founder.peerID);
 		let running = 0;
 		let most = 0;
@@ -217,12 +218,12 @@ describe('catalog service image', () => {
 		svc.start();
 		await Bun.sleep(20);
 		const before = opened;
-		const results = await Promise.allSettled([svc.image(NETWORK_A, ref.hash), svc.image(NETWORK_A, otherRef.hash)]);
-		expect(results.map(r => r.status)).toEqual(['rejected', 'rejected']);
-		expect(most).toBe(1);
-		expect(opened - before).toBe(2);
+		const results = await Promise.allSettled([ref, otherRef, thirdRef].map(image => svc.image(NETWORK_A, image.hash)));
+		expect(results.map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+		expect(most).toBe(CATALOG_IMAGE_LIMITS.fetchesPerNetwork);
+		expect(opened - before).toBe(3);
 		await expect(svc.image(NETWORK_A, ref.hash)).rejects.toMatchObject({ code: ErrorCodes.CATALOG_IMAGE_NOT_FOUND });
-		expect(opened - before).toBe(2);
+		expect(opened - before).toBe(3);
 	});
 
 	it('takes size and type from the item the caller names', async () => {
