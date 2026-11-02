@@ -1,4 +1,5 @@
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
+import sodium from 'libsodium-wrappers';
 import type { PrivateKey } from '@libp2p/interface';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { CATALOG_VIA_GENESIS, type CatalogEventKind, type ICatalogEvent } from '@shared';
@@ -9,6 +10,8 @@ export interface TestIdentity {
 	readonly key: PrivateKey;
 	readonly peerID: string;
 	readonly signer: CatalogEventSigner;
+	/** Opens a sealed box addressed to this identity, like the running node does. */
+	unsealAsNode(sealed: Uint8Array): Promise<Uint8Array>;
 }
 
 /** Ed25519 identity derived from a one-byte seed, so tests are reproducible. */
@@ -21,6 +24,10 @@ export async function identity(seed: number): Promise<TestIdentity> {
 	return {
 		key,
 		peerID,
+		async unsealAsNode(sealed) {
+			await sodium.ready;
+			return sodium.crypto_box_seal_open(sealed, sodium.crypto_sign_ed25519_pk_to_curve25519(key.publicKey.raw), sodium.crypto_sign_ed25519_sk_to_curve25519(key.raw));
+		},
 		signer: {
 			async signAsNode(bytesFor) {
 				return { author: peerID, signature: await key.sign(bytesFor(peerID)) };

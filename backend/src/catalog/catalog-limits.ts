@@ -46,3 +46,40 @@ export const CATALOG_IMAGE_LIMITS = {
 	/** After no peer delivered an image, it is not asked for again before this. */
 	retryAfterMs: 60000,
 } as const;
+
+/**
+ * Everything the owner may still want to tune about reports, in one place. Delivery has no
+ * mailbox: an unreachable recipient is retried with backoff until `ttlMs` passes.
+ */
+export const CATALOG_REPORT_LIMITS = {
+	/** Longest reason, in UTF-8 bytes. */
+	maxReasonBytes: 2048,
+	/** Largest frame of the report protocol, checked before anything is decoded. */
+	maxFrameBytes: 16384,
+	/** Recipients one report is addressed to; the highest roles come first. */
+	maxRecipients: 64,
+	/** Reports this node keeps undelivered per network. */
+	maxPendingPerNetwork: 100,
+	/** Time after which an undelivered report is given up (14 days). */
+	ttlMs: 1_209_600_000,
+	/** How long a finished or expired sent report stays visible in the outbox (30 days). */
+	outboxRetentionMs: 2_592_000_000,
+	/** First wait before a retry (30 s); it doubles per attempt up to `retryMaxMs` (6 h). */
+	retryBaseMs: 30_000,
+	retryMaxMs: 21_600_000,
+	/** Longest wait for one delivery attempt. */
+	attemptTimeoutMs: 15_000,
+	/** How often the retry loop looks for due deliveries. */
+	tickMs: 10_000,
+	/** Deliveries tried at the same time. */
+	concurrency: 4,
+	/** Reports accepted per sending peer and hour; counted before any signature check. */
+	inboundPerSenderPerHour: 30,
+	/** Reports kept in the inbox per network, and per reporter among them. */
+	inboxCap: 1000,
+	inboxCapPerReporter: 100,
+	/** Concurrent inbound report streams. */
+	maxInboundStreams: 8,
+	/** Longest an inbound report stream is served. */
+	inboundStreamMs: 20_000,
+} as const;

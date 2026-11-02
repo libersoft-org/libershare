@@ -12,6 +12,7 @@ export const CATALOG_DOMAIN = {
 	event: 'libershare/catalog-event/v1\n',
 	manifest: 'libershare/catalog-manifest/v1\n',
 	log: 'libershare/catalog-log/v1\n',
+	report: 'libershare/catalog-report/v1\n',
 } as const;
 
 /** Roles a grant can hand out. The founder is the network owner and is never granted. */
@@ -206,4 +207,48 @@ export interface ICatalogItemMetadata {
 	contentType?: string;
 	/** Images of the item, each uploaded first with `catalog.addImage`. */
 	images?: IImageRef[];
+}
+
+/** Where a report to one recipient stands. `dropped`: the recipient lost the right before delivery. `expired`: the report outlived its time to live. */
+export type CatalogReportDeliveryState = 'pending' | 'delivered' | 'dropped' | 'expired';
+
+/** Delivery of one sent report to one recipient. */
+export interface ICatalogReportDelivery {
+	recipient: string;
+	state: CatalogReportDeliveryState;
+	attempts: number;
+	deliveredAt?: number;
+	nextAttemptAt?: number;
+	lastError?: string;
+}
+
+/** A report this node sent, with the delivery state per recipient. */
+export interface ICatalogReportOutboxItem {
+	id: string;
+	networkID: string;
+	lishID: string;
+	reason: string;
+	createdAt: number;
+	deliveries: ICatalogReportDelivery[];
+}
+
+/** A report this node received and decrypted. */
+export interface ICatalogReportInboxItem {
+	id: string;
+	networkID: string;
+	reporter: string;
+	lishID: string;
+	/** Name and manifest hash of the item as the reporter saw it. */
+	itemName: string;
+	manifestHash: string;
+	reason: string;
+	/** Reporter's clock; informative only. */
+	reportedAt: string;
+	receivedAt: number;
+}
+
+/** Reports of one library: received ones and the delivery state of sent ones. */
+export interface ICatalogReports {
+	inbox: ICatalogReportInboxItem[];
+	outbox: ICatalogReportOutboxItem[];
 }

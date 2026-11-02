@@ -98,6 +98,10 @@ const errorCodes = [
 	'CATALOG_IMAGE_INVALID',
 	// No live item of the library refers to this image, or no peer delivered it intact.
 	'CATALOG_IMAGE_NOT_FOUND',
+	// Nobody but this node holds a role that receives reports, so there is no one to send to.
+	'CATALOG_NO_REPORT_RECIPIENT',
+	// This node already sent as many undelivered reports as it may keep.
+	'CATALOG_REPORT_QUEUE_FULL',
 
 	// Downloader
 	'DOWNLOADER_NOT_INITIALIZED',
