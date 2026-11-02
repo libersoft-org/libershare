@@ -476,6 +476,8 @@ export class Downloader {
 			if (this.destroyed) return false;
 			if (error instanceof CodedError && error.code === ErrorCodes.LISH_PUBLISHER_MISMATCH) {
 				console.warn(`[DL] ${this.lishID.slice(0, 8)}: manifest refused, ${error.detail}`);
+				// Its manifest carries another publisher; asking it again on every pass never ends.
+				this.peerManager.remove(peerID, 'drop');
 				return false;
 			}
 			// Another manifest under an ID this node already knows: that peer serves other content,
