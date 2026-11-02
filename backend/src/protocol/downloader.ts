@@ -456,7 +456,7 @@ export class Downloader {
 	 * when this downloader is destroyed, so an import that owns the ID and is destroying us never
 	 * waits on us in turn. The database refuses a publisher different from the stored one.
 	 */
-	private async storeManifest(manifest: IStoredLISH): Promise<boolean> {
+	private async storeManifest(manifest: IStoredLISH, peerID: string): Promise<boolean> {
 		try {
 			return await withLISHOwnership(
 				this.lishID,
@@ -476,6 +476,13 @@ export class Downloader {
 			if (this.destroyed) return false;
 			if (error instanceof CodedError && error.code === ErrorCodes.LISH_PUBLISHER_MISMATCH) {
 				console.warn(`[DL] ${this.lishID.slice(0, 8)}: manifest refused, ${error.detail}`);
+				return false;
+			}
+			// Another manifest under an ID this node already knows: that peer serves other content,
+			// so it is dropped and the next pass asks someone else instead of the same peer again.
+			if (error instanceof CodedError && error.code === ErrorCodes.LISH_ID_CONFLICT) {
+				console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${peerID.slice(0, 12)} offers other content under this ID`);
+				this.peerManager.remove(peerID, 'drop');
 				return false;
 			}
 			throw error;
@@ -661,7 +668,7 @@ export class Downloader {
 						continue;
 					}
 					if (manifest) {
-						if (!(await this.storeManifest(manifest))) return;
+						if (!(await this.storeManifest(manifest, peerID))) return;
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
@@ -879,7 +886,7 @@ export class Downloader {
 					// Protect manifest import with workMutex to prevent race with doWork()
 					await this.workMutex.runExclusive(async () => {
 						if (this.destroyed || !this.needsManifest) return; // double-check after acquiring lock
-						if (!(await this.storeManifest(manifest))) return;
+						if (!(await this.storeManifest(manifest, peerID))) return;
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
