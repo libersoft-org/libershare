@@ -1,5 +1,6 @@
 import { type Database } from 'bun:sqlite';
-import { catalogChainAt, catalogHeads, catalogLogPage, catalogMaxSeq, countCatalogEntries, getCatalogEvent, type CatalogKey } from '../db/catalog.ts';
+import { catalogChainAt, catalogHeads, catalogLogPage, catalogMaxSeq, countCatalogEntries, getCatalogEvent, servedCatalogImageChunk, type CatalogKey } from '../db/catalog.ts';
+import { CATALOG_IMAGE_LIMITS } from './catalog-limits.ts';
 import { CATALOG_HASH_PATTERN } from './catalog-event.ts';
 
 export { CATALOG_PROTOCOL } from '../protocol/constants.ts';
@@ -15,7 +16,7 @@ export const CATALOG_PROTOCOL_LIMITS = {
 } as const;
 
 /** Request of the catalog protocol. */
-export type CatalogRequest = { readonly type: 'heads'; readonly catalog: string; readonly genesis: string } | { readonly type: 'log'; readonly catalog: string; readonly genesis: string; readonly afterSeq: number; readonly afterHash?: string } | { readonly type: 'events'; readonly catalog: string; readonly genesis: string; readonly want: readonly string[] };
+export type CatalogRequest = { readonly type: 'heads'; readonly catalog: string; readonly genesis: string } | { readonly type: 'log'; readonly catalog: string; readonly genesis: string; readonly afterSeq: number; readonly afterHash?: string } | { readonly type: 'events'; readonly catalog: string; readonly genesis: string; readonly want: readonly string[] } | { readonly type: 'blob'; readonly catalog: string; readonly genesis: string; readonly hash: string; readonly offset: number };
 
 /** Answer to `heads`. `events` and `entries` are unverified hints for the UI only. */
 export interface CatalogHeadsResponse {
@@ -34,13 +35,19 @@ export interface CatalogEventsResponse {
 	readonly events: Uint8Array[];
 }
 
-/** Error answer (unknown catalog, malformed request, busy). */
+/** Answer to `blob`: up to {@link CATALOG_IMAGE_LIMITS.chunkBytes} of an image from `offset`, and its whole size. */
+export interface CatalogBlobResponse {
+	readonly size: number;
+	readonly data: Uint8Array;
+}
+
+/** Error answer (unknown catalog, malformed request, busy, image not served). */
 export interface CatalogErrorResponse {
-	readonly error: 'unknown-catalog' | 'invalid-request' | 'busy';
+	readonly error: 'unknown-catalog' | 'invalid-request' | 'busy' | 'not-found';
 }
 
 /** Any answer of the catalog protocol. */
-export type CatalogResponse = CatalogHeadsResponse | CatalogLogResponse | CatalogEventsResponse | CatalogErrorResponse;
+export type CatalogResponse = CatalogHeadsResponse | CatalogLogResponse | CatalogEventsResponse | CatalogBlobResponse | CatalogErrorResponse;
 
 function isKeyOf(request: Record<string, unknown>): boolean {
 	return typeof request['catalog'] === 'string' && /^[0-9a-f]{64}$/.test(request['catalog']) && typeof request['genesis'] === 'string' && CATALOG_HASH_PATTERN.test(request['genesis']);
@@ -65,6 +72,12 @@ export function parseCatalogRequest(value: unknown): CatalogRequest | null {
 		const want = request['want'];
 		if (!Array.isArray(want) || want.length === 0 || want.length > CATALOG_PROTOCOL_LIMITS.maxWant || !want.every(hash => typeof hash === 'string' && CATALOG_HASH_PATTERN.test(hash))) return null;
 		return { type: 'events', catalog: request['catalog'] as string, genesis: request['genesis'] as string, want };
+	}
+	if (request['type'] === 'blob') {
+		const hash = request['hash'];
+		const offset = request['offset'];
+		if (typeof hash !== 'string' || !CATALOG_HASH_PATTERN.test(hash) || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= CATALOG_IMAGE_LIMITS.maxImageBytes) return null;
+		return { type: 'blob', catalog: request['catalog'] as string, genesis: request['genesis'] as string, hash, offset };
 	}
 	return null;
 }
@@ -98,6 +111,11 @@ export function answerCatalogRequest(deps: CatalogResponderDeps, request: Catalo
 		const page = catalogLogPage(db, key, request.afterSeq, CATALOG_PROTOCOL_LIMITS.maxLogEvents, CATALOG_PROTOCOL_LIMITS.maxLogBytes);
 		const last = page[page.length - 1]?.seq ?? request.afterSeq;
 		return { events: page.map((row): [number, Uint8Array] => [row.seq, row.blob]), complete: last >= catalogMaxSeq(db, key) };
+	}
+	if (request.type === 'blob') {
+		// Only images of live items of this catalog leave the node.
+		const chunk = servedCatalogImageChunk(db, key, request.hash, request.offset, CATALOG_IMAGE_LIMITS.chunkBytes);
+		return chunk && request.offset < chunk.size ? { size: chunk.size, data: new Uint8Array(chunk.data) } : { error: 'not-found' };
 	}
 	// The same byte budget as a `log` page, so the answer always fits one frame.
 	const events: Uint8Array[] = [];

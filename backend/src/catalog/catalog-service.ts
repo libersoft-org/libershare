@@ -2,7 +2,8 @@ import { type Database } from 'bun:sqlite';
 import type { Stream } from '@libp2p/interface';
 import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent } from '@shared';
 import { decode } from '../protocol/codec.ts';
-import { catalogEventSeq, catalogHeads, catalogMaxSeq, catalogParents, countCatalogEntries, getCatalogSyncState, setCatalogSyncState, type CatalogKey } from '../db/catalog.ts';
+import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogParents, countCatalogEntries, getCatalogImage, getCatalogSyncState, pruneCatalogImages, putCatalogImage, setCatalogSyncState, type CatalogImage, type CatalogKey } from '../db/catalog.ts';
+import { fetchCatalogImage } from './catalog-blobs.ts';
 import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
 import { replayCatalog } from './catalog-replay.ts';
@@ -12,7 +13,7 @@ import { CatalogStore } from './catalog-store.ts';
 import { CatalogStreamClient, serveCatalogStream } from './catalog-stream.ts';
 import { syncCatalogFromPeer, type CatalogPeerClient, type CatalogSessionResult } from './catalog-sync.ts';
 import { CATALOG_PROTOCOL, lishTopic } from '../protocol/constants.ts';
-import { type CatalogLimitsProvider } from './catalog-limits.ts';
+import { CATALOG_IMAGE_LIMITS, type CatalogLimitsProvider } from './catalog-limits.ts';
 
 /** Timing and rate limits of the catalog service. */
 export const CATALOG_SERVICE_TIMING = {
@@ -304,6 +305,7 @@ export class CatalogService {
 				heads: (key, s) => ask({ type: 'heads', catalog: key.networkID, genesis: key.genesis }, s),
 				log: (key, afterSeq, afterHash, s) => ask({ type: 'log', catalog: key.networkID, genesis: key.genesis, afterSeq, ...(afterHash ? { afterHash } : {}) }, s),
 				events: (key, want, s) => ask({ type: 'events', catalog: key.networkID, genesis: key.genesis, want }, s),
+				blob: (key, hash, offset, s) => ask({ type: 'blob', catalog: key.networkID, genesis: key.genesis, hash, offset }, s),
 			});
 		} finally {
 			await client.close();
@@ -532,7 +534,10 @@ export class CatalogService {
 		const owner = this.deps.networks.trustedOwnerOf(key.networkID);
 		if (!owner) return;
 		const change = this.deps.db.transaction(() => rebuildCatalogState(this.deps.db, key, owner))();
-		if (change.entries) this.entryCounts.set(key.networkID, countCatalogEntries(this.deps.db, key));
+		if (change.entries) {
+			this.entryCounts.set(key.networkID, countCatalogEntries(this.deps.db, key));
+			pruneCatalogImages(this.deps.db, key, this.now());
+		}
 		if (change.entries || change.roles) this.deps.emit('catalog:changed', { networkID: key.networkID, genesis: key.genesis, entries: change.entries, roles: change.roles });
 	}
 
@@ -555,6 +560,54 @@ export class CatalogService {
 		if (entry.peerEntries !== undefined) status['peerEntries'] = entry.peerEntries;
 		if (state.lastComparedAt > 0) status['lastComparedAt'] = state.lastComparedAt;
 		return status as unknown as CatalogSyncStatus;
+	}
+
+	private readonly imageFetches = new Map<string, Promise<CatalogImage>>();
+
+	/**
+	 * The original of an image a live item of the library refers to: from the local store, or pulled
+	 * from up to {@link CATALOG_IMAGE_LIMITS.fetchPeers} random peers of the network in turn and
+	 * checked against the size and hash the item names before it is stored.
+	 */
+	async image(networkID: string, hash: string): Promise<CatalogImage> {
+		const entry = this.tracked.get(networkID);
+		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		const { key } = entry;
+		const stored = getCatalogImage(this.deps.db, key, hash);
+		if (stored) return stored;
+		const ref = catalogImageRef(this.deps.db, key, hash);
+		if (!ref) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
+		const id = `${networkID}|${hash}`;
+		let fetching = this.imageFetches.get(id);
+		if (!fetching) {
+			fetching = this.fetchImage(entry, hash, ref).finally(() => this.imageFetches.delete(id));
+			this.imageFetches.set(id, fetching);
+		}
+		return fetching;
+	}
+
+	private async fetchImage(entry: Tracked, hash: string, ref: { mime: string; size: number }): Promise<CatalogImage> {
+		const network = this.deps.getNetwork();
+		const self = network.getNodeInfo()?.peerID;
+		const random = this.deps.random ?? Math.random;
+		const pool = network.getTopicPeers(entry.key.networkID).filter(peer => peer !== self);
+		for (let tried = 0; tried < CATALOG_IMAGE_LIMITS.fetchPeers && pool.length > 0; tried++) {
+			const peer = pool.splice(Math.floor(random() * pool.length), 1)[0]!;
+			try {
+				const data = await this.withPeer(peer, entry.abort.signal, client => {
+					if (!client.blob) throw new Error('peer client cannot fetch images');
+					const blob = client.blob;
+					return fetchCatalogImage((offset, signal) => blob(entry.key, hash, offset, signal), { hash, size: ref.size }, entry.abort.signal);
+				});
+				const image: CatalogImage = { hash, mime: ref.mime, size: data.byteLength, data };
+				// The item may have gone meanwhile; an image nobody refers to is not kept.
+				if (catalogImageRef(this.deps.db, entry.key, hash)) putCatalogImage(this.deps.db, entry.key, image, null);
+				return image;
+			} catch (error) {
+				console.log(`[Catalog] image ${hash.slice(7, 19)} from ${peer.slice(-8)} failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
 	}
 
 	/** Key of a followed catalog, or null. */

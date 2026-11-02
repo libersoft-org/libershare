@@ -27,3 +27,18 @@ export const CATALOG_STORE_LIMITS: CatalogStoreLimits = {
 	maxEvents: 20_000_000,
 	maxBytes: 16 * 1024 * 1024 * 1024,
 };
+
+/**
+ * Budgets of item images (plan 4.7). The original bytes are never changed; these only bound memory
+ * and transfer. Proposals until measured; how long originals are kept is an open owner decision.
+ */
+export const CATALOG_IMAGE_LIMITS = {
+	/** Largest original image accepted from the UI or a peer. */
+	maxImageBytes: 16777216,
+	/** Bytes of one `blob` answer on the catalog protocol. */
+	chunkBytes: 524288,
+	/** How long an uploaded image waits for the item that refers to it. */
+	reservationMs: 86400000,
+	/** Peers asked in turn for an image this node does not have. */
+	fetchPeers: 3,
+} as const;

@@ -2,7 +2,7 @@ import { type Database } from 'bun:sqlite';
 import { catalogChainStart, catalogEventSeq, getCatalogCursor, nextCatalogChain, setCatalogCursor, type CatalogCursor, type CatalogKey } from '../db/catalog.ts';
 import { CATALOG_PROTOCOL_LIMITS } from './catalog-protocol.ts';
 import { verifyCatalogEventBlob, type IVerifiedCatalogEvent } from './catalog-event.ts';
-import { type CatalogEventsResponse, type CatalogHeadsResponse, type CatalogLogResponse } from './catalog-protocol.ts';
+import { type CatalogBlobResponse, type CatalogEventsResponse, type CatalogHeadsResponse, type CatalogLogResponse } from './catalog-protocol.ts';
 import { type CatalogStore } from './catalog-store.ts';
 
 /** One peer's side of the catalog protocol, as the syncing node sees it. */
@@ -11,6 +11,8 @@ export interface CatalogPeerClient {
 	heads(key: CatalogKey, signal: AbortSignal): Promise<CatalogHeadsResponse>;
 	log(key: CatalogKey, afterSeq: number, afterHash: string | undefined, signal: AbortSignal): Promise<CatalogLogResponse>;
 	events(key: CatalogKey, want: readonly string[], signal: AbortSignal): Promise<CatalogEventsResponse>;
+	/** One chunk of an image; only clients that fetch images provide it. */
+	blob?(key: CatalogKey, hash: string, offset: number, signal: AbortSignal): Promise<CatalogBlobResponse>;
 }
 
 /** Budget of one sync session with one peer. Running out never counts as complete. */

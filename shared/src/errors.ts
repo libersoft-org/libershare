@@ -94,6 +94,10 @@ const errorCodes = [
 	'CATALOG_ITEM_NOT_FOUND',
 	// The disk is below the catalog's free-space floor or the catalog reached its safety cap.
 	'CATALOG_FULL',
+	// An uploaded image is empty, too large or carries an invalid MIME type or dimensions.
+	'CATALOG_IMAGE_INVALID',
+	// No live item of the library refers to this image, or no peer delivered it intact.
+	'CATALOG_IMAGE_NOT_FOUND',
 
 	// Downloader
 	'DOWNLOADER_NOT_INITIALIZED',

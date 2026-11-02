@@ -1,4 +1,4 @@
-import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus, type ICatalogItem, type ICatalogItemPage, type ICatalogRole, type ICatalogSyncStatus, type ICatalogItemMetadata, type CatalogGrantableRole, type CatalogRole } from './index.ts';
+import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus, type ICatalogItem, type ICatalogItemPage, type ICatalogRole, type ICatalogSyncStatus, type ICatalogItemMetadata, type IImageRef, type CatalogGrantableRole, type CatalogRole } from './index.ts';
 import { toNetworkMutationResponse, type NetworkMutationResponse } from './network-mutation.ts';
 
 type EventCallback = (data: any) => void;
@@ -652,6 +652,16 @@ class CatalogAPI {
 	/** Download a library item: only its pinned manifest is accepted from peers. */
 	download(networkID: string, lishID: string): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }> {
 		return this.client.call('catalog.download', { networkID, lishID });
+	}
+
+	/** Store an original image (base64) unchanged and reserve it for an item; returns its reference. */
+	addImage(networkID: string, data: string, mime: string, width: number, height: number): Promise<IImageRef> {
+		return this.client.call<IImageRef>('catalog.addImage', { networkID, data, mime, width, height });
+	}
+
+	/** The original of an item image (base64), fetched from peers of the network when needed. */
+	image(networkID: string, hash: string): Promise<{ hash: string; mime: string; size: number; data: string }> {
+		return this.client.call('catalog.image', { networkID, hash });
 	}
 
 	/** Compare with peers now instead of at the next round. */

@@ -204,4 +204,6 @@ export interface ICatalogItemMetadata {
 	description?: string;
 	tags?: string[];
 	contentType?: string;
+	/** Images of the item, each uploaded first with `catalog.addImage`. */
+	images?: IImageRef[];
 }

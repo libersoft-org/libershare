@@ -500,6 +500,8 @@ export class APIServer {
 			'catalog.renounce': _catalog.renounce,
 			'catalog.compare': _catalog.compare,
 			'catalog.download': _catalog.download,
+			'catalog.addImage': _catalog.addImage,
+			'catalog.image': _catalog.image,
 			'lishnets.update': _lishnets.update,
 			'lishnets.delete': _lishnets.delete,
 			'lishnets.addIfNotExists': _lishnets.addIfNotExists,

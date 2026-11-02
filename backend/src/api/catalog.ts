@@ -1,8 +1,10 @@
-import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IStoredLISH, type LISHid } from '@shared';
+import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid } from '@shared';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
 import { suggestContentType } from '../catalog/catalog-content-type.ts';
 import { type CatalogService } from '../catalog/catalog-service.ts';
-import { getCatalogEntry, listCatalogRoles, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
+import { getCatalogEntry, getCatalogImage, listCatalogRoles, releaseCatalogImageReservations, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
+import { storeUploadedImage } from '../catalog/catalog-blobs.ts';
+import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
 import { verifyManifestSignature } from '../lish/manifest-signature.ts';
 import { type Database } from 'bun:sqlite';
 import { Utils } from '../utils.ts';
@@ -30,6 +32,8 @@ export interface CatalogHandlers {
 	renounce(p: { networkID: string; role: CatalogRole }): Promise<ICatalogRole[]>;
 	compare(p: { networkID: string }): Promise<ICatalogSyncStatus>;
 	download(p: { networkID: string; lishID: string }): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }>;
+	addImage(p: { networkID: string; data: string; mime: string; width: number; height: number }): IImageRef;
+	image(p: { networkID: string; hash: string }): Promise<{ hash: string; mime: string; size: number; data: string }>;
 }
 
 /** Dependencies of the catalog handlers. */
@@ -60,13 +64,21 @@ function checkMetadata(metadata: unknown): ICatalogItemMetadata {
 	if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'metadata must be an object');
 	const m = metadata as Record<string, unknown>;
 	const out: ICatalogItemMetadata = {};
-	for (const key of Object.keys(m)) if (!['name', 'description', 'tags', 'contentType'].includes(key)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `unknown metadata field ${key}`);
+	for (const key of Object.keys(m)) if (!['name', 'description', 'tags', 'contentType', 'images'].includes(key)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `unknown metadata field ${key}`);
 	if (m['name'] !== undefined) out.name = assertString(m['name'], 'name', CATALOG_LIMITS.maxNameBytes);
 	if (m['description'] !== undefined) out.description = assertString(m['description'], 'description', CATALOG_LIMITS.maxDescriptionBytes, 0);
 	if (m['contentType'] !== undefined) out.contentType = assertString(m['contentType'], 'contentType', CATALOG_LIMITS.maxContentTypeBytes);
 	if (m['tags'] !== undefined) {
 		if (!Array.isArray(m['tags']) || m['tags'].length > CATALOG_LIMITS.maxTags) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'tags must be a short list');
 		out.tags = [...new Set(m['tags'].map(tag => assertString(tag, 'tag', CATALOG_LIMITS.maxTagBytes).trim()).filter(Boolean))];
+	}
+	if (m['images'] !== undefined) {
+		if (!Array.isArray(m['images']) || m['images'].length > CATALOG_LIMITS.maxImages) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `images must be a list of at most ${CATALOG_LIMITS.maxImages}`);
+		out.images = m['images'].map((image: unknown): IImageRef => {
+			const ref = image as Record<string, unknown>;
+			if (!ref || typeof ref !== 'object' || typeof ref['hash'] !== 'string' || typeof ref['mime'] !== 'string' || ![ref['size'], ref['width'], ref['height']].every(n => Number.isSafeInteger(n) && (n as number) >= 0)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'image must be { hash, mime, size, width, height }');
+			return { hash: ref['hash'], mime: ref['mime'], size: ref['size'] as number, width: ref['width'] as number, height: ref['height'] as number };
+		});
 	}
 	return out;
 }
@@ -97,6 +109,16 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 
 	function rolesOf(key: CatalogKey): ICatalogRole[] {
 		return listCatalogRoles(db, key) as ICatalogRole[];
+	}
+
+	/** New images of an item must be stored here exactly as named, so this node can serve them. */
+	function checkImages(key: CatalogKey, images: readonly IImageRef[], kept: readonly unknown[] = []): void {
+		const known = new Set((kept as IImageRef[]).map(image => image.hash));
+		for (const image of images) {
+			if (known.has(image.hash)) continue;
+			const stored = getCatalogImage(db, key, image.hash);
+			if (!stored || stored.size !== image.size || stored.mime !== image.mime) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, image.hash);
+		}
 	}
 
 	return {
@@ -150,7 +172,16 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			if (description) body.description = description;
 			if (metadata.tags?.length) body.tags = metadata.tags;
 			body.contentType = metadata.contentType ?? suggestContentType(lish);
+			if (metadata.images?.length) {
+				checkImages(key, metadata.images);
+				body.images = metadata.images;
+			}
 			await service.write(key.networkID, 'put', body);
+			releaseCatalogImageReservations(
+				db,
+				key,
+				(body.images ?? []).map(image => image.hash)
+			);
 			return liveItem(key, lishID);
 		},
 		async update(p) {
@@ -173,8 +204,15 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			if (tags?.length) body.tags = tags;
 			const contentType = metadata.contentType ?? current.contentType;
 			if (contentType) body.contentType = contentType;
-			if (current.images) body.images = current.images as NonNullable<ICatalogPutBody['images']>;
+			const images = metadata.images ?? (current.images as IImageRef[] | undefined);
+			if (metadata.images) checkImages(key, metadata.images, current.images);
+			if (images?.length) body.images = images;
 			await service.write(key.networkID, 'put', body);
+			releaseCatalogImageReservations(
+				db,
+				key,
+				(body.images ?? []).map(image => image.hash)
+			);
 			return liveItem(key, lishID);
 		},
 		async delete(p) {
@@ -248,6 +286,19 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 				return { lishID: imported.lishID, peerID: peer };
 			}
 			throw lastError;
+		},
+		addImage(p) {
+			assert(p, ['networkID', 'data', 'mime', 'width', 'height']);
+			const key = keyOf(p.networkID);
+			// Base64 of the largest original, so nothing bigger is decoded.
+			const data = assertString(p.data, 'data', Math.ceil(CATALOG_IMAGE_LIMITS.maxImageBytes / 3) * 4);
+			return storeUploadedImage(db, key, { data: new Uint8Array(Buffer.from(data, 'base64')), mime: assertString(p.mime, 'mime', CATALOG_LIMITS.maxMimeBytes), width: Number(p.width), height: Number(p.height) }, Date.now());
+		},
+		async image(p) {
+			assert(p, ['networkID', 'hash']);
+			const key = keyOf(p.networkID);
+			const image = await service.image(key.networkID, assertString(p.hash, 'hash', 71));
+			return { hash: image.hash, mime: image.mime, size: image.size, data: Buffer.from(image.data).toString('base64') };
 		},
 		async compare(p) {
 			assert(p, ['networkID']);
