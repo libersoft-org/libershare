@@ -222,7 +222,12 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			const item = liveItem(key, lishID);
 			const known = deps.knownManifestHash(lishID as LISHid);
 			if (known !== null && known !== item.manifestHash) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lishID);
-			if (known !== null && deps.getLISH(lishID as LISHid)) return { lishID, alreadyHave: true };
+			// A local copy decides by its own content, recorded binding or not.
+			const local = deps.getLISH(lishID as LISHid);
+			if (local) {
+				if (catalogManifestHash(local) !== item.manifestHash) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lishID);
+				return { lishID, alreadyHave: true };
+			}
 			const publisher = item.manifestPublisher ?? null;
 			const self = deps.localPeerID();
 			let lastError: unknown = new CodedError(ErrorCodes.PEER_UNREACHABLE, 'no peer of the network offers this item');
