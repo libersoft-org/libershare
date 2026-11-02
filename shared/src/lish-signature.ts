@@ -70,16 +70,28 @@ function checkSafeCount(where: string, key: string, value: unknown): void {
 }
 
 /**
- * Strict shape of a signed manifest, on top of {@link validateLISHStructure}. The signed bytes are
- * rebuilt from the stored manifest, so every field must survive SQLite and MessagePack unchanged:
- * no unknown fields, ISO timestamps (a numeric-looking string would come back from a TIMESTAMP
- * column as a number), octal permissions, boolean `hardlink`, plain JSON values only.
+ * Strict shape of a signed manifest, on top of {@link validateLISHStructure}: the stable shape of
+ * {@link validateStableLISHShape} with a publisher and a signature both present.
  */
 export function validateSignedLISHShape(lish: ILISH): void {
 	if (!isPlainObject(lish)) reject('signed manifest is not a plain object');
+	if (typeof lish.publisher !== 'string') reject(`invalid publisher ${formatUntrustedValue(lish.publisher)}`);
+	if (typeof lish.signature !== 'string') reject('invalid signature encoding');
+	validateStableLISHShape(lish);
+}
+
+/**
+ * Shape that survives SQLite and MessagePack unchanged, so bytes rebuilt from the stored manifest
+ * equal the bytes hashed or signed before: no unknown fields, ISO timestamps (a numeric-looking
+ * string would come back from a TIMESTAMP column as a number), octal permissions, boolean
+ * `hardlink`, plain JSON values only. A publisher and a signature are optional here, but a present
+ * one must be well formed.
+ */
+export function validateStableLISHShape(lish: ILISH): void {
+	if (!isPlainObject(lish)) reject('manifest is not a plain object');
 	checkFields('manifest', lish as unknown as Record<string, unknown>, ROOT_FIELDS);
-	if (typeof lish.publisher !== 'string' || !PEER_ID_SHAPE.test(lish.publisher)) reject(`invalid publisher ${formatUntrustedValue(lish.publisher)}`);
-	if (typeof lish.signature !== 'string' || !SIGNATURE_SHAPE.test(lish.signature)) reject('invalid signature encoding');
+	if (lish.publisher !== undefined && (typeof lish.publisher !== 'string' || !PEER_ID_SHAPE.test(lish.publisher))) reject(`invalid publisher ${formatUntrustedValue(lish.publisher)}`);
+	if (lish.signature !== undefined && (typeof lish.signature !== 'string' || !SIGNATURE_SHAPE.test(lish.signature))) reject('invalid signature encoding');
 	if (typeof lish.created !== 'string' || !TIMESTAMP.test(lish.created)) reject(`invalid created ${formatUntrustedValue(lish.created)}`);
 	// Normalization drops any falsy name/description, so a non-string one would ride along unsigned.
 	checkOptionalText('manifest', 'name', lish.name);

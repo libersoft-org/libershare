@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { canonicalJSON, decodeSignature, encodeSignature, ErrorCodes, signedManifestBytes, signedManifestPayload, validateLISHStructure, validateSignedLISHShape, type ILISH } from '@shared';
+import { canonicalJSON, decodeSignature, encodeSignature, ErrorCodes, signedManifestBytes, signedManifestPayload, validateLISHStructure, validateSignedLISHShape, validateStableLISHShape, type ILISH } from '@shared';
 import { createLISH, getPermissions } from '../../../src/lish/lish.ts';
 
 const PUBLISHER = '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo';
@@ -126,6 +126,14 @@ describe('signed manifest shape', () => {
 	it('leaves unsigned manifests on the old lenient rules', () => {
 		const unsigned = { ...signed(), publisher: undefined, signature: undefined, files: [{ path: 'docs/a.txt', size: 5, modified: '123', checksums: ['aa', 'bb'] }] };
 		expect(() => validateLISHStructure(unsigned as unknown as ILISH, 1 << 30)).not.toThrow();
+	});
+
+	it('holds unsigned manifests to the stable shape when asked to', () => {
+		const unsigned = (overrides: Record<string, unknown> = {}) => ({ ...signed(), publisher: undefined, signature: undefined, ...overrides }) as unknown as ILISH;
+		expect(() => validateStableLISHShape(unsigned())).not.toThrow();
+		for (const bad of [{ files: [{ path: 'docs/a.txt', size: 5, modified: '123', checksums: ['aa', 'bb'] }] }, { created: '123' }, { extra: 1 }, { publisher: 'not a peer id!' }, { signature: 'short' }]) {
+			expect(() => validateStableLISHShape(unsigned(bad))).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_INVALID_MANIFEST }));
+		}
 	});
 
 	it('accepts what createLISH produces once signed', async () => {
