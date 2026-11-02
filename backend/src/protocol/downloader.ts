@@ -668,7 +668,11 @@ export class Downloader {
 						continue;
 					}
 					if (manifest) {
-						if (!(await this.storeManifest(manifest, peerID))) return;
+						// A refused manifest (another publisher, another content under the ID): ask the next peer.
+						if (!(await this.storeManifest(manifest, peerID))) {
+							if (this.destroyed) return;
+							continue;
+						}
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
@@ -893,6 +897,8 @@ export class Downloader {
 						this.transitionTo('preparing', 'probeTopicPeers() got manifest');
 						console.log(`[DL] Got manifest from ${peerID.slice(0, 12)}: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 					});
+					// Its manifest was refused: no chunks from this peer, try the next one.
+					if (this.needsManifest && !this.destroyed) continue;
 				}
 				if (this.destroyed) return;
 
