@@ -263,8 +263,11 @@ export class Networks {
 	// Callback fired after a lishnet is (re-)joined in-process. Lets higher layers
 	// resume downloads that were suspended when this lishnet was previously left.
 	private _onNetworkJoined: ((networkID: string) => void) | null = null;
-	/** Further observers of joins and leaves; the two setters above stay with their single owner. */
-	private readonly membershipListeners = new Set<{ joined?(networkID: string): void; left?(networkID: string): void }>();
+	/**
+	 * Further observers of joins and leaves; the two setters above stay with their single owner.
+	 * Created on first use, like {@link mutationAdmission}: focused fixtures build the prototype.
+	 */
+	private membershipListeners?: Set<{ joined?(networkID: string): void; left?(networkID: string): void }>;
 
 	constructor(db: Database, dataDir: string, dataServer: DataServer, settings: Settings) {
 		this.db = db;
@@ -321,8 +324,9 @@ export class Networks {
 	 * slot. Not called for the startup join, like those; returns the function that removes it.
 	 */
 	addMembershipListener(listener: { joined?(networkID: string): void; left?(networkID: string): void }): () => void {
-		this.membershipListeners.add(listener);
-		return () => this.membershipListeners.delete(listener);
+		const listeners = (this.membershipListeners ??= new Set());
+		listeners.add(listener);
+		return () => listeners.delete(listener);
 	}
 
 	/** IDs of the lishnets this node is in right now. */
@@ -809,7 +813,7 @@ export class Networks {
 		} catch (err: any) {
 			console.error(`[Networks] ${joined ? 'onNetworkJoined' : 'onNetworkLeft'} observer for ${id} threw:`, err?.message ?? err);
 		}
-		for (const listener of this.membershipListeners) {
+		for (const listener of this.membershipListeners ?? []) {
 			try {
 				if (joined) listener.joined?.(id);
 				else listener.left?.(id);

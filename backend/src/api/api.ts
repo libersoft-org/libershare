@@ -715,7 +715,8 @@ export class APIServer {
 
 	stop(): Promise<void> {
 		if (!this.stopping) {
-			this.catalog.stop();
+			// Fixtures that build the server from its prototype have no catalog.
+			this.catalog?.stop();
 			this.accepting = false;
 			this.stdio?.beginShutdown();
 			this.peerReadAbort.abort(new Error(SHUTTING_DOWN));
