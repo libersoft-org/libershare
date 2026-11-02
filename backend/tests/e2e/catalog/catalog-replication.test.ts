@@ -140,4 +140,19 @@ describe('catalog replication between three nodes', () => {
 		const ownItem = found.items[0]!.lishID;
 		await expect(nodes[0]!.call('catalog.add', { networkID, lishID: ownItem })).rejects.toThrow(/CATALOG_ITEM_EXISTS/);
 	}, 60_000);
+
+	it('downloads a library item from the node that shares it, with the pinned manifest', async () => {
+		const found = await nodes[2]!.call<ICatalogItemPage>('catalog.list', { networkID, query: 'founder' });
+		const item = found.items[0]!;
+		const started = await nodes[2]!.call('catalog.download', { networkID, lishID: item.lishID }, 120_000);
+		expect(started.lishID).toBe(item.lishID);
+		const done = await waitFor(
+			'download complete',
+			() => nodes[2]!.call('lishs.get', { lishID: item.lishID }),
+			(detail: any) => detail && detail.totalChunks > 0 && detail.verifiedChunks === detail.totalChunks,
+			120_000
+		);
+		expect(done.name).toBe('founder-item');
+		expect(await nodes[2]!.call<unknown>('catalog.download', { networkID, lishID: item.lishID })).toEqual({ lishID: item.lishID, alreadyHave: true });
+	}, 180_000);
 });

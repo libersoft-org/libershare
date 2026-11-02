@@ -5,11 +5,12 @@ import { type DataServer } from '../lish/data-server.ts';
 import { type Networks } from '../lishnet/lishnets.ts';
 import type { PeerCountEntry } from '../protocol/network.ts';
 import { type Settings } from '../settings.ts';
-import { CodedError, type ErrorCode, ErrorCodes, MAX_API_MESSAGE_SIZE, MAX_UPLOAD_CHUNK_SIZE, formatBytes, type NetworkStateInfo, type SystemTimeStatus } from '@shared';
+import { CodedError, type ErrorCode, ErrorCodes, productName, MAX_API_MESSAGE_SIZE, MAX_UPLOAD_CHUNK_SIZE, formatBytes, type NetworkStateInfo, type SystemTimeStatus } from '@shared';
 import { unsubscribeAllPeers } from '../protocol/peer-tracker.ts';
 import { initSettingsHandlers } from './settings.ts';
 import { initLISHnetsHandlers } from './lishnets.ts';
 import { initCatalogHandlers } from './catalog.ts';
+import { withLISHClient } from '../protocol/lish-client-session.ts';
 import { CatalogService } from '../catalog/catalog-service.ts';
 import { getDatabase } from '../db/database.ts';
 import { statfs } from 'node:fs/promises';
@@ -355,7 +356,23 @@ export class APIServer {
 			},
 			emit: broadcastFn,
 		});
-		const _catalog = initCatalogHandlers({ db: getDatabase(), service: this.catalog, getLISH: lishID => this.dataServer.get(lishID), localPeerID: () => this.networks.getNetwork().getNodeInfo()?.peerID });
+		const _catalog = initCatalogHandlers({
+			db: getDatabase(),
+			service: this.catalog,
+			getLISH: lishID => this.dataServer.get(lishID),
+			localPeerID: () => this.networks.getNetwork().getNodeInfo()?.peerID,
+			knownManifestHash: lishID => this.dataServer.knownManifestHash(lishID),
+			topicPeers: networkID => this.networks.getTopicPeers(networkID),
+			fetchManifest: (peerID, lishID, expectedPublisher) => withLISHClient(this.networks.getRunningNetwork(), peerID, this.peerReadAbort.signal, client => client.requestManifest(lishID, undefined, expectedPublisher)),
+			importForDownload: (manifest, expectedPublisher) =>
+				_lishs.runMutation(() =>
+					_lishs.importManifestAdmitted(manifest, this.settings.get('storage.downloadPath') ?? `~/${productName}/finished/`, {
+						enableSharing: this.settings.get('network.autoStartSharing') ?? true,
+						enableDownloading: true,
+						expectedPublisher,
+					})
+				),
+		});
 		const _identity = initIdentityHandlers(this.networks);
 		const _transfer = initTransferHandlers(this.networks, this.dataServer, this.dataDir, emitTo, broadcastFn, this.settings, _lishs.startVerification, _lishs.finalizeDownloadAdmitted);
 		// After the transfer handlers: a finished verification resumes the LISH's download through them.
@@ -482,6 +499,7 @@ export class APIServer {
 			'catalog.revoke': _catalog.revoke,
 			'catalog.renounce': _catalog.renounce,
 			'catalog.compare': _catalog.compare,
+			'catalog.download': _catalog.download,
 			'lishnets.update': _lishnets.update,
 			'lishnets.delete': _lishnets.delete,
 			'lishnets.addIfNotExists': _lishnets.addIfNotExists,

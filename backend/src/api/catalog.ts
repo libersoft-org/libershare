@@ -29,6 +29,7 @@ export interface CatalogHandlers {
 	revoke(p: { networkID: string; subject: string; role: CatalogGrantableRole }): Promise<ICatalogRole[]>;
 	renounce(p: { networkID: string; role: CatalogRole }): Promise<ICatalogRole[]>;
 	compare(p: { networkID: string }): Promise<ICatalogSyncStatus>;
+	download(p: { networkID: string; lishID: string }): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }>;
 }
 
 /** Dependencies of the catalog handlers. */
@@ -37,6 +38,14 @@ export interface CatalogHandlerDeps {
 	readonly service: CatalogService;
 	getLISH(lishID: LISHid): IStoredLISH | null;
 	localPeerID(): string | undefined;
+	/** Manifest hash this node first stored under an ID, kept after a delete. */
+	knownManifestHash(lishID: LISHid): string | null;
+	/** Peers of the network's topic, best first. */
+	topicPeers(networkID: string): string[];
+	/** Fetch a manifest from one peer; the signature and expected publisher are checked by the client. */
+	fetchManifest(peerID: string, lishID: LISHid, expectedPublisher: string | null): Promise<IStoredLISH>;
+	/** Import a verified manifest and start downloading it. */
+	importForDownload(manifest: IStoredLISH, expectedPublisher: string | null): Promise<{ lishID: string }>;
 }
 
 /** The public form of a derived item row. */
@@ -200,6 +209,40 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			if (own.length === 0) throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, 'no such own role');
 			for (const role of own) await service.write(key.networkID, 'revoke', { target: role.grant });
 			return rolesOf(key);
+		},
+		/**
+		 * Download a library item. Only a manifest whose hash equals the pinned hash of the item (and
+		 * whose publisher matches, when the item names one) is imported; a peer offering anything else
+		 * is skipped. Once stored, the ID is bound to that manifest, so no later answer can change it.
+		 */
+		async download(p) {
+			assert(p, ['networkID', 'lishID']);
+			const key = keyOf(p.networkID);
+			const lishID = lishIDOf(p.lishID);
+			const item = liveItem(key, lishID);
+			const known = deps.knownManifestHash(lishID as LISHid);
+			if (known !== null && known !== item.manifestHash) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lishID);
+			if (known !== null && deps.getLISH(lishID as LISHid)) return { lishID, alreadyHave: true };
+			const publisher = item.manifestPublisher ?? null;
+			const self = deps.localPeerID();
+			let lastError: unknown = new CodedError(ErrorCodes.PEER_UNREACHABLE, 'no peer of the network offers this item');
+			for (const peer of deps.topicPeers(key.networkID).filter(id => id !== self)) {
+				let manifest: IStoredLISH;
+				try {
+					manifest = await deps.fetchManifest(peer, lishID as LISHid, publisher);
+				} catch (error) {
+					lastError = error;
+					continue;
+				}
+				// A peer serving another version under this ID is refused, the next one is asked.
+				if (manifest.id !== lishID || catalogManifestHash(manifest) !== item.manifestHash) {
+					lastError = new CodedError(ErrorCodes.LISH_ID_CONFLICT, `peer ${peer.slice(0, 12)} offers another manifest`);
+					continue;
+				}
+				const imported = await deps.importForDownload(manifest, publisher);
+				return { lishID: imported.lishID, peerID: peer };
+			}
+			throw lastError;
 		},
 		async compare(p) {
 			assert(p, ['networkID']);

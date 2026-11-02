@@ -649,6 +649,11 @@ class CatalogAPI {
 		return this.client.call<ICatalogRole[]>('catalog.renounce', { networkID, role });
 	}
 
+	/** Download a library item: only its pinned manifest is accepted from peers. */
+	download(networkID: string, lishID: string): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }> {
+		return this.client.call('catalog.download', { networkID, lishID });
+	}
+
 	/** Compare with peers now instead of at the next round. */
 	compare(networkID: string): Promise<ICatalogSyncStatus> {
 		return this.client.call<ICatalogSyncStatus>('catalog.compare', { networkID });
