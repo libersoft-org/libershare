@@ -93,6 +93,9 @@ interface Incarnation {
  * concurrent use of the revoked grant, nothing cascades, and concurrent edits of an item are
  * resolved by role, then Peer ID, then event hash.
  */
+/** Renounces of one grant that are taken into account (see `liveRegionOf`). */
+const MAX_COUNTED_RENOUNCES = 16;
+
 export function replayCatalog(inputs: readonly ReplayInput[], owner: string, policy: CatalogPolicy = CATALOG_POLICY): ReplayResult {
 	const nodes = [...inputs].sort((a, b) => a.seq - b.seq).map((input, index): Node => ({ ...input, index }));
 	const byHash = new Map(nodes.map(node => [node.hash, node]));
@@ -143,8 +146,13 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	const liveRegionOf = (via: string): Uint8Array | null => {
 		if (liveRegions.has(via)) return liveRegions.get(via)!;
 		let region: Uint8Array | null = null;
-		for (const revoke of revokesOf.get(via) ?? []) {
-			if (!valid(revoke)) continue;
+		const counted = (revokesOf.get(via) ?? []).filter(revoke => valid(revoke));
+		// Each counted revocation costs a walk over its whole history. Giving up a role only takes
+		// rights from the one giving it up, so of a flood of renounces only the first few by hash
+		// count: ignoring the rest can only keep that same holder's own events valid.
+		const renounces = counted.filter(isRenounce).sort((a, b) => (a.hash < b.hash ? -1 : 1));
+		const effective = renounces.length > MAX_COUNTED_RENOUNCES ? [...counted.filter(revoke => !isRenounce(revoke)), ...renounces.slice(0, MAX_COUNTED_RENOUNCES)] : counted;
+		for (const revoke of effective) {
 			const below = ancestorsOf(revoke);
 			if (!region) region = below;
 			else for (let i = 0; i < region.length; i++) region[i]! &= below[i]!;
@@ -398,7 +406,11 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 
 	const items = new Map<string, ReplayItem>();
 	for (const [lishID, track] of tracks) {
-		const view = viewOf(track, merge(track, track.events.map(closureOf)));
+		// The whole item is the union of the closures of its topmost events; merging every event's
+		// closure instead costs a comparison per pair of versions of the item.
+		const below = new Set<string>();
+		for (const node of track.events) for (const predecessor of nearestItemPredecessors(track, node)) below.add(predecessor.hash);
+		const view = viewOf(track, merge(track, track.events.filter(node => !below.has(node.hash)).map(closureOf)));
 		if (view.state === 'none') continue;
 		// An item in conflict is kept out of the library like a deleted one.
 		if (view.state === 'deleted' || view.state === 'conflict') {

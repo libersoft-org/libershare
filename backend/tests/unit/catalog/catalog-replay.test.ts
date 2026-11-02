@@ -335,3 +335,31 @@ describe('concurrent first adds of one ID with different manifests', () => {
 		expect(result.items.get('item')!.deleted).toBe(true);
 	});
 });
+
+describe('replay cost against floods', () => {
+	it('still ends a role given up many times over, and stays fast', () => {
+		const b = new DagBuilder(F);
+		const g = b.grant(F, P, 'publisher');
+		let head = b.put(P, 'x0', { via: g, after: [g] });
+		for (let i = 1; i < 2000; i++) head = b.put(P, `x${i}`, { via: g, after: [head] });
+		const renounces = Array.from({ length: 400 }, () => b.revoke(P, g, { via: g, after: [head] }));
+		const late = b.put(P, 'late', { via: g, after: renounces });
+		const start = performance.now();
+		const result = b.replay();
+		expect(performance.now() - start).toBeLessThan(2000);
+		expect(result.valid.has(head)).toBe(true);
+		expect(result.valid.has(late)).toBe(false);
+		expect(summary(result).roles).toEqual([`${tail(F)}:founder`]);
+	});
+
+	it('replays thousands of edits of one item in linear-ish time', () => {
+		const b = new DagBuilder(F);
+		const g = b.grant(F, P, 'publisher');
+		let last = b.put(P, 'item', { via: g, after: [g] });
+		for (let i = 0; i < 8000; i++) last = b.put(P, 'item', { via: g, after: [last], name: `n${i}` });
+		const start = performance.now();
+		const item = b.replay().items.get('item')!;
+		expect(performance.now() - start).toBeLessThan(2000);
+		expect(item.live!.body.name).toBe('n7999');
+	});
+});
