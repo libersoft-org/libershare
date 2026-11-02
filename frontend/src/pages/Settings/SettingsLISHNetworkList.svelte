@@ -9,7 +9,7 @@
 	import { navigateTo } from '../../scripts/navigation.ts';
 	import { type LISHNetworkConfig, type NetworkNodeInfo } from '@shared';
 	import { api } from '../../scripts/api.ts';
-	import { getNetworks, deleteNetwork as deleteNetworkFromAPI, updateNetwork as updateNetworkFromAPI, createNetwork, formDataToDraft, replaceNetworks, setNetworkEnabled, type NetworkFormData } from '../../scripts/lishNetwork.ts';
+	import { getNetworks, deleteNetwork as deleteNetworkFromAPI, updateNetwork as updateNetworkFromAPI, createNetwork, formDataToDraft, networkToFormData, replaceNetworks, setNetworkEnabled, type NetworkFormData } from '../../scripts/lishNetwork.ts';
 	import { peerCounts, subscribePeerCounts, unsubscribePeerCounts, bootstrapStatuses, subscribeBootstrapStatuses, unsubscribeBootstrapStatuses, networkMeshStates, type MeshState } from '../../scripts/networks.ts';
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
@@ -30,6 +30,11 @@
 	}
 	let { areaID, position = LAYOUT.content, onBack }: Props = $props();
 	let editingNetwork = $state<LISHNetworkConfig | null>(null);
+	let localPeerID = $state<string | undefined>(undefined);
+	void api.lishnets
+		.getNodeInfo()
+		.then(info => (localPeerID = info?.peerID))
+		.catch(() => {});
 	let exportingNetwork = $state<LISHNetworkConfig | null>(null);
 	let deletingNetwork = $state<LISHNetworkConfig | null>(null);
 	let pendingConnectNetwork = $state<LISHNetworkConfig | null>(null);
@@ -187,8 +192,9 @@
 	async function handleSave(savedNetwork: NetworkFormData): Promise<void> {
 		const draft = formDataToDraft(savedNetwork);
 		if (editingNetwork) {
-			// The backend signs a new version of the definition, so reload rather than patch locally.
-			await updateNetworkFromAPI({ ...editingNetwork, ...draft });
+			// The owner's edit is signed as a new version; anyone else only changes local peers.
+			if (savedNetwork.owned === false) await updateNetworkFromAPI({ ...editingNetwork, localBootstrapPeers: draft.bootstrapPeers });
+			else await updateNetworkFromAPI({ ...editingNetwork, ...draft });
 			await loadNetworks();
 			await closeAddEdit();
 		} else {
@@ -331,7 +337,7 @@
 </style>
 
 {#if addEditSubPage.active}
-	{@const networkForEdit = editingNetwork ? { id: editingNetwork.networkID, name: editingNetwork.name, description: editingNetwork.description, bootstrapServers: editingNetwork.bootstrapPeers.length > 0 ? editingNetwork.bootstrapPeers : [''] } : null}
+	{@const networkForEdit = editingNetwork ? networkToFormData(editingNetwork, localPeerID) : null}
 	<LISHNetworkAddEdit {areaID} {position} network={networkForEdit} onBack={() => void closeAddEdit()} onSave={handleSave} />
 {:else if exportSubPage.active}
 	<LISHNetworkExport {areaID} {position} network={exportingNetwork ? { id: exportingNetwork.networkID, name: exportingNetwork.name } : null} onBack={() => void closeExport()} />

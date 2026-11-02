@@ -609,7 +609,9 @@
 				"colOrigin": "Zdroj",
 				"colActions": "Akce",
 				"showMore": "Zobrazit dalších {count} ({total} skrytých)"
-			}
+			},
+			"signedBootstrapServers": "Bootstrap servery podepsané vlastníkem",
+			"localBootstrapServers": "Vaše vlastní bootstrap servery"
 		},
 		"lishNetworkImport": {
 			"fromJSON": "Z LISHNET JSON",

@@ -609,7 +609,9 @@
 				"colOrigin": "Source",
 				"colActions": "Actions",
 				"showMore": "Show {count} more ({total} hidden)"
-			}
+			},
+			"signedBootstrapServers": "Bootstrap servers signed by the owner",
+			"localBootstrapServers": "Your own bootstrap servers"
 		},
 		"lishNetworkImport": {
 			"fromJSON": "From LISHNET JSON",

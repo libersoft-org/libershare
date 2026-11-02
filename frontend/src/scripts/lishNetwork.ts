@@ -91,17 +91,19 @@ export interface NetworkFormData {
 	id: string;
 	name: string;
 	description: string;
+	/** For the owner the signed bootstrap list, for everyone else this node's own additions. */
 	bootstrapServers: string[];
+	/** Whether this node owns the network and so may change its signed name, description and peers. */
+	owned?: boolean;
+	/** Bootstrap peers the owner signed, shown read-only to other members. */
+	signedServers?: string[];
 }
 
-// Convert LISHNetworkConfig to form data format.
-export function networkToFormData(network: LISHNetworkConfig): NetworkFormData {
-	return {
-		id: network.networkID,
-		name: network.name,
-		description: network.description,
-		bootstrapServers: network.bootstrapPeers.length > 0 ? [...network.bootstrapPeers] : [''],
-	};
+/** Form data of a stored network; only its owner edits the signed part, others their local peers. */
+export function networkToFormData(network: LISHNetworkConfig, localPeerID: string | undefined): NetworkFormData {
+	const owned = network.owner === localPeerID;
+	const servers = owned ? network.bootstrapPeers : network.localBootstrapPeers;
+	return { id: network.networkID, name: network.name, description: network.description, bootstrapServers: servers.length > 0 ? [...servers] : [''], owned, signedServers: [...network.bootstrapPeers] };
 }
 
 /** The editable content of a network form. */
@@ -120,7 +122,8 @@ export async function saveNetworkFromForm(formData: NetworkFormData, existingNet
 	}
 	const existing = await getNetworkByID(existingNetworkID);
 	if (!existing) return;
-	await updateNetwork({ ...existing, ...formDataToDraft(formData) });
+	if (formData.owned === false) await updateNetwork({ ...existing, localBootstrapPeers: formDataToDraft(formData).bootstrapPeers });
+	else await updateNetwork({ ...existing, ...formDataToDraft(formData) });
 }
 
 // Public Network List Fetching
