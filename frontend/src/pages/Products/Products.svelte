@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { CONTENT_OFFSETS } from '../../scripts/navigationLayout.ts';
 	import { createNavArea, navItem, type NavPos } from '../../scripts/navArea.svelte.ts';
@@ -40,15 +40,21 @@
 	}
 	let searchBar: SearchBar | undefined = $state();
 
+	// Searches and library updates overlap; only the newest load may write its result.
+	let generation = 0;
+
 	async function load(currentQuery: string): Promise<void> {
+		const own = ++generation;
 		const networks = await libraryNetworks();
+		if (own !== generation) return;
 		if (networks.length === 0) {
 			items = [];
 			message = $t('library.noNetwork');
 			return;
 		}
-		statuses = await Promise.all(networks.map(networkID => api.catalog.status(networkID)));
-		const found = await libraryItems(networks, currentQuery, category);
+		const [loadedStatuses, found] = await Promise.all([Promise.all(networks.map(networkID => api.catalog.status(networkID))), libraryItems(networks, currentQuery, category)]);
+		if (own !== generation) return;
+		statuses = loadedStatuses;
 		items = found.map(item => ({ id: `${item.networkID}/${item.lishID}`, title: item.name, item }));
 		message = found.length === 0 ? $t('library.empty') : '';
 	}
@@ -56,8 +62,13 @@
 	// Reload on a new search and whenever the backend reports a changed library.
 	$effect(() => {
 		void $catalogRevision;
-		void $catalogSync;
 		load(query).catch(error => (message = translateError(error)));
+	});
+
+	// Progress reports only refresh the status lines, never the item list.
+	$effect(() => {
+		const reported = $catalogSync;
+		statuses = untrack(() => statuses).map(status => reported[status.networkID] ?? status);
 	});
 
 	const searchNavHandle = createNavArea(() => ({
