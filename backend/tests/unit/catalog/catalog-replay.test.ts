@@ -244,3 +244,52 @@ describe('items', () => {
 		expect(summary(own.replay(RESTORE)).items).toEqual({ item: `item@${tail(P)}` });
 	});
 });
+
+describe('replay review findings', () => {
+	it('never lets a version of the losing manifest win the card of an ID', () => {
+		const [hi, lo] = P.peerID > P2.peerID ? [P, P2] : [P2, P];
+		const b = new DagBuilder(F);
+		const gA = b.grant(F, A, 'administrator');
+		const gHi = b.grant(F, hi, 'publisher', { after: [gA] });
+		const gLo = b.grant(F, lo, 'publisher', { after: [gHi] });
+		b.put(hi, 'item', { via: gHi, after: [gLo], manifest: '1', name: 'hi' });
+		const pLo = b.put(lo, 'item', { via: gLo, after: [gLo], manifest: '2', name: 'lo' });
+		b.put(A, 'item', { via: gA, after: [pLo], manifest: '2', name: 'admin-edit-of-lo' });
+		const item = b.replay().items.get('item')!;
+		expect(item.manifestHash).toBe('sha256:' + '1'.repeat(64));
+		expect(item.live!.body.manifest.hash).toBe(item.manifestHash);
+		expect(item.live!.body.name).toBe('hi');
+	});
+
+	it('refuses an edit of a live item that changes its manifest', () => {
+		const b = new DagBuilder(F);
+		const item = b.put(F, 'item', {});
+		b.put(F, 'item', { after: [item], manifest: '2', name: 'swapped' });
+		expect(summary(b.replay()).items).toEqual({ item: `item@${tail(F)}` });
+	});
+
+	it('breaks a tie between two concurrent puts of one author by the event hash', () => {
+		const b = new DagBuilder(F);
+		const base = b.put(F, 'item', {});
+		const one = b.put(F, 'item', { after: [base], name: 'one' });
+		const two = b.put(F, 'item', { after: [base], name: 'two' });
+		expect(summary(b.replay()).items['item']).toBe(`${one > two ? 'one' : 'two'}@${tail(F)}`);
+	});
+
+	it('replays thousands of edits of one item in well under a second', () => {
+		const b = new DagBuilder(F);
+		let last = b.put(F, 'item', {});
+		for (let i = 0; i < 3000; i++) last = b.put(F, 'item', { after: [last], name: `edit-${i}` });
+		const started = performance.now();
+		expect(summary(b.replay()).items).toEqual({ item: `edit-2999@${tail(F)}` });
+		expect(performance.now() - started).toBeLessThan(1000);
+	});
+
+	it('keeps a moderator from adding items when the policy says so', () => {
+		const b = new DagBuilder(F);
+		const gM = b.grant(F, M, 'moderator');
+		b.put(M, 'item', { via: gM, after: [gM] });
+		expect(Object.keys(summary(b.replay()).items)).toEqual(['item']);
+		expect(Object.keys(summary(b.replay({ ...CATALOG_POLICY, moderatorMayAdd: false })).items)).toEqual([]);
+	});
+});

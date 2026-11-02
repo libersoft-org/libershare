@@ -1,6 +1,6 @@
 import { peerIdFromString } from '@libp2p/peer-id';
 import { CATALOG_VIA_GENESIS, type CatalogGrantableRole, type CatalogRole, type ICatalogEvent, type ICatalogPutBody } from '@shared';
-import { CATALOG_POLICY, CATALOG_ROLE_RANK, catalogRoleMay, mayGrant, mayRevoke, type CatalogPolicy } from './catalog-rules.ts';
+import { CATALOG_POLICY, CATALOG_ROLE_RANK, catalogRoleMay, mayGrant, mayRevoke, type CatalogAction, type CatalogPolicy } from './catalog-rules.ts';
 
 /** One stored event as the replay sees it; `seq` is the local storage order (parents first). */
 export interface ReplayInput {
@@ -53,12 +53,32 @@ interface Node {
 	readonly index: number;
 }
 
+/** All events of one item, with their position in the item's own bitsets. */
+interface ItemTrack {
+	readonly events: readonly Node[];
+	readonly position: ReadonlyMap<string, number>;
+	readonly minSeq: number;
+	readonly words: number;
+	/** Positions of the item's deletes. */
+	readonly deletes: Uint32Array;
+}
+
+/**
+ * The valid events of one item in a downward-closed part of the log (everything below one event,
+ * or the whole log), with what a view needs kept small: the first puts, and per manifest hash the
+ * puts of that hash no other put of that hash descends from.
+ */
+interface ItemSummary {
+	readonly bits: Uint32Array;
+	readonly firsts: readonly Node[];
+	readonly maxByHash: ReadonlyMap<string, readonly Node[]>;
+}
+
 interface ItemView {
 	readonly state: 'none' | 'deleted' | 'live';
 	readonly bound?: string;
 	readonly winner?: Node;
-	/** Valid deletes the view's state rests on (for restores). */
-	readonly deletes: readonly Node[];
+	readonly summary: ItemSummary;
 }
 
 interface Incarnation {
@@ -83,49 +103,18 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		if (event.kind === 'revoke') push(revokesOf, (event as ICatalogEvent<'revoke'>).body.target, node);
 		else if (event.kind === 'put' || event.kind === 'delete') push(itemEvents, (event as ICatalogEvent<'put' | 'delete'>).body.lishID, node);
 	}
+	const may = (role: CatalogRole, action: CatalogAction): boolean => catalogRoleMay(role, action, policy);
 
-	// Full ancestor sets of revocations, computed once: "is E an ancestor of r" is the question
-	// every use of a revoked grant asks.
-	const revokeAncestors = new Map<string, Uint8Array>();
-	const ancestorsOfRevoke = (revoke: Node): Uint8Array => {
-		let bits = revokeAncestors.get(revoke.hash);
-		if (!bits) {
-			bits = new Uint8Array(nodes.length);
-			const stack = [...revoke.event.parents];
-			while (stack.length > 0) {
-				const parent = byHash.get(stack.pop()!);
-				if (!parent || bits[parent.index]) continue;
-				bits[parent.index] = 1;
-				stack.push(...parent.event.parents);
-			}
-			revokeAncestors.set(revoke.hash, bits);
+	const ancestorsOf = (node: Node): Uint8Array => {
+		const bits = new Uint8Array(nodes.length);
+		const stack = [...node.event.parents];
+		while (stack.length > 0) {
+			const parent = byHash.get(stack.pop()!);
+			if (!parent || bits[parent.index]) continue;
+			bits[parent.index] = 1;
+			stack.push(...parent.event.parents);
 		}
 		return bits;
-	};
-	// a ≺ b for item events: a walk down from b that never goes below a's storage position.
-	const ancestry = new Map<string, boolean>();
-	const isAncestor = (a: Node, b: Node): boolean => {
-		if (a.seq >= b.seq) return false;
-		const memo = `${a.hash}|${b.hash}`;
-		let answer = ancestry.get(memo);
-		if (answer === undefined) {
-			answer = false;
-			const seen = new Set<string>();
-			const stack = [...b.event.parents];
-			while (stack.length > 0) {
-				const hash = stack.pop()!;
-				if (hash === a.hash) {
-					answer = true;
-					break;
-				}
-				const node = byHash.get(hash);
-				if (!node || node.seq <= a.seq || seen.has(hash)) continue;
-				seen.add(hash);
-				stack.push(...node.event.parents);
-			}
-			ancestry.set(memo, answer);
-		}
-		return answer;
 	};
 
 	const grantOf = (hash: string): ICatalogEvent<'grant'> | undefined => {
@@ -146,6 +135,24 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		return answer;
 	};
 
+	/**
+	 * Where a grant still works: the events below every valid revocation of it (an intersection,
+	 * one bitset per revoked grant however many revocations it has). Null when nothing revokes it.
+	 */
+	const liveRegions = new Map<string, Uint8Array | null>();
+	const liveRegionOf = (via: string): Uint8Array | null => {
+		if (liveRegions.has(via)) return liveRegions.get(via)!;
+		let region: Uint8Array | null = null;
+		for (const revoke of revokesOf.get(via) ?? []) {
+			if (!valid(revoke)) continue;
+			const below = ancestorsOf(revoke);
+			if (!region) region = below;
+			else for (let i = 0; i < region.length; i++) region[i]! &= below[i]!;
+		}
+		liveRegions.set(via, region);
+		return region;
+	};
+
 	/** The grant `via` still works for `node`: valid, and every valid revocation of it descends from `node`. */
 	const viaLive = (node: Node): boolean => {
 		const { event } = node;
@@ -155,10 +162,8 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 			const grant = byHash.get(event.via);
 			if (!grant || grant.event.kind !== 'grant' || (grant.event as ICatalogEvent<'grant'>).body.subject !== event.author || !valid(grant)) return false;
 		}
-		for (const revoke of revokesOf.get(event.via) ?? []) {
-			if (revoke !== node && valid(revoke) && !ancestorsOfRevoke(revoke)[node.index]) return false;
-		}
-		return true;
+		const region = liveRegionOf(event.via);
+		return region === null || region[node.index] === 1;
 	};
 
 	const isRenounce = (node: Node): boolean => {
@@ -187,9 +192,6 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 
 	// -- items --
 
-	const incarnations = new Map<string, Incarnation>();
-	const views = new Map<string, ItemView>();
-
 	/** Order of concurrent puts: role of `via`, then Peer ID bytes, then event hash (all descending). */
 	const peerBytes = new Map<string, Uint8Array>();
 	const bytesOf = (peerID: string): Uint8Array => {
@@ -207,74 +209,159 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		return a.hash > b.hash;
 	};
 	const strongest = (candidates: readonly Node[]): Node => candidates.reduce((best, next) => (beats(next, best) ? next : best));
+	const hashOf = (put: Node): string => (put.event as ICatalogEvent<'put'>).body.manifest.hash;
 
-	/** State of an item as seen from a set of its valid events (all ancestors of one point, or the whole log). */
-	const viewOf = (events: readonly Node[]): ItemView => {
-		const puts = events.filter(node => node.event.kind === 'put');
-		const deletes = events.filter(node => node.event.kind === 'delete');
-		if (puts.length === 0) return { state: 'none', deletes };
-		const firsts = puts.filter(put => !puts.some(other => other !== put && isAncestor(other, put)));
-		const bound = (strongest(firsts).event as ICatalogEvent<'put'>).body.manifest.hash;
-		// A delete wins over every put it does not descend from: concurrent put and delete → deleted.
-		const surviving = puts.filter(put => deletes.every(del => isAncestor(del, put)));
-		if (surviving.length === 0) return { state: 'deleted', bound, deletes };
-		const maximal = surviving.filter(put => !surviving.some(other => other !== put && isAncestor(put, other)));
-		return { state: 'live', bound, winner: strongest(maximal), deletes };
+	const tracks = new Map<string, ItemTrack>();
+	for (const [lishID, events] of itemEvents) {
+		const words = Math.ceil(events.length / 32);
+		const deletes = new Uint32Array(words);
+		events.forEach((node, i) => {
+			if (node.event.kind === 'delete') deletes[i >> 5]! |= 1 << (i & 31);
+		});
+		tracks.set(lishID, { events, position: new Map(events.map((node, i) => [node.hash, i])), minSeq: events[0]!.seq, words, deletes });
+	}
+	const trackOf = (node: Node): ItemTrack => tracks.get((node.event as ICatalogEvent<'put' | 'delete'>).body.lishID)!;
+	const has = (bits: Uint32Array, i: number): boolean => ((bits[i >> 5]! >>> (i & 31)) & 1) === 1;
+	const deleteCount = (track: ItemTrack, bits: Uint32Array): number => {
+		let count = 0;
+		for (let w = 0; w < track.words; w++) count += popcount(bits[w]! & track.deletes[w]!);
+		return count;
 	};
-	const viewBefore = (node: Node): ItemView => {
-		let view = views.get(node.hash);
-		if (!view) {
-			const lishID = (node.event as ICatalogEvent<'put' | 'delete'>).body.lishID;
-			const earlier = (itemEvents.get(lishID) ?? []).filter(other => other.seq < node.seq && isAncestor(other, node) && valid(other));
-			view = viewOf(earlier);
-			views.set(node.hash, view);
+
+	/** Events of the same item reachable from `node` without passing another event of that item. */
+	const nearestItemPredecessors = (track: ItemTrack, node: Node): Node[] => {
+		const found: Node[] = [];
+		const seen = new Set<string>();
+		const stack = [...node.event.parents];
+		while (stack.length > 0) {
+			const hash = stack.pop()!;
+			if (seen.has(hash)) continue;
+			seen.add(hash);
+			const other = byHash.get(hash);
+			if (!other || other.seq < track.minSeq) continue;
+			if (track.position.has(hash)) found.push(other);
+			else stack.push(...other.event.parents);
 		}
-		return view;
+		return found;
 	};
-	const incarnationOf = (put: Node): Incarnation => incarnations.get(put.hash)!;
 
-	const mayChangeForeign = (role: CatalogRole, isProtected: boolean): boolean => catalogRoleMay(role, 'item:editForeign') || (!isProtected && catalogRoleMay(role, 'item:editForeignUnprotected'));
+	/** Union of summaries (each downward closed): first puts unite as they are, maximal puts are filtered per hash. */
+	const merge = (track: ItemTrack, parts: readonly ItemSummary[]): ItemSummary => {
+		const bits = new Uint32Array(track.words);
+		const firsts = new Map<string, Node>();
+		const candidates = new Map<string, Map<string, Node>>();
+		for (const part of parts) {
+			for (let w = 0; w < track.words; w++) bits[w]! |= part.bits[w]!;
+			for (const put of part.firsts) firsts.set(put.hash, put);
+			for (const [hash, puts] of part.maxByHash) {
+				let same = candidates.get(hash);
+				if (!same) candidates.set(hash, (same = new Map()));
+				for (const put of puts) same.set(put.hash, put);
+			}
+		}
+		const maxByHash = new Map<string, Node[]>();
+		for (const [hash, same] of candidates) {
+			const puts = [...same.values()];
+			maxByHash.set(
+				hash,
+				puts.filter(put => !puts.some(other => other !== put && has(closureOf(other).bits, track.position.get(put.hash)!)))
+			);
+		}
+		return { bits, firsts: [...firsts.values()], maxByHash };
+	};
+
+	const befores = new Map<string, ItemSummary>();
+	const beforeOf = (node: Node): ItemSummary => {
+		let summary = befores.get(node.hash);
+		if (!summary) {
+			const track = trackOf(node);
+			summary = merge(track, nearestItemPredecessors(track, node).map(closureOf));
+			befores.set(node.hash, summary);
+		}
+		return summary;
+	};
+	/** Valid events of the item at or below `node`. */
+	const closures = new Map<string, ItemSummary>();
+	const closureOf = (node: Node): ItemSummary => {
+		let summary = closures.get(node.hash);
+		if (!summary) {
+			const before = beforeOf(node);
+			if (!valid(node)) summary = before;
+			else {
+				const track = trackOf(node);
+				const bits = before.bits.slice();
+				const i = track.position.get(node.hash)!;
+				bits[i >> 5]! |= 1 << (i & 31);
+				// A valid put descends from every put below it: the only maximal one of its hash.
+				summary = node.event.kind === 'put' ? { bits, firsts: before.firsts.length > 0 ? before.firsts : [node], maxByHash: new Map([...before.maxByHash, [hashOf(node), [node]]]) } : { bits, firsts: before.firsts, maxByHash: before.maxByHash };
+			}
+			closures.set(node.hash, summary);
+		}
+		return summary;
+	};
+
+	/**
+	 * State of an item seen from a summary. The ID is bound to the manifest of the strongest first
+	 * put; only puts of that manifest can win. A put survives when it descends from every valid
+	 * delete in the part (same delete count as below it); concurrent put and delete → deleted.
+	 */
+	const viewOf = (track: ItemTrack, summary: ItemSummary): ItemView => {
+		if (summary.firsts.length === 0) return { state: 'none', summary };
+		const bound = hashOf(strongest(summary.firsts));
+		const deletes = deleteCount(track, summary.bits);
+		const survivors = (summary.maxByHash.get(bound) ?? []).filter(put => deleteCount(track, closureOf(put).bits) === deletes);
+		if (survivors.length === 0) return { state: 'deleted', bound, summary };
+		return { state: 'live', bound, winner: strongest(survivors), summary };
+	};
+
+	/** Valid deletes of the item within a summary (only the restore policy needs them). */
+	const deletesIn = (track: ItemTrack, summary: ItemSummary): Node[] => track.events.filter((node, i) => node.event.kind === 'delete' && has(summary.bits, i));
+
+	const incarnations = new Map<string, Incarnation>();
+	const incarnationOf = (put: Node): Incarnation => incarnations.get(put.hash)!;
+	const mayChangeForeign = (role: CatalogRole, isProtected: boolean): boolean => may(role, 'item:editForeign') || (!isProtected && may(role, 'item:editForeignUnprotected'));
 
 	const itemRight = (node: Node, role: CatalogRole): boolean => {
 		const { event } = node;
-		const view = viewBefore(node);
+		const track = trackOf(node);
+		const view = viewOf(track, beforeOf(node));
 		if (event.kind === 'delete') {
 			if (view.state !== 'live') return false;
 			const incarnation = incarnationOf(view.winner!);
-			if (incarnation.owner === event.author) return catalogRoleMay(role, 'item:deleteOwn');
+			if (incarnation.owner === event.author) return may(role, 'item:deleteOwn');
 			return mayChangeForeign(role, policy.protectedAdderRoles.has(incarnation.addedAs));
 		}
-		const hash = (event as ICatalogEvent<'put'>).body.manifest.hash;
 		// An ID once used never carries other content, not even after a deletion.
-		if (view.bound !== undefined && hash !== view.bound) return false;
+		if (view.bound !== undefined && hashOf(node) !== view.bound) return false;
 		if (view.state === 'none' || (view.state === 'deleted' && policy.readdAfterDelete === 'readd')) {
-			if (!catalogRoleMay(role, 'item:add')) return false;
+			if (!may(role, 'item:add')) return false;
 			incarnations.set(node.hash, { owner: event.author, addedAs: role });
 			return true;
 		}
 		if (view.state === 'deleted') {
 			// Restore under the earlier rule: the original item comes back with its original owner.
-			const original = originalIncarnation(view);
+			const deletes = deletesIn(track, view.summary);
+			const original = originalIncarnation(track, deletes);
 			const isProtected = policy.protectedAdderRoles.has(original.addedAs);
 			// Undoing one's own deletion is an edit of one's own; undoing someone else's needs the
 			// right to change their items, and a moderator only undoes moderators and publishers.
-			const undoesOthers = view.deletes.some(del => del.event.author !== event.author);
-			const deletedByLowerRoles = view.deletes.every(del => CATALOG_ROLE_RANK[roleOfVia(del.event)!] <= CATALOG_ROLE_RANK.moderator);
-			const allowed = !undoesOthers ? catalogRoleMay(role, 'item:editOwn') : catalogRoleMay(role, 'item:editForeign') || (!isProtected && deletedByLowerRoles && catalogRoleMay(role, 'item:editForeignUnprotected'));
+			const undoesOthers = deletes.some(del => del.event.author !== event.author);
+			const deletedByLowerRoles = deletes.every(del => CATALOG_ROLE_RANK[roleOfVia(del.event)!] <= CATALOG_ROLE_RANK.moderator);
+			const allowed = !undoesOthers ? may(role, 'item:editOwn') : may(role, 'item:editForeign') || (!isProtected && deletedByLowerRoles && may(role, 'item:editForeignUnprotected'));
 			if (!allowed) return false;
 			incarnations.set(node.hash, original);
 			return true;
 		}
 		const incarnation = incarnationOf(view.winner!);
-		const allowed = incarnation.owner === event.author ? catalogRoleMay(role, 'item:editOwn') : mayChangeForeign(role, policy.protectedAdderRoles.has(incarnation.addedAs));
+		const allowed = incarnation.owner === event.author ? may(role, 'item:editOwn') : mayChangeForeign(role, policy.protectedAdderRoles.has(incarnation.addedAs));
 		if (allowed) incarnations.set(node.hash, incarnation);
 		return allowed;
 	};
 
-	/** Incarnation of the strongest deleted put a restore brings back. */
-	const originalIncarnation = (view: ItemView): Incarnation => {
-		const deletedPuts = view.deletes.flatMap(del => {
-			const view = viewBefore(del);
+	/** Incarnation of the strongest put the given deletes removed. */
+	const originalIncarnation = (track: ItemTrack, deletes: readonly Node[]): Incarnation => {
+		const deletedPuts = deletes.flatMap(del => {
+			const view = viewOf(track, beforeOf(del));
 			return view.winner ? [view.winner] : [];
 		});
 		return incarnationOf(strongest(deletedPuts));
@@ -295,8 +382,8 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	}
 
 	const items = new Map<string, ReplayItem>();
-	for (const [lishID, events] of itemEvents) {
-		const view = viewOf(events.filter(node => validSet.has(node.hash)));
+	for (const [lishID, track] of tracks) {
+		const view = viewOf(track, merge(track, track.events.map(closureOf)));
 		if (view.state === 'none') continue;
 		if (view.state === 'deleted') {
 			items.set(lishID, { lishID, manifestHash: view.bound!, deleted: true });
@@ -318,6 +405,12 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 	const list = map.get(key);
 	if (list) list.push(value);
 	else map.set(key, [value]);
+}
+
+function popcount(value: number): number {
+	let v = value - ((value >>> 1) & 0x55555555);
+	v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+	return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
