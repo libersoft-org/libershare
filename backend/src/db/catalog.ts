@@ -2,6 +2,7 @@ import { type Database } from 'bun:sqlite';
 import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
 import { createHash } from 'node:crypto';
 import { CATALOG_DOMAIN } from '@shared';
+import { CATALOG_REPORT_TABLES, initCatalogReportTables } from './catalog-reports.ts';
 
 /**
  * Storage of network catalogs in the main database. Every table is keyed by the catalog
@@ -167,6 +168,7 @@ export function initCatalogTables(db: Database): void {
 	`);
 	db.run('CREATE TABLE IF NOT EXISTS catalog_meta (name TEXT PRIMARY KEY, version INTEGER NOT NULL)');
 	initDerivedTables(db);
+	initCatalogReportTables(db);
 }
 
 /**
@@ -230,7 +232,7 @@ function initDerivedTables(db: Database): void {
 }
 
 /** Every catalog table that belongs to a network's library (expectations of running downloads do not). */
-export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_image_files', 'catalog_image_chunks'];
+export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_image_files', 'catalog_image_chunks', ...CATALOG_REPORT_TABLES];
 
 /** `C₀` of a catalog's log chain. */
 export function catalogChainStart(key: CatalogKey): string {
@@ -454,8 +456,8 @@ export function setCatalogSyncState(db: Database, key: CatalogKey, state: Catalo
 }
 
 /**
- * Delete every catalog of a network: events, edges, heads, pending, refusals, cursors and sync
- * state. Run inside the transaction that deletes the network row, so a re-added network starts
+ * Delete every catalog of a network: events, edges, heads, pending, refusals, cursors, sync
+ * state and reports. Run inside the transaction that deletes the network row, so a re-added network starts
  * from an empty library and nothing half-deleted is ever visible.
  */
 export function deleteCatalogsOfNetwork(db: Database, networkID: string): void {
