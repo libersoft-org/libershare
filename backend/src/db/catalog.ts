@@ -107,6 +107,8 @@ export function initCatalogTables(db: Database): void {
 			PRIMARY KEY (parent, pending)
 		) WITHOUT ROWID
 	`);
+	// Looking up what one parked event still waits for must not scan every parked event's wants.
+	db.run('CREATE INDEX IF NOT EXISTS idx_catalog_pending_wants_pending ON catalog_pending_wants(pending, parent)');
 	db.run(`
 		CREATE TABLE IF NOT EXISTS catalog_rejected (
 			hash        TEXT PRIMARY KEY,
