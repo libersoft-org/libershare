@@ -318,6 +318,26 @@ describe('concurrent first adds of one ID with different manifests', () => {
 		expect(item.live!.body.name).toBe('founder');
 	});
 
+	it('never lets a moderator swap a publisher item for its own content with a back-dated add', () => {
+		const b = new DagBuilder(F);
+		const gM = b.grant(F, M, 'moderator');
+		const gP = b.grant(F, P, 'publisher', { after: [gM] });
+		b.put(P, 'item', { via: gP, after: [gP], manifest: 'a', name: 'legit' });
+		b.put(M, 'item', { via: gM, after: [gM], manifest: 'b', name: 'evil' });
+		expect(b.replay().items.get('item')!.deleted).toBe(true);
+	});
+
+	it('keeps an ID that ended in a conflict unused even for a back-dated add of a higher role', () => {
+		const { b, legitEdit, evil, gM } = hijack();
+		const gA = b.grant(F, A, 'administrator', { after: [gM] });
+		const moderated = b.delete(M, 'item', { via: gM, after: [evil, legitEdit] });
+		const backdated = b.put(A, 'item', { via: gA, after: [gA], manifest: 'c', name: 'admin' });
+		const follow = b.put(A, 'item', { via: gA, after: [backdated, moderated], manifest: 'c', name: 'admin2' });
+		const result = b.replay();
+		expect(result.valid.has(follow)).toBe(false);
+		expect(result.items.get('item')!.live).toBeUndefined();
+	});
+
 	it('keeps an ID that ended in a conflict unused, whichever manifest comes back', () => {
 		const { b, gV, gP, legitEdit, evil, gM } = hijack();
 		const moderated = b.delete(M, 'item', { via: gM, after: [evil, legitEdit] });

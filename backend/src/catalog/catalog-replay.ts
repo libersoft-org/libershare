@@ -312,16 +312,20 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	 * State of an item seen from a summary. The ID is bound to the manifest of the strongest first
 	 * put; only puts of that manifest can win. A put survives when it descends from every valid
 	 * delete in the part (same delete count as below it); concurrent put and delete → deleted.
-	 * Under the `hide` policy, concurrent first puts of different manifests by the highest role among
-	 * them are a conflict while any put of the item survives; a lower role never contests a higher one.
+	 * Under the `hide` policy, concurrent first puts of different manifests are a conflict while any
+	 * put of the item survives; only a protected role's adds outrank the others, so a publisher cannot
+	 * hide a founder's item, and a moderator cannot swap a publisher's content.
 	 */
 	const rankOf = (put: Node): number => CATALOG_ROLE_RANK[roleOfVia(put.event)!];
-	/** First puts of the highest role among them: only these can contest the ID. */
-	const contendersOf = (summary: ItemSummary): Node[] => {
+	/** First puts that contest the ID: the highest role's when it is protected, otherwise all of them. */
+	const contendersOf = (summary: ItemSummary): readonly Node[] => {
 		const top = Math.max(...summary.firsts.map(rankOf));
-		return summary.firsts.filter(put => rankOf(put) === top);
+		const leaders = summary.firsts.filter(put => rankOf(put) === top);
+		return policy.protectedAdderRoles.has(roleOfVia(leaders[0]!.event)!) ? leaders : summary.firsts;
 	};
 	const contested = (summary: ItemSummary): boolean => policy.concurrentFirstPuts === 'hide' && new Set(contendersOf(summary).map(hashOf)).size > 1;
+	/** Whether first puts of different manifests ever met; a later add of any role must not undo that. */
+	const everContested = (summary: ItemSummary): boolean => policy.concurrentFirstPuts === 'hide' && new Set(summary.firsts.map(hashOf)).size > 1;
 
 	const viewOf = (track: ItemTrack, summary: ItemSummary): ItemView => {
 		if (summary.firsts.length === 0) return { state: 'none', summary };
@@ -365,7 +369,7 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		// An ID once used never carries other content, not even after a deletion.
 		if (view.bound !== undefined && hashOf(node) !== view.bound) return false;
 		// shortcut: an ID that ended in a conflict stays unused for good, until the owner picks how content comes back (Deck 963).
-		if (view.state === 'deleted' && contested(view.summary)) return false;
+		if (view.state === 'deleted' && everContested(view.summary)) return false;
 		if (view.state === 'none' || (view.state === 'deleted' && policy.readdAfterDelete === 'readd')) {
 			if (!may(role, 'item:add')) return false;
 			incarnations.set(node.hash, { owner: event.author, addedAs: role });
