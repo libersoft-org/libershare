@@ -36,8 +36,8 @@ export const CATALOG_ROLE_RANK: Readonly<Record<CatalogRole, number>> = { founde
 export const CATALOG_PERMISSIONS: Readonly<Record<CatalogRole, ReadonlySet<CatalogAction>>> = {
 	founder: new Set<CatalogAction>(['grant:administrator', 'grant:moderator', 'grant:publisher', 'revoke:administrator', 'revoke:moderator', 'revoke:publisher', 'item:add', 'item:editOwn', 'item:deleteOwn', 'item:editForeign', 'item:editForeignUnprotected', 'reports:receive']),
 	administrator: new Set<CatalogAction>(['grant:moderator', 'grant:publisher', 'revoke:moderator', 'revoke:publisher', 'item:add', 'item:editOwn', 'item:deleteOwn', 'item:editForeign', 'item:editForeignUnprotected', 'reports:receive']),
-	// Adding without a publisher grant is a default the owner has not confirmed yet.
-	moderator: new Set<CatalogAction>(['item:add', 'item:editOwn', 'item:deleteOwn', 'item:editForeignUnprotected', 'reports:receive']),
+	// Whether a moderator may also add items is a policy choice (`moderatorMayAdd`).
+	moderator: new Set<CatalogAction>(['item:editOwn', 'item:deleteOwn', 'item:editForeignUnprotected', 'reports:receive']),
 	publisher: new Set<CatalogAction>(['item:add', 'item:editOwn', 'item:deleteOwn']),
 };
 
@@ -55,16 +55,20 @@ export interface CatalogPolicy {
 	readonly readdAfterDelete: CatalogReaddPolicy;
 	/** Roles whose additions moderators may not touch. Decided by the role in the adding event's `via`. */
 	readonly protectedAdderRoles: ReadonlySet<CatalogRole>;
+	/** Whether a moderator may add items without also being granted the publisher role. */
+	readonly moderatorMayAdd: boolean;
 }
 
 /** Current policy of rules version 1. */
 export const CATALOG_POLICY: CatalogPolicy = {
 	readdAfterDelete: 'readd',
 	protectedAdderRoles: new Set<CatalogRole>(['founder', 'administrator']),
+	moderatorMayAdd: true,
 };
 
-/** Whether `role` may do `action`. */
-export function catalogRoleMay(role: CatalogRole, action: CatalogAction): boolean {
+/** Whether `role` may do `action` under `policy`. */
+export function catalogRoleMay(role: CatalogRole, action: CatalogAction, policy: CatalogPolicy = CATALOG_POLICY): boolean {
+	if (role === 'moderator' && action === 'item:add') return policy.moderatorMayAdd;
 	return CATALOG_PERMISSIONS[role].has(action);
 }
 
