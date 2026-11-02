@@ -69,6 +69,8 @@ export interface CatalogServiceDeps {
 	readonly limits?: CatalogLimitsProvider;
 	now?(): number;
 	random?(): number;
+	/** Open a client for one peer; defaults to a `/lish/catalog/1.0.0` stream. Tests replace it. */
+	openClient?(peer: string, signal: AbortSignal): Promise<CatalogPeerClient & { close(): Promise<void> }>;
 }
 
 /** Progress and freshness of one catalog, as the UI shows it. Peer counts are unverified hints. */
@@ -281,6 +283,14 @@ export class CatalogService {
 	}
 
 	private async withPeer<T>(peer: string, signal: AbortSignal, body: (client: CatalogPeerClient) => Promise<T>): Promise<T> {
+		if (this.deps.openClient) {
+			const client = await this.deps.openClient(peer, signal);
+			try {
+				return await body(client);
+			} finally {
+				await client.close();
+			}
+		}
 		const { stream } = await this.deps.getNetwork().dialProtocolByPeerId(peer, CATALOG_PROTOCOL, signal);
 		const client = new CatalogStreamClient(stream);
 		const ask = async <R>(request: Parameters<CatalogStreamClient['request']>[0], requestSignal: AbortSignal): Promise<R> => {
