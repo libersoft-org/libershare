@@ -3,7 +3,7 @@
 - **Document version**: 1
 - **Protocol**: `/lish/0.0.1`
 - **Created**: 24 October 2025
-- **Last update**: 26 August 2026
+- **Last update**: 2 November 2026
 
 ## Overview
 
@@ -33,7 +33,7 @@ Peers with a public address may additionally run a **circuit relay server** and 
 
 ### Networks and topics
 
-A **network** (lishnet) is defined by the [**LISH network structure format**](./LISH_NETWORK_FORMAT.md) — a network identifier, a name, and a list of bootstrap peer multiaddrs. The reference tools normally generate the identifier as a UUID, but imported identifiers are not syntax-checked. Joining a network means subscribing to its gossipsub topic:
+A **network** (lishnet) is defined by the [**LISH network structure format**](./LISH_NETWORK_FORMAT.md): an identifier derived from the owner's Peer ID and a random salt, a name, bootstrap peer multiaddrs and the owner's signature over all of it. Every node checks the identifier and the signature whenever it loads a definition. Joining a network means subscribing to its gossipsub topic:
 
 ```
 lish/<networkID>
@@ -324,38 +324,108 @@ A requester accepts an error reply only as a plain object whose own `error` is o
 - Structural manifest validation does not cap total file count or checksum count; the manifest's frame size bounds them. The declared logical size is compared with the free space under the download directory before any file is allocated, and a dataset that does not fit fails with `DISK_FULL`
 - Upload enablement is global across joined lishnets, as described above, by design: a node that must not offer a LISH to some group has to leave that group's lishnet or run as a separate node
 
-## Planned extensions
+## Network catalog (`/lish/catalog/1.0.0`)
 
-The following features are planned and are NOT part of `/lish/0.0.1`.
+Every network has one catalog (the library): items with a name, description, tags, a category, images and a pinned manifest hash, plus the roles that may change them. Each node keeps its own copy in SQLite. No node is a source of truth and there are no validator peers: changes are signed events linked by hashes into a DAG, and every node replays the DAG with the same rules. Two nodes holding the same set of events reach the same state, whatever order the events arrived in. Nothing is ever decided by a timestamp.
 
-### Synchronized LISH database
+### Genesis
 
-A network-wide, decentralized database of published LISH entries (an online library), so the network's content can be browsed without every publisher being online.
+The catalog of a network is derived from the network, not founded by an event:
 
-The wire messages, ordering, pagination, and incremental cursor model are not yet defined. LISH IDs have no defined chronological ordering and therefore cannot serve as an "entries after this ID" cursor. Any future incremental design must define a stable ordering and an opaque cursor or equivalent snapshot rule before implementations can interoperate.
-
-Each database entry carries the LISH structure plus optional publication metadata:
-
-```typescript
-{
-	lish: ILISH,        // LISH data format structure
-	publisher?: string, // Peer ID that published the entry (optional if not required by the network)
-	published?: string  // ISO 8601 timestamp of publication (optional if not required by the network)
-}
+```
+genesis = { v: 1, catalog: <networkID>, rules: 1 }
+genesisHash = "sha256:" + hex(SHA-256("libershare/catalog-genesis/v1\n" + canonicalJSON(genesis)))
 ```
 
-Publishing adds an entry to the database; removing an entry is restricted to the network's owners and admins. The `publisher` field is metadata, not proof of authorship, until the extension defines signatures and key authorization.
+The network owner (see `LISH_NETWORK_FORMAT.md`) is the founder of its catalog. A different `rules` value is a different catalog.
+
+### Events
+
+```typescript
+interface ICatalogEvent {
+	v: 1;
+	catalog: string; // network ID
+	genesis: string; // genesis hash
+	author: string; // canonical Ed25519 Peer ID of the signer
+	kind: 'grant' | 'revoke' | 'put' | 'delete';
+	via: string; // 'genesis' (the founder) or the hash of the grant the author acts through
+	parents: string[]; // 0–16 event hashes, sorted, unique
+	body: GrantBody | RevokeBody | PutBody | DeleteBody;
+	created: string; // informative only
+}
+// grant:  { subject: PeerID, role: 'administrator' | 'moderator' | 'publisher' }
+// revoke: { target: grantHash }   (or 'genesis' when the founder gives up the role)
+// put:    { lishID, manifest: { hash, publisher? }, name, description?, tags?, contentType?, totalSize, fileCount, images? }
+// delete: { lishID }
+```
+
+- **Hash** of an event: `"sha256:" + hex(SHA-256("libershare/catalog-event/v1\n" + canonicalJSON(event)))`; it is the event's identity.
+- **Signature**: Ed25519 by `author` over the same bytes, base64url without padding. The wire form of an event is the MessagePack map `{ event, sig }`, at most 64 KiB.
+- **Manifest hash** in `put`: `"sha256:" + hex(SHA-256("libershare/catalog-manifest/v1\n" + canonicalJSON(signedManifestPayload(lish))))` — the exact manifest version a download from the library accepts.
+- The schema is closed: unknown kinds or fields, `null`, floats, binary values, lone surrogates and texts over their limits are refused before the signature is checked.
+
+### Admission
+
+A node stores an event only when all its parents are stored (it waits in a bounded pending area until then, per catalog and per source peer). It refuses for good, and refuses every descendant of, an event that can never be valid from its ancestors alone: a `via` that is not an ancestor grant to the author (or `genesis` used by someone other than the owner), or a revocation whose target is not an ancestor grant. An event that is merely invalid today is still stored, because a later event can change that. Validity of rights is decided only by the replay.
+
+### Roles and replay
+
+Roles are explicit grants to one Peer ID: Founder (the network owner) > Administrator > Moderator > Publisher. Nothing is inherited and nothing cascades.
+
+| Action | Founder | Administrator | Moderator | Publisher |
+| --- | :-: | :-: | :-: | :-: |
+| appoint / revoke Administrator | yes | – | – | – |
+| appoint / revoke Moderator, Publisher | yes | yes | – | – |
+| add an item | yes | yes | yes | yes |
+| edit / delete own item | yes | yes | yes | yes |
+| edit / delete someone else's item | yes | yes | only items added by a Moderator or Publisher | – |
+| receive reports | yes | yes | yes | – |
+
+- An event is valid when the grant in its `via` is valid, gives the right needed, and every valid revocation of that grant descends from the event. A revocation therefore wins over every concurrent use of the revoked grant, and what was done before it stays.
+- A revocation removes exactly one grant; grants the revoked holder made earlier stay valid. A role is revoked only by a strictly higher role; anyone may revoke their own grant (renounce).
+- Items: a `put` survives when every valid `delete` of the item is its ancestor (concurrent `put` and `delete` → deleted). Among concurrent surviving `put`s the winner has the higher role in `via`, then the higher Peer ID (bytes), then, for the same author, the higher event hash. An item belongs to whoever added it.
+- A LISH ID is bound for good to the manifest hash of its first `put`; a `put` with another hash under that ID is invalid, also after a delete.
+
+### Requests
+
+Each request and answer is one MessagePack message, length-prefixed, at most 1 MiB, answered within 15 s:
+
+| Request | Answer |
+| --- | --- |
+| `{ type: 'heads', catalog, genesis }` | `{ heads: hash[≤256], more, maxSeq, events, entries }` — `events` and `entries` are hints for progress display only |
+| `{ type: 'log', catalog, genesis, afterSeq, afterHash? }` | `{ events: [seq, blob][≤256, ≤512 KiB], complete }` or `{ mismatch: true }` |
+| `{ type: 'events', catalog, genesis, want: hash[≤64] }` | `{ events: blob[] }` |
+
+`log` returns the responder's events in its own storage order, in which a parent always comes before its children. The requester keeps a cursor per peer, `(afterSeq, afterHash)`, where `afterHash` chains the whole prefix of that peer's log:
+
+```
+C0 = SHA-256("libershare/catalog-log/v1\n" + catalog + "\n" + genesis)
+Ci = SHA-256(C(i-1) || seq as 8 bytes big-endian || 32 bytes of the event hash)
+```
+
+A responder whose log no longer has that prefix (a restored backup, lost commits after a power cut) answers `mismatch`, and the requester reads that peer's log from the start; events it already has are no-ops. The cursor moves in the same transaction as the events it covers.
+
+### Gossip
+
+A node that writes an event also publishes `{ type: 'catalog_event', catalog, genesis, blob: base64url }` (at most 96 KiB) on the network topic. Receivers limit gossip per forwarding peer before checking any signature, and per author only for verified new events; whatever a limit drops arrives later through `log`.
+
+### Synchronization and writes
+
+After joining, after a start and every 5 minutes, a node compares its catalog with up to three random peers of the topic and pulls their logs. It allows local writes only after it has pulled the whole log of at least one peer and compared successfully within the last 5 minutes; reading and downloading need neither. A download from the library fetches the manifest from peers of the network and imports only a manifest whose hash equals the pinned one.
+
+### Security properties and limits
+
+- Every event is signed; every node checks the network, the genesis, the schema and the signature of every event, and replays rights itself.
+- Two nodes that never met can accept different content under the same LISH ID outside the catalog; the conflict is refused when they meet. The catalog itself binds each ID to one manifest for all nodes holding its log.
+- A node stops storing catalog events when its disk falls below a free-space floor or the catalog reaches a safety cap. Such a node keeps reading its last state; it also misses later revocations until space is freed (a known limitation).
+
+## Planned extensions
+
+The following features are planned and are NOT part of `/lish/0.0.1` or `/lish/catalog/1.0.0`.
 
 ### Network access control
 
-Per-network roles restricting who may write into the synchronized database:
-
-- **Owners** — edit network configuration, manage admins, publishers, and downloaders
-- **Admins** — manage publishers and downloaders
-- **Publishers** — publish new entries into the database
-- **Downloaders** — download content when the network restricts downloading
-
-Both restrictions are independent per-network opt-ins: a network may restrict publishing (only publishers may add entries), downloading (only downloaders may fetch content), both, or neither — the default is open.
+Per-network restrictions on who may download content, independent of the catalog roles.
 
 ### Other planned features
 

@@ -1,7 +1,7 @@
 # LISH data structure format specification
 
 **Created**: 24 October 2025
-**Last update**: 29 October 2025
+**Last update**: 2 November 2026
 
 ## Overview
 
@@ -45,6 +45,10 @@ A LISH may be signed by its publisher. `publisher` and `signature` are either bo
 - `publisher` is the canonical base58btc string of an Ed25519 libp2p Peer ID. The public key is embedded in it, so anyone can verify the signature without another lookup
 - `signature` is the 64-byte Ed25519 signature, encoded as base64url without padding (86 characters)
 - The ID stays a random UUID; the signature does not turn it into a content hash. It proves who published this exact manifest, not that the publisher owns the ID
+
+### One ID, one manifest
+
+A LISH ID is random and never changes. Once a node has stored a LISH, that ID is bound on that node to the exact manifest version it stored (the catalog manifest hash, see `LISH_NETWORK_PROTOCOL.md`), and the binding outlives deleting the LISH. A manifest with other content under a known ID is refused (`LISH_ID_CONFLICT`), on import with or without overwrite and on download alike. A changed dataset is a new LISH with a new ID. Two nodes that never met can still accept different content under one ID; the conflict is refused when they meet.
 
 **Signed bytes.** The signature covers the UTF-8 bytes of `libershare/lish-manifest/v1` followed by one line feed (`\n`) and the canonical JSON of the manifest:
 
