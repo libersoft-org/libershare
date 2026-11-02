@@ -181,7 +181,8 @@
 				"delivered": "doručeno",
 				"dropped": "už není příjemce",
 				"expired": "vzdáno"
-			}
+			},
+			"reporterName": "Název v hlášení: {name}"
 		}
 	},
 	"network": {

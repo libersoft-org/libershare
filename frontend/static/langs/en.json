@@ -181,7 +181,8 @@
 				"delivered": "delivered",
 				"dropped": "no longer a recipient",
 				"expired": "gave up"
-			}
+			},
+			"reporterName": "Name in the report: {name}"
 		}
 	},
 	"network": {

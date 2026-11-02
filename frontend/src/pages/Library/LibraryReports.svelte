@@ -18,7 +18,6 @@
 	let networks = $state<{ id: string; name: string }[]>([]);
 	let selected = $state(0);
 	let reports = $state<ICatalogReports>({ inbox: [], outbox: [] });
-	let names = $state<Record<string, string>>({});
 	let network = $derived(networks[selected]);
 
 	async function loadNetworks(): Promise<void> {
@@ -33,15 +32,8 @@
 		}
 		const { id } = network;
 		const loaded = await api.catalog.reports(id);
-		// Sent reports name only the item ID; show the item's current name where it still exists.
-		const found: Record<string, string> = {};
-		for (const lishID of new Set(loaded.outbox.map(report => report.lishID))) {
-			const item = await api.catalog.get(id, lishID).catch(() => null);
-			if (item) found[lishID] = item.name;
-		}
-		if (network?.id !== id) return;
-		names = found;
-		reports = loaded;
+		// Only the newest load for the shown network may write.
+		if (network?.id === id) reports = loaded;
 	}
 
 	// Delivery and receipt are reported by the backend; reload on every change and on another network.
@@ -121,9 +113,9 @@
 			{#each reports.inbox as report (report.id)}
 				<Row>
 					<div>
-						<div class="main">{report.itemName}: {report.reason}</div>
+						<div class="main">{report.localName ?? report.lishID}: {report.reason}</div>
 						<div class="detail">{tt('library.reports.from', { peer: report.reporter, time: time(report.receivedAt) })}</div>
-						<div class="detail">{report.lishID}</div>
+						<div class="detail">{tt('library.reports.reporterName', { name: report.itemName })} · {report.lishID}</div>
 					</div>
 				</Row>
 			{/each}
@@ -134,7 +126,7 @@
 			{#each reports.outbox as report (report.id)}
 				<Row>
 					<div>
-						<div class="main">{names[report.lishID] ?? report.lishID}: {report.reason}</div>
+						<div class="main">{report.itemName ?? report.lishID}: {report.reason}</div>
 						<div class="detail">{time(report.createdAt)}</div>
 						{#each report.deliveries as entry (entry.recipient)}
 							<div class="detail">{entry.recipient}: {delivery(entry)}</div>
