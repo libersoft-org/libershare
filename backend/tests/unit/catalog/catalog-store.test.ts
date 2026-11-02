@@ -195,3 +195,21 @@ describe('catalog store review findings', () => {
 		expect(db.query<{ c: number }, [string]>('SELECT COUNT(*) AS c FROM catalog_rejected WHERE network_id = ?').get(NETWORK_A)!.c).toBe(MAX_CATALOG_REJECTED);
 	});
 });
+
+describe('catalog store and the permission matrix', () => {
+	it('refuses grants and revocations the role in via may never issue, but keeps renounces', async () => {
+		const g = await signedEvent(founder, { kind: 'grant', body: { subject: publisher.peerID, role: 'publisher' } });
+		const gAdmin = await signedEvent(founder, { kind: 'grant', parents: [g.hash], body: { subject: stranger.peerID, role: 'administrator' } });
+		await store.admit(KEY_A, [g, gAdmin], STRICT);
+		// A publisher appointing an administrator, an administrator revoking an administrator.
+		const selfPromote = await signedEvent(publisher, { kind: 'grant', via: g.hash, parents: [gAdmin.hash], body: { subject: stranger.peerID, role: 'administrator' } });
+		const gAdmin2 = await signedEvent(founder, { kind: 'grant', parents: [gAdmin.hash], body: { subject: publisher.peerID, role: 'administrator' } });
+		await store.admit(KEY_A, [gAdmin2], STRICT);
+		const peerRevoke = await signedEvent(stranger, { kind: 'revoke', via: gAdmin.hash, parents: [gAdmin2.hash], body: { target: gAdmin2.hash } });
+		const renounce = await signedEvent(publisher, { kind: 'revoke', via: g.hash, parents: [gAdmin2.hash], body: { target: g.hash } });
+		const result = await store.admit(KEY_A, [selfPromote, peerRevoke, renounce], STRICT);
+		expect(result.outcomes.get(selfPromote.hash)).toBe('rejected');
+		expect(result.outcomes.get(peerRevoke.hash)).toBe('rejected');
+		expect(result.outcomes.get(renounce.hash)).toBe('stored');
+	});
+});

@@ -1,9 +1,10 @@
 import { type Database } from 'bun:sqlite';
-import { CATALOG_VIA_GENESIS, type ICatalogEvent } from '@shared';
+import { CATALOG_VIA_GENESIS, type CatalogRole, type ICatalogEvent } from '@shared';
 import { decode } from '../protocol/codec.ts';
 import { addCatalogPending, anyCatalogRejected, appendCatalogEvent, catalogEventSeq, catalogLogStats, catalogMaxSeq, catalogParents, catalogReadyPendingEvents, catalogPendingWaitingFor, getCatalogEvent, markCatalogRejected, removeCatalogPending, type CatalogKey, type PendingLimits } from '../db/catalog.ts';
 import { validateCatalogEventShape, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { CATALOG_STORE_LIMITS, type CatalogStoreLimits } from './catalog-limits.ts';
+import { mayGrant, mayRevoke } from './catalog-rules.ts';
 
 /** What happened to one event offered to the store. */
 export type CatalogAdmission =
@@ -220,6 +221,7 @@ export class CatalogStore {
 	 * `genesis` signed by the network owner), and a revocation's target an ancestor grant.
 	 */
 	private structuralRefusal(key: CatalogKey, owner: string, event: ICatalogEvent): string | null {
+		let role: CatalogRole = 'founder';
 		if (event.via === CATALOG_VIA_GENESIS) {
 			if (event.author !== owner) return 'genesis used by someone other than the network owner';
 		} else {
@@ -227,12 +229,18 @@ export class CatalogStore {
 			if (!grant) return 'via is not a grant of this catalog';
 			if (grant.body.subject !== event.author) return 'via is a grant to someone else';
 			if (!this.isAncestor(key, event.via, event.parents)) return 'via is not an ancestor';
+			role = grant.body.role;
 		}
+		// The permission matrix is fixed per rules version: a role that may never issue this grant
+		// or revocation makes it invalid wherever it sits, exactly as the replay judges it.
+		if (event.kind === 'grant' && !mayGrant(role, (event as ICatalogEvent<'grant'>).body.role)) return `${role} may not grant ${(event as ICatalogEvent<'grant'>).body.role}`;
 		if (event.kind === 'revoke') {
 			const target = (event as ICatalogEvent<'revoke'>).body.target;
 			if (target === CATALOG_VIA_GENESIS) return event.via === CATALOG_VIA_GENESIS ? null : 'only the founder renounces genesis';
-			if (!this.storedGrant(key, target)) return 'revoke target is not a grant of this catalog';
+			const targetGrant = this.storedGrant(key, target);
+			if (!targetGrant) return 'revoke target is not a grant of this catalog';
 			if (!this.isAncestor(key, target, event.parents)) return 'revoke target is not an ancestor';
+			if (target !== event.via && !mayRevoke(role, targetGrant.body.role)) return `${role} may not revoke ${targetGrant.body.role}`;
 		}
 		return null;
 	}
