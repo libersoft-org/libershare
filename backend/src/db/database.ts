@@ -3,6 +3,7 @@ import { join } from 'path';
 import { productName } from '@shared';
 import { initLISHsTables } from './lishs.ts';
 import { initLISHnetsTables } from './lishnets.ts';
+import { clearCatalogData } from './catalog.ts';
 const DB_FILENAME = `${productName.toLowerCase()}.db`;
 let db: Database;
 
@@ -62,6 +63,8 @@ export function clearLishData(database: Database): void {
 export function clearLishnetData(database: Database): void {
 	const tx = database.transaction(() => {
 		database.run('DELETE FROM lishnets');
+		// Libraries belong to their networks; they have no foreign key, so they go explicitly.
+		clearCatalogData(database);
 		database.run("DELETE FROM sqlite_sequence WHERE name IN ('lishnets', 'lishnets_peers')");
 	});
 	tx();

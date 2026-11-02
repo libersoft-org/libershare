@@ -1,5 +1,6 @@
 import { type Database } from 'bun:sqlite';
 import { initPeerCleanupTable } from './peer-cleanup.ts';
+import { deleteCatalogsOfNetwork, initCatalogTables } from './catalog.ts';
 import { type LISHNetworkConfig, type LISHNetworkDefinition } from '@shared';
 import { canonicalMultiaddr } from '../protocol/multiaddr-utils.ts';
 
@@ -36,6 +37,8 @@ export function cleanBootstrapList(peers: string[]): string[] {
 export function initLISHnetsTables(db: Database): void {
 	// The cleanup queue of left lishnets lives with the catalog it is written together with.
 	initPeerCleanupTable(db);
+	// A network's library is deleted in the same transaction as the network, so its tables exist with it.
+	initCatalogTables(db);
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishnets (
 			id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -204,9 +207,12 @@ export function updateLISHnet(db: Database, network: LISHNetworkConfig): boolean
 	return true;
 }
 
+/** Delete a network and its whole library in one transaction; downloads and downloaded LISHs stay. */
 export function deleteLISHnet(db: Database, networkID: string): boolean {
-	const result = db.run('DELETE FROM lishnets WHERE lishnet_id = ?', [networkID]);
-	return result.changes > 0;
+	return db.transaction(() => {
+		deleteCatalogsOfNetwork(db, networkID);
+		return db.run('DELETE FROM lishnets WHERE lishnet_id = ?', [networkID]).changes > 0;
+	})();
 }
 
 export function setLISHnetEnabled(db: Database, networkID: string, enabled: boolean): boolean {

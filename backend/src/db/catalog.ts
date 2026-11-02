@@ -1,0 +1,515 @@
+import { type Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import { CATALOG_DOMAIN } from '@shared';
+
+/**
+ * Storage of network catalogs in the main database. Every table is keyed by the catalog
+ * `(network_id, genesis)` and tied to its network only by that text: no foreign key to
+ * `lishnets`, because reordering networks rewrites their rows and a cascade would wipe the
+ * catalog each time. Deletion is always explicit ({@link deleteCatalogsOfNetwork}).
+ */
+
+/** Identity of one catalog: the network and the genesis hash derived from it. */
+export interface CatalogKey {
+	readonly networkID: string;
+	readonly genesis: string;
+}
+
+/** One stored event row. `seq` is this node's storage order within the catalog. */
+export interface StoredCatalogEvent {
+	readonly hash: string;
+	readonly seq: number;
+	readonly chain: string;
+	readonly author: string;
+	readonly kind: string;
+	readonly via: string;
+	readonly blob: Uint8Array;
+}
+
+/** An event waiting for parents this node does not have yet. */
+export interface PendingCatalogEvent {
+	readonly hash: string;
+	readonly blob: Uint8Array;
+	readonly missing: string[];
+	readonly sourcePeer: string;
+	readonly receivedAt: number;
+}
+
+/** Sync position in one peer's log: everything up to `lastSeq` there is stored here. */
+export interface CatalogCursor {
+	readonly lastSeq: number;
+	readonly lastHash: string;
+	/** Earliest time (ms) a `log` from this peer may be asked again after repeated mismatches. */
+	readonly backoffUntil: number;
+	readonly mismatches: number;
+	readonly mismatchWindowStart: number;
+}
+
+/** Outcome of the last comparisons with peers, which gates local writes. */
+export interface CatalogSyncState {
+	/** Whether the whole log of at least one peer has been pulled at least once. */
+	readonly fullyLoaded: boolean;
+	/** Time (ms) of the last successful comparison, 0 when none. */
+	readonly lastComparedAt: number;
+	/** How many peers the last comparison round reached. */
+	readonly comparedPeers: number;
+}
+
+/** Create the catalog tables. Called once from {@link openDatabase}. */
+export function initCatalogTables(db: Database): void {
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_events (
+			hash         TEXT PRIMARY KEY,
+			network_id   TEXT NOT NULL,
+			genesis      TEXT NOT NULL,
+			seq          INTEGER NOT NULL,
+			chain        TEXT NOT NULL,
+			author       TEXT NOT NULL,
+			kind         TEXT NOT NULL,
+			via          TEXT NOT NULL,
+			blob         BLOB NOT NULL,
+			received_at  INTEGER NOT NULL,
+			UNIQUE (network_id, genesis, seq)
+		)
+	`);
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_edges (
+			child   TEXT NOT NULL,
+			parent  TEXT NOT NULL,
+			PRIMARY KEY (child, parent)
+		) WITHOUT ROWID
+	`);
+	db.run('CREATE INDEX IF NOT EXISTS idx_catalog_edges_parent ON catalog_edges(parent)');
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_heads (
+			network_id  TEXT NOT NULL,
+			genesis     TEXT NOT NULL,
+			hash        TEXT NOT NULL,
+			PRIMARY KEY (network_id, genesis, hash)
+		) WITHOUT ROWID
+	`);
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_pending (
+			hash         TEXT PRIMARY KEY,
+			network_id   TEXT NOT NULL,
+			genesis      TEXT NOT NULL,
+			blob         BLOB NOT NULL,
+			missing      TEXT NOT NULL,
+			source_peer  TEXT NOT NULL,
+			received_at  INTEGER NOT NULL
+		)
+	`);
+	db.run('CREATE INDEX IF NOT EXISTS idx_catalog_pending_catalog ON catalog_pending(network_id, genesis, source_peer, received_at)');
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_pending_wants (
+			parent   TEXT NOT NULL,
+			pending  TEXT NOT NULL,
+			PRIMARY KEY (parent, pending)
+		) WITHOUT ROWID
+	`);
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_rejected (
+			hash        TEXT PRIMARY KEY,
+			network_id  TEXT NOT NULL,
+			genesis     TEXT NOT NULL,
+			reason      TEXT NOT NULL
+		)
+	`);
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_peer_cursors (
+			network_id             TEXT NOT NULL,
+			genesis                TEXT NOT NULL,
+			peer                   TEXT NOT NULL,
+			last_seq               INTEGER NOT NULL,
+			last_hash              TEXT NOT NULL,
+			backoff_until          INTEGER NOT NULL DEFAULT 0,
+			mismatches             INTEGER NOT NULL DEFAULT 0,
+			mismatch_window_start  INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (network_id, genesis, peer)
+		) WITHOUT ROWID
+	`);
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_sync_state (
+			network_id        TEXT NOT NULL,
+			genesis           TEXT NOT NULL,
+			fully_loaded      BOOL NOT NULL DEFAULT FALSE,
+			last_compared_at  INTEGER NOT NULL DEFAULT 0,
+			compared_peers    INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (network_id, genesis)
+		) WITHOUT ROWID
+	`);
+	db.run('CREATE TABLE IF NOT EXISTS catalog_meta (name TEXT PRIMARY KEY, version INTEGER NOT NULL)');
+	initDerivedTables(db);
+}
+
+/**
+ * Version of the derived tables, rebuilt from the log by every replay. Bumping it drops and
+ * recreates the derived tables only; the replay gives the same result from the same events.
+ */
+const DERIVED_SCHEMA_VERSION = 1;
+
+function initDerivedTables(db: Database): void {
+	const stored = db.query<{ version: number }, []>("SELECT version FROM catalog_meta WHERE name = 'derived'").get()?.version;
+	if (stored !== undefined && stored !== DERIVED_SCHEMA_VERSION) {
+		for (const table of ['catalog_entries', 'catalog_entries_fts', 'catalog_roles']) db.run(`DROP TABLE IF EXISTS ${table}`);
+	}
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_entries (
+			network_id          TEXT NOT NULL,
+			genesis             TEXT NOT NULL,
+			lish_id             TEXT NOT NULL,
+			manifest_hash       TEXT NOT NULL,
+			deleted             BOOL NOT NULL,
+			event               TEXT,
+			name                TEXT,
+			description         TEXT,
+			tags                TEXT,
+			content_type        TEXT,
+			total_size          INTEGER,
+			file_count          INTEGER,
+			images              TEXT,
+			manifest_publisher  TEXT,
+			editor              TEXT,
+			owner               TEXT,
+			added_as            TEXT,
+			protected           BOOL,
+			PRIMARY KEY (network_id, genesis, lish_id)
+		) WITHOUT ROWID
+	`);
+	db.run('CREATE VIRTUAL TABLE IF NOT EXISTS catalog_entries_fts USING fts5(network_id UNINDEXED, genesis UNINDEXED, lish_id UNINDEXED, name, description, tags)');
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_roles (
+			network_id  TEXT NOT NULL,
+			genesis     TEXT NOT NULL,
+			subject     TEXT NOT NULL,
+			role        TEXT NOT NULL,
+			grant_hash  TEXT NOT NULL,
+			PRIMARY KEY (network_id, genesis, grant_hash)
+		) WITHOUT ROWID
+	`);
+	db.run("INSERT INTO catalog_meta (name, version) VALUES ('derived', ?) ON CONFLICT (name) DO UPDATE SET version = excluded.version", [DERIVED_SCHEMA_VERSION]);
+}
+
+/** Every catalog table that belongs to a network's library (expectations of running downloads do not). */
+export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles'];
+
+/** `C₀` of a catalog's log chain. */
+export function catalogChainStart(key: CatalogKey): string {
+	return createHash('sha256').update(`${CATALOG_DOMAIN.log}${key.networkID}\n${key.genesis}`).digest('hex');
+}
+
+/** `Cᵢ = SHA-256(Cᵢ₋₁ ‖ seq as 8 bytes big-endian ‖ 32 bytes of the event hash)`. */
+export function nextCatalogChain(previous: string, seq: number, eventHash: string): string {
+	const seqBytes = Buffer.alloc(8);
+	seqBytes.writeBigUInt64BE(BigInt(seq));
+	return createHash('sha256')
+		.update(Buffer.from(previous, 'hex'))
+		.update(seqBytes)
+		.update(Buffer.from(eventHash.slice('sha256:'.length), 'hex'))
+		.digest('hex');
+}
+
+/** The stored event with `hash`, from any catalog. */
+export function getCatalogEvent(db: Database, hash: string): (StoredCatalogEvent & CatalogKey) | null {
+	const row = db.query<{ hash: string; network_id: string; genesis: string; seq: number; chain: string; author: string; kind: string; via: string; blob: Uint8Array }, [string]>('SELECT hash, network_id, genesis, seq, chain, author, kind, via, blob FROM catalog_events WHERE hash = ?').get(hash);
+	if (!row) return null;
+	return { hash: row.hash, networkID: row.network_id, genesis: row.genesis, seq: row.seq, chain: row.chain, author: row.author, kind: row.kind, via: row.via, blob: row.blob };
+}
+
+/** Storage position of a stored event of `key`, or null. */
+export function catalogEventSeq(db: Database, key: CatalogKey, hash: string): number | null {
+	return db.query<{ seq: number }, [string, string, string]>('SELECT seq FROM catalog_events WHERE hash = ? AND network_id = ? AND genesis = ?').get(hash, key.networkID, key.genesis)?.seq ?? null;
+}
+
+/** Parents of a stored event. */
+export function catalogParents(db: Database, hash: string): string[] {
+	return db
+		.query<{ parent: string }, [string]>('SELECT parent FROM catalog_edges WHERE child = ?')
+		.all(hash)
+		.map(r => r.parent);
+}
+
+/** Size of a catalog's log here: highest `seq`, event count and stored bytes. */
+export function catalogLogStats(db: Database, key: CatalogKey): { maxSeq: number; events: number; bytes: number } {
+	const row = db.query<{ maxSeq: number | null; events: number; bytes: number | null }, [string, string]>('SELECT MAX(seq) AS maxSeq, COUNT(*) AS events, SUM(LENGTH(blob)) AS bytes FROM catalog_events WHERE network_id = ? AND genesis = ?').get(key.networkID, key.genesis);
+	return { maxSeq: row?.maxSeq ?? 0, events: row?.events ?? 0, bytes: row?.bytes ?? 0 };
+}
+
+/** The chain value stored with `seq`, or null when this node has no event there. */
+export function catalogChainAt(db: Database, key: CatalogKey, seq: number): string | null {
+	if (seq === 0) return catalogChainStart(key);
+	return db.query<{ chain: string }, [string, string, number]>('SELECT chain FROM catalog_events WHERE network_id = ? AND genesis = ? AND seq = ?').get(key.networkID, key.genesis, seq)?.chain ?? null;
+}
+
+/**
+ * Append a verified event whose parents are all stored. Must run inside the caller's transaction:
+ * the next `seq`, the chain, the edges and the heads change together or not at all.
+ */
+export function appendCatalogEvent(db: Database, key: CatalogKey, event: { hash: string; author: string; kind: string; via: string; parents: readonly string[]; blob: Uint8Array }, receivedAt: number): { seq: number; chain: string } {
+	const last = db.query<{ seq: number; chain: string }, [string, string]>('SELECT seq, chain FROM catalog_events WHERE network_id = ? AND genesis = ? ORDER BY seq DESC LIMIT 1').get(key.networkID, key.genesis);
+	const seq = (last?.seq ?? 0) + 1;
+	const chain = nextCatalogChain(last?.chain ?? catalogChainStart(key), seq, event.hash);
+	db.run('INSERT INTO catalog_events (hash, network_id, genesis, seq, chain, author, kind, via, blob, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [event.hash, key.networkID, key.genesis, seq, chain, event.author, event.kind, event.via, event.blob, receivedAt]);
+	for (const parent of event.parents) {
+		db.run('INSERT INTO catalog_edges (child, parent) VALUES (?, ?)', [event.hash, parent]);
+		db.run('DELETE FROM catalog_heads WHERE network_id = ? AND genesis = ? AND hash = ?', [key.networkID, key.genesis, parent]);
+	}
+	db.run('INSERT OR IGNORE INTO catalog_heads (network_id, genesis, hash) VALUES (?, ?, ?)', [key.networkID, key.genesis, event.hash]);
+	return { seq, chain };
+}
+
+/** Current heads of a catalog (stored events without stored children), sorted. */
+export function catalogHeads(db: Database, key: CatalogKey): string[] {
+	return db
+		.query<{ hash: string }, [string, string]>('SELECT hash FROM catalog_heads WHERE network_id = ? AND genesis = ? ORDER BY hash')
+		.all(key.networkID, key.genesis)
+		.map(r => r.hash);
+}
+
+/** Stored events of a catalog after `afterSeq`, in storage order, within a count and byte budget. */
+export function catalogLogPage(db: Database, key: CatalogKey, afterSeq: number, maxEvents: number, maxBytes: number): Array<{ seq: number; hash: string; blob: Uint8Array }> {
+	const rows = db.query<{ seq: number; hash: string; blob: Uint8Array }, [string, string, number, number]>('SELECT seq, hash, blob FROM catalog_events WHERE network_id = ? AND genesis = ? AND seq > ? ORDER BY seq LIMIT ?').all(key.networkID, key.genesis, afterSeq, maxEvents);
+	const page: Array<{ seq: number; hash: string; blob: Uint8Array }> = [];
+	let bytes = 0;
+	for (const row of rows) {
+		if (page.length > 0 && bytes + row.blob.byteLength > maxBytes) break;
+		bytes += row.blob.byteLength;
+		page.push(row);
+	}
+	return page;
+}
+
+/** Every stored event of a catalog in storage order (for replay). */
+export function catalogEventsInOrder(db: Database, key: CatalogKey): Array<{ hash: string; seq: number; blob: Uint8Array }> {
+	return db.query<{ hash: string; seq: number; blob: Uint8Array }, [string, string]>('SELECT hash, seq, blob FROM catalog_events WHERE network_id = ? AND genesis = ? ORDER BY seq').all(key.networkID, key.genesis);
+}
+
+/** Record a permanently refused event, so its descendants are refused the same way. */
+export function markCatalogRejected(db: Database, key: CatalogKey, hash: string, reason: string): void {
+	db.run('INSERT OR IGNORE INTO catalog_rejected (hash, network_id, genesis, reason) VALUES (?, ?, ?, ?)', [hash, key.networkID, key.genesis, reason]);
+}
+
+/** Whether any of `hashes` was permanently refused in `key`. */
+export function anyCatalogRejected(db: Database, key: CatalogKey, hashes: readonly string[]): boolean {
+	const query = db.query<{ c: number }, [string, string, string]>('SELECT COUNT(*) AS c FROM catalog_rejected WHERE hash = ? AND network_id = ? AND genesis = ?');
+	return hashes.some(hash => (query.get(hash, key.networkID, key.genesis)?.c ?? 0) > 0);
+}
+
+/** Pending events of a catalog from one source, oldest first. */
+function pendingOfSource(db: Database, key: CatalogKey, source: string): Array<{ hash: string; size: number }> {
+	return db.query<{ hash: string; size: number }, [string, string, string]>('SELECT hash, LENGTH(blob) AS size FROM catalog_pending WHERE network_id = ? AND genesis = ? AND source_peer = ? ORDER BY received_at, hash').all(key.networkID, key.genesis, source);
+}
+
+/** Totals of a catalog's pending events, overall or for one source. */
+export function catalogPendingTotals(db: Database, key: CatalogKey, source?: string): { events: number; bytes: number } {
+	const row = source === undefined ? db.query<{ events: number; bytes: number | null }, [string, string]>('SELECT COUNT(*) AS events, SUM(LENGTH(blob)) AS bytes FROM catalog_pending WHERE network_id = ? AND genesis = ?').get(key.networkID, key.genesis) : db.query<{ events: number; bytes: number | null }, [string, string, string]>('SELECT COUNT(*) AS events, SUM(LENGTH(blob)) AS bytes FROM catalog_pending WHERE network_id = ? AND genesis = ? AND source_peer = ?').get(key.networkID, key.genesis, source);
+	return { events: row?.events ?? 0, bytes: row?.bytes ?? 0 };
+}
+
+/** Limits of the pending area, per catalog and per source peer. */
+export interface PendingLimits {
+	readonly maxEvents: number;
+	readonly maxBytes: number;
+	readonly maxEventsPerSource: number;
+	readonly maxBytesPerSource: number;
+}
+
+/**
+ * Park an event until its missing parents arrive. Over a limit, the oldest pending events of the
+ * same source make room first; a source never pushes out another source's events, so a flood from
+ * one peer cannot evict what honest peers sent. Returns false when the event could not be parked.
+ */
+export function addCatalogPending(db: Database, key: CatalogKey, event: { hash: string; blob: Uint8Array; missing: readonly string[]; sourcePeer: string }, receivedAt: number, limits: PendingLimits): boolean {
+	if (db.query<{ c: number }, [string]>('SELECT COUNT(*) AS c FROM catalog_pending WHERE hash = ?').get(event.hash)!.c > 0) return true;
+	const size = event.blob.byteLength;
+	if (size > limits.maxBytesPerSource) return false;
+	const own = pendingOfSource(db, key, event.sourcePeer);
+	let ownEvents = own.length;
+	let ownBytes = own.reduce((sum, row) => sum + row.size, 0);
+	let total = catalogPendingTotals(db, key);
+	let evict = 0;
+	while (evict < own.length && (ownEvents + 1 > limits.maxEventsPerSource || ownBytes + size > limits.maxBytesPerSource || total.events + 1 > limits.maxEvents || total.bytes + size > limits.maxBytes)) {
+		removeCatalogPending(db, own[evict]!.hash);
+		ownEvents--;
+		ownBytes -= own[evict]!.size;
+		total = { events: total.events - 1, bytes: total.bytes - own[evict]!.size };
+		evict++;
+	}
+	if (ownEvents + 1 > limits.maxEventsPerSource || ownBytes + size > limits.maxBytesPerSource || total.events + 1 > limits.maxEvents || total.bytes + size > limits.maxBytes) return false;
+	db.run('INSERT INTO catalog_pending (hash, network_id, genesis, blob, missing, source_peer, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)', [event.hash, key.networkID, key.genesis, event.blob, JSON.stringify(event.missing), event.sourcePeer, receivedAt]);
+	for (const parent of event.missing) db.run('INSERT OR IGNORE INTO catalog_pending_wants (parent, pending) VALUES (?, ?)', [parent, event.hash]);
+	return true;
+}
+
+/** Drop one pending event and its wants. */
+export function removeCatalogPending(db: Database, hash: string): void {
+	db.run('DELETE FROM catalog_pending WHERE hash = ?', [hash]);
+	db.run('DELETE FROM catalog_pending_wants WHERE pending = ?', [hash]);
+}
+
+/** Pending events that were waiting for `parent`. */
+export function catalogPendingWaitingFor(db: Database, parent: string): PendingCatalogEvent[] {
+	return db
+		.query<{ hash: string; blob: Uint8Array; missing: string; source_peer: string; received_at: number }, [string]>('SELECT p.hash, p.blob, p.missing, p.source_peer, p.received_at FROM catalog_pending_wants w JOIN catalog_pending p ON p.hash = w.pending WHERE w.parent = ?')
+		.all(parent)
+		.map(r => ({ hash: r.hash, blob: r.blob, missing: JSON.parse(r.missing) as string[], sourcePeer: r.source_peer, receivedAt: r.received_at }));
+}
+
+/** Missing parents of every pending event of a catalog (what to ask peers for). */
+export function catalogMissingParents(db: Database, key: CatalogKey, limit: number): string[] {
+	return db
+		.query<{ parent: string }, [string, string, number]>('SELECT DISTINCT w.parent FROM catalog_pending_wants w JOIN catalog_pending p ON p.hash = w.pending WHERE p.network_id = ? AND p.genesis = ? LIMIT ?')
+		.all(key.networkID, key.genesis, limit)
+		.map(r => r.parent);
+}
+
+/** Sync cursor in `peer`'s log, or null before the first page from it. */
+export function getCatalogCursor(db: Database, key: CatalogKey, peer: string): CatalogCursor | null {
+	const row = db.query<{ last_seq: number; last_hash: string; backoff_until: number; mismatches: number; mismatch_window_start: number }, [string, string, string]>('SELECT last_seq, last_hash, backoff_until, mismatches, mismatch_window_start FROM catalog_peer_cursors WHERE network_id = ? AND genesis = ? AND peer = ?').get(key.networkID, key.genesis, peer);
+	if (!row) return null;
+	return { lastSeq: row.last_seq, lastHash: row.last_hash, backoffUntil: row.backoff_until, mismatches: row.mismatches, mismatchWindowStart: row.mismatch_window_start };
+}
+
+/** Store the cursor in `peer`'s log; run in the same transaction as the page it covers. */
+export function setCatalogCursor(db: Database, key: CatalogKey, peer: string, cursor: CatalogCursor): void {
+	db.run('INSERT INTO catalog_peer_cursors (network_id, genesis, peer, last_seq, last_hash, backoff_until, mismatches, mismatch_window_start) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (network_id, genesis, peer) DO UPDATE SET last_seq = excluded.last_seq, last_hash = excluded.last_hash, backoff_until = excluded.backoff_until, mismatches = excluded.mismatches, mismatch_window_start = excluded.mismatch_window_start', [key.networkID, key.genesis, peer, cursor.lastSeq, cursor.lastHash, cursor.backoffUntil, cursor.mismatches, cursor.mismatchWindowStart]);
+}
+
+/** Sync state of a catalog; a catalog never compared is not loaded. */
+export function getCatalogSyncState(db: Database, key: CatalogKey): CatalogSyncState {
+	const row = db.query<{ fully_loaded: number; last_compared_at: number; compared_peers: number }, [string, string]>('SELECT fully_loaded, last_compared_at, compared_peers FROM catalog_sync_state WHERE network_id = ? AND genesis = ?').get(key.networkID, key.genesis);
+	return { fullyLoaded: row?.fully_loaded === 1, lastComparedAt: row?.last_compared_at ?? 0, comparedPeers: row?.compared_peers ?? 0 };
+}
+
+/** Store the sync state of a catalog. */
+export function setCatalogSyncState(db: Database, key: CatalogKey, state: CatalogSyncState): void {
+	db.run('INSERT INTO catalog_sync_state (network_id, genesis, fully_loaded, last_compared_at, compared_peers) VALUES (?, ?, ?, ?, ?) ON CONFLICT (network_id, genesis) DO UPDATE SET fully_loaded = excluded.fully_loaded, last_compared_at = excluded.last_compared_at, compared_peers = excluded.compared_peers', [key.networkID, key.genesis, state.fullyLoaded ? 1 : 0, state.lastComparedAt, state.comparedPeers]);
+}
+
+/**
+ * Delete every catalog of a network: events, edges, heads, pending, refusals, cursors and sync
+ * state. Run inside the transaction that deletes the network row, so a re-added network starts
+ * from an empty library and nothing half-deleted is ever visible.
+ */
+export function deleteCatalogsOfNetwork(db: Database, networkID: string): void {
+	db.run('DELETE FROM catalog_edges WHERE child IN (SELECT hash FROM catalog_events WHERE network_id = ?)', [networkID]);
+	db.run('DELETE FROM catalog_pending_wants WHERE pending IN (SELECT hash FROM catalog_pending WHERE network_id = ?)', [networkID]);
+	for (const table of CATALOG_NETWORK_TABLES) db.run(`DELETE FROM ${table} WHERE network_id = ?`, [networkID]);
+}
+
+/** Delete every catalog of every network (factory reset of networks). */
+export function clearCatalogData(db: Database): void {
+	db.run('DELETE FROM catalog_edges');
+	db.run('DELETE FROM catalog_pending_wants');
+	for (const table of CATALOG_NETWORK_TABLES) db.run(`DELETE FROM ${table}`);
+}
+
+/** One derived item row. */
+export interface CatalogEntryRow {
+	readonly lishID: string;
+	readonly manifestHash: string;
+	readonly deleted: boolean;
+	readonly event?: string;
+	readonly name?: string;
+	readonly description?: string;
+	readonly tags?: string[];
+	readonly contentType?: string;
+	readonly totalSize?: number;
+	readonly fileCount?: number;
+	readonly images?: unknown[];
+	readonly manifestPublisher?: string;
+	readonly editor?: string;
+	readonly owner?: string;
+	readonly addedAs?: string;
+	readonly protected?: boolean;
+}
+
+/** One derived role row. */
+export interface CatalogRoleRow {
+	readonly subject: string;
+	readonly role: string;
+	readonly grant: string;
+}
+
+/**
+ * Replace the derived state of a catalog. Returns which halves changed, so one notification can
+ * say whether lists, detail views or role-dependent buttons need a reload.
+ */
+export function writeCatalogDerived(db: Database, key: CatalogKey, entries: readonly CatalogEntryRow[], roles: readonly CatalogRoleRow[]): { entries: boolean; roles: boolean } {
+	const beforeEntries = JSON.stringify(listCatalogEntries(db, key, true));
+	const beforeRoles = JSON.stringify(listCatalogRoles(db, key));
+	db.run('DELETE FROM catalog_entries WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
+	db.run('DELETE FROM catalog_entries_fts WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
+	db.run('DELETE FROM catalog_roles WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
+	const insert = db.prepare('INSERT INTO catalog_entries (network_id, genesis, lish_id, manifest_hash, deleted, event, name, description, tags, content_type, total_size, file_count, images, manifest_publisher, editor, owner, added_as, protected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+	const insertText = db.prepare('INSERT INTO catalog_entries_fts (network_id, genesis, lish_id, name, description, tags) VALUES (?, ?, ?, ?, ?, ?)');
+	for (const e of entries) {
+		insert.run(key.networkID, key.genesis, e.lishID, e.manifestHash, e.deleted ? 1 : 0, e.event ?? null, e.name ?? null, e.description ?? null, e.tags ? JSON.stringify(e.tags) : null, e.contentType ?? null, e.totalSize ?? null, e.fileCount ?? null, e.images ? JSON.stringify(e.images) : null, e.manifestPublisher ?? null, e.editor ?? null, e.owner ?? null, e.addedAs ?? null, e.protected === undefined ? null : e.protected ? 1 : 0);
+		if (!e.deleted) insertText.run(key.networkID, key.genesis, e.lishID, e.name ?? '', e.description ?? '', (e.tags ?? []).join(' '));
+	}
+	const insertRole = db.prepare('INSERT INTO catalog_roles (network_id, genesis, subject, role, grant_hash) VALUES (?, ?, ?, ?, ?)');
+	for (const r of roles) insertRole.run(key.networkID, key.genesis, r.subject, r.role, r.grant);
+	return { entries: beforeEntries !== JSON.stringify(listCatalogEntries(db, key, true)), roles: beforeRoles !== JSON.stringify(listCatalogRoles(db, key)) };
+}
+
+interface EntryDBRow {
+	lish_id: string;
+	manifest_hash: string;
+	deleted: number;
+	event: string | null;
+	name: string | null;
+	description: string | null;
+	tags: string | null;
+	content_type: string | null;
+	total_size: number | null;
+	file_count: number | null;
+	images: string | null;
+	manifest_publisher: string | null;
+	editor: string | null;
+	owner: string | null;
+	added_as: string | null;
+	protected: number | null;
+}
+
+function toEntry(row: EntryDBRow): CatalogEntryRow {
+	const entry: Record<string, unknown> = { lishID: row.lish_id, manifestHash: row.manifest_hash, deleted: row.deleted === 1 };
+	const optional: Array<[string, unknown]> = [
+		['event', row.event],
+		['name', row.name],
+		['description', row.description],
+		['tags', row.tags === null ? null : JSON.parse(row.tags)],
+		['contentType', row.content_type],
+		['totalSize', row.total_size],
+		['fileCount', row.file_count],
+		['images', row.images === null ? null : JSON.parse(row.images)],
+		['manifestPublisher', row.manifest_publisher],
+		['editor', row.editor],
+		['owner', row.owner],
+		['addedAs', row.added_as],
+		['protected', row.protected === null ? null : row.protected === 1],
+	];
+	for (const [name, value] of optional) if (value !== null) entry[name] = value;
+	return entry as unknown as CatalogEntryRow;
+}
+
+/** Derived items of a catalog sorted by ID; deleted ones only on request. */
+export function listCatalogEntries(db: Database, key: CatalogKey, includeDeleted: boolean = false): CatalogEntryRow[] {
+	return db
+		.query<EntryDBRow, [string, string]>(`SELECT * FROM catalog_entries WHERE network_id = ? AND genesis = ?${includeDeleted ? '' : ' AND deleted = 0'} ORDER BY lish_id`)
+		.all(key.networkID, key.genesis)
+		.map(toEntry);
+}
+
+/** One derived item, deleted ones included (an ID stays bound to its manifest). */
+export function getCatalogEntry(db: Database, key: CatalogKey, lishID: string): CatalogEntryRow | null {
+	const row = db.query<EntryDBRow, [string, string, string]>('SELECT * FROM catalog_entries WHERE network_id = ? AND genesis = ? AND lish_id = ?').get(key.networkID, key.genesis, lishID);
+	return row ? toEntry(row) : null;
+}
+
+/** Live roles of a catalog, sorted. */
+export function listCatalogRoles(db: Database, key: CatalogKey): CatalogRoleRow[] {
+	return db
+		.query<{ subject: string; role: string; grant_hash: string }, [string, string]>('SELECT subject, role, grant_hash FROM catalog_roles WHERE network_id = ? AND genesis = ? ORDER BY subject, role, grant_hash')
+		.all(key.networkID, key.genesis)
+		.map(r => ({ subject: r.subject, role: r.role, grant: r.grant_hash }));
+}
