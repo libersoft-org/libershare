@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { ErrorCodes, type IStoredLISH } from '@shared';
 import { clearLishData } from '../../../src/db/database.ts';
-import { addLISH, deleteLISH, getLISH, knownManifestHash, lishExists } from '../../../src/db/lishs.ts';
+import { addLISH, backfillLishIDHistory, deleteLISH, getLISH, knownManifestHash, lishExists } from '../../../src/db/lishs.ts';
 import { createTestDB, createTestLISH, TEST_LISH_ID } from '../helpers/fixtures.ts';
 
 const databases: ReturnType<typeof createTestDB>[] = [];
@@ -56,5 +56,15 @@ describe('LISH ID is bound to one manifest', () => {
 
 		addLISH(db, renamed());
 		expect(getLISH(db, TEST_LISH_ID)?.name).toBe('Another manifest');
+	});
+
+	it('backfills the binding of a LISH stored before the binding existed', () => {
+		const db = fixture();
+		addLISH(db, createTestLISH(TEST_LISH_ID));
+		db.run('DELETE FROM lish_id_history');
+		expect(backfillLishIDHistory(db)).toBe(1);
+		expect(backfillLishIDHistory(db)).toBe(0);
+		deleteLISH(db, TEST_LISH_ID);
+		expect(() => addLISH(db, renamed())).toThrow(conflict);
 	});
 });

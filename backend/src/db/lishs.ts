@@ -1,6 +1,7 @@
 import { type Database } from 'bun:sqlite';
 import { CodedError, ErrorCodes, type IStoredLISH, type LISHid } from '@shared';
 import { getInternalID } from './lishs-schema.ts';
+import { getLISH } from './lishs-queries.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
 
 // Schema/DDL + migrations (and the shared getInternalID resolver) live in
@@ -17,6 +18,19 @@ export * from './lishs-verification.ts';
 export * from './lishs-queries.ts';
 
 // -- Public API --
+
+/**
+ * Record the manifest of every stored LISH from before the ID binding existed, so deleting it
+ * later still leaves its ID bound. One pass at start; a row already recorded costs nothing.
+ */
+export function backfillLishIDHistory(db: Database): number {
+	const missing = db.query<{ lish_id: string }, []>('SELECT lish_id FROM lishs WHERE lish_id NOT IN (SELECT lish_id FROM lish_id_history)').all();
+	for (const { lish_id } of missing) {
+		const lish = getLISH(db, lish_id as LISHid);
+		if (lish) db.run('INSERT OR IGNORE INTO lish_id_history (lish_id, manifest_hash, first_seen) VALUES (?, ?, ?)', [lish_id, catalogManifestHash(lish), Date.now()]);
+	}
+	return missing.length;
+}
 
 /** Manifest hash this node first stored under `lishID`, also after the LISH was deleted. */
 export function knownManifestHash(db: Database, lishID: LISHid): string | null {

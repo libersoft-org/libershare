@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { join } from 'path';
 import { productName } from '@shared';
-import { initLISHsTables } from './lishs.ts';
+import { backfillLishIDHistory, initLISHsTables } from './lishs.ts';
 import { initLISHnetsTables } from './lishnets.ts';
 import { clearCatalogData } from './catalog.ts';
 const DB_FILENAME = `${productName.toLowerCase()}.db`;
@@ -24,6 +24,7 @@ export function openDatabase(dataDir: string): Database {
 		console.log(`[DB] ${dbPath}`);
 		initLISHsTables(opened);
 		initLISHnetsTables(opened);
+		backfillLishIDHistory(opened);
 	} catch (error) {
 		// Close the handle this call opened; publish the database only once it is usable.
 		opened.close();
