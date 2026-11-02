@@ -1,0 +1,144 @@
+/**
+ * Shared network catalog (library): a signed, hash-linked event log every member replays on its
+ * own. Nothing here is decided by time or by delivery order; only by the DAG of events.
+ */
+
+/** Version of the replay rules a catalog is bound to. A different value is a different catalog. */
+export const CATALOG_RULES_VERSION = 1;
+
+/** Domain prefixes of every hashed or signed catalog structure, so no bytes are valid in two places. */
+export const CATALOG_DOMAIN = {
+	genesis: 'libershare/catalog-genesis/v1\n',
+	event: 'libershare/catalog-event/v1\n',
+	manifest: 'libershare/catalog-manifest/v1\n',
+	log: 'libershare/catalog-log/v1\n',
+} as const;
+
+/** Roles a grant can hand out. The founder is the network owner and is never granted. */
+export const CATALOG_GRANTABLE_ROLES = ['administrator', 'moderator', 'publisher'] as const;
+
+/** A role that can be granted to a Peer ID. */
+export type CatalogGrantableRole = (typeof CATALOG_GRANTABLE_ROLES)[number];
+
+/** Every catalog role, `founder` included. */
+export type CatalogRole = 'founder' | CatalogGrantableRole;
+
+/** Kinds of catalog events. The set is closed: an unknown kind is refused, not ignored. */
+export const CATALOG_EVENT_KINDS = ['grant', 'revoke', 'put', 'delete'] as const;
+
+/** Kind of a catalog event. */
+export type CatalogEventKind = (typeof CATALOG_EVENT_KINDS)[number];
+
+/** `via` of an event signed by the network owner acting as founder. */
+export const CATALOG_VIA_GENESIS = 'genesis';
+
+/** Hard limits of the event format. They protect every node and never decide validity of rights. */
+export const CATALOG_LIMITS = {
+	/** Largest encoded event blob (`{ event, sig }` in MessagePack). */
+	maxEventBytes: 65536,
+	/** Most parents one event may name. */
+	maxParents: 16,
+	maxNameBytes: 1024,
+	maxDescriptionBytes: 16384,
+	maxTags: 32,
+	maxTagBytes: 64,
+	maxContentTypeBytes: 64,
+	maxImages: 64,
+	maxMimeBytes: 128,
+	maxCreatedBytes: 64,
+	/** Longest `lishID` a catalog item may carry; matches the manifest limit. */
+	maxLishIDBytes: 256,
+} as const;
+
+/**
+ * Derived, unsigned genesis of the one catalog of a network. Every node holding the same network
+ * computes the same hash, so no founding event and no "catalog not created yet" state exists.
+ */
+export interface ICatalogGenesis {
+	v: 1;
+	/** The network ID; it already commits to the owner. */
+	catalog: string;
+	/** Version of the replay rules ({@link CATALOG_RULES_VERSION}). */
+	rules: 1;
+}
+
+/** Image attached to a catalog item: the original file, unchanged, addressed by its SHA-256. */
+export interface IImageRef {
+	/** `sha256:` + hex of the original bytes. */
+	hash: string;
+	/** MIME type of the original file; not a closed list. */
+	mime: string;
+	size: number;
+	width: number;
+	height: number;
+}
+
+/** Body of a `grant`: one explicit role for one Peer ID. */
+export interface ICatalogGrantBody {
+	subject: string;
+	role: CatalogGrantableRole;
+}
+
+/** Body of a `revoke`: the hash of exactly one grant. */
+export interface ICatalogRevokeBody {
+	target: string;
+}
+
+/** Pinned manifest version of a catalog item. */
+export interface ICatalogManifestRef {
+	/** `sha256:` + hex of the canonical signed-manifest payload under the catalog-manifest domain. */
+	hash: string;
+	/** Peer ID of the manifest publisher, present only when the manifest is signed. */
+	publisher?: string;
+}
+
+/** Body of a `put`: the full public state of one item. */
+export interface ICatalogPutBody {
+	lishID: string;
+	manifest: ICatalogManifestRef;
+	name: string;
+	description?: string;
+	tags?: string[];
+	contentType?: string;
+	totalSize: number;
+	fileCount: number;
+	images?: IImageRef[];
+}
+
+/** Body of a `delete`. */
+export interface ICatalogDeleteBody {
+	lishID: string;
+}
+
+/** Body type for each event kind. */
+export interface CatalogEventBodies {
+	grant: ICatalogGrantBody;
+	revoke: ICatalogRevokeBody;
+	put: ICatalogPutBody;
+	delete: ICatalogDeleteBody;
+}
+
+/** One signed catalog event. Its hash and signature cover the canonical JSON of this object. */
+export interface ICatalogEvent<K extends CatalogEventKind = CatalogEventKind> {
+	v: 1;
+	/** Network ID. */
+	catalog: string;
+	/** Genesis hash of the catalog. */
+	genesis: string;
+	/** Canonical Ed25519 Peer ID of the signer. */
+	author: string;
+	kind: K;
+	/** Grant the author acts through: {@link CATALOG_VIA_GENESIS} for the founder, else a grant hash. */
+	via: string;
+	/** 0–16 event hashes, sorted, unique; empty only for an event whose only ancestor is genesis. */
+	parents: string[];
+	body: CatalogEventBodies[K];
+	/** Informative only; nothing is ever decided by it. */
+	created: string;
+}
+
+/** Event together with its detached Ed25519 signature (base64url, no padding). */
+export interface ISignedCatalogEvent {
+	event: ICatalogEvent;
+	sig: string;
+}
