@@ -6,8 +6,8 @@
 	import { t, tt, translateError } from '../../scripts/language.ts';
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { api } from '../../scripts/api.ts';
-	import { formatBytes, type ICatalogItem } from '@shared';
-	import { LIBRARY_CATEGORIES } from '../../scripts/catalog.ts';
+	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type IImageRef } from '@shared';
+	import { catalogImageURL, LIBRARY_CATEGORIES, readImageFile } from '../../scripts/catalog.ts';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
 	import ProductFile from './ProductFile.svelte';
@@ -31,13 +31,55 @@
 	let description = $state('');
 	let tags = $state('');
 	let category = $state('');
+	let images = $state<IImageRef[]>([]);
+	let fileInput: HTMLInputElement | undefined = $state();
 	let actionsRow = $derived(files.length + 1);
+	let imageIndex = $state(0);
+	let imageURL = $state('');
+	let imageError = $state('');
+	let shownImage = $derived(item.images?.length ? item.images[imageIndex % item.images.length] : undefined);
+
+	// The shown original comes from this node or, the first time, from peers of the network.
+	$effect(() => {
+		const ref = shownImage;
+		imageURL = '';
+		imageError = '';
+		if (!ref) return;
+		let current = true;
+		catalogImageURL(item.networkID, ref).then(
+			url => current && (imageURL = url),
+			error => current && (imageError = translateError(error))
+		);
+		return () => {
+			current = false;
+		};
+	});
+
+	function nextImage(): void {
+		if ((item.images?.length ?? 0) > 1) imageIndex = (imageIndex + 1) % item.images!.length;
+	}
+
+	async function addImage(file: File | undefined): Promise<void> {
+		if (!file || busy) return;
+		busy = true;
+		try {
+			const read = await readImageFile(file);
+			const ref = await api.catalog.addImage(item.networkID, read.data, read.mime, read.width, read.height);
+			if (!images.some(image => image.hash === ref.hash)) images = [...images, ref];
+		} catch (error) {
+			addNotification(translateError(error), 'error');
+		} finally {
+			busy = false;
+			if (fileInput) fileInput.value = '';
+		}
+	}
 
 	function startEdit(): void {
 		name = item.name;
 		description = item.description ?? '';
 		tags = (item.tags ?? []).join(', ');
 		category = item.contentType ?? 'other';
+		images = [...(item.images ?? [])];
 		editing = true;
 	}
 
@@ -49,7 +91,16 @@
 		if (busy) return;
 		busy = true;
 		try {
-			saved = await api.catalog.update(item.networkID, item.lishID, { name: name.trim(), description: description.trim(), tags: tags.split(',').map(tag => tag.trim()).filter(Boolean), contentType: category });
+			saved = await api.catalog.update(item.networkID, item.lishID, {
+				name: name.trim(),
+				description: description.trim(),
+				tags: tags
+					.split(',')
+					.map(tag => tag.trim())
+					.filter(Boolean),
+				contentType: category,
+				images,
+			});
 			editing = false;
 			addNotification($t('library.product.saved'), 'success');
 		} catch (error) {
@@ -101,6 +152,7 @@
 			get el(): HTMLElement | undefined {
 				return imageElement;
 			},
+			onConfirm: nextImage,
 		});
 	});
 </script>
@@ -141,10 +193,31 @@
 		border-color: var(--primary-foreground);
 	}
 
+	.detail .content .image {
+		position: relative;
+	}
+
 	.detail .content .image img {
 		width: 100%;
 		height: 100%;
-		object-fit: cover;
+		object-fit: contain;
+	}
+
+	.detail .content .image .overlay {
+		position: absolute;
+		right: 1vh;
+		bottom: 1vh;
+		padding: 0.5vh 1vh;
+		border-radius: 1vh;
+		font-size: 1.8vh;
+		background-color: var(--secondary-hard-background);
+		color: var(--secondary-foreground);
+		opacity: 0.85;
+	}
+
+	.detail .content .image .overlay.left {
+		right: auto;
+		left: 1vh;
 	}
 
 	.detail .content .card {
@@ -218,7 +291,9 @@
 <div class="detail">
 	<div class="content">
 		<div class="image" class:selected={imageSelected} bind:this={imageElement}>
-			<img src="/img/file.svg" alt={item.name} />
+			<img src={imageURL || '/img/file.svg'} alt={item.name} onerror={() => imageURL && ((imageURL = ''), (imageError = tt('library.product.imageUnsupported', { mime: shownImage?.mime ?? '' })))} />
+			{#if (item.images?.length ?? 0) > 1}<div class="overlay">{(imageIndex % item.images!.length) + 1} / {item.images!.length}</div>{/if}
+			{#if imageError}<div class="overlay left">{imageError}</div>{/if}
 		</div>
 		<div class="card">
 			<div class="name">{item.name}</div>
@@ -250,8 +325,15 @@
 					<Button label={`${$t('library.product.category')}: ${LIBRARY_CATEGORIES.includes(category) ? $t(`library.category.${category}`) : category}`} position={[0, actionsRow + 4]} onConfirm={nextCategory} />
 				</div>
 				<div class="actions">
-					<Button label={$t('common.save')} position={[0, actionsRow + 5]} disabled={busy || !name.trim()} onConfirm={() => void save()} />
-					<Button label={$t('common.cancel')} position={[1, actionsRow + 5]} onConfirm={() => (editing = false)} />
+					<input bind:this={fileInput} type="file" accept="image/*" hidden onchange={event => void addImage((event.currentTarget as HTMLInputElement).files?.[0])} />
+					<Button label={$t('library.product.addImage')} position={[0, actionsRow + 5]} disabled={busy || images.length >= CATALOG_LIMITS.maxImages} onConfirm={() => fileInput?.click()} />
+					{#each images as image, index (image.hash)}
+						<Button icon="/img/del.svg" label={`${$t('library.product.image')} ${index + 1}`} position={[index + 1, actionsRow + 5]} onConfirm={() => (images = images.filter(other => other.hash !== image.hash))} />
+					{/each}
+				</div>
+				<div class="actions">
+					<Button label={$t('common.save')} position={[0, actionsRow + 6]} disabled={busy || !name.trim()} onConfirm={() => void save()} />
+					<Button label={$t('common.cancel')} position={[1, actionsRow + 6]} onConfirm={() => (editing = false)} />
 				</div>
 			</div>
 		{/if}

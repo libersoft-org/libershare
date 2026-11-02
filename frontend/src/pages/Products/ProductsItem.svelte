@@ -1,13 +1,32 @@
 <script lang="ts">
+	import { type ICatalogItem } from '@shared';
+	import { catalogImageURL } from '../../scripts/catalog.ts';
 	interface Props {
 		title?: string;
-		image?: string;
+		item?: ICatalogItem | undefined;
 		isGamepadHovered?: boolean;
 		isAPressed?: boolean;
 		el?: HTMLElement | undefined;
 	}
-	let { title = '', image = 'https://picsum.photos/400/225', isGamepadHovered = false, isAPressed = false, el = $bindable() }: Props = $props();
-	void el;
+	let { title = '', item, isGamepadHovered = false, isAPressed = false, el = $bindable() }: Props = $props();
+	let image = $state('/img/file.svg');
+
+	// The first image is fetched only once the tile scrolls into view.
+	$effect(() => {
+		const first = item?.images?.[0];
+		if (!el || !item || !first) return;
+		const { networkID } = item;
+		const observer = new IntersectionObserver(entries => {
+			if (!entries.some(entry => entry.isIntersecting)) return;
+			observer.disconnect();
+			catalogImageURL(networkID, first).then(
+				url => (image = url),
+				() => {}
+			);
+		});
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
 </script>
 
 <style>

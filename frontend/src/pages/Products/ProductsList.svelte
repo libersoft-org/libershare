@@ -117,7 +117,7 @@
 {:else}
 	<div class="items">
 		{#each items as item, index (item.id)}
-			<ProductsItem bind:el={itemElements[index]} title={item.title} image="/img/file.svg" isGamepadHovered={navHandle.controller.isSelected(getItemPos(index))} isAPressed={navHandle.controller.isPressed(getItemPos(index))} />
+			<ProductsItem bind:el={itemElements[index]} title={item.title} item={item.item} isGamepadHovered={navHandle.controller.isSelected(getItemPos(index))} isAPressed={navHandle.controller.isPressed(getItemPos(index))} />
 		{/each}
 	</div>
 {/if}

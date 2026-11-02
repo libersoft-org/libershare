@@ -1,5 +1,5 @@
 import { writable, type Writable } from 'svelte/store';
-import { type ICatalogItem, type ICatalogSyncStatus } from '@shared';
+import { type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
 import { api } from './api.ts';
 
 /** Categories an item can be filed under, in menu order (`all` is only a filter). */
@@ -21,6 +21,51 @@ export function followCatalogEvents(): void {
 	api.subscribe('catalog:changed', 'catalog:sync').catch(() => {
 		following = false;
 	});
+}
+
+const imageURLs = new Map<string, Promise<string>>();
+
+/**
+ * Object URL of an item image: the original bytes as a Blob of their own MIME type, never inserted
+ * as HTML. Fetched once per page visit; {@link releaseCatalogImages} frees them all.
+ */
+export function catalogImageURL(networkID: string, image: IImageRef): Promise<string> {
+	const id = `${networkID}|${image.hash}`;
+	let url = imageURLs.get(id);
+	if (!url) {
+		url = api.catalog.image(networkID, image.hash).then(({ data, mime }) => URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: mime })));
+		// A failed fetch is tried again next time, not remembered.
+		url.catch(() => imageURLs.delete(id));
+		imageURLs.set(id, url);
+	}
+	return url;
+}
+
+/** Free every image object URL, e.g. when the library is left. */
+export function releaseCatalogImages(): void {
+	for (const url of imageURLs.values()) url.then(URL.revokeObjectURL, () => {});
+	imageURLs.clear();
+}
+
+/** Read a picked file for upload: base64 of the original bytes, and its size if this WebView can decode it. */
+export async function readImageFile(file: File): Promise<{ data: string; mime: string; width: number; height: number }> {
+	const dataURL = await new Promise<string>((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(String(reader.result));
+		reader.onerror = () => reject(reader.error);
+		reader.readAsDataURL(file);
+	});
+	let width = 0;
+	let height = 0;
+	try {
+		const bitmap = await createImageBitmap(file);
+		width = bitmap.width;
+		height = bitmap.height;
+		bitmap.close();
+	} catch {
+		// Not decodable here: still uploaded unchanged, other systems may show it.
+	}
+	return { data: dataURL.slice(dataURL.indexOf(',') + 1), mime: file.type || 'application/octet-stream', width, height };
 }
 
 /** Enabled networks whose catalog this node follows. */

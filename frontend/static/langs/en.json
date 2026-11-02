@@ -111,7 +111,10 @@
 			"saved": "Changes saved",
 			"name": "Name",
 			"description": "Description",
-			"tags": "Tags (comma separated)"
+			"tags": "Tags (comma separated)",
+			"addImage": "Add image",
+			"image": "Image",
+			"imageUnsupported": "This system cannot show {mime} images"
 		},
 		"noNetwork": "Join a network to see its library.",
 		"empty": "Nothing in the library matches.",
@@ -136,7 +139,9 @@
 			"itemExists": "This LISH is already in the library",
 			"idUsed": "This LISH ID was used in the library for other content",
 			"itemNotFound": "The item is not in the library",
-			"full": "The library is full or the disk is low on space"
+			"full": "The library is full or the disk is low on space",
+			"imageInvalid": "The image is empty, too large or has an invalid type",
+			"imageNotFound": "No node of the network delivered this image"
 		},
 		"roles": {
 			"title": "Roles",

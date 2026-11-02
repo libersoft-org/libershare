@@ -111,7 +111,10 @@
 			"saved": "Změny uloženy",
 			"name": "Název",
 			"description": "Popis",
-			"tags": "Štítky (oddělené čárkou)"
+			"tags": "Štítky (oddělené čárkou)",
+			"addImage": "Přidat obrázek",
+			"image": "Obrázek",
+			"imageUnsupported": "Tento systém neumí zobrazit obrázky {mime}"
 		},
 		"noNetwork": "Připojte se k síti, abyste viděli její knihovnu.",
 		"empty": "V knihovně nic neodpovídá.",
@@ -136,7 +139,9 @@
 			"itemExists": "Tento LISH už v knihovně je",
 			"idUsed": "Toto ID LISHe už bylo v knihovně použito pro jiný obsah",
 			"itemNotFound": "Položka v knihovně není",
-			"full": "Knihovna je plná nebo dochází místo na disku"
+			"full": "Knihovna je plná nebo dochází místo na disku",
+			"imageInvalid": "Obrázek je prázdný, příliš velký nebo má neplatný typ",
+			"imageNotFound": "Obrázek se nepodařilo získat od žádného uzlu sítě"
 		},
 		"roles": {
 			"title": "Role",
