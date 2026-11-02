@@ -7,6 +7,9 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { api } from '../../scripts/api.ts';
 	import { formatBytes, type ICatalogItem } from '@shared';
+	import { LIBRARY_CATEGORIES } from '../../scripts/catalog.ts';
+	import Button from '../../components/Buttons/Button.svelte';
+	import Input from '../../components/Input/Input.svelte';
 	import ProductFile from './ProductFile.svelte';
 	interface Props {
 		areaID: string;
@@ -15,9 +18,66 @@
 		item: ICatalogItem;
 		onBack?: () => void;
 	}
-	let { areaID, position = CONTENT_POSITIONS.main, item, onBack }: Props = $props();
+	let { areaID, position = CONTENT_POSITIONS.main, item: initial, onBack }: Props = $props();
+	// The version this page last saved; the list behind it reloads on its own.
+	let saved = $state<ICatalogItem | null>(null);
+	let item = $derived(saved ?? initial);
 	let files = $derived([{ id: item.lishID, name: item.name, size: formatBytes(item.totalSize) }]);
 	let downloading = $state(false);
+	let busy = $state(false);
+	let editing = $state(false);
+	let confirmDelete = $state(false);
+	let name = $state('');
+	let description = $state('');
+	let tags = $state('');
+	let category = $state('');
+	let actionsRow = $derived(files.length + 1);
+
+	function startEdit(): void {
+		name = item.name;
+		description = item.description ?? '';
+		tags = (item.tags ?? []).join(', ');
+		category = item.contentType ?? 'other';
+		editing = true;
+	}
+
+	function nextCategory(): void {
+		category = LIBRARY_CATEGORIES[(LIBRARY_CATEGORIES.indexOf(category) + 1) % LIBRARY_CATEGORIES.length]!;
+	}
+
+	async function save(): Promise<void> {
+		if (busy) return;
+		busy = true;
+		try {
+			saved = await api.catalog.update(item.networkID, item.lishID, { name: name.trim(), description: description.trim(), tags: tags.split(',').map(tag => tag.trim()).filter(Boolean), contentType: category });
+			editing = false;
+			addNotification($t('library.product.saved'), 'success');
+		} catch (error) {
+			addNotification(translateError(error), 'error');
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function remove(): Promise<void> {
+		if (busy) return;
+		if (!confirmDelete) {
+			confirmDelete = true;
+			addNotification($t('library.product.deleteWarning'), 'warning');
+			return;
+		}
+		busy = true;
+		try {
+			await api.catalog.delete(item.networkID, item.lishID);
+			addNotification(tt('library.product.deleted', { name: item.name }), 'success');
+			onBack?.();
+		} catch (error) {
+			addNotification(translateError(error), 'error');
+		} finally {
+			busy = false;
+			confirmDelete = false;
+		}
+	}
 
 	async function download(): Promise<void> {
 		if (downloading) return;
@@ -119,6 +179,20 @@
 		width: 100%;
 	}
 
+	.detail .content .actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2vh;
+		width: 100%;
+	}
+
+	.detail .content .edit {
+		display: flex;
+		flex-direction: column;
+		gap: 1.5vh;
+		width: 100%;
+	}
+
 	.detail .content .files .title {
 		display: flex;
 		align-items: center;
@@ -152,7 +226,7 @@
 			<div class="facts">
 				<span>{$t('common.size')}: {formatBytes(item.totalSize)}</span>
 				<span>{$t('library.product.files')}: {item.fileCount}</span>
-				{#if item.contentType}<span>{$t('library.product.category')}: {item.contentType}</span>{/if}
+				{#if item.contentType}<span>{$t('library.product.category')}: {LIBRARY_CATEGORIES.includes(item.contentType) ? $t(`library.category.${item.contentType}`) : item.contentType}</span>{/if}
 				<span>{item.manifestPublisher ? $t('library.product.signed') : $t('library.product.unsigned')}</span>
 			</div>
 			{#if item.tags?.length}<div class="facts">{item.tags.join(', ')}</div>{/if}
@@ -163,5 +237,23 @@
 				<ProductFile name={file.name} size={file.size} rowY={rowIndex + 1} onDownload={() => void download()} />
 			{/each}
 		</div>
+		<div class="actions">
+			<Button label={$t('library.product.edit')} position={[0, actionsRow]} disabled={busy} onConfirm={() => (editing ? (editing = false) : startEdit())} />
+			<Button label={confirmDelete ? $t('library.product.deleteConfirm') : $t('library.product.delete')} position={[1, actionsRow]} disabled={busy} onConfirm={() => void remove()} />
+		</div>
+		{#if editing}
+			<div class="edit" role="group" data-mouse-activate-area={areaID}>
+				<Input bind:value={name} label={$t('library.product.name')} position={[0, actionsRow + 1]} />
+				<Input bind:value={description} label={$t('library.product.description')} multiline rows={4} position={[0, actionsRow + 2]} />
+				<Input bind:value={tags} label={$t('library.product.tags')} position={[0, actionsRow + 3]} />
+				<div class="actions">
+					<Button label={`${$t('library.product.category')}: ${LIBRARY_CATEGORIES.includes(category) ? $t(`library.category.${category}`) : category}`} position={[0, actionsRow + 4]} onConfirm={nextCategory} />
+				</div>
+				<div class="actions">
+					<Button label={$t('common.save')} position={[0, actionsRow + 5]} disabled={busy || !name.trim()} onConfirm={() => void save()} />
+					<Button label={$t('common.cancel')} position={[1, actionsRow + 5]} onConfirm={() => (editing = false)} />
+				</div>
+			</div>
+		{/if}
 	</div>
 </div>

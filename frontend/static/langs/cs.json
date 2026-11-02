@@ -102,7 +102,16 @@
 			"signed": "Podepsáno vydavatelem",
 			"unsigned": "Nepodepsaný manifest",
 			"downloadStarted": "Stahuje se {name}",
-			"alreadyHave": "{name} už máte"
+			"alreadyHave": "{name} už máte",
+			"edit": "Upravit",
+			"delete": "Odebrat z knihovny",
+			"deleteConfirm": "Opravdu odebrat?",
+			"deleteWarning": "Položka zmizí z knihovny na všech uzlech. Stiskněte ještě jednou pro odebrání.",
+			"deleted": "Položka {name} byla odebrána z knihovny",
+			"saved": "Změny uloženy",
+			"name": "Název",
+			"description": "Popis",
+			"tags": "Štítky (oddělené čárkou)"
 		},
 		"noNetwork": "Připojte se k síti, abyste viděli její knihovnu.",
 		"empty": "V knihovně nic neodpovídá.",

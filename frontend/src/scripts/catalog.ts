@@ -2,6 +2,9 @@ import { writable, type Writable } from 'svelte/store';
 import { type ICatalogItem, type ICatalogSyncStatus } from '@shared';
 import { api } from './api.ts';
 
+/** Categories an item can be filed under, in menu order (`all` is only a filter). */
+export const LIBRARY_CATEGORIES: readonly string[] = ['video', 'audio', 'image', 'document', 'archive', 'software', 'other'];
+
 /** Increases whenever the backend reports a changed library, so open views reload. */
 export const catalogRevision: Writable<number> = writable(0);
 /** Last sync progress the backend reported, per network. */
