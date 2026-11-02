@@ -394,7 +394,8 @@ Each request and answer is one MessagePack message, length-prefixed, at most 1 M
 | --- | --- |
 | `{ type: 'heads', catalog, genesis }` | `{ heads: hash[≤256], more, maxSeq, events, entries }` — `events` and `entries` are hints for progress display only |
 | `{ type: 'log', catalog, genesis, afterSeq, afterHash? }` | `{ events: [seq, blob][≤256, ≤512 KiB], complete }` or `{ mismatch: true }` |
-| `{ type: 'events', catalog, genesis, want: hash[≤64] }` | `{ events: blob[] }` |
+| `{ type: 'events', catalog, genesis, want: hash[≤64] }` | `{ events: blob[] }` (within the `log` byte budget) |
+| `{ type: 'blob', catalog, genesis, hash, offset }` | `{ size, data: bytes[≤512 KiB] }` from `offset`, or `{ error: 'not-found' }` |
 
 `log` returns the responder's events in its own storage order, in which a parent always comes before its children. The requester keeps a cursor per peer, `(afterSeq, afterHash)`, where `afterHash` chains the whole prefix of that peer's log:
 
@@ -405,13 +406,17 @@ Ci = SHA-256(C(i-1) || seq as 8 bytes big-endian || 32 bytes of the event hash)
 
 A responder whose log no longer has that prefix (a restored backup, lost commits after a power cut) answers `mismatch`, and the requester reads that peer's log from the start; events it already has are no-ops. The cursor moves in the same transaction as the events it covers.
 
+### Images
+
+An item names its images as `{ hash, mime, size, width, height }`; `hash` is `sha256:` + hex of the original file, which is stored and sent unchanged in its own format (no conversion, no fixed format list). A node serves with `blob` only images that a live item of that catalog names. The requester asks chunk by chunk from offset 0, accepts an answer only with the announced `size` and a non-empty chunk that continues at the requested offset, and stores the file only when its length and hash match the item; otherwise it tries another peer. An uploaded image stays reserved for 24 hours until an item names it; images no live item names are deleted.
+
 ### Gossip
 
 A node that writes an event also publishes `{ type: 'catalog_event', catalog, genesis, blob: base64url }` (at most 96 KiB) on the network topic. Receivers limit gossip per forwarding peer before checking any signature, and per author only for verified new events; whatever a limit drops arrives later through `log`.
 
 ### Synchronization and writes
 
-After joining, after a start and every 5 minutes, a node compares its catalog with up to three random peers of the topic and pulls their logs. It allows local writes only after it has pulled the whole log of at least one peer and compared successfully within the last 5 minutes; reading and downloading need neither. A download from the library fetches the manifest from peers of the network and imports only a manifest whose hash equals the pinned one.
+After joining, after a start and every 4 minutes, a node compares its catalog with up to three random peers of the topic and pulls their logs. It allows local writes only after it has pulled the whole log of at least one peer and compared successfully within the last 5 minutes; reading and downloading need neither. A download from the library fetches the manifest from peers of the network and imports only a manifest whose hash equals the pinned one.
 
 ### Security properties and limits
 
