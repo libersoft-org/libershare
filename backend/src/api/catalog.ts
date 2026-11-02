@@ -234,7 +234,8 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			assert(p, ['networkID', 'lishID']);
 			const key = keyOf(p.networkID);
 			const lishID = lishIDOf(p.lishID);
-			liveItem(key, lishID);
+			// An item in conflict is stored as deleted but can still be deleted; the replay decides.
+			if (!getCatalogEntry(db, key, lishID)) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, lishID);
 			await service.write(key.networkID, 'delete', { lishID });
 			return true;
 		},
