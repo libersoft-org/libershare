@@ -8,7 +8,7 @@ import { answerCatalogRequest, parseCatalogRequest } from '../../../src/catalog/
 import { CatalogService } from '../../../src/catalog/catalog-service.ts';
 import { rebuildCatalogState } from '../../../src/catalog/catalog-state.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
-import { getCatalogImage, initCatalogTables, pruneCatalogImages, type CatalogKey } from '../../../src/db/catalog.ts';
+import { catalogImageRef, getCatalogImage, initCatalogTables, pruneCatalogImages, type CatalogKey } from '../../../src/db/catalog.ts';
 import { identity, NETWORK_A, putBody, signedEvent } from './helpers.ts';
 
 const founder = await identity(70);
@@ -56,6 +56,20 @@ describe('uploading an image', () => {
 		expect(() => storeUploadedImage(db, KEY, { data: PNG, mime: 'text/html; x', width: 1, height: 1 }, 0)).toThrow(invalid);
 		expect(() => storeUploadedImage(db, KEY, { data: PNG, mime: 'image/png', width: -1, height: 1 }, 0)).toThrow(invalid);
 	});
+
+	it('reports the type already stored for the same bytes', () => {
+		const db = database();
+		storeUploadedImage(db, KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
+		expect(storeUploadedImage(db, KEY, { data: PNG, mime: 'image/x-other', width: 1, height: 1 }, 0).mime).toBe('image/png');
+	});
+
+	it('keeps a large original in chunks and returns it whole', () => {
+		const db = database();
+		const big = new Uint8Array(CATALOG_IMAGE_LIMITS.chunkBytes * 2 + 5).map((_, i) => i % 199);
+		const ref = storeUploadedImage(db, KEY, { data: big, mime: 'image/png', width: 1, height: 1 }, 0);
+		expect(getCatalogImage(db, KEY, ref.hash)?.data).toEqual(big);
+		expect(db.query('SELECT COUNT(*) AS n FROM catalog_image_chunks').get()).toEqual({ n: 3 });
+	});
 });
 
 describe('fetching an image chunk by chunk', () => {
@@ -85,6 +99,14 @@ describe('fetching an image chunk by chunk', () => {
 		await expect(
 			fetchCatalogImage(
 				readerOf(big, (_, _chunk) => ({ size: big.byteLength, data: new Uint8Array(CATALOG_IMAGE_LIMITS.chunkBytes + 1) })),
+				expected,
+				signal
+			)
+		).rejects.toThrow('bad image chunk');
+		// One byte at a time would take millions of rounds: shorter chunks than an honest peer sends are refused.
+		await expect(
+			fetchCatalogImage(
+				readerOf(big, (_, chunk) => ({ size: big.byteLength, data: chunk.subarray(0, 1) })),
 				expected,
 				signal
 			)
@@ -156,6 +178,61 @@ describe('catalog service image', () => {
 		const image = await svc.image(NETWORK_A, ref.hash);
 		expect(image.data).toEqual(PNG);
 		expect(getCatalogImage(db, KEY, ref.hash)?.data).toEqual(PNG);
+	});
+
+	it('fetches one image at a time and does not ask again right after every peer failed', async () => {
+		const ref = storeUploadedImage(database(), KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
+		const otherRef = storeUploadedImage(database(), KEY, { data: new Uint8Array(PNG.length).fill(7), mime: 'image/png', width: 1, height: 1 }, 0);
+		const db = database();
+		const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
+		await store.admit(KEY, [await signedEvent(founder, { kind: 'put', body: { ...putBody('a'), images: [ref, otherRef] } })], { sourcePeer: 's', allowPending: false });
+		rebuildCatalogState(db, KEY, founder.peerID);
+		let running = 0;
+		let most = 0;
+		let opened = 0;
+		const svc = new CatalogService({
+			db,
+			getNetwork: () => ({ signAsNode: founder.signer.signAsNode, getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => ['empty'], dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
+			networks: { trustedOwnerOf: () => founder.peerID, joinedNetworkIDs: () => [NETWORK_A], addMembershipListener: () => () => {} },
+			freeDiskBytes: async () => 1e12,
+			emit: () => {},
+			// Comparison rounds open clients too; only image requests are counted.
+			openClient: async peer => ({
+				peer,
+				heads: async () => Promise.reject(new Error('unused')),
+				log: async () => Promise.reject(new Error('unused')),
+				events: async () => Promise.reject(new Error('unused')),
+				blob: async () => {
+					running++;
+					opened++;
+					most = Math.max(most, running);
+					await Bun.sleep(20);
+					running--;
+					return { size: 0, data: new Uint8Array() };
+				},
+				close: async () => {},
+			}),
+		});
+		services.push(svc);
+		svc.start();
+		await Bun.sleep(20);
+		const before = opened;
+		const results = await Promise.allSettled([svc.image(NETWORK_A, ref.hash), svc.image(NETWORK_A, otherRef.hash)]);
+		expect(results.map(r => r.status)).toEqual(['rejected', 'rejected']);
+		expect(most).toBe(1);
+		expect(opened - before).toBe(2);
+		await expect(svc.image(NETWORK_A, ref.hash)).rejects.toMatchObject({ code: ErrorCodes.CATALOG_IMAGE_NOT_FOUND });
+		expect(opened - before).toBe(2);
+	});
+
+	it('takes size and type from the item the caller names', async () => {
+		const db = database();
+		const ref = storeUploadedImage(database(), KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
+		const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
+		await store.admit(KEY, [await signedEvent(founder, { kind: 'put', body: { ...putBody('a-liar'), images: [{ ...ref, size: ref.size + 1, mime: 'image/x-wrong' }] } }), await signedEvent(founder, { kind: 'put', body: { ...putBody('b-honest', 'b-honest', '2'), images: [ref] } })], { sourcePeer: 's', allowPending: false });
+		rebuildCatalogState(db, KEY, founder.peerID);
+		expect(catalogImageRef(db, KEY, ref.hash, 'b-honest')).toEqual({ mime: 'image/png', size: ref.size });
+		expect(catalogImageRef(db, KEY, ref.hash, 'missing')).toBeNull();
 	});
 
 	it('refuses an image no live item refers to without asking anyone', async () => {

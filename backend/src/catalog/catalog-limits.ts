@@ -41,4 +41,8 @@ export const CATALOG_IMAGE_LIMITS = {
 	reservationMs: 86400000,
 	/** Peers asked in turn for an image this node does not have. */
 	fetchPeers: 3,
+	/** Longest time one peer gets to deliver a whole image. */
+	fetchTimeoutMs: 120000,
+	/** After no peer delivered an image, it is not asked for again before this. */
+	retryAfterMs: 60000,
 } as const;

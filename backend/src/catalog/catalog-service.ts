@@ -1,9 +1,9 @@
 import { type Database } from 'bun:sqlite';
 import type { Stream } from '@libp2p/interface';
-import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent } from '@shared';
+import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent, type IImageRef } from '@shared';
 import { decode } from '../protocol/codec.ts';
 import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogParents, countCatalogEntries, getCatalogImage, getCatalogSyncState, pruneCatalogImages, putCatalogImage, setCatalogSyncState, type CatalogImage, type CatalogKey } from '../db/catalog.ts';
-import { fetchCatalogImage } from './catalog-blobs.ts';
+import { fetchCatalogImage, storeUploadedImage, type CatalogImageUpload } from './catalog-blobs.ts';
 import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
 import { replayCatalog } from './catalog-replay.ts';
@@ -13,7 +13,7 @@ import { CatalogStore } from './catalog-store.ts';
 import { CatalogStreamClient, serveCatalogStream } from './catalog-stream.ts';
 import { syncCatalogFromPeer, type CatalogPeerClient, type CatalogSessionResult } from './catalog-sync.ts';
 import { CATALOG_PROTOCOL, lishTopic } from '../protocol/constants.ts';
-import { CATALOG_IMAGE_LIMITS, type CatalogLimitsProvider } from './catalog-limits.ts';
+import { CATALOG_IMAGE_LIMITS, CATALOG_STORE_LIMITS, type CatalogLimitsProvider } from './catalog-limits.ts';
 
 /** Timing and rate limits of the catalog service. */
 export const CATALOG_SERVICE_TIMING = {
@@ -563,30 +563,58 @@ export class CatalogService {
 	}
 
 	private readonly imageFetches = new Map<string, Promise<CatalogImage>>();
+	private readonly imageFailures = new Map<string, number>();
+	/** Image fetches run one at a time: peers allow few streams, and each holds the whole file. */
+	private imageQueue: Promise<unknown> = Promise.resolve();
+
+	/** Disk space left above the catalog's free-space floor allows storing `bytes` more. */
+	private async roomFor(bytes: number): Promise<boolean> {
+		const floor = (this.deps.limits?.() ?? CATALOG_STORE_LIMITS).minFreeDisk;
+		return (await this.deps.freeDiskBytes()) - bytes >= floor;
+	}
+
+	/** Store an uploaded original for an item about to name it (see {@link storeUploadedImage}). */
+	async uploadImage(networkID: string, upload: CatalogImageUpload): Promise<IImageRef> {
+		const entry = this.tracked.get(networkID);
+		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		if (!(await this.roomFor(upload.data.byteLength))) throw new CodedError(ErrorCodes.CATALOG_FULL, 'free disk space');
+		return storeUploadedImage(this.deps.db, entry.key, upload, this.now());
+	}
 
 	/**
-	 * The original of an image a live item of the library refers to: from the local store, or pulled
-	 * from up to {@link CATALOG_IMAGE_LIMITS.fetchPeers} random peers of the network in turn and
-	 * checked against the size and hash the item names before it is stored.
+	 * The original of an image a live item of the library refers to (that item, when `lishID` is
+	 * given): from the local store, or pulled from up to {@link CATALOG_IMAGE_LIMITS.fetchPeers}
+	 * random peers of the network in turn and checked against the size and hash the item names
+	 * before it is stored. An image no peer delivered is not asked for again for a while.
 	 */
-	async image(networkID: string, hash: string): Promise<CatalogImage> {
+	async image(networkID: string, hash: string, lishID?: string): Promise<CatalogImage> {
 		const entry = this.tracked.get(networkID);
 		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
 		const { key } = entry;
 		const stored = getCatalogImage(this.deps.db, key, hash);
 		if (stored) return stored;
-		const ref = catalogImageRef(this.deps.db, key, hash);
+		const ref = catalogImageRef(this.deps.db, key, hash, lishID);
 		if (!ref) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
-		const id = `${networkID}|${hash}`;
+		const id = `${networkID}|${hash}|${ref.size}|${ref.mime}`;
+		if ((this.imageFailures.get(id) ?? 0) > this.now()) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
 		let fetching = this.imageFetches.get(id);
 		if (!fetching) {
-			fetching = this.fetchImage(entry, hash, ref).finally(() => this.imageFetches.delete(id));
+			const run = this.imageQueue.then(() => this.fetchImage(entry, hash, ref));
+			this.imageQueue = run.catch(() => {});
+			fetching = run
+				.catch(error => {
+					this.imageFailures.set(id, this.now() + CATALOG_IMAGE_LIMITS.retryAfterMs);
+					throw error;
+				})
+				.finally(() => this.imageFetches.delete(id));
 			this.imageFetches.set(id, fetching);
 		}
 		return fetching;
 	}
 
 	private async fetchImage(entry: Tracked, hash: string, ref: { mime: string; size: number }): Promise<CatalogImage> {
+		if (this.stopped || entry.abort.signal.aborted) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
+		if (!(await this.roomFor(ref.size))) throw new CodedError(ErrorCodes.CATALOG_FULL, 'free disk space');
 		const network = this.deps.getNetwork();
 		const self = network.getNodeInfo()?.peerID;
 		const random = this.deps.random ?? Math.random;

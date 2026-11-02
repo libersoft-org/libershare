@@ -660,8 +660,8 @@ class CatalogAPI {
 	}
 
 	/** The original of an item image (base64), fetched from peers of the network when needed. */
-	image(networkID: string, hash: string): Promise<{ hash: string; mime: string; size: number; data: string }> {
-		return this.client.call('catalog.image', { networkID, hash });
+	image(networkID: string, hash: string, lishID?: string): Promise<{ hash: string; mime: string; size: number; data: string }> {
+		return this.client.call('catalog.image', { networkID, hash, ...(lishID ? { lishID } : {}) });
 	}
 
 	/** Compare with peers now instead of at the next round. */

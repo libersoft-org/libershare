@@ -15,11 +15,11 @@
 	$effect(() => {
 		const first = item?.images?.[0];
 		if (!el || !item || !first) return;
-		const { networkID } = item;
+		const { networkID, lishID } = item;
 		const observer = new IntersectionObserver(entries => {
 			if (!entries.some(entry => entry.isIntersecting)) return;
 			observer.disconnect();
-			catalogImageURL(networkID, first).then(
+			catalogImageURL(networkID, first, lishID).then(
 				url => (image = url),
 				() => {}
 			);

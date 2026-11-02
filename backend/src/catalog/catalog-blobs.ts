@@ -28,26 +28,30 @@ export function storeUploadedImage(db: Database, key: CatalogKey, upload: Catalo
 	if (!/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mime) || Buffer.byteLength(mime) > CATALOG_LIMITS.maxMimeBytes) throw new CodedError(ErrorCodes.CATALOG_IMAGE_INVALID, 'mime');
 	for (const value of [width, height]) if (!Number.isSafeInteger(value) || value < 0) throw new CodedError(ErrorCodes.CATALOG_IMAGE_INVALID, 'dimensions');
 	const hash = catalogImageHash(data);
-	putCatalogImage(db, key, { hash, mime, size: data.byteLength, data }, now + CATALOG_IMAGE_LIMITS.reservationMs);
-	return { hash, mime, size: data.byteLength, width, height };
+	// The same bytes stored earlier (e.g. fetched from a peer) keep their recorded type.
+	const stored = putCatalogImage(db, key, { hash, mime, size: data.byteLength, data }, now + CATALOG_IMAGE_LIMITS.reservationMs);
+	return { hash, mime: stored.mime, size: stored.size, width, height };
 }
 
 /** Asks one peer for one chunk of an image. */
 export type CatalogBlobReader = (offset: number, signal: AbortSignal) => Promise<CatalogBlobResponse>;
 
 /**
- * Pull an image from one peer chunk by chunk. Every answer must keep the announced size and
- * continue exactly at the requested offset; the whole file must match the size and hash the item
- * names. Anything else throws, and nothing of it is stored.
+ * Pull an image from one peer chunk by chunk, within {@link CATALOG_IMAGE_LIMITS.fetchTimeoutMs}.
+ * Every answer must keep the announced size and be exactly the chunk an honest peer sends from the
+ * requested offset; the whole file must match the size and hash the item names. Anything else
+ * throws, and nothing of it is stored.
  */
 export async function fetchCatalogImage(read: CatalogBlobReader, expected: { hash: string; size: number }, signal: AbortSignal): Promise<Uint8Array> {
 	if (expected.size <= 0 || expected.size > CATALOG_IMAGE_LIMITS.maxImageBytes) throw new Error('image size out of bounds');
+	const deadline = AbortSignal.any([signal, AbortSignal.timeout(CATALOG_IMAGE_LIMITS.fetchTimeoutMs)]);
 	const data = new Uint8Array(expected.size);
 	let offset = 0;
 	while (offset < expected.size) {
-		const answer = await read(offset, signal);
+		if (deadline.aborted) throw new Error('image fetch timed out');
+		const answer = await read(offset, deadline);
 		if (answer.size !== expected.size) throw new Error('peer announced another size');
-		if (!(answer.data instanceof Uint8Array) || answer.data.byteLength === 0 || answer.data.byteLength > CATALOG_IMAGE_LIMITS.chunkBytes || offset + answer.data.byteLength > expected.size) throw new Error('bad image chunk');
+		if (!(answer.data instanceof Uint8Array) || answer.data.byteLength !== Math.min(CATALOG_IMAGE_LIMITS.chunkBytes, expected.size - offset)) throw new Error('bad image chunk');
 		data.set(answer.data, offset);
 		offset += answer.data.byteLength;
 	}

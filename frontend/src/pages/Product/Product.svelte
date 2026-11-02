@@ -46,7 +46,7 @@
 		imageError = '';
 		if (!ref) return;
 		let current = true;
-		catalogImageURL(item.networkID, ref).then(
+		catalogImageURL(item.networkID, ref, item.lishID).then(
 			url => current && (imageURL = url),
 			error => current && (imageError = translateError(error))
 		);

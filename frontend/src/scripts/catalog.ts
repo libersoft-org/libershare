@@ -29,14 +29,15 @@ const imageURLs = new Map<string, Promise<string>>();
  * Object URL of an item image: the original bytes as a Blob of their own MIME type, never inserted
  * as HTML. Fetched once per page visit; {@link releaseCatalogImages} frees them all.
  */
-export function catalogImageURL(networkID: string, image: IImageRef): Promise<string> {
+export function catalogImageURL(networkID: string, image: IImageRef, lishID?: string): Promise<string> {
 	const id = `${networkID}|${image.hash}`;
 	let url = imageURLs.get(id);
 	if (!url) {
-		url = api.catalog.image(networkID, image.hash).then(({ data, mime }) => URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: mime })));
-		// A failed fetch is tried again next time, not remembered.
-		url.catch(() => imageURLs.delete(id));
-		imageURLs.set(id, url);
+		const created = api.catalog.image(networkID, image.hash, lishID).then(({ data, mime }) => URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: mime })));
+		// A failed fetch is tried again next time, not remembered; a later visit's entry stays.
+		created.catch(() => imageURLs.get(id) === created && imageURLs.delete(id));
+		imageURLs.set(id, created);
+		url = created;
 	}
 	return url;
 }

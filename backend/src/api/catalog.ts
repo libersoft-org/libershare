@@ -2,8 +2,7 @@ import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedErro
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
 import { suggestContentType } from '../catalog/catalog-content-type.ts';
 import { type CatalogService } from '../catalog/catalog-service.ts';
-import { getCatalogEntry, getCatalogImage, listCatalogRoles, releaseCatalogImageReservations, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
-import { storeUploadedImage } from '../catalog/catalog-blobs.ts';
+import { extendCatalogImageReservations, getCatalogEntry, getCatalogImage, listCatalogRoles, releaseCatalogImageReservations, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
 import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
 import { verifyManifestSignature } from '../lish/manifest-signature.ts';
 import { type Database } from 'bun:sqlite';
@@ -32,8 +31,8 @@ export interface CatalogHandlers {
 	renounce(p: { networkID: string; role: CatalogRole }): Promise<ICatalogRole[]>;
 	compare(p: { networkID: string }): Promise<ICatalogSyncStatus>;
 	download(p: { networkID: string; lishID: string }): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }>;
-	addImage(p: { networkID: string; data: string; mime: string; width: number; height: number }): IImageRef;
-	image(p: { networkID: string; hash: string }): Promise<{ hash: string; mime: string; size: number; data: string }>;
+	addImage(p: { networkID: string; data: string; mime: string; width: number; height: number }): Promise<IImageRef>;
+	image(p: { networkID: string; hash: string; lishID?: string }): Promise<{ hash: string; mime: string; size: number; data: string }>;
 }
 
 /** Dependencies of the catalog handlers. */
@@ -111,14 +110,27 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 		return listCatalogRoles(db, key) as ICatalogRole[];
 	}
 
-	/** New images of an item must be stored here exactly as named, so this node can serve them. */
+	/**
+	 * An image the item already names must stay exactly as it was; a new one must be stored here as
+	 * named, so this node can serve it. Reservations of new images are extended for the write.
+	 */
 	function checkImages(key: CatalogKey, images: readonly IImageRef[], kept: readonly unknown[] = []): void {
-		const known = new Set((kept as IImageRef[]).map(image => image.hash));
+		const known = new Map((kept as IImageRef[]).map(image => [image.hash, image]));
 		for (const image of images) {
-			if (known.has(image.hash)) continue;
+			const old = known.get(image.hash);
+			if (old) {
+				if (old.mime !== image.mime || old.size !== image.size || old.width !== image.width || old.height !== image.height) throw new CodedError(ErrorCodes.CATALOG_IMAGE_INVALID, `${image.hash} changed`);
+				continue;
+			}
 			const stored = getCatalogImage(db, key, image.hash);
 			if (!stored || stored.size !== image.size || stored.mime !== image.mime) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, image.hash);
 		}
+		extendCatalogImageReservations(
+			db,
+			key,
+			images.map(image => image.hash),
+			Date.now() + CATALOG_IMAGE_LIMITS.reservationMs
+		);
 	}
 
 	return {
@@ -287,17 +299,17 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			}
 			throw lastError;
 		},
-		addImage(p) {
+		async addImage(p) {
 			assert(p, ['networkID', 'data', 'mime', 'width', 'height']);
 			const key = keyOf(p.networkID);
 			// Base64 of the largest original, so nothing bigger is decoded.
 			const data = assertString(p.data, 'data', Math.ceil(CATALOG_IMAGE_LIMITS.maxImageBytes / 3) * 4);
-			return storeUploadedImage(db, key, { data: new Uint8Array(Buffer.from(data, 'base64')), mime: assertString(p.mime, 'mime', CATALOG_LIMITS.maxMimeBytes), width: Number(p.width), height: Number(p.height) }, Date.now());
+			return service.uploadImage(key.networkID, { data: new Uint8Array(Buffer.from(data, 'base64')), mime: assertString(p.mime, 'mime', CATALOG_LIMITS.maxMimeBytes), width: Number(p.width), height: Number(p.height) });
 		},
 		async image(p) {
 			assert(p, ['networkID', 'hash']);
 			const key = keyOf(p.networkID);
-			const image = await service.image(key.networkID, assertString(p.hash, 'hash', 71));
+			const image = await service.image(key.networkID, assertString(p.hash, 'hash', 71), p.lishID === undefined ? undefined : lishIDOf(p.lishID));
 			return { hash: image.hash, mime: image.mime, size: image.size, data: Buffer.from(image.data).toString('base64') };
 		},
 		async compare(p) {
