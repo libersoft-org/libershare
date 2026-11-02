@@ -297,7 +297,7 @@ describe('replay review findings', () => {
 
 describe('concurrent first adds of one ID with different manifests', () => {
 	/** P's grant predates V's item; P then signs a back-dated add of the same ID with other content. */
-	function hijack(): { b: DagBuilder; gP: string; legitEdit: string; evil: string; gM: string } {
+	function hijack(): { b: DagBuilder; gP: string; gV: string; legitEdit: string; evil: string; gM: string } {
 		const b = new DagBuilder(F);
 		const gM = b.grant(F, M, 'moderator');
 		const gP = b.grant(F, P, 'publisher', { after: [gM] });
@@ -305,8 +305,30 @@ describe('concurrent first adds of one ID with different manifests', () => {
 		const legit = b.put(P2, 'item', { via: gV, after: [gV], manifest: 'a', name: 'legit' });
 		const legitEdit = b.put(P2, 'item', { via: gV, after: [legit], manifest: 'a', name: 'legit2' });
 		const evil = b.put(P, 'item', { via: gP, after: [gP], manifest: 'b', name: 'evil' });
-		return { b, gP, legitEdit, evil, gM };
+		return { b, gP, gV, legitEdit, evil, gM };
 	}
+
+	it('never lets a lower role contest an add of a higher one', () => {
+		const b = new DagBuilder(F);
+		const gP = b.grant(F, P, 'publisher');
+		b.put(F, 'item', { after: [gP], manifest: 'a', name: 'founder' });
+		b.put(P, 'item', { via: gP, after: [gP], manifest: 'b', name: 'evil' });
+		const item = b.replay().items.get('item')!;
+		expect(item.deleted).toBe(false);
+		expect(item.live!.body.name).toBe('founder');
+	});
+
+	it('keeps an ID that ended in a conflict unused, whichever manifest comes back', () => {
+		const { b, gV, gP, legitEdit, evil, gM } = hijack();
+		const moderated = b.delete(M, 'item', { via: gM, after: [evil, legitEdit] });
+		const legitAgain = b.put(P2, 'item', { via: gV, after: [moderated], manifest: 'a', name: 'legit3' });
+		const evilAgain = b.put(P, 'item', { via: gP, after: [moderated], manifest: 'b', name: 'evil3' });
+		const result = b.replay();
+		expect(result.valid.has(moderated)).toBe(true);
+		expect(result.valid.has(legitAgain)).toBe(false);
+		expect(result.valid.has(evilAgain)).toBe(false);
+		expect(result.items.get('item')!.deleted).toBe(true);
+	});
 
 	it('hides the item instead of letting the back-dated add replace its content', () => {
 		const { b } = hijack();
