@@ -430,19 +430,19 @@ A member can report a live library item. Reports are not catalog events: they ne
 
 **Recipients.** Every Peer ID with a live role whose permissions include receiving reports in the replayed role table, except the reporter. The set is recomputed before every delivery attempt: a recipient who lost the role while a report is pending is dropped, a new holder is added. A report already received is not taken back.
 
-**Report.** The reporter picks a random 32-byte content key and encrypts `{ lishID, manifestHash, name, reason }` (JSON, reason at most 2048 bytes of UTF-8) with `crypto_secretbox` under a random 24-byte nonce. The signed core is
+**Report.** The reporter picks a random 32-byte content key and encrypts `{ lishID, manifestHash, name, reason }` (MessagePack; reason at most 2048 bytes of UTF-8, the item name made well-formed and cut to its limit) with `crypto_secretbox` under a random 24-byte nonce. The signed core is
 
 ```ts
-core = { v: 1, catalog, genesis, reporter, created, nonce, box }; // nonce and box in base64url inside the signed text
+core = { v: 1, catalog, genesis, reporter, created, nonce, keyHash, box }; // keyHash = hex SHA-256 of the content key; nonce and box in base64url inside the signed text
 signature = Ed25519(reporterKey, "libershare/catalog-report/v1\n" + canonicalJSON(core))
 reportID = "sha256:" + hex(SHA-256("libershare/catalog-report/v1\n" + canonicalJSON(core)))
 ```
 
-For each recipient the content key is sealed with `crypto_box_seal` to the X25519 key converted from the recipient's Ed25519 Peer ID key. Nobody else can read the reason or the item. The reporter's `created` is informative only.
+For each recipient the content key is sealed with `crypto_box_seal` to the X25519 key converted from the recipient's Ed25519 Peer ID key. Nobody else can read the reason or the item. Because `keyHash` is signed and a recipient checks it against the key it unsealed, one report ID cannot show different texts to different recipients. The reporter's `created` is informative only.
 
-**Exchange.** One stream per delivery. The reporter sends one length-prefixed MessagePack frame (at most 16 KiB): the core fields, `sig`, `to` (the recipient's Peer ID) and `key` (the sealed content key). The recipient answers with one frame, `{ ack: reportID }` or `{ error }` with `invalid`, `unknown-catalog`, `not-recipient`, `not-member`, `not-authorized` or `busy`.
+**Exchange.** One stream per delivery. The reporter sends one length-prefixed MessagePack frame (at most 16 KiB): the core fields (`keyHash` included), `sig`, `to` (the recipient's Peer ID) and `key` (the sealed content key). The recipient answers with one frame, `{ ack: reportID }` or `{ error }` with `invalid`, `unknown-catalog`, `not-recipient`, `not-member`, `not-authorized` or `busy`.
 
-**Receiving.** In this order, stopping at the first failure: the sender's rate (30 reports per peer and hour), the closed schema and sizes, `to` is this node, the catalog is followed, the sender is the reporter and a member of the network topic, the report is not in the inbox yet (a repeat is acknowledged again), the signature, this node holds a role that receives reports, the inbox caps (1000 per network, 100 per reporter), and finally the decryption. Only then is the report stored and acknowledged.
+**Receiving.** In this order, stopping at the first failure: before a stream gets a slot, the peer must be a topic peer or recent member of a followed network, and its first frame must arrive within 5 seconds; then the sender's rate (30 reports per peer and hour), the closed schema and sizes, `to` is this node, the catalog is followed, the sender is the reporter and a member of the network topic, the report is not in the inbox yet (a repeat is acknowledged again), the signature, this node holds a role that receives reports, and finally the decryption. The report is stored only if the network is still followed, and acknowledged. An inbox keeps one report per reporter and item (the newer replaces the older), at most 1000 per network and 100 per reporter (the oldest go first, a new report is never refused for that), and forgets reports after 30 days.
 
 **Delivery.** Sending needs the same state as a write (whole log loaded, compared recently). The report is stored first in a local outbox with one delivery row per recipient. A retry loop attempts each pending delivery separately: after a failure the wait starts at 30 seconds, doubles per attempt and stops growing at 6 hours; a delivery ends with an acknowledgement, with the recipient losing the right, or after 14 days. An acknowledgement ends delivery to that recipient only. There is no mailbox: an offline recipient gets the report when it comes back and a retry reaches it. The limits live in one place in the code (`CATALOG_REPORT_LIMITS`).
 
