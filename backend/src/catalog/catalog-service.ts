@@ -92,6 +92,8 @@ interface Tracked {
 	target?: number;
 	peerEntries?: number;
 	lastEmit: number;
+	/** The last round found nobody to compare with (e.g. right after start): retry soon. */
+	waitingForPeers: boolean;
 }
 
 interface Window {
@@ -155,14 +157,14 @@ export class CatalogService {
 		const joined = new Set(this.deps.networks.joinedNetworkIDs());
 		for (const id of joined) if (!this.tracked.has(id)) this.track(id);
 		for (const id of this.tracked.keys()) if (!joined.has(id)) this.untrack(id);
-		// A catalog that cannot be written yet (nobody to compare with at the last round) retries
-		// soon instead of waiting for the next full interval.
-		for (const id of this.tracked.keys()) if (!this.writable(id)) void this.compare(id);
+		// A catalog that cannot be written yet, or whose last round had nobody to ask (a restarted
+		// node that missed events while down), retries soon instead of after the full interval.
+		for (const [id, entry] of this.tracked) if (entry.waitingForPeers || !this.writable(id)) void this.compare(id);
 	}
 
 	private track(networkID: string): void {
 		if (this.stopped || this.tracked.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
-		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0 };
+		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true };
 		this.tracked.set(networkID, entry);
 		void this.compare(networkID);
 	}
@@ -197,6 +199,7 @@ export class CatalogService {
 		const network = this.deps.getNetwork();
 		const self = network.getNodeInfo()?.peerID;
 		const candidates = onlyPeer ? [onlyPeer] : this.pickPeers(network.getTopicPeers(key.networkID).filter(peer => peer !== self));
+		entry.waitingForPeers = candidates.length === 0;
 		if (candidates.length === 0) {
 			this.setPhase(entry, 'idle', true);
 			return;
