@@ -59,6 +59,25 @@ function measure(name: string, builder: DagBuilder): void {
 	for (let p = 0; p < grants.length; p++) builder.revoke(founder, grants[p]!, { after: [tips[p]!] });
 	measure('revocations', builder);
 }
+// One publisher edits one item over and over (review of 2 Nov 2026: was quadratic).
+{
+	const builder = new DagBuilder(founder);
+	const grant = builder.grant(founder, publishers[0]!, 'publisher');
+	let last = builder.put(publishers[0]!, 'item', { via: grant, after: [grant] });
+	for (let i = 0; i < 16_000; i++) last = builder.put(publishers[0]!, 'item', { via: grant, after: [last], name: `edit-${i}` });
+	measure('edits of one item', builder);
+}
+
+// A holder gives up its role thousands of times at once over a long history.
+{
+	const builder = new DagBuilder(founder);
+	const grant = builder.grant(founder, publishers[0]!, 'publisher');
+	let head = builder.put(publishers[0]!, 'x0', { via: grant, after: [grant] });
+	for (let i = 1; i < 20_000; i++) head = builder.put(publishers[0]!, `x${i}`, { via: grant, after: [head] });
+	for (let i = 0; i < 4000; i++) builder.revoke(publishers[0]!, grant, { via: grant, after: [head] });
+	measure('renounce flood', builder);
+}
+
 // What a node does after each stored batch: replay from SQLite and rewrite the derived tables.
 {
 	const db = new Database(':memory:');
