@@ -611,7 +611,8 @@
 				"showMore": "Zobrazit dalších {count} ({total} skrytých)"
 			},
 			"signedBootstrapServers": "Bootstrap servery podepsané vlastníkem",
-			"localBootstrapServers": "Vaše vlastní bootstrap servery"
+			"localBootstrapServers": "Vaše vlastní bootstrap servery",
+			"invalidLegacy": "Tato síť pochází ze starší verze: nemá vlastníka ani podpis, takže se k ní uzel nikdy nepřipojí. Smažte ji a importujte podepsanou definici od vlastníka."
 		},
 		"lishNetworkImport": {
 			"fromJSON": "Z LISHNET JSON",

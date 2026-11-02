@@ -334,6 +334,11 @@
 		flex-wrap: wrap;
 		gap: 1vh;
 	}
+
+	.network-invalid {
+		font-size: 1.8vh;
+		color: var(--color-warning);
+	}
 </style>
 
 {#if addEditSubPage.active}
@@ -384,6 +389,9 @@
 								{/if}
 							</div>
 							<div class="network-id">{network.networkID}</div>
+							{#if !network.owner || !network.sig}
+								<div class="network-invalid">{$t('settings.lishNetwork.invalidLegacy')}</div>
+							{/if}
 							{#if network.description}
 								<div class="description">
 									{#each network.description.split('\n') as line, li}{#if li > 0}<br />{/if}{line}{/each}

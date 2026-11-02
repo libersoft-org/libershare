@@ -611,7 +611,8 @@
 				"showMore": "Show {count} more ({total} hidden)"
 			},
 			"signedBootstrapServers": "Bootstrap servers signed by the owner",
-			"localBootstrapServers": "Your own bootstrap servers"
+			"localBootstrapServers": "Your own bootstrap servers",
+			"invalidLegacy": "This network comes from an older version: it has no owner and no signature, so the node never joins it. Delete it and import the owner’s signed definition."
 		},
 		"lishNetworkImport": {
 			"fromJSON": "From LISHNET JSON",
