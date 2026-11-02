@@ -144,7 +144,6 @@ export function initCatalogTables(db: Database): void {
 	`);
 	// Original images by hash, kept while a live item refers to them or an upload is reserved. The
 	// bytes are stored in transfer-sized chunks, so serving one chunk never reads the whole file.
-	db.run('DROP TABLE IF EXISTS catalog_images');
 	db.run(`
 		CREATE TABLE IF NOT EXISTS catalog_image_files (
 			network_id      TEXT NOT NULL,
