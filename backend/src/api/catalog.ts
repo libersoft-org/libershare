@@ -1,0 +1,211 @@
+import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IStoredLISH, type LISHid } from '@shared';
+import { catalogManifestHash } from '../catalog/catalog-event.ts';
+import { suggestContentType } from '../catalog/catalog-content-type.ts';
+import { type CatalogService } from '../catalog/catalog-service.ts';
+import { getCatalogEntry, listCatalogRoles, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
+import { verifyManifestSignature } from '../lish/manifest-signature.ts';
+import { type Database } from 'bun:sqlite';
+import { Utils } from '../utils.ts';
+import { MAX_SEARCH_QUERY_LENGTH } from '../protocol/constants.ts';
+
+const assert = Utils.assertParams;
+
+function assertString(value: unknown, name: string, maxLength: number, minLength: number = 1): string {
+	if (typeof value !== 'string' || value.length < minLength || value.length > maxLength) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `${name} must be a string of ${minLength}-${maxLength} characters`);
+	return value;
+}
+const MAX_PAGE = 200;
+
+/** Handlers of the `catalog.*` RPC methods. */
+export interface CatalogHandlers {
+	status(p: { networkID: string }): ICatalogSyncStatus;
+	list(p: { networkID: string; query?: string; offset?: number; limit?: number }): ICatalogItemPage;
+	get(p: { networkID: string; lishID: string }): ICatalogItem | null;
+	roles(p: { networkID: string }): ICatalogRole[];
+	add(p: { networkID: string; lishID: string; metadata?: ICatalogItemMetadata }): Promise<ICatalogItem>;
+	update(p: { networkID: string; lishID: string; metadata: ICatalogItemMetadata }): Promise<ICatalogItem>;
+	delete(p: { networkID: string; lishID: string }): Promise<boolean>;
+	grant(p: { networkID: string; subject: string; role: CatalogGrantableRole }): Promise<ICatalogRole[]>;
+	revoke(p: { networkID: string; subject: string; role: CatalogGrantableRole }): Promise<ICatalogRole[]>;
+	renounce(p: { networkID: string; role: CatalogRole }): Promise<ICatalogRole[]>;
+	compare(p: { networkID: string }): Promise<ICatalogSyncStatus>;
+}
+
+/** Dependencies of the catalog handlers. */
+export interface CatalogHandlerDeps {
+	readonly db: Database;
+	readonly service: CatalogService;
+	getLISH(lishID: LISHid): IStoredLISH | null;
+	localPeerID(): string | undefined;
+}
+
+/** The public form of a derived item row. */
+export function toCatalogItem(key: CatalogKey, row: CatalogEntryRow): ICatalogItem {
+	const item: Record<string, unknown> = { networkID: key.networkID, genesis: key.genesis, lishID: row.lishID, name: row.name ?? '', totalSize: row.totalSize ?? 0, fileCount: row.fileCount ?? 0, manifestHash: row.manifestHash, owner: row.owner ?? '', editor: row.editor ?? '', addedAs: row.addedAs ?? 'publisher', protected: row.protected === true };
+	for (const name of ['description', 'tags', 'contentType', 'images', 'manifestPublisher'] as const) if (row[name] !== undefined) item[name] = row[name];
+	return item as unknown as ICatalogItem;
+}
+
+function checkMetadata(metadata: unknown): ICatalogItemMetadata {
+	if (metadata === undefined) return {};
+	if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'metadata must be an object');
+	const m = metadata as Record<string, unknown>;
+	const out: ICatalogItemMetadata = {};
+	for (const key of Object.keys(m)) if (!['name', 'description', 'tags', 'contentType'].includes(key)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `unknown metadata field ${key}`);
+	if (m['name'] !== undefined) out.name = assertString(m['name'], 'name', CATALOG_LIMITS.maxNameBytes);
+	if (m['description'] !== undefined) out.description = assertString(m['description'], 'description', CATALOG_LIMITS.maxDescriptionBytes, 0);
+	if (m['contentType'] !== undefined) out.contentType = assertString(m['contentType'], 'contentType', CATALOG_LIMITS.maxContentTypeBytes);
+	if (m['tags'] !== undefined) {
+		if (!Array.isArray(m['tags']) || m['tags'].length > CATALOG_LIMITS.maxTags) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'tags must be a short list');
+		out.tags = [...new Set(m['tags'].map(tag => assertString(tag, 'tag', CATALOG_LIMITS.maxTagBytes).trim()).filter(Boolean))];
+	}
+	return out;
+}
+
+/**
+ * The `catalog.*` RPC handlers. Writes go through {@link CatalogService.write}, which signs only
+ * what a trial replay accepts; reads come from the derived tables, never from events directly.
+ */
+export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
+	const { db, service } = deps;
+
+	function keyOf(networkID: unknown): CatalogKey {
+		if (typeof networkID !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'networkID must be a string');
+		const key = service.keyOf(networkID);
+		if (!key) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		return key;
+	}
+
+	function liveItem(key: CatalogKey, lishID: string): ICatalogItem {
+		const row = getCatalogEntry(db, key, lishID);
+		if (!row || row.deleted) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, lishID);
+		return toCatalogItem(key, row);
+	}
+
+	function lishIDOf(value: unknown): string {
+		return assertString(value, 'lishID', CATALOG_LIMITS.maxLishIDBytes);
+	}
+
+	function rolesOf(key: CatalogKey): ICatalogRole[] {
+		return listCatalogRoles(db, key) as ICatalogRole[];
+	}
+
+	return {
+		status(p) {
+			assert(p, ['networkID']);
+			keyOf(p.networkID);
+			return service.status(p.networkID)!;
+		},
+		list(p) {
+			assert(p, ['networkID']);
+			const key = keyOf(p.networkID);
+			const query = p.query === undefined ? '' : assertString(p.query, 'query', MAX_SEARCH_QUERY_LENGTH, 0);
+			if (query.length > MAX_SEARCH_QUERY_LENGTH) throw new CodedError(ErrorCodes.SEARCH_QUERY_TOO_LONG);
+			const offset = Math.max(0, Math.floor(Number(p.offset ?? 0)) || 0);
+			const limit = Math.min(MAX_PAGE, Math.max(1, Math.floor(Number(p.limit ?? 50)) || 50));
+			const { entries, total } = searchCatalogEntries(db, key, query, offset, limit);
+			return { items: entries.map(row => toCatalogItem(key, row)), total };
+		},
+		get(p) {
+			assert(p, ['networkID', 'lishID']);
+			const key = keyOf(p.networkID);
+			const row = getCatalogEntry(db, key, lishIDOf(p.lishID));
+			return row && !row.deleted ? toCatalogItem(key, row) : null;
+		},
+		roles(p) {
+			assert(p, ['networkID']);
+			return rolesOf(keyOf(p.networkID));
+		},
+		async add(p) {
+			assert(p, ['networkID', 'lishID']);
+			const key = keyOf(p.networkID);
+			const lishID = lishIDOf(p.lishID);
+			const metadata = checkMetadata(p.metadata);
+			const lish = deps.getLISH(lishID);
+			if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
+			validateStableLISHShape(lish);
+			const signature = await verifyManifestSignature(lish);
+			const manifestHash = catalogManifestHash(lish);
+			const existing = getCatalogEntry(db, key, lishID);
+			// An ID is bound to one manifest for good; a live item is not added twice.
+			if (existing && existing.manifestHash !== manifestHash) throw new CodedError(ErrorCodes.CATALOG_ID_USED, lishID);
+			if (existing && !existing.deleted) throw new CodedError(ErrorCodes.CATALOG_ITEM_EXISTS, lishID);
+			const body: ICatalogPutBody = {
+				lishID,
+				manifest: signature.signed ? { hash: manifestHash, publisher: signature.publisher } : { hash: manifestHash },
+				name: metadata.name ?? lish.name ?? lishID,
+				totalSize: (lish.files ?? []).reduce((sum, file) => sum + file.size, 0),
+				fileCount: (lish.files ?? []).length,
+			};
+			const description = metadata.description ?? lish.description;
+			if (description) body.description = description;
+			if (metadata.tags?.length) body.tags = metadata.tags;
+			body.contentType = metadata.contentType ?? suggestContentType(lish);
+			await service.write(key.networkID, 'put', body);
+			return liveItem(key, lishID);
+		},
+		async update(p) {
+			assert(p, ['networkID', 'lishID', 'metadata']);
+			const key = keyOf(p.networkID);
+			const lishID = lishIDOf(p.lishID);
+			const metadata = checkMetadata(p.metadata);
+			const current = getCatalogEntry(db, key, lishID);
+			if (!current || current.deleted) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, lishID);
+			const body: ICatalogPutBody = {
+				lishID,
+				manifest: current.manifestPublisher ? { hash: current.manifestHash, publisher: current.manifestPublisher } : { hash: current.manifestHash },
+				name: metadata.name ?? current.name ?? lishID,
+				totalSize: current.totalSize ?? 0,
+				fileCount: current.fileCount ?? 0,
+			};
+			const description = metadata.description ?? current.description;
+			if (description) body.description = description;
+			const tags = metadata.tags ?? current.tags;
+			if (tags?.length) body.tags = tags;
+			const contentType = metadata.contentType ?? current.contentType;
+			if (contentType) body.contentType = contentType;
+			if (current.images) body.images = current.images as NonNullable<ICatalogPutBody['images']>;
+			await service.write(key.networkID, 'put', body);
+			return liveItem(key, lishID);
+		},
+		async delete(p) {
+			assert(p, ['networkID', 'lishID']);
+			const key = keyOf(p.networkID);
+			const lishID = lishIDOf(p.lishID);
+			liveItem(key, lishID);
+			await service.write(key.networkID, 'delete', { lishID });
+			return true;
+		},
+		async grant(p) {
+			assert(p, ['networkID', 'subject', 'role']);
+			const key = keyOf(p.networkID);
+			if (!(CATALOG_GRANTABLE_ROLES as readonly unknown[]).includes(p.role)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'unknown role');
+			await service.write(key.networkID, 'grant', { subject: assertString(p.subject, 'subject', 128), role: p.role });
+			return rolesOf(key);
+		},
+		async revoke(p) {
+			assert(p, ['networkID', 'subject', 'role']);
+			const key = keyOf(p.networkID);
+			const grants = rolesOf(key).filter(role => role.subject === p.subject && role.role === p.role && role.grant !== CATALOG_VIA_GENESIS);
+			if (grants.length === 0) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, 'no such live grant');
+			// One revocation per known live grant: a grant this node has not seen yet keeps the role.
+			for (const grant of grants) await service.write(key.networkID, 'revoke', { target: grant.grant });
+			return rolesOf(key);
+		},
+		async renounce(p) {
+			assert(p, ['networkID', 'role']);
+			const key = keyOf(p.networkID);
+			const self = deps.localPeerID();
+			const own = rolesOf(key).filter(role => role.subject === self && role.role === p.role);
+			if (own.length === 0) throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, 'no such own role');
+			for (const role of own) await service.write(key.networkID, 'revoke', { target: role.grant });
+			return rolesOf(key);
+		},
+		async compare(p) {
+			assert(p, ['networkID']);
+			const key = keyOf(p.networkID);
+			await service.compare(key.networkID);
+			return service.status(key.networkID)!;
+		},
+	};
+}

@@ -142,3 +142,66 @@ export interface ISignedCatalogEvent {
 	event: ICatalogEvent;
 	sig: string;
 }
+
+/** One live library item as the API returns it. */
+export interface ICatalogItem {
+	networkID: string;
+	genesis: string;
+	lishID: string;
+	name: string;
+	description?: string;
+	tags?: string[];
+	contentType?: string;
+	totalSize: number;
+	fileCount: number;
+	images?: IImageRef[];
+	/** Pinned manifest version: a download from the library accepts only this manifest. */
+	manifestHash: string;
+	/** Publisher of the manifest, present only when the manifest is signed. */
+	manifestPublisher?: string;
+	/** Peer ID that added the item; it stays theirs whoever edits it. */
+	owner: string;
+	/** Peer ID that made the current version. */
+	editor: string;
+	/** Role the item was added under. */
+	addedAs: CatalogRole;
+	/** Added by a founder or administrator: moderators may not touch it. */
+	protected: boolean;
+}
+
+/** A live role in a catalog and the grant (or `genesis`) it comes from. */
+export interface ICatalogRole {
+	subject: string;
+	role: CatalogRole;
+	grant: string;
+}
+
+/** Page of library items. */
+export interface ICatalogItemPage {
+	items: ICatalogItem[];
+	total: number;
+}
+
+/** Sync progress and freshness of a library. Peer counts are unverified hints and never decide anything. */
+export interface ICatalogSyncStatus {
+	networkID: string;
+	genesis: string;
+	phase: 'idle' | 'comparing' | 'fetching' | 'done' | 'failed' | 'full';
+	fetched: number;
+	target?: number;
+	peerEntries?: number;
+	entries: number;
+	/** Rights are final once the whole log of at least one peer is loaded. */
+	rolesFinal: boolean;
+	comparedPeers: number;
+	lastComparedAt?: number;
+	writable: boolean;
+}
+
+/** Editable metadata of a library item; the manifest itself never changes under an ID. */
+export interface ICatalogItemMetadata {
+	name?: string;
+	description?: string;
+	tags?: string[];
+	contentType?: string;
+}

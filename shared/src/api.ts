@@ -1,4 +1,4 @@
-import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus } from './index.ts';
+import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus, type ICatalogItem, type ICatalogItemPage, type ICatalogRole, type ICatalogSyncStatus, type ICatalogItemMetadata, type CatalogGrantableRole, type CatalogRole } from './index.ts';
 import { toNetworkMutationResponse, type NetworkMutationResponse } from './network-mutation.ts';
 
 type EventCallback = (data: any) => void;
@@ -29,6 +29,7 @@ export class API {
 	readonly transfer: TransferAPI;
 	readonly search: SearchAPI;
 	readonly upload: UploadAPI;
+	readonly catalog: CatalogAPI;
 
 	constructor(client: IWsClient) {
 		this.client = client;
@@ -41,6 +42,7 @@ export class API {
 		this.transfer = new TransferAPI(client);
 		this.search = new SearchAPI(client);
 		this.upload = new UploadAPI(client);
+		this.catalog = new CatalogAPI(client);
 	}
 
 	// Raw call access. `timeoutMs` is forwarded to the client, which arms a timer only
@@ -595,3 +597,60 @@ class SearchAPI {
 }
 
 export type { LishSearchResult };
+
+class CatalogAPI {
+	private readonly client: IWsClient;
+
+	constructor(client: IWsClient) {
+		this.client = client;
+	}
+
+	status(networkID: string): Promise<ICatalogSyncStatus> {
+		return this.client.call<ICatalogSyncStatus>('catalog.status', { networkID });
+	}
+
+	list(networkID: string, options: { query?: string; offset?: number; limit?: number } = {}): Promise<ICatalogItemPage> {
+		return this.client.call<ICatalogItemPage>('catalog.list', { networkID, ...options });
+	}
+
+	get(networkID: string, lishID: string): Promise<ICatalogItem | null> {
+		return this.client.call<ICatalogItem | null>('catalog.get', { networkID, lishID });
+	}
+
+	roles(networkID: string): Promise<ICatalogRole[]> {
+		return this.client.call<ICatalogRole[]>('catalog.roles', { networkID });
+	}
+
+	/** Add a local LISH to the library under its current manifest. */
+	add(networkID: string, lishID: string, metadata: ICatalogItemMetadata = {}): Promise<ICatalogItem> {
+		return this.client.call<ICatalogItem>('catalog.add', { networkID, lishID, metadata });
+	}
+
+	/** Change the card of a live item; its manifest stays pinned. */
+	update(networkID: string, lishID: string, metadata: ICatalogItemMetadata): Promise<ICatalogItem> {
+		return this.client.call<ICatalogItem>('catalog.update', { networkID, lishID, metadata });
+	}
+
+	delete(networkID: string, lishID: string): Promise<boolean> {
+		return this.client.call<boolean>('catalog.delete', { networkID, lishID });
+	}
+
+	grant(networkID: string, subject: string, role: CatalogGrantableRole): Promise<ICatalogRole[]> {
+		return this.client.call<ICatalogRole[]>('catalog.grant', { networkID, subject, role });
+	}
+
+	/** Revoke every live grant of `role` to `subject` this node knows; the result shows what remains. */
+	revoke(networkID: string, subject: string, role: CatalogGrantableRole): Promise<ICatalogRole[]> {
+		return this.client.call<ICatalogRole[]>('catalog.revoke', { networkID, subject, role });
+	}
+
+	/** Give up one of this node's own roles. */
+	renounce(networkID: string, role: CatalogRole): Promise<ICatalogRole[]> {
+		return this.client.call<ICatalogRole[]>('catalog.renounce', { networkID, role });
+	}
+
+	/** Compare with peers now instead of at the next round. */
+	compare(networkID: string): Promise<ICatalogSyncStatus> {
+		return this.client.call<ICatalogSyncStatus>('catalog.compare', { networkID });
+	}
+}

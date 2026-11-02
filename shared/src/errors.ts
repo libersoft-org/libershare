@@ -79,6 +79,19 @@ const errorCodes = [
 	// Catalog (shared network library)
 	'CATALOG_INVALID_EVENT',
 	'CATALOG_INVALID_SIGNATURE',
+	// The network has no catalog on this node: unknown, untrusted or not joined.
+	'CATALOG_NOT_FOUND',
+	// Writes wait until the whole log of at least one peer is loaded and was compared recently.
+	'CATALOG_NOT_LOADED',
+	// None of this node's live roles allows the change (or the change would be invalid in the replay).
+	'CATALOG_NOT_ALLOWED',
+	// An item with this LISH ID is already in the library.
+	'CATALOG_ITEM_EXISTS',
+	// This LISH ID was used for another manifest; an ID never carries other content.
+	'CATALOG_ID_USED',
+	'CATALOG_ITEM_NOT_FOUND',
+	// The disk is below the catalog's free-space floor or the catalog reached its safety cap.
+	'CATALOG_FULL',
 
 	// Downloader
 	'DOWNLOADER_NOT_INITIALIZED',

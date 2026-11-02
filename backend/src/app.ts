@@ -181,4 +181,7 @@ installRuntimeErrorHandlers();
 if (ipc) apiServer.prepareIPC();
 await networks.startEnabledNetworks();
 // A signal during the network start has already begun the shutdown: never open the API after it.
-if (!isShuttingDown()) apiServer.start();
+if (!isShuttingDown()) {
+	apiServer.startCatalog();
+	apiServer.start();
+}
