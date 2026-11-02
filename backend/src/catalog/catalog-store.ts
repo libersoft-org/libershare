@@ -51,6 +51,8 @@ export interface CatalogAdmitOptions {
 	readonly sourcePeer: string;
 	/** Whether an event with missing parents may be parked. `log` pages must not need it. */
 	readonly allowPending: boolean;
+	/** Runs inside the batch's transaction after every event, e.g. to move a sync cursor with them. */
+	readonly inTransaction?: (outcomes: ReadonlyMap<string, CatalogAdmission>) => void;
 }
 
 /**
@@ -101,6 +103,7 @@ export class CatalogStore {
 				outcomes.set(event.hash, outcome);
 				if (outcome === 'full') full = 'cap';
 			}
+			options.inTransaction?.(outcomes);
 			return full ? { outcomes, stored, full } : { outcomes, stored };
 		})();
 	}

@@ -513,3 +513,26 @@ export function listCatalogRoles(db: Database, key: CatalogKey): CatalogRoleRow[
 		.all(key.networkID, key.genesis)
 		.map(r => ({ subject: r.subject, role: r.role, grant: r.grant_hash }));
 }
+
+/** Number of live items of a catalog. */
+export function countCatalogEntries(db: Database, key: CatalogKey): number {
+	return db.query<{ c: number }, [string, string]>('SELECT COUNT(*) AS c FROM catalog_entries WHERE network_id = ? AND genesis = ? AND deleted = 0').get(key.networkID, key.genesis)?.c ?? 0;
+}
+
+/**
+ * Live items of a catalog matching a full-text query (every word as a quoted FTS5 phrase, so no
+ * query syntax leaks through), or all live items without one; sorted by name.
+ */
+export function searchCatalogEntries(db: Database, key: CatalogKey, query: string, offset: number, limit: number): { entries: CatalogEntryRow[]; total: number } {
+	const words = query.split(/\s+/).filter(Boolean);
+	if (words.length === 0) {
+		const total = countCatalogEntries(db, key);
+		const rows = db.query<EntryDBRow, [string, string, number, number]>('SELECT * FROM catalog_entries WHERE network_id = ? AND genesis = ? AND deleted = 0 ORDER BY name COLLATE NOCASE, lish_id LIMIT ? OFFSET ?').all(key.networkID, key.genesis, limit, offset);
+		return { entries: rows.map(toEntry), total };
+	}
+	const match = words.map(word => `"${word.replace(/"/g, '""')}"`).join(' ');
+	const filter = 'FROM catalog_entries e JOIN catalog_entries_fts f ON f.network_id = e.network_id AND f.genesis = e.genesis AND f.lish_id = e.lish_id WHERE e.network_id = ? AND e.genesis = ? AND e.deleted = 0 AND catalog_entries_fts MATCH ?';
+	const total = db.query<{ c: number }, [string, string, string]>(`SELECT COUNT(*) AS c ${filter}`).get(key.networkID, key.genesis, match)?.c ?? 0;
+	const rows = db.query<EntryDBRow, [string, string, string, number, number]>(`SELECT e.* ${filter} ORDER BY e.name COLLATE NOCASE, e.lish_id LIMIT ? OFFSET ?`).all(key.networkID, key.genesis, match, limit, offset);
+	return { entries: rows.map(toEntry), total };
+}

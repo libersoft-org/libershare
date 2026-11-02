@@ -6,6 +6,9 @@
  * Pubsub topic namespace for lishnet network IDs.
  * All lishnet pubsub topics use this prefix; used by PX ingress filter and peer-count checks.
  */
+/** Stream protocol of network catalog replication. */
+export const CATALOG_PROTOCOL = '/lish/catalog/1.0.0';
+
 export const LISH_TOPIC_PREFIX = 'lish/';
 
 /**
