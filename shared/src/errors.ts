@@ -26,6 +26,8 @@ const errorCodes = [
 	'LISH_CREATE_CANCELLED',
 	'LISH_INVALID_SIGNATURE',
 	'LISH_PUBLISHER_MISMATCH',
+	// This LISH ID is already known here with another manifest; an ID never carries other content.
+	'LISH_ID_CONFLICT',
 	'LISH_SIGNING_UNSUPPORTED_KEY',
 	'PATH_ACCESS_DENIED',
 	'INVALID_FILE_INDEX',

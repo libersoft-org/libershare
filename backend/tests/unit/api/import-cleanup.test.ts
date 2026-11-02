@@ -87,18 +87,21 @@ describe('failed overwrite import', () => {
 		dataServer.add(original as never);
 		// A regular file where the download directory's parent should be: mkdir must fail.
 		writeFileSync(join(base, 'blocker'), 'not a directory');
-		await expect(handlers.importManifest({ ...original, name: 'replacement' } as never, join(base, 'blocker'), { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toThrow();
+		await expect(handlers.importManifest({ ...original } as never, join(base, 'blocker'), { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.not.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
 		expect(dataServer.get('kept-record' as never)?.name).toBe('kept-record');
+		expect(dataServer.get('kept-record' as never)?.directory).toBe(join(base, 'original'));
 	});
 
 	it('keeps the old record whole when writing its replacement fails', async () => {
 		const original = { id: 'kept-on-write', name: 'kept-on-write', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: ['c0'] }], directory: join(base, 'first') } as const;
 		dataServer.add(original as never);
 		// The database refuses the new row itself, after the old one was already deleted.
-		db.run("CREATE TRIGGER refuse_replacement BEFORE INSERT ON lishs WHEN NEW.name = 'replacement' BEGIN SELECT RAISE(ABORT, 'refused'); END");
+		const replacementDirectory = join(base, 'kept-on-write').replaceAll("'", "''");
+		db.run(`CREATE TRIGGER refuse_replacement BEFORE INSERT ON lishs WHEN NEW.directory = '${replacementDirectory}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
 		try {
-			await expect(handlers.importManifest({ ...original, name: 'replacement' } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toThrow('refused');
+			await expect(handlers.importManifest({ ...original } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toThrow('refused');
 			expect(dataServer.get('kept-on-write' as never)?.name).toBe('kept-on-write');
+			expect(dataServer.get('kept-on-write' as never)?.directory).toBe(join(base, 'first'));
 			expect(dataServer.get('kept-on-write' as never)?.files?.length).toBe(1);
 		} finally {
 			db.run('DROP TRIGGER refuse_replacement');
@@ -106,12 +109,21 @@ describe('failed overwrite import', () => {
 	});
 
 	it('refuses a regular file as the destination without replacing the old record', async () => {
-		const original = { id: 'kept-file-target', name: 'original', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: ['c0'] }], directory: join(base, 'original') };
+		const original = { id: 'kept-file-target', name: 'file-target', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: ['c0'] }], directory: join(base, 'original') };
 		dataServer.add(original as never);
 		writeFileSync(join(base, 'file-target'), 'existing data');
-		await expect(handlers.importManifest({ ...original, name: 'file-target' } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toMatchObject({ code: ErrorCodes.LISH_UNSAFE_PATH });
-		expect(dataServer.get('kept-file-target' as never)?.name).toBe('original');
+		await expect(handlers.importManifest({ ...original } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toMatchObject({ code: ErrorCodes.LISH_UNSAFE_PATH });
+		expect(dataServer.get('kept-file-target' as never)?.name).toBe('file-target');
+		expect(dataServer.get('kept-file-target' as never)?.directory).toBe(join(base, 'original'));
 		expect(readFileSync(join(base, 'file-target'), 'utf8')).toBe('existing data');
+	});
+
+	it('refuses an overwrite with another name as another manifest before preparing any directory', async () => {
+		const original = { id: 'kept-by-id', name: 'kept-by-id', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: ['c0'] }], directory: join(base, 'first-by-id') } as const;
+		dataServer.add(original as never);
+		await expect(handlers.importManifest({ ...original, name: 'renamed' } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
+		expect(existsSync(join(base, 'renamed'))).toBe(false);
+		expect(dataServer.get('kept-by-id' as never)?.name).toBe('kept-by-id');
 	});
 
 	it('keeps the committed directory if broadcasting the successful write fails', async () => {

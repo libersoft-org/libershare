@@ -100,16 +100,24 @@ describe('import keeps the signature', () => {
 		expect((await lishs.get({ lishID: ID }))?.publisher).toBe(A);
 	});
 
-	it('refuses an overwrite by another publisher before stopping the running work of the stored one', async () => {
+	it('refuses an overwrite by another publisher as another manifest (LISH_ID_CONFLICT) before stopping the running work of the stored one', async () => {
 		const lishs = handlers();
 		await lishs.importManifest(await sign(manifest(), keyA), downloadDir);
 		let destroyed = false;
 		setActiveDownloadersRef(new Map([[ID, { destroy: async () => void (destroyed = true) }]]));
 		for (const other of [await sign(manifest({ name: 'Q' }), keyQ), manifest({ name: 'unsigned' })]) {
-			await expect(lishs.importManifest(other, downloadDir, { overwrite: true })).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+			await expect(lishs.importManifest(other, downloadDir, { overwrite: true })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
 		}
 		expect(destroyed).toBe(false);
 		expect(dataServer.get(ID)).toMatchObject({ name: 'Signed', publisher: A });
+	});
+
+	it('re-importing the same signed manifest with overwrite works and keeps the publisher', async () => {
+		const lishs = handlers();
+		const signed = await sign(manifest(), keyA);
+		await lishs.importManifest(signed, downloadDir);
+		await lishs.importManifest(signed, await tempDir('lish-sig-again-'), { overwrite: true });
+		expect(dataServer.get(ID)).toMatchObject({ name: 'Signed', publisher: A, signature: signed.signature });
 	});
 
 	for (const variant of ['another key', 'unsigned'] as const) {
@@ -139,7 +147,7 @@ describe('import keeps the signature', () => {
 			releaseA();
 			await importingA;
 			setActiveDownloadersRef(new Map([[ID, { destroy: async () => void (destroyedByQ = true) }]]));
-			await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+			await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
 			expect(writes).toEqual([A]);
 			expect(destroyedByQ).toBe(false);
 			expect(dataServer.getDatasetRoot(ID)).toEqual(rootA);
@@ -171,7 +179,7 @@ describe('import keeps the signature', () => {
 				dataServer.addDataset(signedA as never, rootA);
 				setActiveDownloadersRef(new Map([[ID, { destroy: async () => void (destroyedByQ = true) }]]));
 			});
-			await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+			await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
 			expect(writes).toEqual([A]);
 			expect(destroyedByQ).toBe(false);
 			expect(dataServer.getDatasetRoot(ID)).toEqual(rootA);

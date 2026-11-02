@@ -26,6 +26,15 @@ export function initLISHsTables(db: Database): void {
 }
 
 function createLISHsSchema(db: Database): void {
+	// Every LISH ID this node has ever stored and the manifest it carried. Deleting the LISH keeps
+	// the row: an ID once used never carries other content here. Only a reset of downloads clears it.
+	db.run(`
+		CREATE TABLE IF NOT EXISTS lish_id_history (
+			lish_id        TEXT PRIMARY KEY,
+			manifest_hash  TEXT NOT NULL,
+			first_seen     INTEGER NOT NULL
+		)
+	`);
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishs (
 			id              INTEGER PRIMARY KEY AUTOINCREMENT,

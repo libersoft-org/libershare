@@ -151,7 +151,9 @@ test('a changed absolute link target cannot reuse a prior local association', as
 		await f.handlers.move({ lishID: f.id, newDirectory: first, moveData: true, createSubdirectory: false });
 		await f.handlers.stopVerifyAll();
 		const changed = { ...f.data.get(f.id)!, links: [{ path: 'copy.bin', target: join(f.base, 'external') }] };
-		f.data.add(changed);
+		// The ID is bound to one manifest, so a changed link cannot arrive through add: only a tampered row can.
+		expect(() => f.data.add(changed)).toThrow(expect.objectContaining({ code: 'LISH_ID_CONFLICT' }));
+		f.db.run('UPDATE lishs_links SET target = ? WHERE path = ?', [join(f.base, 'external'), 'copy.bin']);
 		await expect(f.handlers.move({ lishID: f.id, newDirectory: second, moveData: true, createSubdirectory: false })).rejects.toMatchObject({ code: 'LISH_UNSAFE_PATH' });
 		expect(f.data.get(f.id)?.directory).toBe(first);
 		expect(await readFile(join(first, 'copy.bin'), 'utf8')).toBe('abcd');

@@ -1,6 +1,7 @@
 import { type Database } from 'bun:sqlite';
 import { CodedError, ErrorCodes, type IStoredLISH, type LISHid } from '@shared';
 import { getInternalID } from './lishs-schema.ts';
+import { catalogManifestHash } from '../catalog/catalog-event.ts';
 
 // Schema/DDL + migrations (and the shared getInternalID resolver) live in
 // lishs-schema.ts; re-exported via the barrel below.
@@ -16,6 +17,21 @@ export * from './lishs-verification.ts';
 export * from './lishs-queries.ts';
 
 // -- Public API --
+
+/** Manifest hash this node first stored under `lishID`, also after the LISH was deleted. */
+export function knownManifestHash(db: Database, lishID: LISHid): string | null {
+	return db.query<{ manifest_hash: string }, [string]>('SELECT manifest_hash FROM lish_id_history WHERE lish_id = ?').get(lishID)?.manifest_hash ?? null;
+}
+
+/**
+ * Remember that `lishID` carries the manifest `manifestHash`, or refuse with `LISH_ID_CONFLICT`
+ * when this node already knows that ID with another manifest. Run inside the storing transaction.
+ */
+export function recordLishID(db: Database, lishID: LISHid, manifestHash: string): void {
+	const known = knownManifestHash(db, lishID);
+	if (known !== null && known !== manifestHash) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lishID);
+	if (known === null) db.run('INSERT INTO lish_id_history (lish_id, manifest_hash, first_seen) VALUES (?, ?, ?)', [lishID, manifestHash, Date.now()]);
+}
 
 export function lishExists(db: Database, lishID: LISHid): boolean {
 	const row = db.query<{ c: number }, [string]>('SELECT COUNT(*) as c FROM lishs WHERE lish_id = ?').get(lishID);
@@ -36,6 +52,7 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 		if (stored && options.requireNew) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		const publisher = lish.publisher ?? null;
 		if (stored && stored.publisher !== publisher) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${stored.publisher ?? 'unsigned'}, received ${publisher ?? 'unsigned'}`);
+		recordLishID(db, lish.id as LISHid, catalogManifestHash(lish));
 		// Upsert main record — preserves upload_enabled/download_enabled on conflict
 		db.run(
 			`INSERT INTO lishs (lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature)

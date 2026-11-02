@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import type { LISHid } from '@shared';
+import { ErrorCodes, type LISHid } from '@shared';
 import { addLISH, deleteLISH, lishExists, getLISH, getLISHMeta, getLISHDetail, listLISHSummaries, listAllStoredLISHs, isChunkDownloaded, markChunkDownloaded, isComplete, getHaveChunks, getMissingChunks, findChunkLocation, getVerificationProgress, getFileVerificationProgress, setUploadEnabled, setDownloadEnabled, getUploadEnabledLishs, getDownloadEnabledLishs, getFilesForVerification, markChunkVerified, markChunkFailed, markAllFileChunksFailed, resetVerification, isVerified } from '../../../src/db/lishs.ts';
 import { TEST_LISH_ID, TEST_LISH_ID_2, TEST_CHUNK_IDS, createTestLISH, createTestDB, populateTestDB } from '../helpers/fixtures.ts';
 
@@ -661,16 +661,25 @@ describe('addLISH – upsert preserves enabled flags', () => {
 		expect(getDownloadEnabledLishs(db).has(TEST_LISH_ID)).toBe(true);
 	});
 
-	it('re-adding LISH with updated name preserves enabled flags', () => {
+	it('re-adding the same manifest from another directory preserves enabled flags', () => {
 		setUploadEnabled(db, TEST_LISH_ID, true);
 
 		const lish = getLISH(db, TEST_LISH_ID)!;
-		lish.name = 'Updated Name';
+		lish.directory = '/elsewhere';
 		addLISH(db, lish);
 
 		expect(getUploadEnabledLishs(db).has(TEST_LISH_ID)).toBe(true);
-		const updated = getLISH(db, TEST_LISH_ID)!;
-		expect(updated.name).toBe('Updated Name');
+		expect(getLISH(db, TEST_LISH_ID)!.directory).toBe('/elsewhere');
+	});
+
+	it('re-adding LISH with an updated name is refused as another manifest and keeps flags and name', () => {
+		setUploadEnabled(db, TEST_LISH_ID, true);
+		const before = getLISH(db, TEST_LISH_ID)!;
+
+		expect(() => addLISH(db, { ...before, name: 'Updated Name' })).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_ID_CONFLICT }));
+
+		expect(getUploadEnabledLishs(db).has(TEST_LISH_ID)).toBe(true);
+		expect(getLISH(db, TEST_LISH_ID)!.name).toBe(before.name);
 	});
 
 	it('new LISH gets default enabled=FALSE', () => {
