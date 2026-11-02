@@ -5,6 +5,7 @@ import { catalogGenesisHash } from '../../../src/catalog/catalog-event.ts';
 import { CATALOG_REPORT_LIMITS } from '../../../src/catalog/catalog-limits.ts';
 import { createReport, envelopeFor } from '../../../src/catalog/catalog-report.ts';
 import { CatalogReportService } from '../../../src/catalog/catalog-report-service.ts';
+import { dueDeliveries } from '../../../src/db/catalog-reports.ts';
 import { initCatalogTables, type CatalogKey } from '../../../src/db/catalog.ts';
 import { identity, NETWORK_A, type TestIdentity } from './helpers.ts';
 import { memoryStreamPair } from './memory-stream.ts';
@@ -25,6 +26,10 @@ interface Node {
 	readonly events: Array<Record<string, unknown>>;
 	online: boolean;
 	loaded: boolean;
+	/** The network is left when the node next opens a sealed key. */
+	leaveOnUnseal: boolean;
+	gone: boolean;
+	known: boolean;
 }
 
 const services: CatalogReportService[] = [];
@@ -49,18 +54,22 @@ function addNode(who: TestIdentity, roles: Array<[TestIdentity, string]> = ROLES
 	setRoles(db, roles);
 	db.run('INSERT INTO catalog_entries (network_id, genesis, lish_id, manifest_hash, deleted, name) VALUES (?, ?, ?, ?, 0, ?)', [KEY.networkID, KEY.genesis, LISH, MANIFEST, 'Some item']);
 	const events: Array<Record<string, unknown>> = [];
-	const node: Node = { who, db, events, online: true, loaded: true, service: undefined as unknown as CatalogReportService };
+	const node: Node = { who, db, events, online: true, loaded: true, leaveOnUnseal: false, gone: false, known: true, service: undefined as unknown as CatalogReportService };
 	const service = new CatalogReportService({
 		db,
-		keyOf: id => (id === NETWORK_A ? KEY : null),
+		keyOf: id => (id === NETWORK_A && !node.gone ? KEY : null),
+		networkIDs: () => [NETWORK_A],
 		writable: () => node.loaded,
 		emit: (_event, data) => void events.push(data),
 		now: () => clock.t,
 		random: () => 0.5,
 		getNetwork: () => ({
 			signAsNode: who.signer.signAsNode,
-			unsealAsNode: who.unsealAsNode,
-			getNodeInfo: () => ({ peerID: who.peerID }),
+			async unsealAsNode(sealed) {
+				if (node.leaveOnUnseal) node.gone = true;
+				return who.unsealAsNode(sealed);
+			},
+			getNodeInfo: () => (node.known ? { peerID: who.peerID } : null),
 			getTopicPeers: () => [...nodes.keys()],
 			getRecentTopicMembers: () => [],
 			async dialProtocolByPeerId(peer) {
@@ -309,11 +318,123 @@ describe('receiving a report', () => {
 		expect(answers[0]).toEqual({ error: 'invalid' });
 		clock.t += 3_600_000;
 		expect(await node.service.receive(publisher.peerID, await envelopeTo(moderator))).toHaveProperty('ack');
+	});
 
-		for (let i = 0; i < CATALOG_REPORT_LIMITS.inboxCapPerReporter; i++) {
-			node.db.run('INSERT INTO catalog_report_inbox (id, network_id, genesis, reporter, lish_id, item_name, manifest_hash, reason, reported_at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [`sha256:${String(i).padStart(64, '0')}`, KEY.networkID, KEY.genesis, admin.peerID, LISH, 'n', MANIFEST, 'r', 'now', clock.t]);
-		}
-		expect(await node.service.receive(admin.peerID, await envelopeTo(moderator, admin))).toEqual({ error: 'busy' });
-		expect(await node.service.receive(publisher.peerID, await envelopeTo(moderator, publisher, { lishID: LISH, manifestHash: MANIFEST, name: 'Other', reason: 'again' }))).toHaveProperty('ack');
+	it('keeps one report per reporter and item, the newest', async () => {
+		const { moderator: node } = world();
+		await node.service.receive(publisher.peerID, await envelopeTo(moderator, publisher, { lishID: LISH, manifestHash: MANIFEST, name: 'Some item', reason: 'first' }));
+		clock.t += 1000;
+		await node.service.receive(publisher.peerID, await envelopeTo(moderator, publisher, { lishID: LISH, manifestHash: MANIFEST, name: 'Some item', reason: 'second' }));
+		expect(inbox(node).map(r => r.reason)).toEqual(['second']);
+	});
+
+	it('evicts the oldest report when a cap is reached instead of refusing the new one', async () => {
+		const { moderator: node } = world();
+		let counter = 0;
+		const fill = (reporter: string, count: number, at: number): void => {
+			for (let i = 0; i < count; i++) node.db.run('INSERT INTO catalog_report_inbox (id, network_id, genesis, reporter, lish_id, item_name, manifest_hash, reason, reported_at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [`sha256:${String(++counter).padStart(64, '0')}`, KEY.networkID, KEY.genesis, reporter, `l${i}`, 'n', MANIFEST, 'r', 'now', at + i]);
+		};
+		fill(admin.peerID, CATALOG_REPORT_LIMITS.inboxCapPerReporter, 1);
+		expect(await node.service.receive(admin.peerID, await envelopeTo(moderator, admin))).toHaveProperty('ack');
+		expect(inbox(node).filter(r => r.reporter === admin.peerID)).toHaveLength(CATALOG_REPORT_LIMITS.inboxCapPerReporter);
+		expect(inbox(node).some(r => r.lishID === 'l0')).toBe(false);
+
+		// Ten reporters fill the whole inbox; a later report still gets in and the oldest one leaves.
+		node.db.run('DELETE FROM catalog_report_inbox');
+		const total = CATALOG_REPORT_LIMITS.inboxCap;
+		for (let r = 0; r < total / CATALOG_REPORT_LIMITS.inboxCapPerReporter; r++) fill(`reporter${r}`.padEnd(20, 'x'), CATALOG_REPORT_LIMITS.inboxCapPerReporter, 1 + r * 1000);
+		expect(node.db.query('SELECT COUNT(*) AS c FROM catalog_report_inbox').get()).toEqual({ c: total });
+		expect(await node.service.receive(publisher.peerID, await envelopeTo(moderator))).toHaveProperty('ack');
+		expect(node.db.query('SELECT COUNT(*) AS c FROM catalog_report_inbox').get()).toEqual({ c: total });
+		expect(inbox(node).some(r => r.reporter === publisher.peerID)).toBe(true);
+	});
+
+	it('forgets reports after the retention', async () => {
+		const { moderator: node } = world();
+		await node.service.receive(publisher.peerID, await envelopeTo(moderator));
+		clock.t += CATALOG_REPORT_LIMITS.inboxRetentionMs + 1;
+		await node.service.tick();
+		await settle(node);
+		expect(inbox(node)).toHaveLength(0);
+	});
+
+	it('does not store a report for a network that was left while it was decrypted', async () => {
+		const { moderator: node } = world();
+		node.leaveOnUnseal = true;
+		expect(await node.service.receive(publisher.peerID, await envelopeTo(moderator))).toEqual({ error: 'unknown-catalog' });
+		expect(node.db.query('SELECT COUNT(*) AS c FROM catalog_report_inbox').get()).toEqual({ c: 0 });
+	});
+
+	it('gives no stream slot to a peer that is not a member', async () => {
+		const { moderator: node } = world();
+		const [near, far] = memoryStreamPair();
+		const aborted = new Promise<boolean>(resolve => {
+			(far as unknown as { abort: () => void }).abort = () => resolve(true);
+		});
+		await node.service.serve(far, 'stranger-peer', new AbortController().signal);
+		expect(await aborted).toBe(true);
+		void near;
+	});
+});
+
+describe('sending details', () => {
+	it('reports an item whose name has control characters, a lone surrogate or is far too long', async () => {
+		const n = world();
+		n.publisher.db.run('UPDATE catalog_entries SET name = ?', ['\u0001'.repeat(1024) + '\ud800']);
+		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		await settle(n.publisher);
+		expect(inbox(n.founder)[0]!.itemName.length).toBeGreaterThan(0);
+		clock.t += 1000;
+		n.publisher.db.run('UPDATE catalog_entries SET name = ?', ['ž'.repeat(5000)]);
+		await n.publisher.service.report(NETWORK_A, LISH, 'y');
+		await settle(n.publisher);
+		expect(inbox(n.founder).find(r => r.reason === 'y')!.itemName).toBe('ž'.repeat(512));
+	});
+
+	it('shows the current local name of the item in the outbox', async () => {
+		const n = world();
+		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		n.publisher.db.run("UPDATE catalog_entries SET name = 'Renamed'");
+		expect(outbox(n.publisher)[0]!.itemName).toBe('Renamed');
+	});
+
+	it('lets only one of two concurrent reports take the last place in the queue', async () => {
+		const n = world();
+		for (const peer of [n.founder, n.admin, n.moderator]) peer.online = false;
+		for (let i = 0; i < CATALOG_REPORT_LIMITS.maxPendingPerNetwork - 1; i++) await n.publisher.service.report(NETWORK_A, LISH, `r${i}`);
+		const results = await Promise.allSettled([n.publisher.service.report(NETWORK_A, LISH, 'a'), n.publisher.service.report(NETWORK_A, LISH, 'b')]);
+		expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+	});
+
+	it('never has two attempts to one peer in the same batch', async () => {
+		const n = world();
+		for (const peer of [n.founder, n.admin, n.moderator]) peer.online = false;
+		for (let i = 0; i < 6; i++) await n.publisher.service.report(NETWORK_A, LISH, `r${i}`);
+		const due = dueDeliveries(n.publisher.db, clock.t + 1_000_000, 50);
+		expect(due.map(d => d.recipient).sort()).toEqual([founder.peerID, admin.peerID, moderator.peerID].sort());
+	});
+
+	it('does not touch recipients while its own Peer ID is unknown', async () => {
+		const n = world();
+		for (const peer of [n.founder, n.admin, n.moderator]) peer.online = false;
+		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		await settle(n.publisher);
+		n.publisher.known = false;
+		setRoles(n.publisher.db, [[publisher, 'founder']]);
+		await n.publisher.service.tick();
+		await settle(n.publisher);
+		expect(Object.values(states(n.publisher))).toEqual(['pending', 'pending', 'pending']);
+	});
+
+	it('tells the UI only when a delivery state changed', async () => {
+		const n = world();
+		n.moderator.online = false;
+		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		await settle(n.publisher);
+		const before = n.publisher.events.length;
+		clock.t += CATALOG_REPORT_LIMITS.retryBaseMs;
+		await n.publisher.service.tick();
+		await settle(n.publisher);
+		expect(n.publisher.events.length).toBe(before);
 	});
 });

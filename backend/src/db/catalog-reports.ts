@@ -134,15 +134,17 @@ export function listDeliveries(db: Database, reportID: string): ICatalogReportDe
 /** The newest sent reports of a catalog with their deliveries. */
 export function listOutbox(db: Database, key: CatalogKey, limit: number): ICatalogReportOutboxItem[] {
 	return db
-		.query<{ id: string; lish_id: string; reason: string; created_at: number }, [string, string, number]>('SELECT id, lish_id, reason, created_at FROM catalog_report_outbox WHERE network_id = ? AND genesis = ? ORDER BY created_at DESC, id LIMIT ?')
+		.query<{ id: string; lish_id: string; reason: string; created_at: number; name: string | null }, [string, string, number]>('SELECT o.id, o.lish_id, o.reason, o.created_at, e.name FROM catalog_report_outbox o LEFT JOIN catalog_entries e ON e.network_id = o.network_id AND e.genesis = o.genesis AND e.lish_id = o.lish_id WHERE o.network_id = ? AND o.genesis = ? ORDER BY o.created_at DESC, o.id LIMIT ?')
 		.all(key.networkID, key.genesis, limit)
-		.map(row => ({ id: row.id, networkID: key.networkID, lishID: row.lish_id, reason: row.reason, createdAt: row.created_at, deliveries: listDeliveries(db, row.id) }));
+		.map(row => ({ id: row.id, networkID: key.networkID, lishID: row.lish_id, ...(row.name ? { itemName: row.name } : {}), reason: row.reason, createdAt: row.created_at, deliveries: listDeliveries(db, row.id) }));
 }
 
 /** One sent report with its deliveries, or null. */
 export function getOutboxItem(db: Database, id: string): ICatalogReportOutboxItem | null {
 	const row = getOutboxReport(db, id);
-	return row ? { id: row.id, networkID: row.networkID, lishID: row.lishID, reason: row.reason, createdAt: row.createdAt, deliveries: listDeliveries(db, id) } : null;
+	if (!row) return null;
+	const name = db.query<{ name: string | null }, [string, string, string]>('SELECT name FROM catalog_entries WHERE network_id = ? AND genesis = ? AND lish_id = ?').get(row.networkID, row.genesis, row.lishID)?.name;
+	return { id: row.id, networkID: row.networkID, lishID: row.lishID, ...(name ? { itemName: name } : {}), reason: row.reason, createdAt: row.createdAt, deliveries: listDeliveries(db, id) };
 }
 
 /** Recipients of a report that are still pending. */
@@ -161,11 +163,14 @@ export interface DueDelivery {
 	readonly attempts: number;
 }
 
-/** Pending deliveries whose next attempt time has come, oldest first. */
+/** Pending deliveries whose next attempt time has come, oldest first, at most one per recipient so a peer never gets two attempts at once. */
 export function dueDeliveries(db: Database, now: number, limit: number): DueDelivery[] {
+	const seen = new Set<string>();
 	return db
 		.query<{ report_id: string; recipient: string; network_id: string; attempts: number }, [number, number]>("SELECT report_id, recipient, network_id, attempts FROM catalog_report_delivery WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY next_attempt_at LIMIT ?")
-		.all(now, limit)
+		.all(now, limit * 8)
+		.filter(row => !seen.has(row.recipient) && seen.add(row.recipient))
+		.slice(0, limit)
 		.map(row => ({ reportID: row.report_id, recipient: row.recipient, networkID: row.network_id, attempts: row.attempts }));
 }
 
@@ -205,9 +210,39 @@ export function countInbox(db: Database, key: CatalogKey, reporter?: string): nu
 	return reporter === undefined ? db.query<{ c: number }, [string, string]>('SELECT COUNT(*) AS c FROM catalog_report_inbox WHERE network_id = ? AND genesis = ?').get(key.networkID, key.genesis)!.c : db.query<{ c: number }, [string, string, string]>('SELECT COUNT(*) AS c FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? AND reporter = ?').get(key.networkID, key.genesis, reporter)!.c;
 }
 
-/** Store a received report; false when its ID is already there. */
-export function insertInboxReport(db: Database, key: CatalogKey, report: InboxReportRow, receivedAt: number): boolean {
-	return db.run('INSERT OR IGNORE INTO catalog_report_inbox (id, network_id, genesis, reporter, lish_id, item_name, manifest_hash, reason, reported_at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [report.id, key.networkID, key.genesis, report.reporter, report.lishID, report.itemName, report.manifestHash, report.reason, report.reportedAt, receivedAt]).changes > 0;
+/** How many reports an inbox keeps, in total and per reporter. */
+export interface InboxCaps {
+	readonly total: number;
+	readonly perReporter: number;
+}
+
+/**
+ * Store a received report. A reporter has at most one report per item: a newer one replaces the
+ * older, an older one than the stored is ignored. When a cap is reached the oldest reports go,
+ * so a flood of reporters can push others out but never shuts the inbox. False when nothing was stored.
+ */
+export function insertInboxReport(db: Database, key: CatalogKey, report: InboxReportRow, receivedAt: number, caps: InboxCaps): boolean {
+	return db.transaction(() => {
+		if (hasInboxReport(db, report.id)) return false;
+		const same = db.query<{ id: string; reported_at: string }, [string, string, string, string]>('SELECT id, reported_at FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? AND reporter = ? AND lish_id = ?').get(key.networkID, key.genesis, report.reporter, report.lishID);
+		if (same && same.reported_at >= report.reportedAt) return false;
+		if (same) db.run('DELETE FROM catalog_report_inbox WHERE id = ?', [same.id]);
+		const evict = (reporter: string | undefined, cap: number): void => {
+			const excess = countInbox(db, key, reporter) - cap + 1;
+			if (excess <= 0) return;
+			if (reporter === undefined) db.run('DELETE FROM catalog_report_inbox WHERE id IN (SELECT id FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? ORDER BY received_at, id LIMIT ?)', [key.networkID, key.genesis, excess]);
+			else db.run('DELETE FROM catalog_report_inbox WHERE id IN (SELECT id FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? AND reporter = ? ORDER BY received_at, id LIMIT ?)', [key.networkID, key.genesis, reporter, excess]);
+		};
+		evict(report.reporter, caps.perReporter);
+		evict(undefined, caps.total);
+		db.run('INSERT INTO catalog_report_inbox (id, network_id, genesis, reporter, lish_id, item_name, manifest_hash, reason, reported_at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [report.id, key.networkID, key.genesis, report.reporter, report.lishID, report.itemName, report.manifestHash, report.reason, report.reportedAt, receivedAt]);
+		return true;
+	})();
+}
+
+/** Forget received reports older than `before`. Returns how many went. */
+export function pruneInbox(db: Database, before: number): number {
+	return db.run('DELETE FROM catalog_report_inbox WHERE received_at < ?', [before]).changes;
 }
 
 /** The newest received reports of a catalog. */

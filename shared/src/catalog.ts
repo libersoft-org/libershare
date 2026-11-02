@@ -227,6 +227,8 @@ export interface ICatalogReportOutboxItem {
 	id: string;
 	networkID: string;
 	lishID: string;
+	/** Current local name of the item, when the library still has it. */
+	itemName?: string;
 	reason: string;
 	createdAt: number;
 	deliveries: ICatalogReportDelivery[];

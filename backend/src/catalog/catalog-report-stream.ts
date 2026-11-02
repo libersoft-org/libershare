@@ -40,13 +40,13 @@ export async function exchangeReportFrame(stream: Stream, payload: Uint8Array, s
 }
 
 /**
- * Responder side of the report protocol: read one bounded frame, hand the decoded value to
+ * Responder side of the report protocol: read one bounded frame (within `firstFrameMs`), hand the decoded value to
  * `handle` and send its result. A malformed frame ends the stream without an answer.
  */
 export async function serveReportFrame(stream: Stream, handle: (request: unknown) => Promise<unknown>, signal: AbortSignal): Promise<void> {
 	const frames = lpDecode(stream, FRAME)[Symbol.asyncIterator]();
 	try {
-		const next = await nextProtocolMessage(frames, signal);
+		const next = await nextProtocolMessage(frames, AbortSignal.any([signal, AbortSignal.timeout(CATALOG_REPORT_LIMITS.firstFrameMs)]));
 		if (next.done || stream.status !== 'open') return;
 		let request: unknown;
 		try {

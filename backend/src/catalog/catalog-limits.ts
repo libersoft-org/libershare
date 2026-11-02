@@ -77,9 +77,13 @@ export const CATALOG_REPORT_LIMITS = {
 	concurrency: 4,
 	/** Reports accepted per sending peer and hour; counted before any signature check. */
 	inboundPerSenderPerHour: 30,
-	/** Reports kept in the inbox per network, and per reporter among them. */
+	/** Reports kept in the inbox per network, and per reporter among them; the oldest go first. */
 	inboxCap: 1000,
 	inboxCapPerReporter: 100,
+	/** How long a received report stays in the inbox (30 days). */
+	inboxRetentionMs: 2_592_000_000,
+	/** Longest wait for the first frame of an inbound report stream. */
+	firstFrameMs: 5_000,
 	/** Concurrent inbound report streams. */
 	maxInboundStreams: 8,
 	/** Longest an inbound report stream is served. */

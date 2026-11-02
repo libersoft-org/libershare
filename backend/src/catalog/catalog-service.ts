@@ -140,7 +140,7 @@ export class CatalogService {
 	constructor(deps: CatalogServiceDeps) {
 		this.deps = deps;
 		this.store = new CatalogStore({ db: deps.db, networkOwner: id => deps.networks.trustedOwnerOf(id), freeDiskBytes: () => deps.freeDiskBytes(), ...(deps.limits ? { limits: deps.limits } : {}), ...(deps.now ? { now: deps.now } : {}) });
-		this.reports = new CatalogReportService({ db: deps.db, getNetwork: () => deps.getNetwork(), keyOf: id => this.keyOf(id), writable: id => this.writable(id), emit: (event, data) => deps.emit(event, data), ...(deps.now ? { now: deps.now } : {}), ...(deps.random ? { random: deps.random } : {}) });
+		this.reports = new CatalogReportService({ db: deps.db, getNetwork: () => deps.getNetwork(), keyOf: id => this.keyOf(id), networkIDs: () => [...this.tracked.keys()], writable: id => this.writable(id), emit: (event, data) => deps.emit(event, data), ...(deps.now ? { now: deps.now } : {}), ...(deps.random ? { random: deps.random } : {}) });
 	}
 
 	private now(): number {
