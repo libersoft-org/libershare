@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initLISHnetsTables, addLISHnet, getLISHnet, setLISHnetEnabled, updateLISHnet } from '../../../src/db/lishnets.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
+import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID, testOwnerSignAsNode } from '../helpers/test-network.ts';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { listPeerCleanup, recordPeerClaim, recordPeerCleanup } from '../../../src/db/peer-cleanup.ts';
@@ -26,9 +27,16 @@ import { listPeerCleanup, recordPeerClaim, recordPeerCleanup } from '../../../sr
  * half-done with a successor that had nothing left to finish.
  */
 
-const NET = 'net-a';
-const NAMED = { networkID: 'net-a', name: 'A' };
+const NET = testNetworkID('net-a');
+const NET_B = testNetworkID('net-b');
+const NAMED = { networkID: NET, name: 'A' };
 const BOOTSTRAP = '/ip4/192.0.2.1/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
+
+/**
+ * The next signed version of NET, renamed. It arrives already signed: an edit that has to be signed
+ * by the node awaits before it queues on the catalog, which lets later requests overtake it.
+ */
+const renamed = (enabled: boolean) => testNetwork({ networkID: NET, name: 'renamed', bootstrapPeers: [BOOTSTRAP], enabled, seq: 2 });
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve!: () => void;
@@ -40,6 +48,8 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 function makeMockNet() {
 	return {
+		signAsNode: testOwnerSignAsNode,
+		getNodeInfo: () => ({ peerID: TEST_OWNER_PEER_ID }),
 		subscribed: [] as string[],
 		unsubscribed: [] as string[],
 		disconnected: [] as string[],
@@ -131,7 +141,7 @@ describe('Networks.setEnabled — serialised per lishnet', () => {
 	beforeEach(() => {
 		db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: false, created: new Date().toISOString() });
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [BOOTSTRAP], enabled: false }));
 		net = makeMockNet();
 	});
 
@@ -287,7 +297,7 @@ describe('Networks.delete — terminal against a concurrent enable', () => {
 	beforeEach(() => {
 		db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: true, created: new Date().toISOString() });
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [BOOTSTRAP], enabled: true }));
 		net = makeMockNet();
 	});
 
@@ -366,7 +376,7 @@ describe('Networks.setEnabled — what the result claims', () => {
 	beforeEach(() => {
 		db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: true, created: new Date().toISOString() });
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [BOOTSTRAP], enabled: true }));
 		net = makeMockNet();
 	});
 
@@ -412,7 +422,7 @@ describe('Networks.setEnabled — what the result claims', () => {
 		const { networks } = makeNetworks(net, db, []);
 		const release = await (networks as any).catalogMutex.acquire();
 
-		const renaming = networks.update({ networkID: NET, name: 'renamed', description: '', bootstrapPeers: [BOOTSTRAP], enabled: false, created: new Date().toISOString() });
+		const renaming = networks.update(renamed(false));
 		const enabling = networks.setEnabled(NET, true);
 		release();
 		const [, result] = await Promise.all([renaming, enabling]);
@@ -440,7 +450,7 @@ describe('Networks.setEnabled — what the result claims', () => {
 		for (let i = 0; i < 10; i++) await Promise.resolve();
 		// Its catalog phase is done and its reconcile is queued on the lock held here, so the
 		// rename slips in between the two halves of the enable.
-		const renaming = networks.update({ networkID: NET, name: 'renamed', description: '', bootstrapPeers: [BOOTSTRAP], enabled: true, created: new Date().toISOString() });
+		const renaming = networks.update(renamed(true));
 		for (let i = 0; i < 10; i++) await Promise.resolve();
 
 		release();
@@ -453,13 +463,14 @@ describe('Networks.setEnabled — what the result claims', () => {
 	it('names a network that only came into existence while it waited', async () => {
 		const { networks } = makeNetworks(net, db, []);
 		const release = await (networks as any).catalogMutex.acquire();
+		const NEW = testNetworkID('net-new');
 
-		const adding = networks.addIfNotExists({ networkID: 'net-new', name: 'New', description: '', bootstrapPeers: [], created: new Date().toISOString() });
-		const enabling = networks.setEnabled('net-new', true);
+		const adding = networks.addIfNotExists(testNetwork({ networkID: NEW, name: 'New' }));
+		const enabling = networks.setEnabled(NEW, true);
 		release();
 		const [, result] = await Promise.all([adding, enabling]);
 
-		expect(result).toEqual({ found: true, stored: true, transitioned: true, joined: true, applied: true, network: { networkID: 'net-new', name: 'New' } });
+		expect(result).toEqual({ found: true, stored: true, transitioned: true, joined: true, applied: true, network: { networkID: NEW, name: 'New' } });
 	});
 
 	it('a real enable reports the transition it settled', async () => {
@@ -478,14 +489,13 @@ describe('Networks.setEnabled — what the result claims', () => {
  * locks.
  */
 describe('Networks — operations that change the set of lishnets', () => {
-	const NET_B = 'net-b';
 	let db: Database;
 	let net: ReturnType<typeof makeMockNet>;
 
 	beforeEach(() => {
 		db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: false, created: new Date().toISOString() });
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [BOOTSTRAP], enabled: false }));
 		net = makeMockNet();
 	});
 
@@ -499,15 +509,15 @@ describe('Networks — operations that change the set of lishnets', () => {
 	 * first come, first served, so the last request also writes its row last and the
 	 * reconcile that follows converges on it.
 	 */
-	function rowOf(id: string) {
-		return { networkID: id, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: false, created: new Date().toISOString() };
+	function rowOf(id: string, name = 'A', peers: string[] = [BOOTSTRAP]) {
+		return testNetwork({ networkID: id, name, bootstrapPeers: peers });
 	}
 
 	it('queues a write that arrives while exclusive maintenance is active', async () => {
 		const { networks } = makeNetworks(net, db, []);
 		const releaseMaintenance = await networks.beginMaintenance();
 		let settled = false;
-		const adding = networks.add({ ...rowOf(NET_B), name: 'B' }).then(result => {
+		const adding = networks.add(rowOf(NET_B, 'B')).then(result => {
 			settled = true;
 			return result;
 		});
@@ -552,7 +562,7 @@ describe('Networks — operations that change the set of lishnets', () => {
 
 		const maintenance = await networks.prepareMaintenance();
 		let addSettled = false;
-		const adding = networks.add({ ...rowOf(NET_B), name: 'B' }).then(result => {
+		const adding = networks.add(rowOf(NET_B, 'B')).then(result => {
 			addSettled = true;
 			return result;
 		});
@@ -582,7 +592,7 @@ describe('Networks — operations that change the set of lishnets', () => {
 		(networks as any).parseFromFile = async () => {
 			parsing = true;
 			await parseGate.promise;
-			return [{ ...rowOf(NET_B), name: 'B' }];
+			return [rowOf(NET_B, 'B')];
 		};
 
 		const importing = networks.importFromFile('ignored.lishnet', false);
@@ -605,13 +615,13 @@ describe('Networks — operations that change the set of lishnets', () => {
 	});
 
 	it('waits for every replace reconciliation before reporting failures', async () => {
-		addLISHnet(db, { ...rowOf(NET_B), name: 'B' });
+		addLISHnet(db, rowOf(NET_B, 'B'));
 		const { networks } = makeNetworks(net, db, []);
 		const second = deferred();
 		(networks as any).reconcileLater = (id: string): Promise<any> => (id === NET ? Promise.reject(new Error('net-a failed')) : second.promise.then(() => ({ transitioned: false, joined: false, applied: true })));
 
 		let settled = false;
-		const replacing = networks.replace([rowOf(NET), { ...rowOf(NET_B), name: 'B' }]).finally(() => {
+		const replacing = networks.replace([rowOf(NET), rowOf(NET_B, 'B')]).finally(() => {
 			settled = true;
 		});
 		await settle();
@@ -630,7 +640,7 @@ describe('Networks — operations that change the set of lishnets', () => {
 		// Something holds net-a's lock, so both writers below queue behind it.
 		const holdingA = networks.setEnabled(NET, true);
 		await settle();
-		const updating = networks.update({ ...rowOf(NET), name: 'renamed', enabled: false });
+		const updating = networks.update(renamed(false));
 		const enabling = networks.setEnabled(NET, true);
 
 		gate.resolve();
@@ -666,7 +676,7 @@ describe('Networks — operations that change the set of lishnets', () => {
 
 		const holdingA = networks.setEnabled(NET, true);
 		await settle();
-		const importing = networks.importFromLISHnet({ networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], created: new Date().toISOString() } as any, false);
+		const importing = networks.importFromLISHnet(Networks.definitionOf(rowOf(NET)), false);
 		const enabling = networks.setEnabled(NET, true);
 
 		gate.resolve();
@@ -696,7 +706,7 @@ describe('Networks — operations that change the set of lishnets', () => {
 	it('a network dropped by replace is cleaned up terminally, like a delete', async () => {
 		db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: true, created: new Date().toISOString() });
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [BOOTSTRAP], enabled: true }));
 		net.topicPeers.set(NET, ['p-only-a']);
 		const gate = deferred();
 		net.disconnectGate = gate.promise;
@@ -731,7 +741,7 @@ describe('Networks — operations that change the set of lishnets', () => {
 
 		// net-b shares nothing with net-a — no bootstrap peers of its own, so it has no dial
 		// to wait on — and neither of these may wait on net-a's.
-		expect(await networks.add({ ...rowOf(NET_B), name: 'B', bootstrapPeers: [] })).toBe(true);
+		expect(await networks.add(rowOf(NET_B, 'B', []))).toBe(true);
 		expect(await networks.setEnabled(NET_B, true)).toEqual({ found: true, stored: true, transitioned: true, joined: true, applied: true, network: { networkID: NET_B, name: 'B' } });
 		expect(getLISHnet(db, NET)!.enabled).toBe(true);
 
@@ -749,9 +759,8 @@ describe('Networks — operations that change the set of lishnets', () => {
 	 */
 	it('a newer bootstrap update does not converge ahead of a parked replace', async () => {
 		const OLD = '/ip4/192.0.2.10/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
-		const MID = '/ip4/192.0.2.11/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fp';
 		const NEW = '/ip4/192.0.2.12/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fq';
-		addLISHnet(db, { networkID: NET_B, name: 'B', description: '', bootstrapPeers: [OLD], enabled: true, created: new Date().toISOString() });
+		addLISHnet(db, testNetwork({ networkID: NET_B, name: 'B', bootstrapPeers: [OLD], enabled: true }));
 		const { networks } = makeNetworks(net, db, [NET, NET_B]);
 		net.configured.add(OLD);
 
@@ -759,10 +768,7 @@ describe('Networks — operations that change the set of lishnets', () => {
 		// behind it.
 		const lock = (networks as any).operationLock(NET);
 		const release = await lock.acquire();
-		const replacing = networks.replace([
-			{ ...rowOf(NET), enabled: true },
-			{ networkID: NET_B, name: 'B', description: '', bootstrapPeers: [MID], enabled: true, created: new Date().toISOString() },
-		]);
+		const replacing = networks.replace([{ ...rowOf(NET), enabled: true }, testNetwork({ networkID: NET_B, name: 'B', bootstrapPeers: [OLD], enabled: true })]);
 		await settle();
 		// The user edits net-b's bootstrap list again while replace is still parked.
 		const updating = networks.updateBootstrapPeers(NET_B, [NEW]);
@@ -787,9 +793,9 @@ describe('Networks — operations that change the set of lishnets', () => {
 		// set that predates net-b entirely.
 		const holdingA = networks.setEnabled(NET, true);
 		await settle();
-		const replacing = networks.replace([{ networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: true, created: new Date().toISOString() }]);
+		const replacing = networks.replace([testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [BOOTSTRAP], enabled: true })]);
 		await settle();
-		const adding = networks.add({ networkID: NET_B, name: 'B', description: '', bootstrapPeers: [BOOTSTRAP], enabled: true, created: new Date().toISOString() });
+		const adding = networks.add(testNetwork({ networkID: NET_B, name: 'B', bootstrapPeers: [BOOTSTRAP], enabled: true }));
 		await settle();
 
 		gate.resolve();
@@ -810,7 +816,10 @@ describe('Networks — operations that change the set of lishnets', () => {
 describe('Networks detailed mutation outcomes', () => {
 	let db: Database;
 	let net: ReturnType<typeof makeMockNet>;
-	const row = (id: string, enabled: boolean, peers: string[] = [BOOTSTRAP]) => ({ networkID: id, name: id, description: '', bootstrapPeers: peers, enabled, created: new Date().toISOString() });
+	const row = (id: string, enabled: boolean, peers: string[] = [BOOTSTRAP]) => testNetwork({ networkID: id, bootstrapPeers: peers, enabled });
+	const MISSING = testNetworkID('missing');
+	const NEW = testNetworkID('new');
+	const OTHER = testNetworkID('other');
 
 	beforeEach(() => {
 		db = new Database(':memory:');
@@ -822,14 +831,14 @@ describe('Networks detailed mutation outcomes', () => {
 		addLISHnet(db, row(NET, false));
 		const { networks } = makeNetworks(net, db, []);
 		expect(await networks.addDetailed(row(NET, true))).toEqual({ stored: false, applied: false, transitioned: false, value: false });
-		expect(await networks.updateDetailed(row('missing', true))).toEqual({ stored: false, applied: false, transitioned: false, value: false });
-		expect(await networks.deleteDetailed('missing')).toEqual({ stored: false, applied: false, transitioned: false, value: false });
-		expect((await networks.updateBootstrapPeersDetailed('missing', [])).stored).toBe(false);
+		expect(await networks.updateDetailed(row(MISSING, true))).toEqual({ stored: false, applied: false, transitioned: false, value: false });
+		expect(await networks.deleteDetailed(MISSING)).toEqual({ stored: false, applied: false, transitioned: false, value: false });
+		expect((await networks.updateBootstrapPeersDetailed(MISSING, [])).stored).toBe(false);
 	});
 
 	it('reports an enabled add as stored, applied and transitioned', async () => {
 		const { networks } = makeNetworks(net, db, []);
-		expect(await networks.addDetailed(row('new', true))).toMatchObject({ stored: true, applied: true, transitioned: true, joined: true, value: true });
+		expect(await networks.addDetailed(row(NEW, true))).toMatchObject({ stored: true, applied: true, transitioned: true, joined: true, value: true });
 	});
 
 	it('reports a bootstrap-only edit as applied without a transition', async () => {
@@ -857,13 +866,13 @@ describe('Networks detailed mutation outcomes', () => {
 
 	it('combines a replace: applied when every network was, transitioned when any was', async () => {
 		addLISHnet(db, row(NET, true));
-		addLISHnet(db, row('other', false));
+		addLISHnet(db, row(OTHER, false));
 		const { networks } = makeNetworks(net, db, [NET]);
 		const result = await networks.replaceDetailed([]);
 		expect(result).toMatchObject({ stored: true, applied: true, transitioned: true, value: true });
 		expect(result.items?.map(item => [item.networkID, item.transitioned])).toEqual([
 			[NET, true],
-			['other', false],
+			[OTHER, false],
 		]);
 	});
 });
@@ -877,11 +886,11 @@ describe('Networks detailed mutation outcomes', () => {
 describe('persistent peer cleanup of left lishnets', () => {
 	let db: Database;
 	let net: ReturnType<typeof makeMockNet>;
-	const OTHER = 'net-b';
+	const OTHER = NET_B;
 	const BOOTSTRAP_ID = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 	const P1 = '12D3KooWQyNzs3o2PqCdxmSAxmn8AG5FDnbmTiSx3QRwsKTXaT3E';
 	const P2 = '12D3KooWEY6ZDNCzJHyfVDQ1VbnvCH3DXcuW1YdB3EkF3kqr8Kw5';
-	const row = (id: string, enabled: boolean, peers: string[] = []) => ({ networkID: id, name: id, description: '', bootstrapPeers: peers, enabled, created: new Date().toISOString() });
+	const row = (id: string, enabled: boolean, peers: string[] = []) => testNetwork({ networkID: id, bootstrapPeers: peers, enabled });
 	const pending = (): string[] => listPeerCleanup(db).map(r => `${r.networkID}/${r.peerID}`);
 
 	beforeEach(() => {
@@ -965,7 +974,8 @@ describe('persistent peer cleanup of left lishnets', () => {
 	});
 
 	it('never queues a bootstrap address whose peer part is not a peer ID', async () => {
-		updateLISHnet(db, { ...getLISHnet(db, NET)!, bootstrapPeers: [BOOTSTRAP, '/ip4/192.0.2.9/tcp/4001/p2p/not-a-peer'] });
+		updateLISHnet(db, { ...getLISHnet(db, NET)!, localBootstrapPeers: ['/ip4/192.0.2.9/tcp/4001/p2p/not-a-peer'] });
+		expect(getLISHnet(db, NET)!.localBootstrapPeers).toHaveLength(1);
 		const { networks } = makeNetworks(net, db, [NET, OTHER]);
 		await interruptedDisable(networks);
 		expect(pending().some(entry => entry.endsWith('/not-a-peer'))).toBe(false);
@@ -1006,7 +1016,7 @@ describe('persistent peer cleanup of left lishnets', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'lish-import-off-'));
 		try {
 			const file = join(dir, 'net.lishnet');
-			writeFileSync(file, JSON.stringify({ networkID: NET, name: NET, description: '', bootstrapPeers: [BOOTSTRAP], created: new Date().toISOString() }));
+			writeFileSync(file, JSON.stringify(Networks.definitionOf(row(NET, true, [BOOTSTRAP]))));
 			void networks.importFromFile(file, false);
 			for (let i = 0; i < 200 && !net.unsubscribed.includes(NET); i++) await Bun.sleep(5);
 			expect(pending()).toContain(`${NET}/${P1}`);
@@ -1025,7 +1035,7 @@ describe('persistent peer cleanup of left lishnets', () => {
 describe('peer cleanup decided peer by peer', () => {
 	let db: Database;
 	let net: ReturnType<typeof makeMockNet>;
-	const OTHER = 'net-b';
+	const OTHER = NET_B;
 	const BOOTSTRAP_ID = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 	const P1 = '12D3KooWQyNzs3o2PqCdxmSAxmn8AG5FDnbmTiSx3QRwsKTXaT3E';
 	const P2 = '12D3KooWEY6ZDNCzJHyfVDQ1VbnvCH3DXcuW1YdB3EkF3kqr8Kw5';
@@ -1034,8 +1044,8 @@ describe('peer cleanup decided peer by peer', () => {
 	beforeEach(() => {
 		db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: NET, description: '', bootstrapPeers: [BOOTSTRAP], enabled: true, created: new Date().toISOString() });
-		addLISHnet(db, { networkID: OTHER, name: OTHER, description: '', bootstrapPeers: [], enabled: true, created: new Date().toISOString() });
+		addLISHnet(db, testNetwork({ networkID: NET, bootstrapPeers: [BOOTSTRAP], enabled: true }));
+		addLISHnet(db, testNetwork({ networkID: OTHER, enabled: true }));
 		net = makeMockNet();
 		net.topicPeers.set(NET, [P1, P2]);
 		net.topicPeers.set(OTHER, []);
@@ -1091,17 +1101,18 @@ describe('detailed network import', () => {
 	it('reports a network stored but not applied when the node is down', async () => {
 		const db = new Database(':memory:');
 		initLISHnetsTables(db);
+		const IMPORTED = testNetworkID('net-imported');
 		const net = makeMockNet();
 		net.isRunning = () => false;
 		const { networks } = makeNetworks(net, db, []);
 		const dir = mkdtempSync(join(tmpdir(), 'lish-import-detailed-'));
 		try {
 			const file = join(dir, 'net.lishnet');
-			writeFileSync(file, JSON.stringify({ networkID: 'net-imported', name: 'Imported', description: '', bootstrapPeers: [], created: new Date().toISOString() }));
+			writeFileSync(file, JSON.stringify(Networks.definitionOf(testNetwork({ networkID: IMPORTED, name: 'Imported' }))));
 			const outcome = await networks.importFromFileDetailed(file, true);
 			expect(outcome.stored).toBe(true);
-			expect(outcome.value.map(n => n.networkID)).toEqual(['net-imported']);
-			expect(outcome.items).toEqual([expect.objectContaining({ networkID: 'net-imported', stored: true, applied: false })]);
+			expect(outcome.value.map(n => n.networkID)).toEqual([IMPORTED]);
+			expect(outcome.items).toEqual([expect.objectContaining({ networkID: IMPORTED, stored: true, applied: false })]);
 			expect(outcome.applied).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

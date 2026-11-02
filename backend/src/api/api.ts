@@ -453,6 +453,7 @@ export class APIServer {
 			'lishnets.get': _lishnets.get,
 			'lishnets.exists': _lishnets.exists,
 			'lishnets.add': _lishnets.add,
+			'lishnets.create': _lishnets.create,
 			'lishnets.update': _lishnets.update,
 			'lishnets.delete': _lishnets.delete,
 			'lishnets.addIfNotExists': _lishnets.addIfNotExists,

@@ -9,7 +9,7 @@
 	import { navigateTo } from '../../scripts/navigation.ts';
 	import { type LISHNetworkConfig, type NetworkNodeInfo } from '@shared';
 	import { api } from '../../scripts/api.ts';
-	import { getNetworks, deleteNetwork as deleteNetworkFromAPI, updateNetwork as updateNetworkFromAPI, addNetwork as addNetworkFromAPI, formDataToNetwork, replaceNetworks, setNetworkEnabled, type NetworkFormData } from '../../scripts/lishNetwork.ts';
+	import { getNetworks, deleteNetwork as deleteNetworkFromAPI, updateNetwork as updateNetworkFromAPI, createNetwork, formDataToDraft, replaceNetworks, setNetworkEnabled, type NetworkFormData } from '../../scripts/lishNetwork.ts';
 	import { peerCounts, subscribePeerCounts, unsubscribePeerCounts, bootstrapStatuses, subscribeBootstrapStatuses, unsubscribeBootstrapStatuses, networkMeshStates, type MeshState } from '../../scripts/networks.ts';
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
@@ -185,18 +185,17 @@
 	}
 
 	async function handleSave(savedNetwork: NetworkFormData): Promise<void> {
-		const network = formDataToNetwork(savedNetwork, editingNetwork ?? undefined);
+		const draft = formDataToDraft(savedNetwork);
 		if (editingNetwork) {
-			// Update existing
-			await updateNetworkFromAPI(network);
-			const index = networks.findIndex(n => n.networkID === editingNetwork!.networkID);
-			if (index !== -1) networks[index] = network;
+			// The backend signs a new version of the definition, so reload rather than patch locally.
+			await updateNetworkFromAPI({ ...editingNetwork, ...draft });
+			await loadNetworks();
 			await closeAddEdit();
 		} else {
-			// Add new - backend generates networkID and key if empty. Detect the new
-			// network by diffing IDs before/after, then prompt the user to connect.
+			// The backend founds the network: it derives the ID from this node and a random salt.
+			// Detect the new network by diffing IDs before/after, then prompt the user to connect.
 			const beforeIDs = new Set(networks.map(n => n.networkID));
-			await addNetworkFromAPI(network);
+			await createNetwork(draft);
 			await loadNetworks();
 			const newNet = networks.find(n => !beforeIDs.has(n.networkID));
 			await closeAddEdit();

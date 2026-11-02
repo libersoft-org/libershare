@@ -1,8 +1,14 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { Mutex } from 'async-mutex';
+import type { LISHNetworkConfig } from '@shared';
 import { initLISHnetsTables, addLISHnet, getLISHnet } from '../../../src/db/lishnets.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
+import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID, testOwnerSignAsNode } from '../helpers/test-network.ts';
+
+const NET_A = testNetworkID('net-a');
+const NET_B = testNetworkID('net-b');
+const NET_OTHER = testNetworkID('net-other');
 
 /**
  * Unit tests for Networks.leaveNetwork peer-disconnect behaviour:
@@ -13,6 +19,8 @@ import { Networks } from '../../../src/lishnet/lishnets.ts';
  */
 
 interface MockNet {
+	signAsNode: typeof testOwnerSignAsNode;
+	getNodeInfo(): { peerID: string };
 	topicPeers: Map<string, string[]>;
 	recentMembers: Map<string, string[]>;
 	unsubscribed: string[];
@@ -54,6 +62,8 @@ interface MockNet {
 
 function makeMockNet(): MockNet {
 	return {
+		signAsNode: testOwnerSignAsNode,
+		getNodeInfo: () => ({ peerID: TEST_OWNER_PEER_ID }),
 		topicPeers: new Map(),
 		recentMembers: new Map(),
 		unsubscribed: [],
@@ -138,8 +148,8 @@ function makeMockNet(): MockNet {
 // database: reconcileLocked converges on what `get` says, so a transition edits the row.
 function makeNetworks(net: MockNet, joined: string[], configs: Record<string, string[]> = {}): Networks {
 	const networks = Object.create(Networks.prototype) as Networks;
-	const rows = new Map<string, { networkID: string; bootstrapPeers: string[]; enabled: boolean }>();
-	for (const id of new Set([...joined, ...Object.keys(configs)])) rows.set(id, { networkID: id, bootstrapPeers: configs[id] ?? [], enabled: joined.includes(id) });
+	const rows = new Map<string, LISHNetworkConfig>();
+	for (const id of new Set([...joined, ...Object.keys(configs)])) rows.set(id, testNetwork({ networkID: id, bootstrapPeers: configs[id] ?? [], enabled: joined.includes(id) }));
 	(networks as any).network = net;
 	(networks as any).rows = rows;
 	(networks as any).joinedNetworks = new Set(joined);
@@ -163,7 +173,7 @@ function transition(networks: Networks, id: string, enabled: boolean): Promise<v
 	const row = n.rows.get(id);
 	const previous = row ? { ...row } : undefined;
 	if (row) row.enabled = enabled;
-	else n.rows.set(id, { networkID: id, bootstrapPeers: [], enabled });
+	else n.rows.set(id, testNetwork({ networkID: id, enabled }));
 	return n.operationLock(id).runExclusive(() => n.reconcileLocked(id, previous));
 }
 const leave = (networks: Networks, id: string): Promise<void> => transition(networks, id, false);
@@ -177,10 +187,10 @@ describe('Networks.leaveNetwork — exclusive peer disconnect', () => {
 	});
 
 	it('disconnects peers that were only in the left lishnet, keeps shared ones', async () => {
-		net.topicPeers.set('net-a', ['p-only-a', 'p-shared']);
-		net.topicPeers.set('net-b', ['p-shared']);
-		const networks = makeNetworks(net, ['net-a', 'net-b']);
-		await leave(networks, 'net-a');
+		net.topicPeers.set(NET_A, ['p-only-a', 'p-shared']);
+		net.topicPeers.set(NET_B, ['p-shared']);
+		const networks = makeNetworks(net, [NET_A, NET_B]);
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual(['p-only-a']);
 	});
 
@@ -190,14 +200,14 @@ describe('Networks.leaveNetwork — exclusive peer disconnect', () => {
 	 * then tearing peers off a node instance that had never heard of this lishnet.
 	 */
 	it('binds every peer of one leave to the run it started on', async () => {
-		net.topicPeers.set('net-a', ['p-one', 'p-two']);
-		const networks = makeNetworks(net, ['net-a']);
+		net.topicPeers.set(NET_A, ['p-one', 'p-two']);
+		const networks = makeNetworks(net, [NET_A]);
 		let release!: () => void;
 		net.disconnectGate = new Promise<void>(res => {
 			release = res;
 		});
 
-		const leaving = leave(networks, 'net-a');
+		const leaving = leave(networks, NET_A);
 		for (let i = 0; i < 10; i++) await Promise.resolve();
 		// The node is stopped and started again while the first peer is being hung up.
 		net.runEpoch = 2;
@@ -214,27 +224,27 @@ describe('Networks.leaveNetwork — exclusive peer disconnect', () => {
 	 * unsubscribed and no successor left to finish the cleanup.
 	 */
 	it('finishes the remaining peers when one teardown fails', async () => {
-		net.topicPeers.set('net-a', ['p-first', 'p-second']);
-		const networks = makeNetworks(net, ['net-a']);
+		net.topicPeers.set(NET_A, ['p-first', 'p-second']);
+		const networks = makeNetworks(net, [NET_A]);
 		const disconnect = net.disconnectPeer.bind(net);
 		net.disconnectPeer = async (pid: string, networkID: string, epoch?: number): Promise<void> => {
 			if (pid === 'p-first') throw new Error('peerStore delete failed');
 			await disconnect(pid, networkID, epoch);
 		};
 
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 
 		expect(net.disconnected).toEqual(['p-second']);
-		expect(net.unsubscribed).toEqual(['net-a']);
+		expect(net.unsubscribed).toEqual([NET_A]);
 	});
 
 	it('disconnects a recently-seen content peer offline at leave time', async () => {
 		// Not a live subscriber right now, but seen within TTL and still in the peerStore —
 		// must be suppressed too, or maintenance would redial it after the leave.
-		net.topicPeers.set('net-a', ['p-live']);
-		net.recentMembers.set('net-a', ['p-live', 'p-offline']);
-		const networks = makeNetworks(net, ['net-a']);
-		await leave(networks, 'net-a');
+		net.topicPeers.set(NET_A, ['p-live']);
+		net.recentMembers.set(NET_A, ['p-live', 'p-offline']);
+		const networks = makeNetworks(net, [NET_A]);
+		await leave(networks, NET_A);
 		expect(net.disconnected.sort()).toEqual(['p-live', 'p-offline']);
 	});
 
@@ -245,82 +255,82 @@ describe('Networks.leaveNetwork — exclusive peer disconnect', () => {
 		// belongs to BOTH look exclusive to the one we left, purely because it was
 		// disconnected at that moment — and it was hung up and redial-suppressed
 		// despite our still sharing a lishnet with it.
-		net.recentMembers.set('net-a', ['p-shared-offline']);
-		net.recentMembers.set('net-b', ['p-shared-offline']);
-		const networks = makeNetworks(net, ['net-a', 'net-b']);
-		await leave(networks, 'net-a');
+		net.recentMembers.set(NET_A, ['p-shared-offline']);
+		net.recentMembers.set(NET_B, ['p-shared-offline']);
+		const networks = makeNetworks(net, [NET_A, NET_B]);
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual([]);
 	});
 
 	it('still disconnects a recently-seen peer that belongs only to the left lishnet', async () => {
 		// The widening must not make the leave path toothless: a peer seen only in
 		// the network we left is still hung up.
-		net.recentMembers.set('net-a', ['p-only-a']);
-		net.recentMembers.set('net-b', ['p-other']);
-		const networks = makeNetworks(net, ['net-a', 'net-b']);
-		await leave(networks, 'net-a');
+		net.recentMembers.set(NET_A, ['p-only-a']);
+		net.recentMembers.set(NET_B, ['p-other']);
+		const networks = makeNetworks(net, [NET_A, NET_B]);
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual(['p-only-a']);
 	});
 
 	it('keeps bootstrap/relay peers even when exclusive to the left lishnet', async () => {
-		net.topicPeers.set('net-a', ['p-bootstrap', 'p-plain']);
+		net.topicPeers.set(NET_A, ['p-bootstrap', 'p-plain']);
 		net.bootstrapOrRelay.add('p-bootstrap');
-		const networks = makeNetworks(net, ['net-a']);
-		await leave(networks, 'net-a');
+		const networks = makeNetworks(net, [NET_A]);
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual(['p-plain']);
 	});
 
 	it('snapshots topic peers before unsubscribing', async () => {
-		net.topicPeers.set('net-a', ['p1', 'p2']);
-		const networks = makeNetworks(net, ['net-a']);
-		await leave(networks, 'net-a');
+		net.topicPeers.set(NET_A, ['p1', 'p2']);
+		const networks = makeNetworks(net, [NET_A]);
+		await leave(networks, NET_A);
 		// The mock wipes the topic on unsubscribe — a post-unsubscribe read would
 		// have seen [] and disconnected nobody.
-		expect(net.unsubscribed).toEqual(['net-a']);
+		expect(net.unsubscribed).toEqual([NET_A]);
 		expect(net.disconnected).toEqual(['p1', 'p2']);
 	});
 
 	it('is a no-op for a lishnet that is not joined', async () => {
-		net.topicPeers.set('net-a', ['p1']);
+		net.topicPeers.set(NET_A, ['p1']);
 		const networks = makeNetworks(net, []);
 		let leftFired = 0;
 		networks.onNetworkLeft = () => leftFired++;
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.unsubscribed).toEqual([]);
 		expect(net.disconnected).toEqual([]);
 		expect(leftFired).toBe(0);
 	});
 
 	it('fires onNetworkLeft with the left lishnet id and un-joins it', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a']);
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A]);
 		const leftIDs: string[] = [];
 		networks.onNetworkLeft = id => leftIDs.push(id);
-		await leave(networks, 'net-a');
-		expect(leftIDs).toEqual(['net-a']);
-		expect((networks as any).joinedNetworks.has('net-a')).toBe(false);
+		await leave(networks, NET_A);
+		expect(leftIDs).toEqual([NET_A]);
+		expect((networks as any).joinedNetworks.has(NET_A)).toBe(false);
 	});
 
 	it('prunes bootstrap exemption for peers configured only for the left lishnet', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a', 'net-b'], {
-			'net-a': ['/ip4/192.0.2.1/tcp/9090/p2p/pOnlyA', '/ip4/192.0.2.2/tcp/9090/p2p/pShared'],
-			'net-b': ['/ip4/192.0.2.3/tcp/9090/p2p/pShared'],
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A, NET_B], {
+			[NET_A]: ['/ip4/192.0.2.1/tcp/9090/p2p/pOnlyA', '/ip4/192.0.2.2/tcp/9090/p2p/pShared'],
+			[NET_B]: ['/ip4/192.0.2.3/tcp/9090/p2p/pShared'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		// pOnlyA is bootstrap only for the left network → exemption pruned.
 		// pShared is still bootstrap for the joined net-b → exemption kept.
 		expect(net.prunedBootstrap).toEqual(['pOnlyA']);
 	});
 
 	it('prunes the final /p2p target id for a relayed bootstrap multiaddr, not the relay', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a'], {
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A], {
 			// Relayed entry: /p2p/<relay>/p2p-circuit/p2p/<target>. The bootstrap
 			// identity is the target (final /p2p), never the relay.
-			'net-a': ['/ip4/192.0.2.10/tcp/9090/p2p/pRelay/p2p-circuit/p2p/pTarget'],
+			[NET_A]: ['/ip4/192.0.2.10/tcp/9090/p2p/pRelay/p2p-circuit/p2p/pTarget'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.prunedBootstrap).toEqual(['pTarget']);
 	});
 
@@ -328,33 +338,33 @@ describe('Networks.leaveNetwork — exclusive peer disconnect', () => {
 		// pBootA is configured bootstrap for net-a only and is NOT a current topic
 		// subscriber (offline at leave time). It must still be disconnected so its
 		// keep-alive tag is stripped and redial maintenance cannot reconnect it.
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a'], {
-			'net-a': ['/ip4/192.0.2.5/tcp/9090/p2p/pBootA'],
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A], {
+			[NET_A]: ['/ip4/192.0.2.5/tcp/9090/p2p/pBootA'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual(['pBootA']);
 		expect(net.prunedBootstrap).toEqual(['pBootA']);
 	});
 
 	it('keeps an offline bootstrap peer still configured for another joined lishnet', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a', 'net-b'], {
-			'net-a': ['/ip4/192.0.2.5/tcp/9090/p2p/pShared'],
-			'net-b': ['/ip4/192.0.2.6/tcp/9090/p2p/pShared'],
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A, NET_B], {
+			[NET_A]: ['/ip4/192.0.2.5/tcp/9090/p2p/pShared'],
+			[NET_B]: ['/ip4/192.0.2.6/tcp/9090/p2p/pShared'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual([]);
 		expect(net.prunedBootstrap).toEqual([]);
 	});
 
 	it('keeps a left-lishnet bootstrap peer that still subscribes another joined lishnet', async () => {
-		net.topicPeers.set('net-a', []);
-		net.topicPeers.set('net-b', ['pBootA']); // pBootA is a live subscriber of net-b
-		const networks = makeNetworks(net, ['net-a', 'net-b'], {
-			'net-a': ['/ip4/192.0.2.5/tcp/9090/p2p/pBootA'],
+		net.topicPeers.set(NET_A, []);
+		net.topicPeers.set(NET_B, ['pBootA']); // pBootA is a live subscriber of net-b
+		const networks = makeNetworks(net, [NET_A, NET_B], {
+			[NET_A]: ['/ip4/192.0.2.5/tcp/9090/p2p/pBootA'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual([]); // kept — subscriber of joined net-b
 		expect(net.prunedBootstrap).toEqual(['pBootA']); // exemption still pruned
 	});
@@ -366,33 +376,33 @@ describe('Networks.leaveNetwork — exclusive peer disconnect', () => {
 	 * configured bootstrap — dialed by the parked probe and exempt from removal.
 	 */
 	it('drops the left network address of a peer configured elsewhere under another address', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a', 'net-b'], {
-			'net-a': ['/ip4/192.0.2.1/tcp/9090/p2p/pShared'],
-			'net-b': ['/ip4/192.0.2.2/tcp/9090/p2p/pShared'],
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A, NET_B], {
+			[NET_A]: ['/ip4/192.0.2.1/tcp/9090/p2p/pShared'],
+			[NET_B]: ['/ip4/192.0.2.2/tcp/9090/p2p/pShared'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.prunedAddresses).toEqual([['/ip4/192.0.2.1/tcp/9090/p2p/pShared']]);
 		expect(net.prunedBootstrap).toEqual([]); // the identity itself is still configured
 	});
 
 	it('keeps an address the still-joined network configures identically', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a', 'net-b'], {
-			'net-a': ['/ip4/192.0.2.1/tcp/9090/p2p/pShared'],
-			'net-b': ['/ip4/192.0.2.1/tcp/9090/p2p/pShared'],
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A, NET_B], {
+			[NET_A]: ['/ip4/192.0.2.1/tcp/9090/p2p/pShared'],
+			[NET_B]: ['/ip4/192.0.2.1/tcp/9090/p2p/pShared'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.prunedAddresses).toEqual([['/ip4/192.0.2.1/tcp/9090/p2p/pShared']]);
-		expect(net.prunedAddressOwners).toEqual(['net-a']);
+		expect(net.prunedAddressOwners).toEqual([NET_A]);
 	});
 
 	it('drops every address of a network left with nothing else configured', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a'], {
-			'net-a': ['/ip4/192.0.2.1/tcp/9090/p2p/pOnlyA', '/ip4/192.0.2.2/tcp/9090/p2p/pAlsoA'],
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A], {
+			[NET_A]: ['/ip4/192.0.2.1/tcp/9090/p2p/pOnlyA', '/ip4/192.0.2.2/tcp/9090/p2p/pAlsoA'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.prunedAddresses).toEqual([['/ip4/192.0.2.1/tcp/9090/p2p/pOnlyA', '/ip4/192.0.2.2/tcp/9090/p2p/pAlsoA']]);
 	});
 
@@ -402,19 +412,19 @@ describe('Networks.leaveNetwork — exclusive peer disconnect', () => {
 	 * overwrite each one.
 	 */
 	it('drops the bootstrap status of the network it left', async () => {
-		net.topicPeers.set('net-a', []);
-		const networks = makeNetworks(net, ['net-a'], { 'net-a': ['/ip4/192.0.2.1/tcp/9090/p2p/pOnlyA'] });
-		await leave(networks, 'net-a');
-		expect(net.statusResets).toEqual(['net-a']);
+		net.topicPeers.set(NET_A, []);
+		const networks = makeNetworks(net, [NET_A], { [NET_A]: ['/ip4/192.0.2.1/tcp/9090/p2p/pOnlyA'] });
+		await leave(networks, NET_A);
+		expect(net.statusResets).toEqual([NET_A]);
 	});
 
 	it('keeps a left-lishnet bootstrap peer that is still an active circuit relay', async () => {
-		net.topicPeers.set('net-a', []);
+		net.topicPeers.set(NET_A, []);
 		net.bootstrapOrRelay.add('pRelayNode'); // still relaying another connection
-		const networks = makeNetworks(net, ['net-a'], {
-			'net-a': ['/ip4/192.0.2.7/tcp/9090/p2p/pRelayNode'],
+		const networks = makeNetworks(net, [NET_A], {
+			[NET_A]: ['/ip4/192.0.2.7/tcp/9090/p2p/pRelayNode'],
 		});
-		await leave(networks, 'net-a');
+		await leave(networks, NET_A);
 		expect(net.disconnected).toEqual([]);
 		// Exemption is still pruned — the relay status alone keeps it connected.
 		expect(net.prunedBootstrap).toEqual(['pRelayNode']);
@@ -432,25 +442,25 @@ describe('Networks.joinNetwork — onNetworkJoined notification', () => {
 		const networks = makeNetworks(net, []);
 		const joinedIDs: string[] = [];
 		networks.onNetworkJoined = id => joinedIDs.push(id);
-		await join(networks, 'net-a');
-		expect(net.subscribed).toEqual(['net-a']);
-		expect(joinedIDs).toEqual(['net-a']);
-		expect((networks as any).joinedNetworks.has('net-a')).toBe(true);
+		await join(networks, NET_A);
+		expect(net.subscribed).toEqual([NET_A]);
+		expect(joinedIDs).toEqual([NET_A]);
+		expect((networks as any).joinedNetworks.has(NET_A)).toBe(true);
 	});
 
 	it('does not fire onNetworkJoined for a lishnet already joined', async () => {
-		const networks = makeNetworks(net, ['net-a']);
+		const networks = makeNetworks(net, [NET_A]);
 		let fired = 0;
 		networks.onNetworkJoined = () => fired++;
-		await join(networks, 'net-a');
+		await join(networks, NET_A);
 		expect(fired).toBe(0);
 		expect(net.subscribed).toEqual([]);
 	});
 
 	it('lifts redial suppression for the joined lishnet so its left peers can reconnect', async () => {
 		const networks = makeNetworks(net, []);
-		await join(networks, 'net-a');
-		expect(net.suppressionClearedFor).toEqual(['net-a']);
+		await join(networks, NET_A);
+		expect(net.suppressionClearedFor).toEqual([NET_A]);
 	});
 });
 
@@ -462,7 +472,7 @@ describe('Networks.joinNetwork — onNetworkJoined notification', () => {
  * kept dialing the peers the user had just removed.
  */
 describe('Networks.update — a changed bootstrap list reaches the running node', async () => {
-	const NET = 'net-a';
+	const NET = NET_A;
 	const PEER_A = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 	const PEER_B = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fp';
 	const ADDR_A = `/ip4/203.0.113.9/tcp/9090/p2p/${PEER_A}`;
@@ -471,7 +481,7 @@ describe('Networks.update — a changed bootstrap list reaches the running node'
 	function seeded(bootstrapPeers: string[], enabled = true) {
 		const db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers, enabled, created: '2026-01-01T00:00:00.000Z' });
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers, enabled }));
 		const mock = makeMockNet();
 		const networks = new Networks(db, '.', {} as never, {} as never);
 		(networks as any).network = mock;
@@ -486,7 +496,7 @@ describe('Networks.update — a changed bootstrap list reaches the running node'
 		return { networks, mock, db };
 	}
 
-	const edit = (networks: Networks, bootstrapPeers: string[], enabled = true): Promise<boolean> => (networks as any).update({ networkID: NET, name: 'A', description: '', bootstrapPeers, enabled, created: '2026-01-01T00:00:00.000Z' });
+	const edit = (networks: Networks, bootstrapPeers: string[], enabled = true): Promise<boolean> => (networks as any).update({ ...networks.get(NET)!, bootstrapPeers, enabled });
 
 	it('prunes the status and dials the new list when the entries change', async () => {
 		const { networks, mock } = seeded([ADDR_A]);
@@ -535,8 +545,9 @@ describe('Networks.update — a changed bootstrap list reaches the running node'
 
 	it('keeps an address that is still configured for another joined network', async () => {
 		const { networks, mock } = seeded([ADDR_A]);
-		(networks as any).get = (nid: string) => (nid === 'net-other' ? { networkID: nid, bootstrapPeers: [ADDR_A] } : { networkID: NET, bootstrapPeers: [ADDR_A] });
-		(networks as any).joinedNetworks = new Set([NET, 'net-other']);
+		const stored = networks.get.bind(networks);
+		(networks as any).get = (nid: string) => (nid === NET_OTHER ? testNetwork({ networkID: NET_OTHER, name: 'A', bootstrapPeers: [ADDR_A], enabled: true }) : stored(nid));
+		(networks as any).joinedNetworks = new Set([NET, NET_OTHER]);
 		await edit(networks, [ADDR_B]);
 		expect(mock.prunedAddresses).toEqual([[ADDR_A]]);
 		expect(mock.prunedAddressOwners).toEqual([NET]);
@@ -596,12 +607,14 @@ describe('Networks.update — a changed bootstrap list reaches the running node'
  * force-dialled, still exempt from the stale sweep, still reconnectable after removal.
  */
 describe('Networks — leaving cleans the configuration it is leaving, not the new one', () => {
-	const NET = 'net-a';
+	const NET = NET_A;
 	const PEER_A = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 	const PEER_B = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fp';
 	const ADDR_A = `/ip4/203.0.113.9/tcp/9090/p2p/${PEER_A}`;
 	const ADDR_B = `/ip4/203.0.113.10/tcp/9090/p2p/${PEER_B}`;
-	const ROW = (bootstrapPeers: string[], enabled: boolean) => ({ networkID: NET, name: 'A', description: '', bootstrapPeers, enabled, created: '2026-01-01T00:00:00.000Z' });
+	const ROW = (bootstrapPeers: string[], enabled: boolean) => testNetwork({ networkID: NET, name: 'A', bootstrapPeers, enabled });
+	/** The stored row with an edited list, as the edit form submits it. */
+	const EDIT = (networks: Networks, bootstrapPeers: string[], enabled: boolean) => ({ ...networks.get(NET)!, bootstrapPeers, enabled });
 
 	/** A joined network with `bootstrapPeers`, over a real in-memory row. */
 	function joined(bootstrapPeers: string[]) {
@@ -636,12 +649,12 @@ describe('Networks — leaving cleans the configuration it is leaving, not the n
 			throw new Error('status prune blew up');
 		};
 
-		await expect((networks as any).update(ROW([MID], true))).rejects.toThrow('status prune blew up');
+		await expect((networks as any).update(EDIT(networks, [MID], true))).rejects.toThrow('status prune blew up');
 		mock.pruneBootstrapStatus = (networkID, keep): void => {
 			mock.prunedStatus.push({ networkID, keep });
 		};
 		mock.prunedAddresses.length = 0;
-		await (networks as any).update(ROW([ADDR_B], true));
+		await (networks as any).update(EDIT(networks, [ADDR_B], true));
 
 		// ADDR_A is what the node was actually dialing. A baseline of MID — a list that never
 		// reached the runtime — would have pruned nothing and left it installed for good.
@@ -650,7 +663,7 @@ describe('Networks — leaving cleans the configuration it is leaving, not the n
 
 	it('an edit that swaps the list and disables at once still prunes the old address', async () => {
 		const { networks, mock } = joined([ADDR_A]);
-		await (networks as any).update(ROW([ADDR_B], false));
+		await (networks as any).update(EDIT(networks, [ADDR_B], false));
 		expect(mock.unsubscribed).toEqual([NET]);
 		// Re-reading the row gave [ADDR_B] here, so ADDR_A was never pruned and PEER_A
 		// kept its exemption while PEER_B — a peer we never joined with — lost its own.
@@ -669,7 +682,7 @@ describe('Networks — leaving cleans the configuration it is leaving, not the n
 
 	it('a replace() that changes the list and disables at once prunes the old address', async () => {
 		const { networks, mock } = joined([ADDR_A]);
-		await networks.replace([ROW([ADDR_B], false)]);
+		await networks.replace([ROW([ADDR_A], false)]);
 		expect(mock.unsubscribed).toEqual([NET]);
 		expect(mock.prunedAddresses.flat()).toEqual([ADDR_A]);
 		expect(mock.prunedBootstrap).toEqual([PEER_A]);

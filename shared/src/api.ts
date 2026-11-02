@@ -1,4 +1,4 @@
-import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus } from './index.ts';
+import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus } from './index.ts';
 import { toNetworkMutationResponse, type NetworkMutationResponse } from './network-mutation.ts';
 
 type EventCallback = (data: any) => void;
@@ -303,6 +303,16 @@ class LISHnetsAPI {
 
 	add(network: LISHNetworkConfig): Promise<boolean> {
 		return this.client.call<boolean>('lishnets.add', { network });
+	}
+
+	/** Found a new network owned by this node; the backend makes its ID, salt and signature. */
+	create(network: LISHNetworkDraft, enabled: boolean = false): Promise<LISHNetworkConfig> {
+		return this.client.call<LISHNetworkConfig>('lishnets.create', { network, enabled });
+	}
+
+	/** {@link create} reporting whether the running node applied it. */
+	async createDetailed(network: LISHNetworkDraft, enabled: boolean = false): Promise<NetworkMutationResponse<LISHNetworkConfig>> {
+		return toNetworkMutationResponse<LISHNetworkConfig>(await this.client.call<unknown>('lishnets.create', { network, enabled, detailed: true }));
 	}
 
 	update(network: LISHNetworkConfig): Promise<boolean> {

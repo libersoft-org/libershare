@@ -1,5 +1,5 @@
 import { api } from './api.ts';
-import { type LISHNetworkConfig, type LISHNetworkDefinition, type NetworkMutationResponse } from '@shared';
+import { type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type NetworkMutationResponse } from '@shared';
 import { translateError, tt } from './language.ts';
 import { addNotification } from './notifications.ts';
 
@@ -15,6 +15,11 @@ export async function getNetworkByID(networkID: string): Promise<LISHNetworkConf
 
 export async function addNetwork(network: LISHNetworkConfig): Promise<boolean> {
 	return reportMutation(await api.lishnets.addDetailed(network), tt('settings.lishNetwork.networkAdded', { name: network.name }));
+}
+
+/** Found a new network owned by this node; the backend picks its ID and signs it. */
+export async function createNetwork(network: LISHNetworkDraft): Promise<boolean> {
+	return reportMutation(await api.lishnets.createDetailed(network), tt('settings.lishNetwork.networkAdded', { name: network.name }));
 }
 
 export async function updateNetwork(network: LISHNetworkConfig): Promise<boolean> {
@@ -99,23 +104,23 @@ export function networkToFormData(network: LISHNetworkConfig): NetworkFormData {
 	};
 }
 
-//Convert form data to LISHNetworkConfig.
-export function formDataToNetwork(formData: NetworkFormData, existingNetwork?: LISHNetworkConfig): LISHNetworkConfig {
-	return {
-		networkID: formData.id,
-		name: formData.name,
-		description: formData.description,
-		bootstrapPeers: formData.bootstrapServers.filter(s => s.trim() !== ''),
-		enabled: existingNetwork?.enabled || false,
-		created: existingNetwork?.created || new Date().toISOString(),
-	};
+/** The editable content of a network form. */
+export function formDataToDraft(formData: NetworkFormData): LISHNetworkDraft {
+	return { name: formData.name, description: formData.description, bootstrapPeers: formData.bootstrapServers.filter(s => s.trim() !== '') };
 }
 
-// Save or update a network from form data.
+/**
+ * Save a network from form data. A new network is founded by this node; an edit changes only
+ * the content, and the backend signs a new version when this node owns the network.
+ */
 export async function saveNetworkFromForm(formData: NetworkFormData, existingNetworkID?: string): Promise<void> {
-	const network = formDataToNetwork(formData);
-	if (existingNetworkID) await updateNetwork(network);
-	else await addNetwork(network);
+	if (!existingNetworkID) {
+		await createNetwork(formDataToDraft(formData));
+		return;
+	}
+	const existing = await getNetworkByID(existingNetworkID);
+	if (!existing) return;
+	await updateNetwork({ ...existing, ...formDataToDraft(formData) });
 }
 
 // Public Network List Fetching

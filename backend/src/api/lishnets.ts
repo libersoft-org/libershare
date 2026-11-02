@@ -1,9 +1,9 @@
-import { type Networks, type SetEnabledResult } from '../lishnet/lishnets.ts';
+import { Networks, type SetEnabledResult } from '../lishnet/lishnets.ts';
 import { type DataServer } from '../lish/data-server.ts';
 import { type ExpectedPublisher } from '../lish/manifest-signature.ts';
 import { summarizeManifest } from '../lish/lish.ts';
 import { type Settings } from '../settings.ts';
-import { type LISHNetworkConfig, type LISHNetworkDefinition, type SuccessResponse, type SetLISHNetworkEnabledResponse, type NetworkNodeInfo, type NetworkStatus, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ManifestProgressEvent, type ILISH, type ImportLISHResponse, type CompressionAlgorithm, type BootstrapStatus, type NetworkMutationOutcome, CodedError, ErrorCodes, productName } from '@shared';
+import { type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type SuccessResponse, type SetLISHNetworkEnabledResponse, type NetworkNodeInfo, type NetworkStatus, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ManifestProgressEvent, type ILISH, type ImportLISHResponse, type CompressionAlgorithm, type BootstrapStatus, type NetworkMutationOutcome, CodedError, ErrorCodes, productName } from '@shared';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type LISHClient } from '../protocol/lish-protocol.ts';
 import { withLISHClient } from '../protocol/lish-client-session.ts';
@@ -21,6 +21,7 @@ interface LISHnetsHandlers {
 	get: (p: { networkID: string }) => LISHNetworkConfig | undefined;
 	exists: (p: { networkID: string }) => boolean;
 	add: (p: { network: LISHNetworkConfig; detailed?: boolean }) => Promise<boolean | NetworkMutationOutcome<boolean>>;
+	create: (p: { network: LISHNetworkDraft; enabled?: boolean; detailed?: boolean }) => Promise<LISHNetworkConfig | NetworkMutationOutcome<LISHNetworkConfig>>;
 	update: (p: { network: LISHNetworkConfig; detailed?: boolean }) => Promise<boolean | NetworkMutationOutcome<boolean>>;
 	delete: (p: { networkID: string; detailed?: boolean }) => Promise<boolean | NetworkMutationOutcome<boolean>>;
 	addIfNotExists: (p: { network: LISHNetworkDefinition; detailed?: boolean }) => Promise<boolean | NetworkMutationOutcome<boolean>>;
@@ -99,6 +100,12 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		assert(p, ['network']);
 		return mutationResponse(p, await networks.addDetailed(p.network));
 	}
+	/** Found a new network owned by this node; the backend makes the ID, salt and signature. */
+	async function create(p: { network: LISHNetworkDraft; enabled?: boolean; detailed?: boolean }): Promise<LISHNetworkConfig | NetworkMutationOutcome<LISHNetworkConfig>> {
+		assert(p, ['network']);
+		if (p.enabled !== undefined && typeof p.enabled !== 'boolean') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'enabled must be a boolean');
+		return mutationResponse(p, await networks.createDetailed(p.network, p.enabled ?? false));
+	}
 	async function update(p: { network: LISHNetworkConfig; detailed?: boolean }): Promise<boolean | NetworkMutationOutcome<boolean>> {
 		assert(p, ['network']);
 		return mutationResponse(p, await networks.updateDetailed(p.network));
@@ -126,8 +133,8 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		assert(p, ['networkID', 'filePath']);
 		const network = networks.get(p.networkID);
 		if (!network) throw new CodedError(ErrorCodes.NETWORK_NOT_FOUND, p.networkID);
-		const { enabled, ...definition } = network;
-		await Utils.writeJSONToFile(definition, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
+		// Exactly the signed definition: local bootstrap peers and the enabled flag stay on this node.
+		await Utils.writeJSONToFile(Networks.definitionOf(network), p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
 		console.log(`✓ Network exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -136,7 +143,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		assert(p, ['filePath']);
 		const nets = networks.list();
 		if (nets.length === 0) throw new CodedError(ErrorCodes.NO_NETWORKS);
-		const exportData = nets.map(({ enabled, ...definition }) => definition);
+		const exportData = nets.map(network => Networks.definitionOf(network));
 		await Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
 		console.log(`✓ All networks exported to: ${p.filePath}`);
 		return { success: true };
@@ -376,6 +383,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		get,
 		exists,
 		add,
+		create,
 		update,
 		delete: del,
 		addIfNotExists,

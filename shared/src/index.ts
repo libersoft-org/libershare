@@ -202,18 +202,39 @@ export interface ILISHFileInspection {
 	error?: string | undefined;
 }
 
-// LISH Network definition (pure network parameters)
+/**
+ * Network definition as its owner signed it. `networkID` is derived from `owner` and `salt`, so
+ * no other node can found a network with the same ID; `sig` covers every other field.
+ */
 export interface LISHNetworkDefinition {
 	networkID: string;
+	/** Canonical Ed25519 Peer ID of the founder; fixed for the life of the network. */
+	owner: string;
+	/** Random salt the ID was derived with; fixed for the life of the network. */
+	salt: string;
+	name: string;
+	description: string;
+	/** Bootstrap peers the owner signed. */
+	bootstrapPeers: string[];
+	created: string;
+	/** Version of the definition; each change by the owner increments it. */
+	seq: number;
+	/** Owner's Ed25519 signature, base64url without padding. */
+	sig: string;
+}
+
+/** Content of a new network; owner, salt, ID, version and signature are made by the backend. */
+export interface LISHNetworkDraft {
 	name: string;
 	description: string;
 	bootstrapPeers: string[];
-	created: string;
 }
 
 // LISH Network config (stored network with enabled state)
 export interface LISHNetworkConfig extends LISHNetworkDefinition {
 	enabled: boolean;
+	/** Bootstrap peers this node added for itself; never part of the signed definition or its export. */
+	localBootstrapPeers: string[];
 }
 
 // Combined network info (config + runtime)
@@ -405,13 +426,25 @@ export interface DownloadResponse {
 	downloadDir: string;
 }
 
-// LISH Network file format (.lishnet) — fields may be optional in imported files
+/** The `.lishnet` form of a definition: exactly the signed fields and the signature, nothing node-local. */
+export function toLISHNetworkFile(definition: LISHNetworkDefinition): ILISHNetwork {
+	const file: ILISHNetwork = { v: 1, networkID: definition.networkID, owner: definition.owner, salt: definition.salt, name: definition.name, bootstrapPeers: [...definition.bootstrapPeers], created: definition.created, seq: definition.seq, sig: definition.sig };
+	if (definition.description) file.description = definition.description;
+	return file;
+}
+
+/** LISH Network file format (.lishnet): the signed definition, an empty description left out. */
 export interface ILISHNetwork {
+	v: 1;
 	networkID: string;
+	owner: string;
+	salt: string;
 	name: string;
 	description?: string;
 	bootstrapPeers: string[];
-	created?: string;
+	created: string;
+	seq: number;
+	sig: string;
 }
 
 // System metrics

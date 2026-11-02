@@ -32,7 +32,7 @@
 	async function confirmOverwrite(): Promise<void> {
 		if (currentOverwriteNetwork) {
 			const existing = await getNetworkByID(currentOverwriteNetwork.networkID);
-			if (existing) await updateNetwork({ ...currentOverwriteNetwork, enabled: existing.enabled });
+			if (existing) await updateNetwork({ ...currentOverwriteNetwork, enabled: existing.enabled, localBootstrapPeers: existing.localBootstrapPeers });
 			overwriteQueue = overwriteQueue.slice(1);
 		}
 		if (overwriteQueue.length === 0) await addAndPromptConnect();
