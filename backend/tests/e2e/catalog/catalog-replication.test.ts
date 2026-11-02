@@ -166,7 +166,11 @@ describe('catalog replication between three nodes', () => {
 		const ref = await nodes[0]!.call('catalog.addImage', { networkID, data, mime: 'image/x-test', width: 640, height: 360 });
 		await nodes[0]!.call('catalog.update', { networkID, lishID: item.lishID, metadata: { images: [ref] } });
 		for (const i of [1, 2]) {
-			await waitFor(`node${i} sees the image`, () => items(i), page => page.items.some(entry => entry.images?.[0]?.hash === ref.hash));
+			await waitFor(
+				`node${i} sees the image`,
+				() => items(i),
+				page => page.items.some(entry => entry.images?.[0]?.hash === ref.hash)
+			);
 			const image = await nodes[i]!.call('catalog.image', { networkID, hash: ref.hash }, 60_000);
 			expect(image).toEqual({ hash: ref.hash, mime: 'image/x-test', size: original.byteLength, data });
 		}
