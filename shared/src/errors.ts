@@ -66,6 +66,10 @@ const errorCodes = [
 	'PEER_LISTING_NOT_AUTHORIZED',
 	'PEER_LIST_TOO_LARGE',
 
+	// Catalog (shared network library)
+	'CATALOG_INVALID_EVENT',
+	'CATALOG_INVALID_SIGNATURE',
+
 	// Downloader
 	'DOWNLOADER_NOT_INITIALIZED',
 	'DOWNLOAD_CANCELLED',

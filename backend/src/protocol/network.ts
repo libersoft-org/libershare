@@ -3946,6 +3946,20 @@ export class Network {
 	}
 
 	/**
+	 * Sign bytes that name their signer (catalog events, network definitions) with the node
+	 * identity. `bytesFor` gets the signing Peer ID, so the bytes and the key always match. Same rules as
+	 * {@link signManifest}: a running node and an Ed25519 key, captured once so a concurrent
+	 * identity swap cannot sign with one key and report another. The private key never leaves.
+	 */
+	async signAsNode(bytesFor: (author: string) => Uint8Array): Promise<{ author: string; signature: Uint8Array }> {
+		const key = this.isRunning() && this.node ? this.currentPrivateKey : null;
+		if (!key) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
+		if (key.type !== 'Ed25519') throw new CodedError(ErrorCodes.LISH_SIGNING_UNSUPPORTED_KEY, key.type);
+		const author = peerIdFromPrivateKey(key).toString();
+		return { author, signature: await key.sign(bytesFor(author)) };
+	}
+
+	/**
 	 * Run a destructive identity/datastore operation with the run provably over.
 	 *
 	 * `if (this.node) throw` was not that check. For the whole first half of
