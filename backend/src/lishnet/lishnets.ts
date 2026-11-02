@@ -263,6 +263,8 @@ export class Networks {
 	// Callback fired after a lishnet is (re-)joined in-process. Lets higher layers
 	// resume downloads that were suspended when this lishnet was previously left.
 	private _onNetworkJoined: ((networkID: string) => void) | null = null;
+	/** Further observers of joins and leaves; the two setters above stay with their single owner. */
+	private readonly membershipListeners = new Set<{ joined?(networkID: string): void; left?(networkID: string): void }>();
 
 	constructor(db: Database, dataDir: string, dataServer: DataServer, settings: Settings) {
 		this.db = db;
@@ -312,6 +314,26 @@ export class Networks {
 	 */
 	set onNetworkJoined(cb: ((networkID: string) => void) | null) {
 		this._onNetworkJoined = cb;
+	}
+
+	/**
+	 * Observe settled joins and leaves without taking the single `onNetworkJoined`/`onNetworkLeft`
+	 * slot. Not called for the startup join, like those; returns the function that removes it.
+	 */
+	addMembershipListener(listener: { joined?(networkID: string): void; left?(networkID: string): void }): () => void {
+		this.membershipListeners.add(listener);
+		return () => this.membershipListeners.delete(listener);
+	}
+
+	/** IDs of the lishnets this node is in right now. */
+	joinedNetworkIDs(): string[] {
+		return [...this.joinedNetworks];
+	}
+
+	/** Owner of a stored network whose definition verifies, or undefined. */
+	trustedOwnerOf(networkID: string): string | undefined {
+		const network = this.get(networkID);
+		return network && Networks.isTrusted(network) ? network.owner : undefined;
 	}
 
 	init(): void {
@@ -786,6 +808,14 @@ export class Networks {
 			else this._onNetworkLeft?.(id);
 		} catch (err: any) {
 			console.error(`[Networks] ${joined ? 'onNetworkJoined' : 'onNetworkLeft'} observer for ${id} threw:`, err?.message ?? err);
+		}
+		for (const listener of this.membershipListeners) {
+			try {
+				if (joined) listener.joined?.(id);
+				else listener.left?.(id);
+			} catch (err: any) {
+				console.error(`[Networks] membership listener for ${id} threw:`, err?.message ?? err);
+			}
 		}
 		return true;
 	}
