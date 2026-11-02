@@ -125,8 +125,8 @@
 			"software": "Software",
 			"other": "Ostatní"
 		},
-		"loading": "Načítám knihovnu: {fetched} / ~{target} záznamů, práva předběžná",
-		"loaded": "Knihovna načtena · {entries} položek · srovnáno s {peers} uzly před {minutes} min",
+		"loading": "Načítám knihovnu: záznamy {fetched} / ~{target}, práva předběžná",
+		"loaded": "Knihovna načtena · položky: {entries} · srovnáno s uzly: {peers} · před {minutes} min",
 		"addToLibrary": "Přidat do knihovny",
 		"added": "Přidáno do knihovny sítě {network}",
 		"error": {

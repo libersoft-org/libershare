@@ -126,7 +126,7 @@
 			"other": "Other"
 		},
 		"loading": "Loading the library: {fetched} / ~{target} records, rights are provisional",
-		"loaded": "Library loaded · {entries} items · compared with {peers} nodes {minutes} min ago",
+		"loaded": "Library loaded · items: {entries} · compared with nodes: {peers} · {minutes} min ago",
 		"addToLibrary": "Add to library",
 		"added": "Added to the library of {network}",
 		"error": {
