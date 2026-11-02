@@ -424,6 +424,28 @@ After joining, after a start and every 4 minutes, a node compares its catalog wi
 - Two nodes that never met can accept different content under the same LISH ID outside the catalog; the conflict is refused when they meet. The catalog itself binds each ID to one manifest for all nodes holding its log.
 - A node stops storing catalog events when its disk falls below a free-space floor or the catalog reaches a safety cap. Such a node keeps reading its last state; it also misses later revocations until space is freed (a known limitation).
 
+### Reports (`/lish/catalog-report/1.0.0`)
+
+A member can report a live library item. Reports are not catalog events: they never enter the log and only the holders of a role that receives reports (founder, administrator, moderator) can read them.
+
+**Recipients.** Every Peer ID with a live role whose permissions include receiving reports in the replayed role table, except the reporter. The set is recomputed before every delivery attempt: a recipient who lost the role while a report is pending is dropped, a new holder is added. A report already received is not taken back.
+
+**Report.** The reporter picks a random 32-byte content key and encrypts `{ lishID, manifestHash, name, reason }` (JSON, reason at most 2048 bytes of UTF-8) with `crypto_secretbox` under a random 24-byte nonce. The signed core is
+
+```ts
+core = { v: 1, catalog, genesis, reporter, created, nonce, box }; // nonce and box in base64url inside the signed text
+signature = Ed25519(reporterKey, "libershare/catalog-report/v1\n" + canonicalJSON(core))
+reportID = "sha256:" + hex(SHA-256("libershare/catalog-report/v1\n" + canonicalJSON(core)))
+```
+
+For each recipient the content key is sealed with `crypto_box_seal` to the X25519 key converted from the recipient's Ed25519 Peer ID key. Nobody else can read the reason or the item. The reporter's `created` is informative only.
+
+**Exchange.** One stream per delivery. The reporter sends one length-prefixed MessagePack frame (at most 16 KiB): the core fields, `sig`, `to` (the recipient's Peer ID) and `key` (the sealed content key). The recipient answers with one frame, `{ ack: reportID }` or `{ error }` with `invalid`, `unknown-catalog`, `not-recipient`, `not-member`, `not-authorized` or `busy`.
+
+**Receiving.** In this order, stopping at the first failure: the sender's rate (30 reports per peer and hour), the closed schema and sizes, `to` is this node, the catalog is followed, the sender is the reporter and a member of the network topic, the report is not in the inbox yet (a repeat is acknowledged again), the signature, this node holds a role that receives reports, the inbox caps (1000 per network, 100 per reporter), and finally the decryption. Only then is the report stored and acknowledged.
+
+**Delivery.** Sending needs the same state as a write (whole log loaded, compared recently). The report is stored first in a local outbox with one delivery row per recipient. A retry loop attempts each pending delivery separately: after a failure the wait starts at 30 seconds, doubles per attempt and stops growing at 6 hours; a delivery ends with an acknowledgement, with the recipient losing the right, or after 14 days. An acknowledgement ends delivery to that recipient only. There is no mailbox: an offline recipient gets the report when it comes back and a retry reaches it. The limits live in one place in the code (`CATALOG_REPORT_LIMITS`).
+
 ## Planned extensions
 
 The following features are planned and are NOT part of `/lish/0.0.1` or `/lish/catalog/1.0.0`.
