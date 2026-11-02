@@ -155,4 +155,22 @@ describe('catalog replication between three nodes', () => {
 		expect(done.name).toBe('founder-item');
 		expect(await nodes[2]!.call<unknown>('catalog.download', { networkID, lishID: item.lishID })).toEqual({ lishID: item.lishID, alreadyHave: true });
 	}, 180_000);
+
+	it('serves an item image unchanged to other nodes, which verify and keep it', async () => {
+		// Larger than one chunk, in a type no node decodes: the bytes travel as they are.
+		const original = randomBytes(700 * 1024);
+		const data = original.toString('base64');
+		const found = await nodes[0]!.call<ICatalogItemPage>('catalog.list', { networkID, query: 'founder' });
+		const item = found.items[0]!;
+		await expect(nodes[0]!.call('catalog.update', { networkID, lishID: item.lishID, metadata: { images: [{ hash: 'sha256:' + '0'.repeat(64), mime: 'image/png', size: 1, width: 1, height: 1 }] } })).rejects.toThrow(/CATALOG_IMAGE_NOT_FOUND/);
+		const ref = await nodes[0]!.call('catalog.addImage', { networkID, data, mime: 'image/x-test', width: 640, height: 360 });
+		await nodes[0]!.call('catalog.update', { networkID, lishID: item.lishID, metadata: { images: [ref] } });
+		for (const i of [1, 2]) {
+			await waitFor(`node${i} sees the image`, () => items(i), page => page.items.some(entry => entry.images?.[0]?.hash === ref.hash));
+			const image = await nodes[i]!.call('catalog.image', { networkID, hash: ref.hash }, 60_000);
+			expect(image).toEqual({ hash: ref.hash, mime: 'image/x-test', size: original.byteLength, data });
+		}
+		// node1 kept its verified copy and now serves it to its own peers as well.
+		expect(await nodes[1]!.call('catalog.image', { networkID, hash: ref.hash })).toMatchObject({ size: original.byteLength });
+	}, 120_000);
 });
