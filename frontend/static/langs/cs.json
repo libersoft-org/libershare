@@ -117,7 +117,18 @@
 			"other": "Ostatní"
 		},
 		"loading": "Načítám knihovnu: {fetched} / ~{target} záznamů, práva předběžná",
-		"loaded": "Knihovna načtena · {entries} položek · srovnáno s {peers} uzly před {minutes} min"
+		"loaded": "Knihovna načtena · {entries} položek · srovnáno s {peers} uzly před {minutes} min",
+		"addToLibrary": "Přidat do knihovny",
+		"added": "Přidáno do knihovny sítě {network}",
+		"error": {
+			"notFound": "Tato síť nemá na tomto uzlu knihovnu",
+			"notLoaded": "Knihovna se ještě načítá; zapisovat půjde, až se srovná s jiným uzlem",
+			"notAllowed": "Vaše role v této knihovně to nedovoluje",
+			"itemExists": "Tento LISH už v knihovně je",
+			"idUsed": "Toto ID LISHe už bylo v knihovně použito pro jiný obsah",
+			"itemNotFound": "Položka v knihovně není",
+			"full": "Knihovna je plná nebo dochází místo na disku"
+		}
 	},
 	"network": {
 		"title": "Procházet síť",

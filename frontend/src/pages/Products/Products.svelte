@@ -28,9 +28,15 @@
 
 	/** One honest line per library: loading progress, or how fresh the copy is — never "up to date". */
 	function describe(status: ICatalogSyncStatus): string {
-		if (!status.rolesFinal) return $t('library.loading').replace('{fetched}', String(status.fetched)).replace('{target}', String(status.target ?? '?'));
+		if (!status.rolesFinal)
+			return $t('library.loading')
+				.replace('{fetched}', String(status.fetched))
+				.replace('{target}', String(status.target ?? '?'));
 		const minutes = status.lastComparedAt ? Math.max(0, Math.round((Date.now() - status.lastComparedAt) / 60000)) : null;
-		return $t('library.loaded').replace('{entries}', String(status.entries)).replace('{peers}', String(status.comparedPeers)).replace('{minutes}', minutes === null ? '?' : String(minutes));
+		return $t('library.loaded')
+			.replace('{entries}', String(status.entries))
+			.replace('{peers}', String(status.comparedPeers))
+			.replace('{minutes}', minutes === null ? '?' : String(minutes));
 	}
 	let searchBar: SearchBar | undefined = $state();
 

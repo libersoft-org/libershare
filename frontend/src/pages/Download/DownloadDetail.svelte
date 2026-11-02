@@ -4,7 +4,9 @@
 	import { isMouseActive } from '../../scripts/input/mouse.ts';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
-	import { t } from '../../scripts/language.ts';
+	import { t, tt, translateError } from '../../scripts/language.ts';
+	import { addNotification } from '../../scripts/notifications.ts';
+	import { libraryNetworks } from '../../scripts/catalog.ts';
 	import { downloads, peerDetails, peerSnapshotReceived, resetVerifyState, setCurrentDetailLISHID, DOWNLOAD_TOOLBAR_ACTIONS, handleDownloadToolbarAction, type DownloadToolbarActionID, type PeerDetail, type DownloadFileData, computeEnabledMode } from '../../scripts/downloads.ts';
 	import { copyToClipboard } from '../../scripts/clipboard.ts';
 	import AllowedBadge from '../../components/Badge/AllowedBadge.svelte';
@@ -266,6 +268,10 @@
 			api.call('transfer.findPeers', { lishID: download.id }).catch(err => console.error('Find peers failed:', err));
 			return;
 		}
+		if (actionID === 'add-to-library' && download) {
+			void addToLibraries(download.id);
+			return;
+		}
 		if (actionID === 'copy-lish-id' && download) {
 			copyToClipboard(download.id, $t('common.lishIDCopied'));
 			return;
@@ -292,6 +298,24 @@
 		if (result.needsVerify && download) {
 			resetVerifyState(download.id);
 			api.lishs.verify(download.id).catch(err => console.error('Verification failed:', err));
+		}
+	}
+
+	/** Add the LISH to the library of every followed network; each network answers on its own. */
+	async function addToLibraries(lishID: string): Promise<void> {
+		const networks = await libraryNetworks();
+		if (networks.length === 0) {
+			addNotification($t('library.noNetwork'), 'warning');
+			return;
+		}
+		const names = new Map((await api.lishnets.list()).map(n => [n.networkID, n.name]));
+		for (const networkID of networks) {
+			try {
+				await api.catalog.add(networkID, lishID);
+				addNotification(tt('library.added', { network: names.get(networkID) ?? networkID }), 'success');
+			} catch (error) {
+				addNotification(`${names.get(networkID) ?? networkID}: ${translateError(error)}`, 'error');
+			}
 		}
 	}
 
