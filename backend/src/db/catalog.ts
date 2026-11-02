@@ -284,9 +284,13 @@ export function catalogEventsInOrder(db: Database, key: CatalogKey): Array<{ has
 	return db.query<{ hash: string; seq: number; blob: Uint8Array }, [string, string]>('SELECT hash, seq, blob FROM catalog_events WHERE network_id = ? AND genesis = ? ORDER BY seq').all(key.networkID, key.genesis);
 }
 
-/** Record a permanently refused event, so its descendants are refused the same way. */
+/** Most refusals kept per catalog. Forgetting one is safe: a descendant still lacks a stored parent. */
+export const MAX_CATALOG_REJECTED = 10_000;
+
+/** Record a permanently refused event, so its descendants are refused the same way; the oldest records go first. */
 export function markCatalogRejected(db: Database, key: CatalogKey, hash: string, reason: string): void {
 	db.run('INSERT OR IGNORE INTO catalog_rejected (hash, network_id, genesis, reason) VALUES (?, ?, ?, ?)', [hash, key.networkID, key.genesis, reason]);
+	db.run('DELETE FROM catalog_rejected WHERE network_id = ? AND genesis = ? AND rowid IN (SELECT rowid FROM catalog_rejected WHERE network_id = ? AND genesis = ? ORDER BY rowid DESC LIMIT -1 OFFSET ?)', [key.networkID, key.genesis, key.networkID, key.genesis, MAX_CATALOG_REJECTED]);
 }
 
 /** Whether any of `hashes` was permanently refused in `key`. */
@@ -347,11 +351,19 @@ export function removeCatalogPending(db: Database, hash: string): void {
 	db.run('DELETE FROM catalog_pending_wants WHERE pending = ?', [hash]);
 }
 
-/** Pending events that were waiting for `parent`. */
-export function catalogPendingWaitingFor(db: Database, parent: string): PendingCatalogEvent[] {
+/** Pending events of catalog `key` that were waiting for `parent`. */
+export function catalogPendingWaitingFor(db: Database, key: CatalogKey, parent: string): PendingCatalogEvent[] {
 	return db
-		.query<{ hash: string; blob: Uint8Array; missing: string; source_peer: string; received_at: number }, [string]>('SELECT p.hash, p.blob, p.missing, p.source_peer, p.received_at FROM catalog_pending_wants w JOIN catalog_pending p ON p.hash = w.pending WHERE w.parent = ?')
-		.all(parent)
+		.query<{ hash: string; blob: Uint8Array; missing: string; source_peer: string; received_at: number }, [string, string, string]>('SELECT p.hash, p.blob, p.missing, p.source_peer, p.received_at FROM catalog_pending_wants w JOIN catalog_pending p ON p.hash = w.pending WHERE w.parent = ? AND p.network_id = ? AND p.genesis = ? ORDER BY p.received_at, p.hash')
+		.all(parent, key.networkID, key.genesis)
+		.map(r => ({ hash: r.hash, blob: r.blob, missing: JSON.parse(r.missing) as string[], sourcePeer: r.source_peer, receivedAt: r.received_at }));
+}
+
+/** Every pending event of a catalog, oldest first. */
+export function catalogPendingEvents(db: Database, key: CatalogKey): PendingCatalogEvent[] {
+	return db
+		.query<{ hash: string; blob: Uint8Array; missing: string; source_peer: string; received_at: number }, [string, string]>('SELECT hash, blob, missing, source_peer, received_at FROM catalog_pending WHERE network_id = ? AND genesis = ? ORDER BY received_at, hash')
+		.all(key.networkID, key.genesis)
 		.map(r => ({ hash: r.hash, blob: r.blob, missing: JSON.parse(r.missing) as string[], sourcePeer: r.source_peer, receivedAt: r.received_at }));
 }
 

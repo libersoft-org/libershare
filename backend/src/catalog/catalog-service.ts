@@ -193,6 +193,7 @@ export class CatalogService {
 
 	private async compareRound(entry: Tracked, onlyPeer?: string): Promise<void> {
 		const { key } = entry;
+		if ((await this.store.retryPending(key)).stored.length > 0) this.rebuild(key);
 		const network = this.deps.getNetwork();
 		const self = network.getNodeInfo()?.peerID;
 		const candidates = onlyPeer ? [onlyPeer] : this.pickPeers(network.getTopicPeers(key.networkID).filter(peer => peer !== self));

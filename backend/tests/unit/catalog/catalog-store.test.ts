@@ -3,7 +3,8 @@ import { Database } from 'bun:sqlite';
 import { catalogGenesisHash } from '../../../src/catalog/catalog-event.ts';
 import { CATALOG_STORE_LIMITS, type CatalogStoreLimits } from '../../../src/catalog/catalog-limits.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
-import { catalogChainAt, catalogChainStart, catalogHeads, catalogLogStats, catalogPendingTotals, clearCatalogData, deleteCatalogsOfNetwork, initCatalogTables, nextCatalogChain, type CatalogKey } from '../../../src/db/catalog.ts';
+import { catalogChainAt, catalogChainStart, catalogHeads, catalogLogStats, catalogPendingTotals, clearCatalogData, deleteCatalogsOfNetwork, initCatalogTables, MAX_CATALOG_REJECTED, nextCatalogChain, type CatalogKey } from '../../../src/db/catalog.ts';
+import { rebuildCatalogState } from '../../../src/catalog/catalog-state.ts';
 import { identity, NETWORK_A, NETWORK_B, putBody, signedEvent } from './helpers.ts';
 
 const founder = await identity(20);
@@ -133,8 +134,10 @@ describe('catalog cleanup', () => {
 		const orphan = await signedEvent(founder, { kind: 'put', parents: ['sha256:' + 'e'.repeat(64)], body: putBody('orphan') });
 		await store.admit(KEY_A, [grant, put, orphan], LENIENT);
 		await store.admit(KEY_B, [grantB], STRICT);
+		rebuildCatalogState(db, KEY_A, founder.peerID);
+		expect(db.query<{ c: number }, [string]>('SELECT COUNT(*) AS c FROM catalog_entries WHERE network_id = ?').get(NETWORK_A)!.c).toBeGreaterThan(0);
 		deleteCatalogsOfNetwork(db, NETWORK_A);
-		for (const table of ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state']) {
+		for (const table of ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles']) {
 			expect(db.query<{ c: number }, [string]>(`SELECT COUNT(*) AS c FROM ${table} WHERE network_id = ?`).get(NETWORK_A)!.c).toBe(0);
 		}
 		expect(db.query<{ c: number }, []>('SELECT COUNT(*) AS c FROM catalog_pending_wants').get()!.c).toBe(0);
@@ -142,5 +145,53 @@ describe('catalog cleanup', () => {
 		expect(catalogLogStats(db, KEY_B).events).toBe(1);
 		clearCatalogData(db);
 		expect(catalogLogStats(db, KEY_B).events).toBe(0);
+	});
+});
+
+describe('catalog store review findings', () => {
+	it('never stores an event parked for one catalog in another', async () => {
+		const grant = await signedEvent(founder, { kind: 'grant', body: { subject: publisher.peerID, role: 'publisher' } });
+		await store.admit(KEY_A, [grant], STRICT);
+		const parent = await signedEvent(publisher, { kind: 'put', via: grant.hash, parents: [grant.hash], body: putBody('x') });
+		const smuggled = await signedEvent(publisher, { kind: 'put', via: grant.hash, parents: [parent.hash], body: putBody('smuggled'), catalog: NETWORK_B });
+		await store.admit(KEY_B, [smuggled], LENIENT);
+		await store.admit(KEY_A, [parent], STRICT);
+		expect(db.query<{ c: number }, [string]>('SELECT COUNT(*) AS c FROM catalog_events WHERE hash = ?').get(smuggled.hash)!.c).toBe(0);
+	});
+
+	it('drops the parked copy of an event that arrives again with its parents', async () => {
+		const { grant, put } = await chainOfThree();
+		await store.admit(KEY_A, [put], LENIENT);
+		await store.admit(KEY_A, [grant], STRICT);
+		expect(catalogPendingTotals(db, KEY_A).events).toBe(0);
+		const again = await signedEvent(publisher, { kind: 'put', via: grant.hash, parents: [put.hash, 'sha256:' + 'd'.repeat(64)], body: putBody('later') });
+		await store.admit(KEY_A, [again], LENIENT);
+		expect(catalogPendingTotals(db, KEY_A).events).toBe(1);
+	});
+
+	it('refuses the parked children of a refused event instead of keeping them forever', async () => {
+		const forged = await signedEvent(stranger, { kind: 'grant', body: { subject: stranger.peerID, role: 'publisher' } });
+		const child = await signedEvent(stranger, { kind: 'put', parents: [forged.hash], body: putBody('child') });
+		const grandchild = await signedEvent(stranger, { kind: 'put', parents: [child.hash], body: putBody('grandchild') });
+		await store.admit(KEY_A, [grandchild, child], LENIENT);
+		expect(catalogPendingTotals(db, KEY_A).events).toBe(2);
+		await store.admit(KEY_A, [forged], STRICT);
+		expect(catalogPendingTotals(db, KEY_A).events).toBe(0);
+	});
+
+	it('stores parked events once the cap that stopped them is raised', async () => {
+		const { grant, put, edit } = await chainOfThree();
+		await store.admit(KEY_A, [edit, put], LENIENT);
+		limits = { ...CATALOG_STORE_LIMITS, maxEvents: 2 };
+		await store.admit(KEY_A, [grant], LENIENT);
+		expect(catalogLogStats(db, KEY_A).events).toBe(2);
+		limits = CATALOG_STORE_LIMITS;
+		expect((await store.retryPending(KEY_A)).stored).toEqual([edit.hash]);
+	});
+
+	it('keeps at most a bounded number of refusals', async () => {
+		for (let i = 0; i < MAX_CATALOG_REJECTED + 5; i++) db.run('INSERT INTO catalog_rejected (hash, network_id, genesis, reason) VALUES (?, ?, ?, ?)', ['sha256:' + i.toString(16).padStart(64, '0'), NETWORK_A, KEY_A.genesis, 'test']);
+		await store.admit(KEY_A, [await signedEvent(stranger, { kind: 'grant', body: { subject: stranger.peerID, role: 'administrator' } })], STRICT);
+		expect(db.query<{ c: number }, [string]>('SELECT COUNT(*) AS c FROM catalog_rejected WHERE network_id = ?').get(NETWORK_A)!.c).toBe(MAX_CATALOG_REJECTED);
 	});
 });

@@ -1,7 +1,7 @@
 import { type Database } from 'bun:sqlite';
 import { CATALOG_VIA_GENESIS, type ICatalogEvent } from '@shared';
 import { decode } from '../protocol/codec.ts';
-import { addCatalogPending, anyCatalogRejected, appendCatalogEvent, catalogEventSeq, catalogLogStats, catalogParents, catalogPendingWaitingFor, getCatalogEvent, markCatalogRejected, removeCatalogPending, type CatalogKey, type PendingLimits } from '../db/catalog.ts';
+import { addCatalogPending, anyCatalogRejected, appendCatalogEvent, catalogEventSeq, catalogLogStats, catalogParents, catalogPendingEvents, catalogPendingWaitingFor, getCatalogEvent, markCatalogRejected, removeCatalogPending, type CatalogKey, type PendingLimits } from '../db/catalog.ts';
 import { validateCatalogEventShape, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { CATALOG_STORE_LIMITS, type CatalogStoreLimits } from './catalog-limits.ts';
 
@@ -109,9 +109,14 @@ export class CatalogStore {
 	}
 
 	private admitOne(key: CatalogKey, owner: string, event: ICatalogEvent, hash: string, blob: Uint8Array, options: CatalogAdmitOptions, room: { events: number; bytes: number }, stored: string[]): CatalogAdmission {
-		if (catalogEventSeq(this.db, key, hash) !== null) return 'duplicate';
+		// Callers verify the target, but an event parked for one catalog must never land in another.
+		if (event.catalog !== key.networkID || event.genesis !== key.genesis) return 'rejected';
+		if (catalogEventSeq(this.db, key, hash) !== null) {
+			removeCatalogPending(this.db, hash);
+			return 'duplicate';
+		}
 		if (anyCatalogRejected(this.db, key, event.parents)) {
-			markCatalogRejected(this.db, key, hash, 'refused ancestor');
+			this.reject(key, hash, 'refused ancestor');
 			return 'rejected';
 		}
 		const missing = event.parents.filter(parent => catalogEventSeq(this.db, key, parent) === null);
@@ -121,11 +126,13 @@ export class CatalogStore {
 		}
 		const refusal = this.structuralRefusal(key, owner, event);
 		if (refusal) {
-			markCatalogRejected(this.db, key, hash, refusal);
+			this.reject(key, hash, refusal);
 			return 'rejected';
 		}
 		if (room.events < 1 || room.bytes < blob.byteLength) return 'full';
 		appendCatalogEvent(this.db, key, { hash, author: event.author, kind: event.kind, via: event.via, parents: event.parents, blob }, this.now());
+		// It may have been parked earlier and arrived again with its parents stored.
+		removeCatalogPending(this.db, hash);
 		room.events--;
 		room.bytes -= blob.byteLength;
 		stored.push(hash);
@@ -138,7 +145,7 @@ export class CatalogStore {
 		const queue = [parent];
 		while (queue.length > 0) {
 			const next = queue.shift()!;
-			for (const pending of catalogPendingWaitingFor(this.db, next)) {
+			for (const pending of catalogPendingWaitingFor(this.db, key, next)) {
 				if (pending.missing.some(hash => catalogEventSeq(this.db, key, hash) === null)) continue;
 				if (room.events < 1 || room.bytes < pending.blob.byteLength) return;
 				removeCatalogPending(this.db, pending.hash);
@@ -149,6 +156,35 @@ export class CatalogStore {
 				if (outcome === 'stored') queue.push(pending.hash);
 			}
 		}
+	}
+
+	/** Refuse an event for good, and every parked event waiting for it, which can never be stored either. */
+	private reject(key: CatalogKey, hash: string, reason: string): void {
+		const queue = [hash];
+		markCatalogRejected(this.db, key, hash, reason);
+		while (queue.length > 0) {
+			for (const child of catalogPendingWaitingFor(this.db, key, queue.shift()!)) {
+				removeCatalogPending(this.db, child.hash);
+				markCatalogRejected(this.db, key, child.hash, 'refused ancestor');
+				queue.push(child.hash);
+			}
+		}
+	}
+
+	/**
+	 * Store parked events whose parents have all arrived meanwhile, e.g. after the cap was raised
+	 * or space freed. Cheap when nothing waits; called at the start of every comparison round.
+	 */
+	async retryPending(key: CatalogKey): Promise<CatalogAdmitResult> {
+		const ready: IVerifiedCatalogEvent[] = [];
+		for (const pending of catalogPendingEvents(this.db, key)) {
+			if (pending.missing.some(hash => catalogEventSeq(this.db, key, hash) === null)) continue;
+			const { event, sig } = decode<{ event: unknown; sig: string }>(pending.blob);
+			validateCatalogEventShape(event);
+			ready.push({ hash: pending.hash, event, sig, blob: pending.blob });
+		}
+		if (ready.length === 0) return { outcomes: new Map(), stored: [] };
+		return this.admit(key, ready, { sourcePeer: 'pending', allowPending: true });
 	}
 
 	/**
