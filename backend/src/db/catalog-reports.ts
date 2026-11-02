@@ -248,7 +248,7 @@ export function pruneInbox(db: Database, before: number): number {
 /** The newest received reports of a catalog. */
 export function listInbox(db: Database, key: CatalogKey, limit: number): ICatalogReportInboxItem[] {
 	return db
-		.query<{ id: string; reporter: string; lish_id: string; item_name: string; manifest_hash: string; reason: string; reported_at: string; received_at: number }, [string, string, number]>('SELECT id, reporter, lish_id, item_name, manifest_hash, reason, reported_at, received_at FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? ORDER BY received_at DESC, id LIMIT ?')
+		.query<{ id: string; reporter: string; lish_id: string; item_name: string; manifest_hash: string; reason: string; reported_at: string; received_at: number; local_name: string | null }, [string, string, number]>('SELECT i.id, i.reporter, i.lish_id, i.item_name, i.manifest_hash, i.reason, i.reported_at, i.received_at, e.name AS local_name FROM catalog_report_inbox i LEFT JOIN catalog_entries e ON e.network_id = i.network_id AND e.genesis = i.genesis AND e.lish_id = i.lish_id WHERE i.network_id = ? AND i.genesis = ? ORDER BY i.received_at DESC, i.id LIMIT ?')
 		.all(key.networkID, key.genesis, limit)
-		.map(row => ({ id: row.id, networkID: key.networkID, reporter: row.reporter, lishID: row.lish_id, itemName: row.item_name, manifestHash: row.manifest_hash, reason: row.reason, reportedAt: row.reported_at, receivedAt: row.received_at }));
+		.map(row => ({ id: row.id, networkID: key.networkID, reporter: row.reporter, lishID: row.lish_id, itemName: row.item_name, ...(row.local_name ? { localName: row.local_name } : {}), manifestHash: row.manifest_hash, reason: row.reason, reportedAt: row.reported_at, receivedAt: row.received_at }));
 }

@@ -242,6 +242,8 @@ export interface ICatalogReportInboxItem {
 	lishID: string;
 	/** Name and manifest hash of the item as the reporter saw it. */
 	itemName: string;
+	/** The item's name in this node's library, when it is there; trust it over `itemName`. */
+	localName?: string;
 	manifestHash: string;
 	reason: string;
 	/** Reporter's clock; informative only. */
