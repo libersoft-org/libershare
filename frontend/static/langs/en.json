@@ -114,7 +114,12 @@
 			"tags": "Tags (comma separated)",
 			"addImage": "Add image",
 			"image": "Image",
-			"imageUnsupported": "This system cannot show {mime} images"
+			"imageUnsupported": "This system cannot show {mime} images",
+			"report": "Report",
+			"reportReason": "What is wrong with this item",
+			"reportSend": "Send report",
+			"reportSent": "Report queued; it is delivered to moderators as they come online",
+			"reportHint": "Only the founder, administrators and moderators of the network can read the report."
 		},
 		"noNetwork": "Join a network to see its library.",
 		"empty": "Nothing in the library matches.",
@@ -141,7 +146,9 @@
 			"itemNotFound": "The item is not in the library",
 			"full": "The library is full or the disk is low on space",
 			"imageInvalid": "The image is empty, too large or has an invalid type",
-			"imageNotFound": "No node of the network delivered this image"
+			"imageNotFound": "No node of the network delivered this image",
+			"noReportRecipient": "Nobody else in this network receives reports",
+			"reportQueueFull": "Too many of your reports wait for delivery in this network"
 		},
 		"roles": {
 			"title": "Roles",
@@ -160,6 +167,21 @@
 			"administrator": "Administrator",
 			"moderator": "Moderator",
 			"publisher": "Publisher"
+		},
+		"reports": {
+			"title": "Reports",
+			"inbox": "Received",
+			"inboxEmpty": "No reports received.",
+			"outbox": "Sent",
+			"outboxEmpty": "No reports sent.",
+			"from": "From {peer}, received {time}",
+			"hint": "\"Delivered\" means the recipient node accepted the report, not that someone read or handled it.",
+			"state": {
+				"pending": "waiting for delivery",
+				"delivered": "delivered",
+				"dropped": "no longer a recipient",
+				"expired": "gave up"
+			}
 		}
 	},
 	"network": {

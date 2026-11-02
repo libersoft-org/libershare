@@ -126,6 +126,8 @@ const errorCodeKeys: Record<string, string> = {
 	CATALOG_FULL: 'library.error.full',
 	CATALOG_IMAGE_INVALID: 'library.error.imageInvalid',
 	CATALOG_IMAGE_NOT_FOUND: 'library.error.imageNotFound',
+	CATALOG_NO_REPORT_RECIPIENT: 'library.error.noReportRecipient',
+	CATALOG_REPORT_QUEUE_FULL: 'library.error.reportQueueFull',
 	LISH_SIGNING_UNSUPPORTED_KEY: 'lish.errorSigningUnsupportedKey',
 	LISH_UNSAFE_PATH: 'lish.errorUnsafePath',
 	LISH_UNSUPPORTED_CHECKSUM: 'lish.errorUnsupportedChecksum',

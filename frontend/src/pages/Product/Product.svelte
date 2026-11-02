@@ -27,6 +27,8 @@
 	let busy = $state(false);
 	let editing = $state(false);
 	let confirmDelete = $state(false);
+	let reporting = $state(false);
+	let reason = $state('');
 	let name = $state('');
 	let description = $state('');
 	let tags = $state('');
@@ -103,6 +105,21 @@
 			});
 			editing = false;
 			addNotification($t('library.product.saved'), 'success');
+		} catch (error) {
+			addNotification(translateError(error), 'error');
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function sendReport(): Promise<void> {
+		if (busy || !reason.trim()) return;
+		busy = true;
+		try {
+			await api.catalog.report(item.networkID, item.lishID, reason.trim());
+			addNotification($t('library.product.reportSent'), 'success');
+			reporting = false;
+			reason = '';
 		} catch (error) {
 			addNotification(translateError(error), 'error');
 		} finally {
@@ -259,6 +276,11 @@
 		width: 100%;
 	}
 
+	.detail .content .hint {
+		font-size: 1.8vh;
+		color: var(--disabled-foreground);
+	}
+
 	.detail .content .edit {
 		display: flex;
 		flex-direction: column;
@@ -313,9 +335,20 @@
 			{/each}
 		</div>
 		<div class="actions">
-			<Button label={$t('library.product.edit')} position={[0, actionsRow]} disabled={busy} onConfirm={() => (editing ? (editing = false) : startEdit())} />
+			<Button label={$t('library.product.edit')} position={[0, actionsRow]} disabled={busy} onConfirm={() => (editing ? (editing = false) : (startEdit(), (reporting = false)))} />
 			<Button label={confirmDelete ? $t('library.product.deleteConfirm') : $t('library.product.delete')} position={[1, actionsRow]} disabled={busy} onConfirm={() => void remove()} />
+			<Button label={$t('library.product.report')} position={[2, actionsRow]} disabled={busy} onConfirm={() => ((reporting = !reporting), (editing = false))} />
 		</div>
+		{#if reporting}
+			<div class="edit" role="group" data-mouse-activate-area={areaID}>
+				<Input bind:value={reason} label={$t('library.product.reportReason')} multiline rows={3} position={[0, actionsRow + 1]} />
+				<div class="actions">
+					<Button label={$t('library.product.reportSend')} position={[0, actionsRow + 2]} disabled={busy || !reason.trim()} onConfirm={() => void sendReport()} />
+					<Button label={$t('common.cancel')} position={[1, actionsRow + 2]} onConfirm={() => (reporting = false)} />
+				</div>
+				<div class="hint">{$t('library.product.reportHint')}</div>
+			</div>
+		{/if}
 		{#if editing}
 			<div class="edit" role="group" data-mouse-activate-area={areaID}>
 				<Input bind:value={name} label={$t('library.product.name')} position={[0, actionsRow + 1]} />

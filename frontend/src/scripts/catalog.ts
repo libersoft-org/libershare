@@ -7,6 +7,8 @@ export const LIBRARY_CATEGORIES: readonly string[] = ['video', 'audio', 'image',
 
 /** Increases whenever the backend reports a changed library, so open views reload. */
 export const catalogRevision: Writable<number> = writable(0);
+/** Increases whenever reports were received or their delivery changed. */
+export const catalogReportsRevision: Writable<number> = writable(0);
 /** Last sync progress the backend reported, per network. */
 export const catalogSync: Writable<Record<string, ICatalogSyncStatus>> = writable({});
 
@@ -18,7 +20,8 @@ export function followCatalogEvents(): void {
 	following = true;
 	api.on('catalog:changed', () => catalogRevision.update(n => n + 1));
 	api.on('catalog:sync', (status: ICatalogSyncStatus) => catalogSync.update(all => ({ ...all, [status.networkID]: status })));
-	api.subscribe('catalog:changed', 'catalog:sync').catch(() => {
+	api.on('catalog:reports', () => catalogReportsRevision.update(n => n + 1));
+	api.subscribe('catalog:changed', 'catalog:sync', 'catalog:reports').catch(() => {
 		following = false;
 	});
 }

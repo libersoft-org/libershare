@@ -8,6 +8,7 @@ import { type FooterPosition } from './footerWidgets.ts';
 import Items from '../pages/Products/Products.svelte';
 import Categories from '../pages/Categories/Categories.svelte';
 import LibraryRoles from '../pages/Library/LibraryRoles.svelte';
+import LibraryReports from '../pages/Library/LibraryReports.svelte';
 import Storage from '../pages/Storage/Storage.svelte';
 import Download from '../pages/Download/Download.svelte';
 import DownloadLISHCreate from '../pages/Download/DownloadLISHCreate.svelte';
@@ -151,6 +152,13 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 					iconPosition: 'left',
 					iconSize: '2vh',
 					component: LibraryRoles,
+				},
+				{
+					id: 'library-reports',
+					label: tt('library.reports.title'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: LibraryReports,
 				},
 				{
 					id: 'back',
