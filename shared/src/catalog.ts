@@ -79,7 +79,7 @@ export interface ICatalogGrantBody {
 	role: CatalogGrantableRole;
 }
 
-/** Body of a `revoke`: the hash of exactly one grant. */
+/** Body of a `revoke`: the hash of exactly one grant, or `genesis` when the founder renounces. */
 export interface ICatalogRevokeBody {
 	target: string;
 }

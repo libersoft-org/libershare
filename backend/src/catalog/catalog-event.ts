@@ -156,7 +156,9 @@ export function validateCatalogEventShape(value: unknown): asserts value is ICat
 		peerID('subject', grant['subject']);
 		if (!(CATALOG_GRANTABLE_ROLES as readonly unknown[]).includes(grant['role'])) invalid(`unknown role ${formatUntrustedValue(grant['role'])}`);
 	} else if (kind === 'revoke') {
-		hash('target', exactKeys('revoke body', body, ['target'])['target']);
+		// The founder gives up the role by revoking `genesis` itself; every other target is one grant.
+		const target = exactKeys('revoke body', body, ['target'])['target'];
+		if (target !== CATALOG_VIA_GENESIS) hash('target', target);
 	} else if (kind === 'delete') {
 		text('lishID', exactKeys('delete body', body, ['lishID'])['lishID'], CATALOG_LIMITS.maxLishIDBytes);
 	} else checkPutBody(body);

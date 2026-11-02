@@ -1,7 +1,8 @@
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import type { PrivateKey } from '@libp2p/interface';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
-import type { CatalogEventSigner } from '../../../src/catalog/catalog-event.ts';
+import { CATALOG_VIA_GENESIS, type CatalogEventKind, type ICatalogEvent } from '@shared';
+import { catalogGenesisHash, signCatalogEvent, type CatalogEventSigner, type IVerifiedCatalogEvent } from '../../../src/catalog/catalog-event.ts';
 
 /** A deterministic Ed25519 test identity. */
 export interface TestIdentity {
@@ -32,3 +33,23 @@ export async function identity(seed: number): Promise<TestIdentity> {
 export const NETWORK_A: string = 'a'.repeat(64);
 /** A second network ID. */
 export const NETWORK_B: string = 'b'.repeat(64);
+
+/** Build and sign one event of the test catalog on network {@link NETWORK_A}. */
+export async function signedEvent(author: TestIdentity, fields: { kind: CatalogEventKind; via?: string; parents?: string[]; body: unknown; created?: string; catalog?: string }): Promise<IVerifiedCatalogEvent> {
+	const catalog = fields.catalog ?? NETWORK_A;
+	return signCatalogEvent(author.signer, {
+		v: 1,
+		catalog,
+		genesis: catalogGenesisHash(catalog),
+		kind: fields.kind,
+		via: fields.via ?? CATALOG_VIA_GENESIS,
+		parents: [...(fields.parents ?? [])].sort(),
+		body: fields.body,
+		created: fields.created ?? '2026-11-02T10:00:00.000Z',
+	} as Omit<ICatalogEvent, 'author'>);
+}
+
+/** Body of a `put` for an item with `lishID`. */
+export function putBody(lishID: string, name: string = lishID, manifestByte: string = '1'): Record<string, unknown> {
+	return { lishID, manifest: { hash: 'sha256:' + manifestByte.repeat(64) }, name, totalSize: 1, fileCount: 1 };
+}
