@@ -16,6 +16,9 @@ export interface CatalogStoreLimits {
 	readonly maxBytes: number;
 }
 
+/** Supplies the limits in force now, so a changed setting applies to the next write. */
+export type CatalogLimitsProvider = () => CatalogStoreLimits;
+
 /** Default limits; proposals until measured. */
 export const CATALOG_STORE_LIMITS: CatalogStoreLimits = {
 	pending: { maxEvents: 2000, maxBytes: 32 * 1024 * 1024, maxEventsPerSource: 500, maxBytesPerSource: 8 * 1024 * 1024 },

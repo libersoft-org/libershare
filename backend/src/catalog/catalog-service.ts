@@ -1,0 +1,513 @@
+import { type Database } from 'bun:sqlite';
+import type { Stream } from '@libp2p/interface';
+import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent } from '@shared';
+import { decode } from '../protocol/codec.ts';
+import { catalogEventSeq, catalogHeads, catalogLogStats, catalogParents, countCatalogEntries, getCatalogSyncState, setCatalogSyncState, type CatalogKey } from '../db/catalog.ts';
+import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
+import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
+import { replayCatalog } from './catalog-replay.ts';
+import { CATALOG_ROLE_RANK } from './catalog-rules.ts';
+import { rebuildCatalogState, replayStoredCatalog } from './catalog-state.ts';
+import { CatalogStore } from './catalog-store.ts';
+import { CatalogStreamClient, serveCatalogStream } from './catalog-stream.ts';
+import { syncCatalogFromPeer, type CatalogPeerClient, type CatalogSessionResult } from './catalog-sync.ts';
+import { CATALOG_PROTOCOL, lishTopic } from '../protocol/constants.ts';
+import { type CatalogLimitsProvider } from './catalog-limits.ts';
+
+/** Timing and rate limits of the catalog service. */
+export const CATALOG_SERVICE_TIMING = {
+	/** How often each joined catalog is compared with peers. */
+	compareIntervalMs: 300000,
+	/** How often joined networks are re-read (covers restarts and the startup join). */
+	membershipCheckMs: 30000,
+	/** Peers asked per comparison round. */
+	peersPerRound: 3,
+	/** Writes need a successful comparison at most this old. */
+	writeFreshnessMs: 300000,
+	/** Catalog gossip messages accepted per forwarding peer and minute, before any signature check. */
+	gossipPerForwarderPerMinute: 120,
+	/** New verified events accepted per author and hour over gossip (others arrive over `log`). */
+	gossipPerAuthorPerHour: 600,
+	/** Largest catalog gossip envelope. */
+	maxGossipBytes: 98304,
+	/** Concurrent inbound catalog streams, overall and per peer. */
+	maxInboundStreams: 8,
+	maxInboundStreamsPerPeer: 2,
+	/** At most one progress notification per catalog and second. */
+	progressIntervalMs: 1000,
+} as const;
+
+/** What the catalog service needs from the libp2p node. */
+export interface CatalogServiceNetwork extends CatalogEventSigner {
+	dialProtocolByPeerId(peerID: string, protocol: string, signal?: AbortSignal): Promise<{ stream: Stream }>;
+	getTopicPeers(networkID: string): string[];
+	broadcast(topic: string, data: Record<string, any>): Promise<void>;
+	getNodeInfo(): { peerID: string } | null;
+}
+
+/** What the catalog service needs from the network list. */
+export interface CatalogServiceNetworks {
+	trustedOwnerOf(networkID: string): string | undefined;
+	joinedNetworkIDs(): string[];
+	addMembershipListener(listener: { joined?(networkID: string): void; left?(networkID: string): void }): () => void;
+}
+
+/** Dependencies of {@link CatalogService}. */
+export interface CatalogServiceDeps {
+	readonly db: Database;
+	getNetwork(): CatalogServiceNetwork;
+	readonly networks: CatalogServiceNetworks;
+	freeDiskBytes(): Promise<number>;
+	/** Broadcast an event to API clients. */
+	emit(event: 'catalog:changed' | 'catalog:sync', data: Record<string, unknown>): void;
+	readonly limits?: CatalogLimitsProvider;
+	now?(): number;
+	random?(): number;
+}
+
+/** Progress and freshness of one catalog, as the UI shows it. Peer counts are unverified hints. */
+export interface CatalogSyncStatus {
+	readonly networkID: string;
+	readonly genesis: string;
+	readonly phase: 'idle' | 'comparing' | 'fetching' | 'done' | 'failed' | 'full';
+	readonly fetched: number;
+	readonly target?: number;
+	readonly peerEntries?: number;
+	readonly entries: number;
+	/** Whether rights are final: the whole log of at least one peer is loaded. */
+	readonly rolesFinal: boolean;
+	readonly comparedPeers: number;
+	readonly lastComparedAt?: number;
+	/** Whether this node may write now. */
+	readonly writable: boolean;
+}
+
+interface Tracked {
+	readonly key: CatalogKey;
+	timer: ReturnType<typeof setInterval>;
+	abort: AbortController;
+	comparing: Promise<void> | null;
+	phase: CatalogSyncStatus['phase'];
+	fetched: number;
+	target?: number;
+	peerEntries?: number;
+	lastEmit: number;
+}
+
+interface Window {
+	start: number;
+	count: number;
+}
+
+/**
+ * Replication and local writes of every joined network's catalog. The only place state changes
+ * is the replay after stored events; this class moves events around, signs local ones and keeps
+ * the derived tables and the UI informed.
+ */
+export class CatalogService {
+	private readonly deps: CatalogServiceDeps;
+	private readonly store: CatalogStore;
+	private readonly tracked = new Map<string, Tracked>();
+	private readonly inbound = new Map<string, number>();
+	private inboundTotal = 0;
+	private readonly forwarderWindows = new Map<string, Window>();
+	private readonly authorWindows = new Map<string, Window>();
+	private membershipTimer: ReturnType<typeof setInterval> | null = null;
+	private removeListener: (() => void) | null = null;
+	private stopped = true;
+
+	constructor(deps: CatalogServiceDeps) {
+		this.deps = deps;
+		this.store = new CatalogStore({ db: deps.db, networkOwner: id => deps.networks.trustedOwnerOf(id), freeDiskBytes: () => deps.freeDiskBytes(), ...(deps.limits ? { limits: deps.limits } : {}), ...(deps.now ? { now: deps.now } : {}) });
+	}
+
+	private now(): number {
+		return this.deps.now?.() ?? Date.now();
+	}
+
+	/** Key of a network's catalog. */
+	static keyOf(networkID: string): CatalogKey {
+		return { networkID, genesis: catalogGenesisHash(networkID) };
+	}
+
+	/** Start following joined networks. Idempotent. */
+	start(): void {
+		if (!this.stopped) return;
+		this.stopped = false;
+		this.removeListener = this.deps.networks.addMembershipListener({ joined: id => this.track(id), left: id => this.untrack(id) });
+		this.membershipTimer = setInterval(() => this.reconcileMemberships(), CATALOG_SERVICE_TIMING.membershipCheckMs);
+		this.reconcileMemberships();
+	}
+
+	/** Stop every timer and session; inbound streams end with the node's own abort signal. */
+	stop(): void {
+		this.stopped = true;
+		this.removeListener?.();
+		this.removeListener = null;
+		if (this.membershipTimer) clearInterval(this.membershipTimer);
+		this.membershipTimer = null;
+		for (const id of [...this.tracked.keys()]) this.untrack(id);
+	}
+
+	/** Follow exactly the joined networks; covers the startup join and node restarts, which announce nothing. */
+	reconcileMemberships(): void {
+		if (this.stopped) return;
+		const joined = new Set(this.deps.networks.joinedNetworkIDs());
+		for (const id of joined) if (!this.tracked.has(id)) this.track(id);
+		for (const id of this.tracked.keys()) if (!joined.has(id)) this.untrack(id);
+		// A catalog that cannot be written yet (nobody to compare with at the last round) retries
+		// soon instead of waiting for the next full interval.
+		for (const id of this.tracked.keys()) if (!this.writable(id)) void this.compare(id);
+	}
+
+	private track(networkID: string): void {
+		if (this.stopped || this.tracked.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
+		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0 };
+		this.tracked.set(networkID, entry);
+		void this.compare(networkID);
+	}
+
+	private untrack(networkID: string): void {
+		const entry = this.tracked.get(networkID);
+		if (!entry) return;
+		clearInterval(entry.timer);
+		entry.abort.abort(new Error('catalog no longer followed'));
+		this.tracked.delete(networkID);
+	}
+
+	// -- comparison with peers --
+
+	/**
+	 * Compare the catalog with up to three random peers of its topic, pulling each one's log from
+	 * the cursor kept for it. One round at a time per catalog; a call during a round waits for it.
+	 */
+	compare(networkID: string, onlyPeer?: string): Promise<void> {
+		const entry = this.tracked.get(networkID);
+		if (!entry) return Promise.resolve();
+		if (entry.comparing) return entry.comparing;
+		entry.comparing = this.compareRound(entry, onlyPeer).finally(() => {
+			entry.comparing = null;
+		});
+		return entry.comparing;
+	}
+
+	private async compareRound(entry: Tracked, onlyPeer?: string): Promise<void> {
+		const { key } = entry;
+		const network = this.deps.getNetwork();
+		const self = network.getNodeInfo()?.peerID;
+		const candidates = onlyPeer ? [onlyPeer] : this.pickPeers(network.getTopicPeers(key.networkID).filter(peer => peer !== self));
+		if (candidates.length === 0) {
+			this.setPhase(entry, 'idle', true);
+			return;
+		}
+		this.setPhase(entry, 'comparing', true);
+		let complete = 0;
+		let full = false;
+		for (const peer of candidates) {
+			if (entry.abort.signal.aborted) return;
+			let result: CatalogSessionResult;
+			try {
+				result = await this.withPeer(peer, entry.abort.signal, client =>
+					syncCatalogFromPeer(
+						{
+							db: this.deps.db,
+							store: this.store,
+							...(this.deps.now ? { now: this.deps.now } : {}),
+							onProgress: (fetched, target) => {
+								entry.fetched = fetched;
+								entry.target = target;
+								this.setPhase(entry, 'fetching');
+							},
+						},
+						key,
+						client,
+						entry.abort.signal
+					)
+				);
+			} catch (error) {
+				console.log(`[Catalog] compare with ${peer.slice(0, 12)} failed: ${error instanceof Error ? error.message : String(error)}`);
+				continue;
+			}
+			if (result.heads) entry.peerEntries = result.heads.entries;
+			if (result.end === 'complete') complete++;
+			if (result.end === 'full') full = true;
+			if (result.stored > 0) this.rebuild(key);
+		}
+		if (complete > 0) {
+			const previous = getCatalogSyncState(this.deps.db, key);
+			if (this.deps.networks.trustedOwnerOf(key.networkID)) setCatalogSyncState(this.deps.db, key, { fullyLoaded: true, lastComparedAt: this.now(), comparedPeers: Math.max(complete, previous.lastComparedAt > this.now() - CATALOG_SERVICE_TIMING.writeFreshnessMs ? previous.comparedPeers : 0) });
+		}
+		this.setPhase(entry, full ? 'full' : complete > 0 ? 'done' : 'failed', true);
+	}
+
+	private pickPeers(peers: string[]): string[] {
+		const random = this.deps.random ?? Math.random;
+		const pool = [...peers];
+		const picked: string[] = [];
+		while (picked.length < CATALOG_SERVICE_TIMING.peersPerRound && pool.length > 0) picked.push(pool.splice(Math.floor(random() * pool.length), 1)[0]!);
+		return picked;
+	}
+
+	private async withPeer<T>(peer: string, signal: AbortSignal, body: (client: CatalogPeerClient) => Promise<T>): Promise<T> {
+		const { stream } = await this.deps.getNetwork().dialProtocolByPeerId(peer, CATALOG_PROTOCOL, signal);
+		const client = new CatalogStreamClient(stream);
+		const ask = async <R>(request: Parameters<CatalogStreamClient['request']>[0], requestSignal: AbortSignal): Promise<R> => {
+			const response = await client.request(request, requestSignal);
+			if ('error' in response) throw new Error(`peer answered ${response.error}`);
+			return response as R;
+		};
+		try {
+			return await body({
+				peer,
+				heads: (key, s) => ask({ type: 'heads', catalog: key.networkID, genesis: key.genesis }, s),
+				log: (key, afterSeq, afterHash, s) => ask({ type: 'log', catalog: key.networkID, genesis: key.genesis, afterSeq, ...(afterHash ? { afterHash } : {}) }, s),
+				events: (key, want, s) => ask({ type: 'events', catalog: key.networkID, genesis: key.genesis, want }, s),
+			});
+		} finally {
+			await client.close();
+		}
+	}
+
+	/** Answer an inbound catalog stream within the per-peer and overall stream budgets. */
+	async serve(stream: Stream, remotePeer: string, signal: AbortSignal): Promise<void> {
+		const own = this.inbound.get(remotePeer) ?? 0;
+		if (this.stopped || this.inboundTotal >= CATALOG_SERVICE_TIMING.maxInboundStreams || own >= CATALOG_SERVICE_TIMING.maxInboundStreamsPerPeer) {
+			try {
+				stream.abort(new Error('catalog busy'));
+			} catch {}
+			return;
+		}
+		this.inbound.set(remotePeer, own + 1);
+		this.inboundTotal++;
+		try {
+			await serveCatalogStream(stream, raw => this.answer(raw), signal);
+		} finally {
+			this.inboundTotal--;
+			const left = (this.inbound.get(remotePeer) ?? 1) - 1;
+			if (left > 0) this.inbound.set(remotePeer, left);
+			else this.inbound.delete(remotePeer);
+		}
+	}
+
+	private answer(raw: unknown): CatalogResponse {
+		const request = parseCatalogRequest(raw);
+		if (!request) return { error: 'invalid-request' };
+		return answerCatalogRequest({ db: this.deps.db, hasCatalog: key => this.tracked.get(key.networkID)?.key.genesis === key.genesis }, request);
+	}
+
+	// -- gossip --
+
+	/** Take one catalog gossip message; limits run before any signature is checked. */
+	onGossip(networkID: string, message: Record<string, unknown>, forwarder: string | undefined): void {
+		const entry = this.tracked.get(networkID);
+		if (!entry || !forwarder) return;
+		if (message['catalog'] !== networkID || message['genesis'] !== entry.key.genesis || typeof message['blob'] !== 'string' || message['blob'].length > CATALOG_SERVICE_TIMING.maxGossipBytes) return;
+		if (!this.take(this.forwarderWindows, forwarder, CATALOG_SERVICE_TIMING.gossipPerForwarderPerMinute, 60_000)) return;
+		let blob: Uint8Array;
+		try {
+			blob = decodeBase64url(message['blob']);
+		} catch {
+			return;
+		}
+		void this.admitGossip(entry, blob, forwarder).catch(error => console.log(`[Catalog] gossip from ${forwarder.slice(0, 12)} refused: ${error instanceof Error ? error.message : String(error)}`));
+	}
+
+	private async admitGossip(entry: Tracked, blob: Uint8Array, forwarder: string): Promise<void> {
+		const { key } = entry;
+		const verified = await verifyCatalogEventBlob(blob, { catalog: key.networkID, genesis: key.genesis });
+		if (catalogEventSeq(this.deps.db, key, verified.hash) !== null) return;
+		// Charged only for verified new events: a forged author cannot spend someone else's budget.
+		if (!this.take(this.authorWindows, verified.event.author, CATALOG_SERVICE_TIMING.gossipPerAuthorPerHour, 3_600_000)) return;
+		const result = await this.store.admit(key, [verified], { sourcePeer: forwarder, allowPending: true });
+		if (result.outcomes.get(verified.hash) === 'pending') {
+			// Ask the forwarder for the missing parents first; whatever is still missing comes over `log`.
+			void this.fetchMissing(entry, verified.event.parents, forwarder);
+		}
+		if (result.stored.length > 0) this.rebuild(key);
+	}
+
+	private async fetchMissing(entry: Tracked, parents: readonly string[], peer: string): Promise<void> {
+		const missing = parents.filter(hash => catalogEventSeq(this.deps.db, entry.key, hash) === null).slice(0, 64);
+		if (missing.length === 0) return;
+		try {
+			const events = await this.withPeer(peer, entry.abort.signal, client => client.events(entry.key, missing, entry.abort.signal));
+			const verified: IVerifiedCatalogEvent[] = [];
+			for (const blob of events.events) verified.push(await verifyCatalogEventBlob(blob, { catalog: entry.key.networkID, genesis: entry.key.genesis }));
+			const result = await this.store.admit(entry.key, verified, { sourcePeer: peer, allowPending: true });
+			if (result.stored.length > 0) this.rebuild(entry.key);
+			if ([...result.outcomes.values()].includes('pending') || verified.length < missing.length) await this.compare(entry.key.networkID, peer);
+		} catch {
+			await this.compare(entry.key.networkID, peer);
+		}
+	}
+
+	private take(windows: Map<string, Window>, id: string, limit: number, windowMs: number): boolean {
+		const now = this.now();
+		let window = windows.get(id);
+		if (!window || now - window.start >= windowMs) {
+			if (windows.size > 10_000) windows.clear();
+			window = { start: now, count: 0 };
+			windows.set(id, window);
+		}
+		if (window.count >= limit) return false;
+		window.count++;
+		return true;
+	}
+
+	// -- local writes --
+
+	/** Whether this node may write to the catalog now: whole log loaded and compared recently. */
+	writable(networkID: string): boolean {
+		const entry = this.tracked.get(networkID);
+		if (!entry) return false;
+		const state = getCatalogSyncState(this.deps.db, entry.key);
+		return state.fullyLoaded && this.now() - state.lastComparedAt <= CATALOG_SERVICE_TIMING.writeFreshnessMs;
+	}
+
+	/**
+	 * Sign and store one local event. The signing grant is the strongest live one of this node for
+	 * which a trial replay accepts the event, so the API refuses before signing what the catalog
+	 * would refuse anyway.
+	 */
+	async write<K extends CatalogEventKind>(networkID: string, kind: K, body: CatalogEventBodies[K]): Promise<IVerifiedCatalogEvent> {
+		const entry = this.tracked.get(networkID);
+		const owner = this.deps.networks.trustedOwnerOf(networkID);
+		if (!entry || !owner) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		if (!this.writable(networkID)) throw new CodedError(ErrorCodes.CATALOG_NOT_LOADED, networkID);
+		const self = this.deps.getNetwork().getNodeInfo()?.peerID;
+		if (!self) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
+		const { key } = entry;
+		const current = replayStoredCatalog(this.deps.db, key, owner);
+		const inputs = this.storedInputs(key);
+		const vias = current.roles
+			.filter(role => role.subject === self)
+			.sort((a, b) => CATALOG_ROLE_RANK[b.role] - CATALOG_ROLE_RANK[a.role])
+			.map(role => role.grant);
+		if (kind === 'revoke') {
+			// Revoking one's own grant is giving it up: sign it through that very grant.
+			const target = (body as CatalogEventBodies['revoke']).target;
+			if (vias.includes(target)) vias.splice(0, vias.length, target);
+		}
+		const created = new Date(this.now()).toISOString();
+		for (const via of vias) {
+			const parents = this.chooseParents(key, [via, ...(kind === 'revoke' ? [(body as CatalogEventBodies['revoke']).target] : [])]);
+			const draft = { v: 1, catalog: networkID, genesis: key.genesis, kind, via, parents, body, created } as Omit<ICatalogEvent, 'author'>;
+			const trial = { ...draft, author: self } as ICatalogEvent;
+			const hash = catalogEventHash(trial);
+			const outcome = replayCatalog([...inputs, { hash, seq: Number.MAX_SAFE_INTEGER, event: trial }], owner);
+			if (!outcome.valid.has(hash)) continue;
+			const signed = await signCatalogEvent(this.deps.getNetwork(), draft);
+			const result = await this.store.admit(key, [signed], { sourcePeer: 'local', allowPending: false });
+			const admission = result.outcomes.get(signed.hash);
+			if (admission === 'full') throw new CodedError(ErrorCodes.CATALOG_FULL, networkID);
+			if (admission !== 'stored') throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, `local event ${admission}`);
+			this.rebuild(key);
+			await this.deps
+				.getNetwork()
+				.broadcast(lishTopic(networkID), { type: 'catalog_event', catalog: networkID, genesis: key.genesis, blob: encodeBase64url(signed.blob) })
+				.catch(error => console.log(`[Catalog] gossip publish failed: ${error instanceof Error ? error.message : String(error)}`));
+			return signed;
+		}
+		throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, kind);
+	}
+
+	private storedInputs(key: CatalogKey): Array<{ hash: string; seq: number; event: ICatalogEvent }> {
+		return this.deps.db
+			.query<{ hash: string; seq: number; blob: Uint8Array }, [string, string]>('SELECT hash, seq, blob FROM catalog_events WHERE network_id = ? AND genesis = ? ORDER BY seq')
+			.all(key.networkID, key.genesis)
+			.map(row => ({ hash: row.hash, seq: row.seq, event: decode<{ event: ICatalogEvent }>(row.blob).event }));
+	}
+
+	/**
+	 * Parents of a new event: the heads that reach every `required` event first (so `via` and a
+	 * revocation's target are always ancestors), then the other heads by smallest hash, up to 16.
+	 */
+	private chooseParents(key: CatalogKey, required: readonly string[]): string[] {
+		const heads = catalogHeads(this.deps.db, key);
+		if (heads.length <= CATALOG_LIMITS.maxParents) return heads;
+		const chosen = new Set<string>();
+		for (const target of required) {
+			if (target === CATALOG_VIA_GENESIS) continue;
+			const head = heads.find(candidate => this.reaches(key, candidate, target));
+			if (head) chosen.add(head);
+		}
+		for (const head of heads) {
+			if (chosen.size >= CATALOG_LIMITS.maxParents) break;
+			chosen.add(head);
+		}
+		return [...chosen].sort();
+	}
+
+	/** Whether `from` is `target` or descends from it. */
+	private reaches(key: CatalogKey, from: string, target: string): boolean {
+		const floor = catalogEventSeq(this.deps.db, key, target);
+		if (floor === null) return false;
+		const stack = [from];
+		const seen = new Set<string>();
+		while (stack.length > 0) {
+			const hash = stack.pop()!;
+			if (hash === target) return true;
+			if (seen.has(hash)) continue;
+			seen.add(hash);
+			const seq = catalogEventSeq(this.deps.db, key, hash);
+			if (seq !== null && seq > floor) stack.push(...catalogParents(this.deps.db, hash));
+		}
+		return false;
+	}
+
+	// -- state and notifications --
+
+	private rebuild(key: CatalogKey): void {
+		const owner = this.deps.networks.trustedOwnerOf(key.networkID);
+		if (!owner) return;
+		const change = this.deps.db.transaction(() => rebuildCatalogState(this.deps.db, key, owner))();
+		if (change.entries || change.roles) this.deps.emit('catalog:changed', { networkID: key.networkID, genesis: key.genesis, entries: change.entries, roles: change.roles });
+	}
+
+	/** Sync status of a followed catalog, or null. */
+	status(networkID: string): CatalogSyncStatus | null {
+		const entry = this.tracked.get(networkID);
+		if (!entry) return null;
+		const state = getCatalogSyncState(this.deps.db, entry.key);
+		const status: Record<string, unknown> = {
+			networkID,
+			genesis: entry.key.genesis,
+			phase: entry.phase,
+			fetched: entry.fetched || catalogLogStats(this.deps.db, entry.key).maxSeq,
+			entries: countCatalogEntries(this.deps.db, entry.key),
+			rolesFinal: state.fullyLoaded,
+			comparedPeers: state.comparedPeers,
+			writable: this.writable(networkID),
+		};
+		if (entry.target !== undefined) status['target'] = entry.target;
+		if (entry.peerEntries !== undefined) status['peerEntries'] = entry.peerEntries;
+		if (state.lastComparedAt > 0) status['lastComparedAt'] = state.lastComparedAt;
+		return status as unknown as CatalogSyncStatus;
+	}
+
+	/** Key of a followed catalog, or null. */
+	keyOf(networkID: string): CatalogKey | null {
+		return this.tracked.get(networkID)?.key ?? null;
+	}
+
+	private setPhase(entry: Tracked, phase: CatalogSyncStatus['phase'], force = false): void {
+		entry.phase = phase;
+		const now = this.now();
+		if (!force && now - entry.lastEmit < CATALOG_SERVICE_TIMING.progressIntervalMs) return;
+		entry.lastEmit = now;
+		const status = this.status(entry.key.networkID);
+		if (status) this.deps.emit('catalog:sync', status as unknown as Record<string, unknown>);
+	}
+}
+
+/** Base64url without padding, the gossip form of an event blob. */
+export function encodeBase64url(bytes: Uint8Array): string {
+	return encodeSignature(bytes);
+}
+
+/** Inverse of {@link encodeBase64url} for any length. */
+export function decodeBase64url(text: string): Uint8Array {
+	if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('not base64url');
+	const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4));
+	return Uint8Array.from(binary, char => char.charCodeAt(0));
+}
