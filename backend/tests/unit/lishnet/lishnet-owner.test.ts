@@ -63,6 +63,7 @@ describe('network ownership', () => {
 			await expect(networks.add(config(bad))).rejects.toMatchObject(code(expected));
 			await expect(networks.addIfNotExists(config(bad))).rejects.toMatchObject(code(expected));
 			await expect(networks.replace([config(bad)])).rejects.toMatchObject(code(expected));
+			await expect(networks.importNetworks([config(bad)])).rejects.toMatchObject(code(expected));
 		}
 		expect(networks.list()).toEqual([]);
 	});
@@ -90,6 +91,16 @@ describe('network ownership', () => {
 		await expect(networks.update({ ...revised, name: 'Hijacked' })).rejects.toMatchObject(code(ErrorCodes.NETWORK_NOT_OWNER));
 		await networks.update({ ...revised, enabled: false, localBootstrapPeers: [LOCAL] });
 		expect(networks.get(created.networkID)).toMatchObject({ name: 'Lab 2', seq: 2, localBootstrapPeers: [LOCAL] });
+	});
+
+	it('treats an update carrying another signature as a version that must verify and be newer', async () => {
+		const v1 = testNetwork({ networkID: 'update-sig', name: 'One' });
+		await networks.add(v1);
+		await expect(networks.update({ ...v1, name: 'Forged', seq: 2, sig: 'A'.repeat(86) })).rejects.toMatchObject(code(ErrorCodes.NETWORK_SIGNATURE_INVALID));
+		const v2 = testNetwork({ networkID: 'update-sig', name: 'Two', seq: 2 });
+		await networks.update({ ...v2, enabled: false });
+		expect(networks.get(v1.networkID)).toMatchObject({ name: 'Two', seq: 2 });
+		await expect(networks.update({ ...v1, enabled: false })).rejects.toMatchObject(code(ErrorCodes.NETWORK_DEFINITION_OLDER));
 	});
 
 	it('accepts only newer versions of a known network on import', async () => {
