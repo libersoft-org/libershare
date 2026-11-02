@@ -581,14 +581,15 @@ export class CatalogService {
 			this.imageSlots.set(networkID, slots);
 		}
 		const own = slots;
+		// A finishing fetch hands its slot straight to the next waiter, so the count never dips.
 		if (own.running >= CATALOG_IMAGE_LIMITS.fetchesPerNetwork) await new Promise<void>(resolve => own.waiting.push(resolve));
-		own.running++;
+		else own.running++;
 		try {
 			return await body();
 		} finally {
-			own.running--;
-			own.waiting.shift()?.();
-			if (own.running === 0 && own.waiting.length === 0) this.imageSlots.delete(networkID);
+			const next = own.waiting.shift();
+			if (next) next();
+			else if (--own.running === 0) this.imageSlots.delete(networkID);
 		}
 	}
 
