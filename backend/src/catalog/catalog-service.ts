@@ -436,10 +436,15 @@ export class CatalogService {
 
 	// -- local writes --
 
-	/** Whether this node may write to the catalog now: whole log loaded and compared recently. */
+	/**
+	 * Whether this node may write to the catalog now: it is the founder, or it loaded the whole log
+	 * and compared it recently.
+	 */
 	writable(networkID: string): boolean {
 		const entry = this.tracked.get(networkID);
 		if (!entry) return false;
+		// Only the founder's own renounce takes its rights, so no revocation it has not seen yet can void its writes.
+		if (this.deps.networks.trustedOwnerOf(networkID) === this.deps.getNetwork().getNodeInfo()?.peerID) return true;
 		const state = getCatalogSyncState(this.deps.db, entry.key);
 		return state.fullyLoaded && this.now() - state.lastComparedAt <= CATALOG_SERVICE_TIMING.writeFreshnessMs;
 	}

@@ -47,13 +47,23 @@ function database(): Database {
 }
 
 describe('catalog service writes', () => {
-	it('refuses to write before the whole log of a peer was loaded and compared recently', async () => {
+	it('refuses a non-founder write before the whole log of a peer was loaded and compared recently', async () => {
 		const db = database();
-		const { service } = serviceFor(founder, db);
+		await new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 }).admit(KEY, [await signedEvent(founder, { kind: 'grant', body: { subject: writer.peerID, role: 'publisher' } })], { sourcePeer: 'test', allowPending: false });
+		const { service } = serviceFor(writer, db);
 		await expect(service.write(NETWORK_A, 'put', putBody('x') as never)).rejects.toMatchObject({ code: ErrorCodes.CATALOG_NOT_LOADED });
 		setCatalogSyncState(db, KEY, { fullyLoaded: true, lastComparedAt: Date.now() - 6 * 60_000, comparedPeers: 1 });
 		await expect(service.write(NETWORK_A, 'put', putBody('x') as never)).rejects.toMatchObject({ code: ErrorCodes.CATALOG_NOT_LOADED });
 		setCatalogSyncState(db, KEY, { fullyLoaded: true, lastComparedAt: Date.now(), comparedPeers: 1 });
+		await service.write(NETWORK_A, 'put', putBody('x') as never);
+		expect(listCatalogEntries(db, KEY).map(e => e.lishID)).toEqual(['x']);
+	});
+
+	it('lets the founder write in a network with no other node', async () => {
+		const db = database();
+		const { service } = serviceFor(founder, db);
+		expect(service.writable(NETWORK_A)).toBe(true);
+		await service.write(NETWORK_A, 'grant', { subject: writer.peerID, role: 'publisher' } as never);
 		await service.write(NETWORK_A, 'put', putBody('x') as never);
 		expect(listCatalogEntries(db, KEY).map(e => e.lishID)).toEqual(['x']);
 	});
