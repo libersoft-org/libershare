@@ -660,7 +660,8 @@
 			"confirmImport": "Replace identity? Current peer ID {current} will be overwritten with {next}. Network will be restarted.",
 			"exported": "Identity was exported",
 			"imported": "Identity was restored",
-			"errorInvalidFormat": "Invalid identity file format"
+			"errorInvalidFormat": "Invalid identity file format",
+			"founderWarning": "This node founded the networks {networks}. Its identity is their owner: import another identity, regenerate it or reset it without exporting it first, and nobody can ever appoint an administrator or sign a new definition of these networks again. Export the identity first."
 		},
 		"language": "Language",
 		"systemMutation": {

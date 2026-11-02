@@ -44,3 +44,13 @@ export async function libraryItems(networkIDs: readonly string[], query: string,
 	const items = pages.flatMap(page => page.items);
 	return (category ? items.filter(item => item.contentType === category) : items).sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/**
+ * Names of the networks this node founded. Its identity is their owner: losing it means nobody
+ * can ever appoint an administrator or sign a new network definition again.
+ */
+export async function ownedNetworkNames(): Promise<string[]> {
+	const self = (await api.lishnets.getNodeInfo())?.peerID;
+	if (!self) return [];
+	return (await api.lishnets.list()).filter(network => network.owner === self).map(network => network.name);
+}

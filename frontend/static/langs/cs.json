@@ -660,7 +660,8 @@
 			"confirmImport": "Opravdu nahradit identitu? Stávající ID účastníka {current} bude přepsané na {next}. Síť bude restartována.",
 			"exported": "Identita byla exportována",
 			"imported": "Identita byla obnovena",
-			"errorInvalidFormat": "Neplatný formát souboru identity"
+			"errorInvalidFormat": "Neplatný formát souboru identity",
+			"founderWarning": "Tento uzel založil sítě {networks}. Jeho identita je jejich vlastníkem: když ji bez předchozího exportu nahradíte, přegenerujete nebo smažete resetem, už nikdo nejmenuje administrátora ani nepodepíše novou definici těchto sítí. Nejdřív identitu exportujte."
 		},
 		"language": "Jazyk",
 		"systemMutation": {

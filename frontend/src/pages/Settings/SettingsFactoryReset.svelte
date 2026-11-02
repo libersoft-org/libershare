@@ -9,6 +9,7 @@
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Alert from '../../components/Alert/Alert.svelte';
+	import { ownedNetworkNames } from '../../scripts/catalog.ts';
 	import Spinner from '../../components/Spinner/Spinner.svelte';
 	import SwitchRow from '../../components/Switch/SwitchRow.svelte';
 	import ConfirmDialog from '../../components/Dialog/ConfirmDialog.svelte';
@@ -33,6 +34,10 @@
 	// View phase: the form, a spinner while wiping, then the per-category results.
 	let phase = $state<'form' | 'running' | 'done'>('form');
 	// Per-category outcomes shown on the done page — one alert each.
+	let owned = $state<string[]>([]);
+	void ownedNetworkNames()
+		.then(names => (owned = names))
+		.catch(() => {});
 	let resultAlerts = $state<Array<{ type: 'info' | 'error'; message: string }>>([]);
 
 	let anySelected = $derived(resetSettings || resetIdentity || resetDownloads || resetNetworks || resetPeers);
@@ -165,6 +170,9 @@
 				<SwitchRow label={$t('settings.factoryReset.optionPeers')} checked={resetPeers} position={[0, 4]} onToggle={() => (resetPeers = !resetPeers)} />
 			</div>
 			<Alert type="warning" message={$t('settings.factoryReset.warning')} />
+			{#if owned.length > 0}
+				<Alert type="warning" message={$t('settings.identity.founderWarning').replace('{networks}', owned.join(', '))} />
+			{/if}
 			{#if errorMessage}
 				<Alert type="error" message={errorMessage} />
 			{/if}
