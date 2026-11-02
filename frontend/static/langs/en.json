@@ -96,8 +96,28 @@
 		"product": {
 			"downloads": "Downloads",
 			"download": "Download",
-			"play": "Play"
-		}
+			"play": "Play",
+			"files": "Files",
+			"category": "Category",
+			"signed": "Signed by its publisher",
+			"unsigned": "Unsigned manifest",
+			"downloadStarted": "Downloading {name}",
+			"alreadyHave": "You already have {name}"
+		},
+		"noNetwork": "Join a network to see its library.",
+		"empty": "Nothing in the library matches.",
+		"category": {
+			"all": "Everything",
+			"video": "Video",
+			"audio": "Audio",
+			"image": "Images",
+			"document": "Documents",
+			"archive": "Archives",
+			"software": "Software",
+			"other": "Other"
+		},
+		"loading": "Loading the library: {fetched} / ~{target} records, rights are provisional",
+		"loaded": "Library loaded · {entries} items · compared with {peers} nodes {minutes} min ago"
 	},
 	"network": {
 		"title": "Browse network",
@@ -297,7 +317,7 @@
 		},
 		"errorNotFound": "LISH not found: {detail}",
 		"errorNoLISHs": "No LISHs to export",
-		"errorDirectoryEmpty": "Directory is empty \u2014 nothing to create LISH from",
+		"errorDirectoryEmpty": "Directory is empty — nothing to create LISH from",
 		"errorAlreadyExists": "LISH already exists: {detail}",
 		"errorInvalidInputType": "Input must be a file or directory",
 		"errorInvalidFormat": "Invalid LISH: not an object",
@@ -328,6 +348,7 @@
 		"otherPublisherOnPeer": "This node offers a different publisher under the same ID",
 		"errorInvalidSignature": "The manifest signature does not match. The content changed after signing, or the stated publisher did not sign it.",
 		"errorPublisherMismatch": "The publisher of this LISH is not the one the app expected.",
+		"errorIDConflict": "This node already knows this LISH ID with other content. An ID never gets other content, not even after a delete.",
 		"errorSigningUnsupportedKey": "This node identity cannot sign (an Ed25519 key is required)"
 	},
 	"import": {

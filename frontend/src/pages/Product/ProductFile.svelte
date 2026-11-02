@@ -8,8 +8,9 @@
 		name: string;
 		size: string;
 		rowY: number;
+		onDownload?: (() => void) | undefined;
 	}
-	let { name, size, rowY }: Props = $props();
+	let { name, size, rowY, onDownload }: Props = $props();
 	const navArea = getContext<NavAreaController | undefined>('navArea');
 	let rowSelected = $derived(navArea ? navArea.isSelected([0, rowY]) || navArea.isSelected([1, rowY]) : false);
 </script>
@@ -56,7 +57,6 @@
 		<div class="size">{$t('common.size')}: {size}</div>
 	</div>
 	<div class="actions">
-		<Button label={$t('library.product.download')} position={[0, rowY]} />
-		<Button label={$t('library.product.play')} position={[1, rowY]} />
+		<Button label={$t('library.product.download')} position={[0, rowY]} onConfirm={onDownload} />
 	</div>
 </Row>

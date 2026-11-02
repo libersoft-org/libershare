@@ -96,8 +96,28 @@
 		"product": {
 			"downloads": "Ke stažení",
 			"download": "Stáhnout",
-			"play": "Přehrát"
-		}
+			"play": "Přehrát",
+			"files": "Soubory",
+			"category": "Kategorie",
+			"signed": "Podepsáno vydavatelem",
+			"unsigned": "Nepodepsaný manifest",
+			"downloadStarted": "Stahuje se {name}",
+			"alreadyHave": "{name} už máte"
+		},
+		"noNetwork": "Připojte se k síti, abyste viděli její knihovnu.",
+		"empty": "V knihovně nic neodpovídá.",
+		"category": {
+			"all": "Vše",
+			"video": "Video",
+			"audio": "Zvuk",
+			"image": "Obrázky",
+			"document": "Dokumenty",
+			"archive": "Archivy",
+			"software": "Software",
+			"other": "Ostatní"
+		},
+		"loading": "Načítám knihovnu: {fetched} / ~{target} záznamů, práva předběžná",
+		"loaded": "Knihovna načtena · {entries} položek · srovnáno s {peers} uzly před {minutes} min"
 	},
 	"network": {
 		"title": "Procházet síť",
@@ -297,7 +317,7 @@
 		},
 		"errorNotFound": "LISH nebyl nalezen: {detail}",
 		"errorNoLISHs": "Žádné LISHy k exportu",
-		"errorDirectoryEmpty": "Adresář je prázdný \u2014 není co vytvářet",
+		"errorDirectoryEmpty": "Adresář je prázdný — není co vytvářet",
 		"errorAlreadyExists": "LISH již existuje: {detail}",
 		"errorInvalidInputType": "Vstup musí být soubor nebo adresář",
 		"errorInvalidFormat": "Neplatný LISH: není objekt",
@@ -328,6 +348,7 @@
 		"otherPublisherOnPeer": "Tento uzel nabízí pod stejným ID jiného vydavatele",
 		"errorInvalidSignature": "Podpis manifestu nesedí. Obsah se po podepsání změnil, nebo ho uvedený vydavatel nepodepsal.",
 		"errorPublisherMismatch": "Vydavatel tohoto LISHe není ten, kterého aplikace čekala.",
+		"errorIDConflict": "Toto ID LISHe už tento uzel zná s jiným obsahem. ID nikdy nedostane jiný obsah, ani po smazání.",
 		"errorSigningUnsupportedKey": "Identita tohoto uzlu neumí podepisovat (je potřeba klíč Ed25519)"
 	},
 	"import": {

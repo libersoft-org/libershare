@@ -3,25 +3,34 @@
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { CONTENT_POSITIONS } from '../../scripts/navigationLayout.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
-	import { t } from '../../scripts/language.ts';
+	import { t, tt, translateError } from '../../scripts/language.ts';
+	import { addNotification } from '../../scripts/notifications.ts';
+	import { api } from '../../scripts/api.ts';
+	import { formatBytes, type ICatalogItem } from '@shared';
 	import ProductFile from './ProductFile.svelte';
 	interface Props {
 		areaID: string;
 		position?: Position;
 		category?: string;
-		itemTitle?: string;
-		itemID?: number;
+		item: ICatalogItem;
 		onBack?: () => void;
 	}
-	let { areaID, position = CONTENT_POSITIONS.main, itemTitle = 'Item', itemID: itemID = 1, onBack }: Props = $props();
-	let files = $derived([
-		{ id: 1, name: `${itemTitle} - 240p`, size: '218.32 MB' },
-		{ id: 2, name: `${itemTitle} - 480p`, size: '780.12 MB' },
-		{ id: 3, name: `${itemTitle} - 720p`, size: '2.72 GB' },
-		{ id: 4, name: `${itemTitle} - 1080p`, size: '10.5 GB' },
-		{ id: 5, name: `${itemTitle} - 2160p`, size: '26.81 GB' },
-		{ id: 6, name: `${itemTitle} - 4320p`, size: '68.27 GB' },
-	]);
+	let { areaID, position = CONTENT_POSITIONS.main, item, onBack }: Props = $props();
+	let files = $derived([{ id: item.lishID, name: item.name, size: formatBytes(item.totalSize) }]);
+	let downloading = $state(false);
+
+	async function download(): Promise<void> {
+		if (downloading) return;
+		downloading = true;
+		try {
+			const result = await api.catalog.download(item.networkID, item.lishID);
+			addNotification(result.alreadyHave ? tt('library.product.alreadyHave', { name: item.name }) : tt('library.product.downloadStarted', { name: item.name }), 'success');
+		} catch (error) {
+			addNotification(translateError(error), 'error');
+		} finally {
+			downloading = false;
+		}
+	}
 	let imageElement: HTMLElement;
 	const navHandle = createNavArea(() => ({ areaID, position, activate: true, onBack, initialPosition: [0, 0], listRange: (): [number, number] => [1, Math.max(1, files.length)] }));
 	let imageSelected = $derived(navHandle.controller.isSelected([0, 0]));
@@ -78,6 +87,31 @@
 		object-fit: cover;
 	}
 
+	.detail .content .card {
+		display: flex;
+		flex-direction: column;
+		gap: 1vh;
+		width: 100%;
+	}
+
+	.detail .content .card .name {
+		font-size: 3.5vh;
+		font-weight: bold;
+	}
+
+	.detail .content .card .description {
+		font-size: 2.2vh;
+		white-space: pre-wrap;
+	}
+
+	.detail .content .card .facts {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2vh;
+		font-size: 2vh;
+		color: var(--disabled-foreground);
+	}
+
 	.detail .content .files {
 		display: flex;
 		flex-direction: column;
@@ -110,12 +144,23 @@
 <div class="detail">
 	<div class="content">
 		<div class="image" class:selected={imageSelected} bind:this={imageElement}>
-			<img src="https://picsum.photos/seed/{itemID}/800/450" alt={itemTitle} />
+			<img src="/img/file.svg" alt={item.name} />
+		</div>
+		<div class="card">
+			<div class="name">{item.name}</div>
+			{#if item.description}<div class="description">{item.description}</div>{/if}
+			<div class="facts">
+				<span>{$t('common.size')}: {formatBytes(item.totalSize)}</span>
+				<span>{$t('library.product.files')}: {item.fileCount}</span>
+				{#if item.contentType}<span>{$t('library.product.category')}: {item.contentType}</span>{/if}
+				<span>{item.manifestPublisher ? $t('library.product.signed') : $t('library.product.unsigned')}</span>
+			</div>
+			{#if item.tags?.length}<div class="facts">{item.tags.join(', ')}</div>{/if}
 		</div>
 		<div class="files">
 			<div class="title">{$t('library.product.downloads')}:</div>
 			{#each files as file, rowIndex (file.id)}
-				<ProductFile name={file.name} size={file.size} rowY={rowIndex + 1} />
+				<ProductFile name={file.name} size={file.size} rowY={rowIndex + 1} onDownload={() => void download()} />
 			{/each}
 		</div>
 	</div>

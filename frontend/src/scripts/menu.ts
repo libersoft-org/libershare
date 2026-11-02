@@ -68,8 +68,15 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 			component: Categories,
 			submenu: [
 				{
-					id: 'video',
-					label: 'Video',
+					id: 'library-all',
+					label: tt('library.category.all'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+				},
+				{
+					id: 'library-video',
+					label: tt('library.category.video'),
 					iconPosition: 'left',
 					iconSize: '2vh',
 					component: Items,
@@ -78,13 +85,63 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 					},
 				},
 				{
-					id: 'software',
-					label: 'Software',
+					id: 'library-audio',
+					label: tt('library.category.audio'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'audio',
+					},
+				},
+				{
+					id: 'library-image',
+					label: tt('library.category.image'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'image',
+					},
+				},
+				{
+					id: 'library-document',
+					label: tt('library.category.document'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'document',
+					},
+				},
+				{
+					id: 'library-archive',
+					label: tt('library.category.archive'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'archive',
+					},
+				},
+				{
+					id: 'library-software',
+					label: tt('library.category.software'),
 					iconPosition: 'left',
 					iconSize: '2vh',
 					component: Items,
 					props: {
 						category: 'software',
+					},
+				},
+				{
+					id: 'library-other',
+					label: tt('library.category.other'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'other',
 					},
 				},
 				{
