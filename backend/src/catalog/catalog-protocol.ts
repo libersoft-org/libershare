@@ -114,7 +114,7 @@ export function answerCatalogRequest(deps: CatalogResponderDeps, request: Catalo
 	}
 	if (request.type === 'blob') {
 		// Only images of live items of this catalog leave the node.
-		const chunk = servedCatalogImageChunk(db, key, request.hash, request.offset, CATALOG_IMAGE_LIMITS.chunkBytes);
+		const chunk = servedCatalogImageChunk(db, key, request.hash, request.offset);
 		return chunk && request.offset < chunk.size ? { size: chunk.size, data: new Uint8Array(chunk.data) } : { error: 'not-found' };
 	}
 	// The same byte budget as a `log` page, so the answer always fits one frame.

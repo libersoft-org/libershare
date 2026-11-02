@@ -1,4 +1,5 @@
 import { type Database } from 'bun:sqlite';
+import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
 import { createHash } from 'node:crypto';
 import { CATALOG_DOMAIN } from '@shared';
 
@@ -140,18 +141,29 @@ export function initCatalogTables(db: Database): void {
 			PRIMARY KEY (network_id, genesis)
 		) WITHOUT ROWID
 	`);
-	// Original image bytes by hash, kept while a live item refers to them or an upload is reserved.
+	// Original images by hash, kept while a live item refers to them or an upload is reserved. The
+	// bytes are stored in transfer-sized chunks, so serving one chunk never reads the whole file.
+	db.run('DROP TABLE IF EXISTS catalog_images');
 	db.run(`
-		CREATE TABLE IF NOT EXISTS catalog_images (
+		CREATE TABLE IF NOT EXISTS catalog_image_files (
 			network_id      TEXT NOT NULL,
 			genesis         TEXT NOT NULL,
 			hash            TEXT NOT NULL,
 			mime            TEXT NOT NULL,
 			size            INTEGER NOT NULL,
-			data            BLOB NOT NULL,
 			reserved_until  INTEGER,
 			PRIMARY KEY (network_id, genesis, hash)
 		) WITHOUT ROWID
+	`);
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_image_chunks (
+			network_id  TEXT NOT NULL,
+			genesis     TEXT NOT NULL,
+			hash        TEXT NOT NULL,
+			idx         INTEGER NOT NULL,
+			data        BLOB NOT NULL,
+			PRIMARY KEY (network_id, genesis, hash, idx)
+		)
 	`);
 	db.run('CREATE TABLE IF NOT EXISTS catalog_meta (name TEXT PRIMARY KEY, version INTEGER NOT NULL)');
 	initDerivedTables(db);
@@ -218,7 +230,7 @@ function initDerivedTables(db: Database): void {
 }
 
 /** Every catalog table that belongs to a network's library (expectations of running downloads do not). */
-export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_images'];
+export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_image_files', 'catalog_image_chunks'];
 
 /** `C₀` of a catalog's log chain. */
 export function catalogChainStart(key: CatalogKey): string {
@@ -604,34 +616,74 @@ export interface CatalogImage {
 	readonly data: Uint8Array;
 }
 
-/** Store original image bytes; an upload carries a reservation until `reservedUntil`, a fetched image none. */
-export function putCatalogImage(db: Database, key: CatalogKey, image: CatalogImage, reservedUntil: number | null): void {
-	db.run('INSERT INTO catalog_images (network_id, genesis, hash, mime, size, data, reserved_until) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (network_id, genesis, hash) DO UPDATE SET reserved_until = CASE WHEN excluded.reserved_until IS NULL OR catalog_images.reserved_until IS NULL THEN NULL ELSE MAX(catalog_images.reserved_until, excluded.reserved_until) END', [key.networkID, key.genesis, image.hash, image.mime, image.size, image.data, reservedUntil]);
+// Stored chunks are transfer chunks, so one `blob` request maps to exactly one row.
+const CATALOG_IMAGE_CHUNK_BYTES = CATALOG_IMAGE_LIMITS.chunkBytes;
+
+/**
+ * Store original image bytes; an upload carries a reservation until `reservedUntil`, a fetched image
+ * none. Bytes already stored under the hash are kept as they are; returns what is stored.
+ */
+export function putCatalogImage(db: Database, key: CatalogKey, image: CatalogImage, reservedUntil: number | null): { mime: string; size: number } {
+	return db.transaction(() => {
+		const stored = db.query<{ mime: string; size: number }, [string, string, string]>('SELECT mime, size FROM catalog_image_files WHERE network_id = ? AND genesis = ? AND hash = ?').get(key.networkID, key.genesis, image.hash);
+		if (stored) {
+			db.run('UPDATE catalog_image_files SET reserved_until = CASE WHEN ? IS NULL OR reserved_until IS NULL THEN NULL ELSE MAX(reserved_until, ?) END WHERE network_id = ? AND genesis = ? AND hash = ?', [reservedUntil, reservedUntil, key.networkID, key.genesis, image.hash]);
+			return stored;
+		}
+		db.run('INSERT INTO catalog_image_files (network_id, genesis, hash, mime, size, reserved_until) VALUES (?, ?, ?, ?, ?, ?)', [key.networkID, key.genesis, image.hash, image.mime, image.size, reservedUntil]);
+		const insert = db.prepare('INSERT INTO catalog_image_chunks (network_id, genesis, hash, idx, data) VALUES (?, ?, ?, ?, ?)');
+		for (let idx = 0; idx * CATALOG_IMAGE_CHUNK_BYTES < image.data.byteLength; idx++) insert.run(key.networkID, key.genesis, image.hash, idx, image.data.subarray(idx * CATALOG_IMAGE_CHUNK_BYTES, (idx + 1) * CATALOG_IMAGE_CHUNK_BYTES));
+		return { mime: image.mime, size: image.size };
+	})();
 }
 
 /** The stored image with `hash` in a catalog, or null. */
 export function getCatalogImage(db: Database, key: CatalogKey, hash: string): CatalogImage | null {
-	const row = db.query<{ hash: string; mime: string; size: number; data: Uint8Array }, [string, string, string]>('SELECT hash, mime, size, data FROM catalog_images WHERE network_id = ? AND genesis = ? AND hash = ?').get(key.networkID, key.genesis, hash);
-	return row ? { hash: row.hash, mime: row.mime, size: row.size, data: row.data } : null;
+	const file = db.query<{ mime: string; size: number }, [string, string, string]>('SELECT mime, size FROM catalog_image_files WHERE network_id = ? AND genesis = ? AND hash = ?').get(key.networkID, key.genesis, hash);
+	if (!file) return null;
+	const data = new Uint8Array(file.size);
+	let offset = 0;
+	for (const chunk of db.query<{ data: Uint8Array }, [string, string, string]>('SELECT data FROM catalog_image_chunks WHERE network_id = ? AND genesis = ? AND hash = ? ORDER BY idx').all(key.networkID, key.genesis, hash)) {
+		data.set(chunk.data, offset);
+		offset += chunk.data.byteLength;
+	}
+	return { hash, mime: file.mime, size: file.size, data };
 }
 
-/** MIME type and size a live item announces for `hash`, or null when no live item refers to it. */
-export function catalogImageRef(db: Database, key: CatalogKey, hash: string): { mime: string; size: number } | null {
-	return db.query<{ mime: string; size: number }, [string, string, string]>('SELECT mime, size FROM catalog_entry_images WHERE network_id = ? AND genesis = ? AND hash = ? LIMIT 1').get(key.networkID, key.genesis, hash) ?? null;
+/**
+ * MIME type and size a live item announces for `hash`, or null when none refers to it. With
+ * `lishID` only that item counts, so another item naming the same hash wrongly cannot redirect it.
+ */
+export function catalogImageRef(db: Database, key: CatalogKey, hash: string, lishID?: string): { mime: string; size: number } | null {
+	if (lishID !== undefined) return db.query<{ mime: string; size: number }, [string, string, string, string]>('SELECT mime, size FROM catalog_entry_images WHERE network_id = ? AND genesis = ? AND hash = ? AND lish_id = ?').get(key.networkID, key.genesis, hash, lishID) ?? null;
+	return db.query<{ mime: string; size: number }, [string, string, string]>('SELECT mime, size FROM catalog_entry_images WHERE network_id = ? AND genesis = ? AND hash = ? ORDER BY lish_id LIMIT 1').get(key.networkID, key.genesis, hash) ?? null;
 }
 
-/** Bytes of a stored image that a live item of the catalog refers to (the only ones served to peers). */
-export function servedCatalogImageChunk(db: Database, key: CatalogKey, hash: string, offset: number, length: number): { size: number; data: Uint8Array } | null {
-	const row = db.query<{ size: number; data: Uint8Array }, [number, number, string, string, string]>('SELECT i.size, substr(i.data, ? + 1, ?) AS data FROM catalog_images i WHERE i.network_id = ? AND i.genesis = ? AND i.hash = ? AND EXISTS (SELECT 1 FROM catalog_entry_images r WHERE r.network_id = i.network_id AND r.genesis = i.genesis AND r.hash = i.hash)').get(offset, length, key.networkID, key.genesis, hash);
-	return row ? { size: row.size, data: row.data } : null;
+/** The stored chunk holding `offset` of an image a live item of the catalog refers to (the only ones served to peers). */
+export function servedCatalogImageChunk(db: Database, key: CatalogKey, hash: string, offset: number): { size: number; data: Uint8Array } | null {
+	const idx = Math.floor(offset / CATALOG_IMAGE_CHUNK_BYTES);
+	const row = db.query<{ size: number; data: Uint8Array }, [string, string, string, number]>('SELECT f.size, c.data FROM catalog_image_files f JOIN catalog_image_chunks c ON c.network_id = f.network_id AND c.genesis = f.genesis AND c.hash = f.hash WHERE f.network_id = ? AND f.genesis = ? AND f.hash = ? AND c.idx = ? AND EXISTS (SELECT 1 FROM catalog_entry_images r WHERE r.network_id = f.network_id AND r.genesis = f.genesis AND r.hash = f.hash)').get(key.networkID, key.genesis, hash, idx);
+	return row ? { size: row.size, data: row.data.subarray(offset - idx * CATALOG_IMAGE_CHUNK_BYTES) } : null;
+}
+
+/** Keep the reservation of uploaded images running until `until` (an item is about to name them). */
+export function extendCatalogImageReservations(db: Database, key: CatalogKey, hashes: readonly string[], until: number): void {
+	for (const hash of hashes) db.run('UPDATE catalog_image_files SET reserved_until = MAX(reserved_until, ?) WHERE network_id = ? AND genesis = ? AND hash = ? AND reserved_until IS NOT NULL', [until, key.networkID, key.genesis, hash]);
 }
 
 /** End the upload reservation of images a written item now refers to. */
 export function releaseCatalogImageReservations(db: Database, key: CatalogKey, hashes: readonly string[]): void {
-	for (const hash of hashes) db.run('UPDATE catalog_images SET reserved_until = NULL WHERE network_id = ? AND genesis = ? AND hash = ?', [key.networkID, key.genesis, hash]);
+	for (const hash of hashes) db.run('UPDATE catalog_image_files SET reserved_until = NULL WHERE network_id = ? AND genesis = ? AND hash = ?', [key.networkID, key.genesis, hash]);
 }
 
 /** Delete images no live item refers to, unless their upload reservation still runs. Returns the count. */
 export function pruneCatalogImages(db: Database, key: CatalogKey, now: number): number {
-	return db.run('DELETE FROM catalog_images WHERE network_id = ? AND genesis = ? AND (reserved_until IS NULL OR reserved_until < ?) AND NOT EXISTS (SELECT 1 FROM catalog_entry_images r WHERE r.network_id = catalog_images.network_id AND r.genesis = catalog_images.genesis AND r.hash = catalog_images.hash)', [key.networkID, key.genesis, now]).changes;
+	return db.transaction(() => {
+		const unused = db.query<{ hash: string }, [string, string, number]>('SELECT hash FROM catalog_image_files f WHERE network_id = ? AND genesis = ? AND (reserved_until IS NULL OR reserved_until < ?) AND NOT EXISTS (SELECT 1 FROM catalog_entry_images r WHERE r.network_id = f.network_id AND r.genesis = f.genesis AND r.hash = f.hash)').all(key.networkID, key.genesis, now);
+		for (const { hash } of unused) {
+			db.run('DELETE FROM catalog_image_chunks WHERE network_id = ? AND genesis = ? AND hash = ?', [key.networkID, key.genesis, hash]);
+			db.run('DELETE FROM catalog_image_files WHERE network_id = ? AND genesis = ? AND hash = ?', [key.networkID, key.genesis, hash]);
+		}
+		return unused.length;
+	})();
 }
