@@ -17,7 +17,7 @@ import { type CatalogLimitsProvider } from './catalog-limits.ts';
 /** Timing and rate limits of the catalog service. */
 export const CATALOG_SERVICE_TIMING = {
 	/** How often each joined catalog is compared with peers. */
-	compareIntervalMs: 300000,
+	compareIntervalMs: 240000,
 	/** How often joined networks are re-read (covers restarts and the startup join). */
 	membershipCheckMs: 30000,
 	/** Peers asked per comparison round. */
@@ -94,6 +94,10 @@ interface Tracked {
 	lastEmit: number;
 	/** The last round found nobody to compare with (e.g. right after start): retry soon. */
 	waitingForPeers: boolean;
+	/** Someone asked for a round while one was running: run another right after it. */
+	rerun: boolean;
+	/** A parent fetch after gossip is running; at most one per catalog. */
+	fetching: boolean;
 }
 
 interface Window {
@@ -164,7 +168,7 @@ export class CatalogService {
 
 	private track(networkID: string): void {
 		if (this.stopped || this.tracked.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
-		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true };
+		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false };
 		this.tracked.set(networkID, entry);
 		void this.compare(networkID);
 	}
@@ -182,24 +186,35 @@ export class CatalogService {
 
 	/**
 	 * Compare the catalog with up to three random peers of its topic, pulling each one's log from
-	 * the cursor kept for it. One round at a time per catalog; a call during a round waits for it.
+	 * the cursor kept for it. One round at a time per catalog: a call during a round waits for it and
+	 * makes another round follow, so a slow or hostile peer in one round never stands in for the next.
+	 * Never rejects; a failed round is logged.
 	 */
-	compare(networkID: string, onlyPeer?: string): Promise<void> {
+	compare(networkID: string): Promise<void> {
 		const entry = this.tracked.get(networkID);
 		if (!entry) return Promise.resolve();
-		if (entry.comparing) return entry.comparing;
-		entry.comparing = this.compareRound(entry, onlyPeer).finally(() => {
-			entry.comparing = null;
-		});
+		if (entry.comparing) {
+			entry.rerun = true;
+			return entry.comparing;
+		}
+		entry.comparing = this.compareRound(entry)
+			.catch(error => console.log(`[Catalog] comparison round failed: ${error instanceof Error ? error.message : String(error)}`))
+			.finally(() => {
+				entry.comparing = null;
+				if (entry.rerun && !this.stopped && this.tracked.get(networkID) === entry) {
+					entry.rerun = false;
+					void this.compare(networkID);
+				}
+			});
 		return entry.comparing;
 	}
 
-	private async compareRound(entry: Tracked, onlyPeer?: string): Promise<void> {
+	private async compareRound(entry: Tracked): Promise<void> {
 		const { key } = entry;
 		if ((await this.store.retryPending(key)).stored.length > 0) this.rebuild(key);
 		const network = this.deps.getNetwork();
 		const self = network.getNodeInfo()?.peerID;
-		const candidates = onlyPeer ? [onlyPeer] : this.pickPeers(network.getTopicPeers(key.networkID).filter(peer => peer !== self));
+		const candidates = this.pickPeers(network.getTopicPeers(key.networkID).filter(peer => peer !== self));
 		entry.waitingForPeers = candidates.length === 0;
 		if (candidates.length === 0) {
 			this.setPhase(entry, 'idle', true);
@@ -342,18 +357,35 @@ export class CatalogService {
 		if (result.stored.length > 0) this.rebuild(key);
 	}
 
+	/**
+	 * Ask the forwarder of a parked event for its missing parents, one fetch per catalog at a time.
+	 * Only answers that are exactly some of the requested events are verified. Whatever is still
+	 * missing comes with the next normal round of random peers, never with a round chosen by the
+	 * forwarder: a peer that triggers a fetch must not decide who the node compares with.
+	 */
 	private async fetchMissing(entry: Tracked, parents: readonly string[], peer: string): Promise<void> {
 		const missing = parents.filter(hash => catalogEventSeq(this.deps.db, entry.key, hash) === null).slice(0, 64);
-		if (missing.length === 0) return;
+		if (missing.length === 0 || entry.fetching) return;
+		entry.fetching = true;
 		try {
-			const events = await this.withPeer(peer, entry.abort.signal, client => client.events(entry.key, missing, entry.abort.signal));
+			const answer = await this.withPeer(peer, entry.abort.signal, client => client.events(entry.key, missing, entry.abort.signal));
+			const wanted = new Set(missing);
+			if (!Array.isArray(answer.events) || answer.events.length > missing.length) throw new Error('oversized events answer');
 			const verified: IVerifiedCatalogEvent[] = [];
-			for (const blob of events.events) verified.push(await verifyCatalogEventBlob(blob, { catalog: entry.key.networkID, genesis: entry.key.genesis }));
+			for (const blob of answer.events) {
+				if (!(blob instanceof Uint8Array)) throw new Error('malformed events answer');
+				// Hashing is cheap; only an event that was actually asked for earns a signature check.
+				const { event } = decode<{ event: ICatalogEvent }>(blob);
+				if (!wanted.delete(catalogEventHash(event))) throw new Error('unrequested event in answer');
+				verified.push(await verifyCatalogEventBlob(blob, { catalog: entry.key.networkID, genesis: entry.key.genesis }));
+			}
 			const result = await this.store.admit(entry.key, verified, { sourcePeer: peer, allowPending: true });
 			if (result.stored.length > 0) this.rebuild(entry.key);
-			if ([...result.outcomes.values()].includes('pending') || verified.length < missing.length) await this.compare(entry.key.networkID, peer);
+			if ([...result.outcomes.values()].includes('pending') || wanted.size > 0) entry.waitingForPeers = true;
 		} catch {
-			await this.compare(entry.key.networkID, peer);
+			entry.waitingForPeers = true;
+		} finally {
+			entry.fetching = false;
 		}
 	}
 
