@@ -385,6 +385,7 @@ Roles are explicit grants to one Peer ID: Founder (the network owner) > Administ
 - A revocation removes exactly one grant; grants the revoked holder made earlier stay valid. A role is revoked only by a strictly higher role; anyone may revoke their own grant (renounce).
 - Items: a `put` survives when every valid `delete` of the item is its ancestor (concurrent `put` and `delete` → deleted). Among concurrent surviving `put`s the winner has the higher role in `via`, then the higher Peer ID (bytes), then, for the same author, the higher event hash. An item belongs to whoever added it.
 - A LISH ID is bound for good to the manifest hash of its first `put`; a `put` with another hash under that ID is invalid, also after a delete.
+- Concurrent first `put`s of one ID with different manifest hashes put the item in conflict: it is neither shown nor downloadable, no `put` of it is valid, and only a `delete` by someone allowed to remove every conflicting add ends the conflict (rules version 1, policy `concurrentFirstPuts: hide`). Otherwise a publisher whose grant predates an item could replace its content with a back-dated add.
 
 ### Requests
 
