@@ -164,6 +164,11 @@ export class CatalogStore {
 		}
 	}
 
+	/** Whether the catalog's network still exists (checked inside the caller's transaction). */
+	hasNetwork(key: CatalogKey): boolean {
+		return this.deps.networkOwner(key.networkID) !== undefined;
+	}
+
 	/**
 	 * Stored events and bytes of a catalog, counted once and then kept up to date by every batch,
 	 * so a gossip message never costs a scan of the whole log. Recounted when the log shrank

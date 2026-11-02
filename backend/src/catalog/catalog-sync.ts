@@ -86,7 +86,9 @@ export async function syncCatalogFromPeer(deps: CatalogSyncDeps, key: CatalogKey
 			const inWindow = now() - cursor.mismatchWindowStart < MISMATCH_WINDOW_MS;
 			const mismatches = inWindow ? cursor.mismatches + 1 : 1;
 			cursor = { lastSeq: 0, lastHash: catalogChainStart(key), backoffUntil: mismatches >= MISMATCH_LIMIT ? now() + MISMATCH_WINDOW_MS : 0, mismatches, mismatchWindowStart: inWindow ? cursor.mismatchWindowStart : now() };
-			setCatalogCursor(deps.db, key, client.peer, cursor);
+			// Not for a network deleted meanwhile: its cursors (and their backoff) are gone with it.
+			const reset = cursor;
+			if (!deps.db.transaction(() => (deps.store.hasNetwork(key) ? (setCatalogCursor(deps.db, key, client.peer, reset), true) : false))()) return { end: 'stopped', stored, heads, lastSeq: 0 };
 			if (cursor.backoffUntil > now()) return { end: 'backoff', stored, heads, lastSeq: 0 };
 			continue;
 		}
