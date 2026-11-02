@@ -1,4 +1,4 @@
-import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus, type ICatalogItem, type ICatalogItemPage, type ICatalogRole, type ICatalogSyncStatus, type ICatalogItemMetadata, type IImageRef, type CatalogGrantableRole, type CatalogRole } from './index.ts';
+import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus, type ICatalogItem, type ICatalogItemPage, type ICatalogRole, type ICatalogSyncStatus, type ICatalogItemMetadata, type IImageRef, type CatalogGrantableRole, type CatalogRole, type ICatalogReports, type ICatalogReportOutboxItem } from './index.ts';
 import { toNetworkMutationResponse, type NetworkMutationResponse } from './network-mutation.ts';
 
 type EventCallback = (data: any) => void;
@@ -662,6 +662,16 @@ class CatalogAPI {
 	/** The original of an item image (base64), fetched from peers of the network when needed. */
 	image(networkID: string, hash: string, lishID?: string): Promise<{ hash: string; mime: string; size: number; data: string }> {
 		return this.client.call('catalog.image', { networkID, hash, ...(lishID ? { lishID } : {}) });
+	}
+
+	/** Report a live item to every holder of a role that receives reports; delivery is retried until each one acknowledges. */
+	report(networkID: string, lishID: string, reason: string): Promise<ICatalogReportOutboxItem> {
+		return this.client.call<ICatalogReportOutboxItem>('catalog.report', { networkID, lishID, reason });
+	}
+
+	/** Reports received by this node and the delivery state of the ones it sent. */
+	reports(networkID: string): Promise<ICatalogReports> {
+		return this.client.call<ICatalogReports>('catalog.reports', { networkID });
 	}
 
 	/** Compare with peers now instead of at the next round. */

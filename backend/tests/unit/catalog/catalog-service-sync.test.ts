@@ -50,7 +50,7 @@ function peerFrom(peer: string, db: Database, override: Partial<CatalogPeerClien
 function service(db: Database, topicPeers: string[], clients: Record<string, ReturnType<typeof peerFrom>>): CatalogService {
 	const instance = new CatalogService({
 		db,
-		getNetwork: () => ({ signAsNode: founder.signer.signAsNode, getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => topicPeers, dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
+		getNetwork: () => ({ signAsNode: founder.signer.signAsNode, unsealAsNode: founder.unsealAsNode, getRecentTopicMembers: () => [], getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => topicPeers, dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
 		networks: { trustedOwnerOf: () => founder.peerID, joinedNetworkIDs: () => [NETWORK_A], addMembershipListener: () => () => {} },
 		freeDiskBytes: async () => 1e12,
 		emit: () => {},

@@ -147,7 +147,7 @@ describe('catalog service image', () => {
 	function service(db: Database, peers: Record<string, Database>): CatalogService {
 		const instance = new CatalogService({
 			db,
-			getNetwork: () => ({ signAsNode: founder.signer.signAsNode, getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => Object.keys(peers), dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
+			getNetwork: () => ({ signAsNode: founder.signer.signAsNode, unsealAsNode: founder.unsealAsNode, getRecentTopicMembers: () => [], getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => Object.keys(peers), dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
 			networks: { trustedOwnerOf: () => founder.peerID, joinedNetworkIDs: () => [NETWORK_A], addMembershipListener: () => () => {} },
 			freeDiskBytes: async () => 1e12,
 			emit: () => {},
@@ -192,7 +192,7 @@ describe('catalog service image', () => {
 		let opened = 0;
 		const svc = new CatalogService({
 			db,
-			getNetwork: () => ({ signAsNode: founder.signer.signAsNode, getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => ['empty'], dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
+			getNetwork: () => ({ signAsNode: founder.signer.signAsNode, unsealAsNode: founder.unsealAsNode, getRecentTopicMembers: () => [], getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => ['empty'], dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
 			networks: { trustedOwnerOf: () => founder.peerID, joinedNetworkIDs: () => [NETWORK_A], addMembershipListener: () => () => {} },
 			freeDiskBytes: async () => 1e12,
 			emit: () => {},

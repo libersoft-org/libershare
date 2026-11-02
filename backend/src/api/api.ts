@@ -498,6 +498,8 @@ export class APIServer {
 			'catalog.grant': _catalog.grant,
 			'catalog.revoke': _catalog.revoke,
 			'catalog.renounce': _catalog.renounce,
+			'catalog.report': _catalog.report,
+			'catalog.reports': _catalog.reports,
 			'catalog.compare': _catalog.compare,
 			'catalog.download': _catalog.download,
 			'catalog.addImage': _catalog.addImage,
@@ -728,6 +730,7 @@ export class APIServer {
 	startCatalog(): void {
 		this.networks.getNetwork().setCatalogHooks({
 			onStream: (stream, remotePeer, signal) => this.catalog.serve(stream, remotePeer, signal),
+			onReportStream: (stream, remotePeer, signal) => this.catalog.reports.serve(stream, remotePeer, signal),
 			onGossip: (networkID, message, _publisher, forwarder) => this.catalog.onGossip(networkID, message, forwarder),
 		});
 		this.catalog.start();

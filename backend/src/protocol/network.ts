@@ -1,6 +1,7 @@
 import { relayPeerIDs } from './relay-peer-ids.ts';
 import { createLibp2p } from 'libp2p';
 import { Mutex } from 'async-mutex';
+import sodium from 'libsodium-wrappers';
 import { KEEP_ALIVE } from '@libp2p/interface';
 import { SqliteDatastore } from './datastore.ts';
 import { privateKeyToProtobuf } from '@libp2p/crypto/keys';
@@ -16,7 +17,7 @@ import { LISH_PROTOCOL, handleLISHProtocol } from './lish-protocol.ts';
 import { buildLibp2pConfig, PEERSTORE_MAX_PEER_AGE_MS } from './network-config.ts';
 import { effectiveNetworkConfig, type EffectiveNetworkConfig } from './network-settings.ts';
 import { type WantMessage } from './downloader.ts';
-import { CATALOG_PROTOCOL, lishTopic, LISH_TOPIC_PREFIX } from './constants.ts';
+import { CATALOG_PROTOCOL, CATALOG_REPORT_PROTOCOL, lishTopic, LISH_TOPIC_PREFIX } from './constants.ts';
 import { getLocalCidrs, shouldDenyDial } from './address-filter.ts';
 import { canonicalMultiaddr, extractDestinationPeerID } from './multiaddr-utils.ts';
 import { CodedError, ErrorCodes, encodeSignature, signedManifestBytes, type ILISH, type NetworkNodeInfo, type PeerConnectionInfo, type IMeshHealth, type BootstrapStatus, type BootstrapPeerDialStatus, type BootstrapPeerOrigin } from '@shared';
@@ -89,6 +90,8 @@ type TopicHandler = (data: Record<string, any>, from?: string) => void;
  */
 export interface CatalogNetworkHooks {
 	onStream(stream: Stream, remotePeer: string, signal: AbortSignal): Promise<void>;
+	/** An inbound stream of the report protocol; one encrypted report per stream. */
+	onReportStream(stream: Stream, remotePeer: string, signal: AbortSignal): Promise<void>;
 	onGossip(networkID: string, message: Record<string, unknown>, publisher: string | undefined, forwarder: string | undefined): void;
 }
 const AUTODIAL_WORKAROUND = true;
@@ -982,7 +985,8 @@ export class Network {
 		// Register lish protocol handler
 		await this.node.handle(LISH_PROTOCOL, (data: any) => this.handleInboundLISHProtocol(data), { runOnLimitedConnection: true });
 		console.log(`✓ Registered ${LISH_PROTOCOL} protocol handler`);
-		await this.node.handle(CATALOG_PROTOCOL, (data: any, connection?: any) => this.handleInboundCatalogProtocol(data, connection), { runOnLimitedConnection: true });
+		await this.node.handle(CATALOG_PROTOCOL, (data: any, connection?: any) => this.handleInboundCatalogProtocol(data, connection, false), { runOnLimitedConnection: true });
+		await this.node.handle(CATALOG_REPORT_PROTOCOL, (data: any, connection?: any) => this.handleInboundCatalogProtocol(data, connection, true), { runOnLimitedConnection: true });
 
 		// DHT removed; only bootstrap + gossipsub for discovery
 
@@ -1353,8 +1357,8 @@ export class Network {
 		this.catalogHooks = hooks;
 	}
 
-	/** Hand an inbound catalog stream to the catalog under the same admission gate as LISH streams. */
-	private handleInboundCatalogProtocol(data: any, connection?: any): void {
+	/** Hand an inbound catalog or report stream to the catalog under the same admission gate as LISH streams. */
+	private handleInboundCatalogProtocol(data: any, connection: any, report: boolean): void {
 		// libp2p hands the stream and its connection as two arguments; older shapes wrap both.
 		const stream = (data.stream ?? data) as Stream;
 		const remotePeer = (connection ?? data.connection)?.remotePeer?.toString?.();
@@ -1366,7 +1370,7 @@ export class Network {
 			} catch {}
 			return;
 		}
-		hooks.onStream(stream, remotePeer, signal).catch(error => trace(`[NET] catalog stream from ${remotePeer.slice(0, 12)} failed: ${error?.message ?? error}`));
+		(report ? hooks.onReportStream : hooks.onStream)(stream, remotePeer, signal).catch(error => trace(`[NET] catalog stream from ${remotePeer.slice(0, 12)} failed: ${error?.message ?? error}`));
 	}
 
 	/**
@@ -4007,6 +4011,24 @@ export class Network {
 		if (key.type !== 'Ed25519') throw new CodedError(ErrorCodes.LISH_SIGNING_UNSUPPORTED_KEY, key.type);
 		const author = peerIdFromPrivateKey(key).toString();
 		return { author, signature: await key.sign(bytesFor(author)) };
+	}
+
+	/**
+	 * Open a sealed box (libsodium `crypto_box_seal`) addressed to this node's Ed25519 identity, as
+	 * used for catalog reports. The private key stays here; only the plaintext leaves. Throws when
+	 * the box was not sealed for this node.
+	 */
+	async unsealAsNode(sealed: Uint8Array): Promise<Uint8Array> {
+		const key = this.isRunning() && this.node ? this.currentPrivateKey : null;
+		if (!key) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
+		if (key.type !== 'Ed25519') throw new CodedError(ErrorCodes.LISH_SIGNING_UNSUPPORTED_KEY, key.type);
+		await sodium.ready;
+		const secret = sodium.crypto_sign_ed25519_sk_to_curve25519(key.raw);
+		try {
+			return sodium.crypto_box_seal_open(sealed, sodium.crypto_sign_ed25519_pk_to_curve25519(key.publicKey.raw), secret);
+		} finally {
+			sodium.memzero(secret);
+		}
 	}
 
 	/**

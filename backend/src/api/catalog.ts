@@ -1,4 +1,5 @@
-import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid } from '@shared';
+import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
+import { CATALOG_REPORT_LIMITS } from '../catalog/catalog-limits.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
 import { suggestContentType } from '../catalog/catalog-content-type.ts';
 import { type CatalogService } from '../catalog/catalog-service.ts';
@@ -29,6 +30,8 @@ export interface CatalogHandlers {
 	grant(p: { networkID: string; subject: string; role: CatalogGrantableRole }): Promise<ICatalogRole[]>;
 	revoke(p: { networkID: string; subject: string; role: CatalogGrantableRole }): Promise<ICatalogRole[]>;
 	renounce(p: { networkID: string; role: CatalogRole }): Promise<ICatalogRole[]>;
+	report(p: { networkID: string; lishID: string; reason: string }): Promise<ICatalogReportOutboxItem>;
+	reports(p: { networkID: string }): ICatalogReports;
 	compare(p: { networkID: string }): Promise<ICatalogSyncStatus>;
 	download(p: { networkID: string; lishID: string }): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }>;
 	addImage(p: { networkID: string; data: string; mime: string; width: number; height: number }): Promise<IImageRef>;
@@ -311,6 +314,19 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			const key = keyOf(p.networkID);
 			const image = await service.image(key.networkID, assertString(p.hash, 'hash', 71), p.lishID === undefined ? undefined : lishIDOf(p.lishID));
 			return { hash: image.hash, mime: image.mime, size: image.size, data: Buffer.from(image.data).toString('base64') };
+		},
+		/** Report a live item to the holders of a role that receives reports; delivery continues in the background. */
+		async report(p) {
+			assert(p, ['networkID', 'lishID', 'reason']);
+			const key = keyOf(p.networkID);
+			const lishID = lishIDOf(p.lishID);
+			const reason = assertString(p.reason, 'reason', CATALOG_REPORT_LIMITS.maxReasonBytes).trim();
+			if (reason.length === 0 || new TextEncoder().encode(reason).length > CATALOG_REPORT_LIMITS.maxReasonBytes) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `reason must be text of 1-${CATALOG_REPORT_LIMITS.maxReasonBytes} bytes`);
+			return service.reports.report(key.networkID, lishID, reason);
+		},
+		reports(p) {
+			assert(p, ['networkID']);
+			return service.reports.reports(keyOf(p.networkID).networkID);
 		},
 		async compare(p) {
 			assert(p, ['networkID']);

@@ -18,6 +18,8 @@ function serviceFor(self: TestIdentity, db: Database): { service: CatalogService
 		db,
 		getNetwork: () => ({
 			signAsNode: self.signer.signAsNode,
+			unsealAsNode: self.unsealAsNode,
+			getRecentTopicMembers: () => [],
 			getNodeInfo: () => ({ peerID: self.peerID }),
 			broadcast: async (_topic, data) => void published.push(data),
 			getTopicPeers: () => [],

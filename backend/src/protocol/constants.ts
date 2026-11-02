@@ -9,6 +9,9 @@
 /** Stream protocol of network catalog replication. */
 export const CATALOG_PROTOCOL = '/lish/catalog/1.0.0';
 
+/** Stream protocol that carries one encrypted report to one recipient. */
+export const CATALOG_REPORT_PROTOCOL = '/lish/catalog-report/1.0.0';
+
 export const LISH_TOPIC_PREFIX = 'lish/';
 
 /**

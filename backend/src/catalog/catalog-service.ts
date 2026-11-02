@@ -14,6 +14,8 @@ import { CatalogStreamClient, serveCatalogStream } from './catalog-stream.ts';
 import { syncCatalogFromPeer, type CatalogPeerClient, type CatalogSessionResult } from './catalog-sync.ts';
 import { CATALOG_PROTOCOL, lishTopic } from '../protocol/constants.ts';
 import { CATALOG_IMAGE_LIMITS, CATALOG_STORE_LIMITS, type CatalogLimitsProvider } from './catalog-limits.ts';
+import { CatalogReportService } from './catalog-report-service.ts';
+import { type ReportOpener } from './catalog-report.ts';
 
 /** Timing and rate limits of the catalog service. */
 export const CATALOG_SERVICE_TIMING = {
@@ -45,9 +47,10 @@ export const CATALOG_SERVICE_TIMING = {
 } as const;
 
 /** What the catalog service needs from the libp2p node. */
-export interface CatalogServiceNetwork extends CatalogEventSigner {
+export interface CatalogServiceNetwork extends CatalogEventSigner, ReportOpener {
 	dialProtocolByPeerId(peerID: string, protocol: string, signal?: AbortSignal): Promise<{ stream: Stream }>;
 	getTopicPeers(networkID: string): string[];
+	getRecentTopicMembers(networkID: string): string[];
 	broadcast(topic: string, data: Record<string, any>): Promise<void>;
 	getNodeInfo(): { peerID: string } | null;
 }
@@ -66,7 +69,7 @@ export interface CatalogServiceDeps {
 	readonly networks: CatalogServiceNetworks;
 	freeDiskBytes(): Promise<number>;
 	/** Broadcast an event to API clients. */
-	emit(event: 'catalog:changed' | 'catalog:sync', data: Record<string, unknown>): void;
+	emit(event: 'catalog:changed' | 'catalog:sync' | 'catalog:reports', data: Record<string, unknown>): void;
 	readonly limits?: CatalogLimitsProvider;
 	now?(): number;
 	random?(): number;
@@ -122,6 +125,8 @@ interface Window {
 export class CatalogService {
 	private readonly deps: CatalogServiceDeps;
 	private readonly store: CatalogStore;
+	/** Reports about library items, delivered out of band. */
+	readonly reports: CatalogReportService;
 	private readonly tracked = new Map<string, Tracked>();
 	private readonly inbound = new Map<string, number>();
 	private inboundTotal = 0;
@@ -135,6 +140,7 @@ export class CatalogService {
 	constructor(deps: CatalogServiceDeps) {
 		this.deps = deps;
 		this.store = new CatalogStore({ db: deps.db, networkOwner: id => deps.networks.trustedOwnerOf(id), freeDiskBytes: () => deps.freeDiskBytes(), ...(deps.limits ? { limits: deps.limits } : {}), ...(deps.now ? { now: deps.now } : {}) });
+		this.reports = new CatalogReportService({ db: deps.db, getNetwork: () => deps.getNetwork(), keyOf: id => this.keyOf(id), writable: id => this.writable(id), emit: (event, data) => deps.emit(event, data), ...(deps.now ? { now: deps.now } : {}), ...(deps.random ? { random: deps.random } : {}) });
 	}
 
 	private now(): number {
@@ -153,6 +159,7 @@ export class CatalogService {
 		this.removeListener = this.deps.networks.addMembershipListener({ joined: id => this.track(id), left: id => this.untrack(id) });
 		this.membershipTimer = setInterval(() => this.reconcileMemberships(), CATALOG_SERVICE_TIMING.membershipCheckMs);
 		this.reconcileMemberships();
+		this.reports.start();
 	}
 
 	/**
@@ -167,7 +174,7 @@ export class CatalogService {
 		this.membershipTimer = null;
 		const running = [...this.tracked.values()].flatMap(entry => (entry.comparing ? [entry.comparing] : []));
 		for (const id of [...this.tracked.keys()]) this.untrack(id);
-		await Promise.allSettled(running);
+		await Promise.allSettled([...running, this.reports.stop()]);
 	}
 
 	/** Follow exactly the joined networks; covers the startup join and node restarts, which announce nothing. */
