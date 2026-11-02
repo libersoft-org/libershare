@@ -297,7 +297,8 @@ export class CatalogReportService {
 		const now = this.now();
 		let window = this.senderWindows.get(sender);
 		if (!window || now - window.start >= 3_600_000) {
-			if (this.senderWindows.size > 10_000) this.senderWindows.clear();
+			// Forget only expired windows, so a flood of new identities cannot reset everyone's count.
+			if (this.senderWindows.size > 10_000) for (const [peer, old] of this.senderWindows) if (now - old.start >= 3_600_000) this.senderWindows.delete(peer);
 			window = { start: now, count: 0 };
 			this.senderWindows.set(sender, window);
 		}

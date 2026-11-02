@@ -5,7 +5,7 @@ import { catalogGenesisHash } from '../../../src/catalog/catalog-event.ts';
 import { CATALOG_REPORT_LIMITS } from '../../../src/catalog/catalog-limits.ts';
 import { createReport, envelopeFor } from '../../../src/catalog/catalog-report.ts';
 import { CatalogReportService } from '../../../src/catalog/catalog-report-service.ts';
-import { dueDeliveries } from '../../../src/db/catalog-reports.ts';
+import { dueDeliveries, insertInboxReport } from '../../../src/db/catalog-reports.ts';
 import { initCatalogTables, type CatalogKey } from '../../../src/db/catalog.ts';
 import { identity, NETWORK_A, type TestIdentity } from './helpers.ts';
 import { memoryStreamPair } from './memory-stream.ts';
@@ -439,5 +439,27 @@ describe('sending details', () => {
 		await n.publisher.service.tick();
 		await settle(n.publisher);
 		expect(n.publisher.events.length).toBe(before);
+	});
+});
+
+describe('report inbox eviction', () => {
+	it('pushes out the busiest reporter first when the inbox is full', () => {
+		const db = new Database(':memory:');
+		initCatalogTables(db);
+		const key = { networkID: NETWORK_A, genesis: catalogGenesisHash(NETWORK_A) };
+		let n = 0;
+		const add = (reporter: string): boolean => {
+			n++;
+			return insertInboxReport(db, key, { id: `r${n}`, reporter, lishID: `item-${n}`, itemName: 'x', manifestHash: 'sha256:' + '1'.repeat(64), reason: 'r', reportedAt: new Date(n * 1000).toISOString() }, n, { total: 4, perReporter: 10 });
+		};
+		for (let i = 0; i < 3; i++) add('flooder');
+		add('honest');
+		expect(add('another')).toBe(true);
+		const left = db.query<{ reporter: string; n: number }, []>('SELECT reporter, COUNT(*) AS n FROM catalog_report_inbox GROUP BY reporter ORDER BY reporter').all();
+		expect(left).toEqual([
+			{ reporter: 'another', n: 1 },
+			{ reporter: 'flooder', n: 2 },
+			{ reporter: 'honest', n: 1 },
+		]);
 	});
 });

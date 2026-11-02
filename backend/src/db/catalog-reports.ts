@@ -218,8 +218,10 @@ export interface InboxCaps {
 
 /**
  * Store a received report. A reporter has at most one report per item: a newer one replaces the
- * older, an older one than the stored is ignored. When a cap is reached the oldest reports go,
- * so a flood of reporters can push others out but never shuts the inbox. False when nothing was stored.
+ * older, an older one than the stored is ignored. When a reporter's cap is reached its oldest
+ * report goes; when the inbox is full the oldest report of whoever holds the most goes, so a flood
+ * of reporters pushes out its own reports before anyone else's and never shuts the inbox. False
+ * when nothing was stored.
  */
 export function insertInboxReport(db: Database, key: CatalogKey, report: InboxReportRow, receivedAt: number, caps: InboxCaps): boolean {
 	return db.transaction(() => {
@@ -227,14 +229,13 @@ export function insertInboxReport(db: Database, key: CatalogKey, report: InboxRe
 		const same = db.query<{ id: string; reported_at: string }, [string, string, string, string]>('SELECT id, reported_at FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? AND reporter = ? AND lish_id = ?').get(key.networkID, key.genesis, report.reporter, report.lishID);
 		if (same && same.reported_at >= report.reportedAt) return false;
 		if (same) db.run('DELETE FROM catalog_report_inbox WHERE id = ?', [same.id]);
-		const evict = (reporter: string | undefined, cap: number): void => {
-			const excess = countInbox(db, key, reporter) - cap + 1;
-			if (excess <= 0) return;
-			if (reporter === undefined) db.run('DELETE FROM catalog_report_inbox WHERE id IN (SELECT id FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? ORDER BY received_at, id LIMIT ?)', [key.networkID, key.genesis, excess]);
-			else db.run('DELETE FROM catalog_report_inbox WHERE id IN (SELECT id FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? AND reporter = ? ORDER BY received_at, id LIMIT ?)', [key.networkID, key.genesis, reporter, excess]);
-		};
-		evict(report.reporter, caps.perReporter);
-		evict(undefined, caps.total);
+		const oldestOf = (reporter: string): void => void db.run('DELETE FROM catalog_report_inbox WHERE id IN (SELECT id FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? AND reporter = ? ORDER BY received_at, id LIMIT 1)', [key.networkID, key.genesis, reporter]);
+		while (countInbox(db, key, report.reporter) >= caps.perReporter) oldestOf(report.reporter);
+		while (countInbox(db, key, undefined) >= caps.total) {
+			const busiest = db.query<{ reporter: string }, [string, string]>('SELECT reporter FROM catalog_report_inbox WHERE network_id = ? AND genesis = ? GROUP BY reporter ORDER BY COUNT(*) DESC, MIN(received_at), reporter LIMIT 1').get(key.networkID, key.genesis);
+			if (!busiest) break;
+			oldestOf(busiest.reporter);
+		}
 		db.run('INSERT INTO catalog_report_inbox (id, network_id, genesis, reporter, lish_id, item_name, manifest_hash, reason, reported_at, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [report.id, key.networkID, key.genesis, report.reporter, report.lishID, report.itemName, report.manifestHash, report.reason, report.reportedAt, receivedAt]);
 		return true;
 	})();
