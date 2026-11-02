@@ -145,14 +145,19 @@ export class CatalogService {
 		this.reconcileMemberships();
 	}
 
-	/** Stop every timer and session; inbound streams end with the node's own abort signal. */
-	stop(): void {
+	/**
+	 * Stop every timer and session and resolve once running rounds have ended, so nothing touches
+	 * the database after the caller closes it. Inbound streams end with the node's own abort signal.
+	 */
+	async stop(): Promise<void> {
 		this.stopped = true;
 		this.removeListener?.();
 		this.removeListener = null;
 		if (this.membershipTimer) clearInterval(this.membershipTimer);
 		this.membershipTimer = null;
+		const running = [...this.tracked.values()].flatMap(entry => (entry.comparing ? [entry.comparing] : []));
 		for (const id of [...this.tracked.keys()]) this.untrack(id);
+		await Promise.allSettled(running);
 	}
 
 	/** Follow exactly the joined networks; covers the startup join and node restarts, which announce nothing. */

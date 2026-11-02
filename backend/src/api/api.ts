@@ -733,13 +733,14 @@ export class APIServer {
 
 	stop(): Promise<void> {
 		if (!this.stopping) {
-			// Fixtures that build the server from its prototype have no catalog.
-			this.catalog?.stop();
+			// Fixtures that build the server from its prototype have no catalog. Its rounds end
+			// before the drain finishes, so none of them writes after the database is closed.
+			const catalogStopped = this.catalog?.stop() ?? Promise.resolve();
 			this.accepting = false;
 			this.stdio?.beginShutdown();
 			this.peerReadAbort.abort(new Error(SHUTTING_DOWN));
 			this.networks.getNetwork().cancelRunOperations(true);
-			this.stopping = drainForShutdown(this.shutdownDeps);
+			this.stopping = Promise.all([catalogStopped, drainForShutdown(this.shutdownDeps)]).then(() => undefined);
 		}
 		return this.stopping;
 	}
