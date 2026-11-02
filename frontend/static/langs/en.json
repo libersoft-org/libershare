@@ -128,6 +128,24 @@
 			"idUsed": "This LISH ID was used in the library for other content",
 			"itemNotFound": "The item is not in the library",
 			"full": "The library is full or the disk is low on space"
+		},
+		"roles": {
+			"title": "Roles",
+			"network": "Network",
+			"peerID": "Peer ID",
+			"grant": "Make {role}",
+			"granted": "{role} role granted",
+			"revoke": "Revoke",
+			"revoked": "Role revoked",
+			"renounce": "Give up",
+			"renounceConfirm": "Really give up? Cannot be undone",
+			"you": "you",
+			"hint": "Roles are what every node computes from the signed library log; a revoked role disappears once the revocation reaches the node.",
+			"founderWarning": "Without the founder nobody can ever appoint an administrator again. Press once more to give the role up for good.",
+			"founder": "Founder",
+			"administrator": "Administrator",
+			"moderator": "Moderator",
+			"publisher": "Publisher"
 		}
 	},
 	"network": {

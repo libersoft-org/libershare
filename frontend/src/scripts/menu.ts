@@ -7,6 +7,7 @@ import { footerPosition, setFooterPosition } from './settings.ts';
 import { type FooterPosition } from './footerWidgets.ts';
 import Items from '../pages/Products/Products.svelte';
 import Categories from '../pages/Categories/Categories.svelte';
+import LibraryRoles from '../pages/Library/LibraryRoles.svelte';
 import Storage from '../pages/Storage/Storage.svelte';
 import Download from '../pages/Download/Download.svelte';
 import DownloadLISHCreate from '../pages/Download/DownloadLISHCreate.svelte';
@@ -143,6 +144,13 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 					props: {
 						category: 'other',
 					},
+				},
+				{
+					id: 'library-roles',
+					label: tt('library.roles.title'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: LibraryRoles,
 				},
 				{
 					id: 'back',

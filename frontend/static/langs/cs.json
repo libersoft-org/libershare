@@ -128,6 +128,24 @@
 			"idUsed": "Toto ID LISHe už bylo v knihovně použito pro jiný obsah",
 			"itemNotFound": "Položka v knihovně není",
 			"full": "Knihovna je plná nebo dochází místo na disku"
+		},
+		"roles": {
+			"title": "Role",
+			"network": "Síť",
+			"peerID": "Peer ID",
+			"grant": "Jmenovat: {role}",
+			"granted": "Role {role} udělena",
+			"revoke": "Odebrat",
+			"revoked": "Role odebrána",
+			"renounce": "Vzdát se",
+			"renounceConfirm": "Opravdu vzdát? Nelze vrátit",
+			"you": "vy",
+			"hint": "Role jsou to, co každý uzel spočítá z podepsaného logu knihovny; odebraná role zmizí, až k uzlu dorazí odebrání.",
+			"founderWarning": "Bez zakladatele už nikdo nejmenuje administrátora. Stiskněte znovu, pokud se role chcete vzdát natrvalo.",
+			"founder": "Zakladatel",
+			"administrator": "Administrátor",
+			"moderator": "Moderátor",
+			"publisher": "Vydavatel"
 		}
 	},
 	"network": {
