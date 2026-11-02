@@ -1,7 +1,7 @@
 import { type Database } from 'bun:sqlite';
 import { CATALOG_VIA_GENESIS, type ICatalogEvent } from '@shared';
 import { decode } from '../protocol/codec.ts';
-import { addCatalogPending, anyCatalogRejected, appendCatalogEvent, catalogEventSeq, catalogLogStats, catalogParents, catalogPendingEvents, catalogPendingWaitingFor, getCatalogEvent, markCatalogRejected, removeCatalogPending, type CatalogKey, type PendingLimits } from '../db/catalog.ts';
+import { addCatalogPending, anyCatalogRejected, appendCatalogEvent, catalogEventSeq, catalogLogStats, catalogMaxSeq, catalogParents, catalogReadyPendingEvents, catalogPendingWaitingFor, getCatalogEvent, markCatalogRejected, removeCatalogPending, type CatalogKey, type PendingLimits } from '../db/catalog.ts';
 import { validateCatalogEventShape, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { CATALOG_STORE_LIMITS, type CatalogStoreLimits } from './catalog-limits.ts';
 
@@ -95,13 +95,19 @@ export class CatalogStore {
 				for (const event of events) outcomes.set(event.hash, 'no-network');
 				return { outcomes, stored };
 			}
-			const stats = catalogLogStats(this.db, key);
+			const stats = this.sizeOf(key);
 			const room = { events: limits.maxEvents - stats.events, bytes: limits.maxBytes - stats.bytes };
 			let full: 'cap' | undefined;
 			for (const event of events) {
 				const outcome = this.admitOne(key, owner, event.event, event.hash, event.blob, options, room, stored);
 				outcomes.set(event.hash, outcome);
 				if (outcome === 'full') full = 'cap';
+			}
+			// Keep the running size in step with what this batch stored.
+			for (const hash of stored) {
+				const blob = events.find(event => event.hash === hash)?.blob ?? getCatalogEvent(this.db, hash)?.blob;
+				stats.events++;
+				stats.bytes += blob?.byteLength ?? 0;
 			}
 			options.inTransaction?.(outcomes);
 			return full ? { outcomes, stored, full } : { outcomes, stored };
@@ -158,6 +164,23 @@ export class CatalogStore {
 		}
 	}
 
+	/**
+	 * Stored events and bytes of a catalog, counted once and then kept up to date by every batch,
+	 * so a gossip message never costs a scan of the whole log. Recounted when the log shrank
+	 * (a deleted and re-added network).
+	 */
+	private readonly sizes = new Map<string, { events: number; bytes: number }>();
+	private sizeOf(key: CatalogKey): { events: number; bytes: number } {
+		const id = `${key.networkID}|${key.genesis}`;
+		let size = this.sizes.get(id);
+		if (!size || size.events !== catalogMaxSeq(this.db, key)) {
+			const stats = catalogLogStats(this.db, key);
+			size = { events: stats.events, bytes: stats.bytes };
+			this.sizes.set(id, size);
+		}
+		return size;
+	}
+
 	/** Refuse an event for good, and every parked event waiting for it, which can never be stored either. */
 	private reject(key: CatalogKey, hash: string, reason: string): void {
 		const queue = [hash];
@@ -177,8 +200,7 @@ export class CatalogStore {
 	 */
 	async retryPending(key: CatalogKey): Promise<CatalogAdmitResult> {
 		const ready: IVerifiedCatalogEvent[] = [];
-		for (const pending of catalogPendingEvents(this.db, key)) {
-			if (pending.missing.some(hash => catalogEventSeq(this.db, key, hash) === null)) continue;
+		for (const pending of catalogReadyPendingEvents(this.db, key)) {
 			const { event, sig } = decode<{ event: unknown; sig: string }>(pending.blob);
 			validateCatalogEventShape(event);
 			ready.push({ hash: pending.hash, event, sig, blob: pending.blob });

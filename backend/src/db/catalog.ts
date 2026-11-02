@@ -235,6 +235,24 @@ export function catalogLogStats(db: Database, key: CatalogKey): { maxSeq: number
 	return { maxSeq: row?.maxSeq ?? 0, events: row?.events ?? 0, bytes: row?.bytes ?? 0 };
 }
 
+/**
+ * Highest `seq` of a catalog, from the unique index. Positions run from 1 without gaps (only whole
+ * catalogs are ever deleted), so this is also the number of stored events.
+ */
+export function catalogMaxSeq(db: Database, key: CatalogKey): number {
+	return db.query<{ seq: number }, [string, string]>('SELECT seq FROM catalog_events WHERE network_id = ? AND genesis = ? ORDER BY seq DESC LIMIT 1').get(key.networkID, key.genesis)?.seq ?? 0;
+}
+
+/** Ready pending events of a catalog: every parent they wait for is stored now. */
+export function catalogReadyPendingEvents(db: Database, key: CatalogKey): PendingCatalogEvent[] {
+	return db
+		.query<{ hash: string; blob: Uint8Array; missing: string; source_peer: string; received_at: number }, [string, string]>(
+			'SELECT p.hash, p.blob, p.missing, p.source_peer, p.received_at FROM catalog_pending p WHERE p.network_id = ? AND p.genesis = ? AND NOT EXISTS (SELECT 1 FROM catalog_pending_wants w WHERE w.pending = p.hash AND NOT EXISTS (SELECT 1 FROM catalog_events e WHERE e.hash = w.parent AND e.network_id = p.network_id AND e.genesis = p.genesis)) ORDER BY p.received_at, p.hash'
+		)
+		.all(key.networkID, key.genesis)
+		.map(r => ({ hash: r.hash, blob: r.blob, missing: JSON.parse(r.missing) as string[], sourcePeer: r.source_peer, receivedAt: r.received_at }));
+}
+
 /** The chain value stored with `seq`, or null when this node has no event there. */
 export function catalogChainAt(db: Database, key: CatalogKey, seq: number): string | null {
 	if (seq === 0) return catalogChainStart(key);

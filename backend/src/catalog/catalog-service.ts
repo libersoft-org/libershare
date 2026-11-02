@@ -2,7 +2,7 @@ import { type Database } from 'bun:sqlite';
 import type { Stream } from '@libp2p/interface';
 import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent } from '@shared';
 import { decode } from '../protocol/codec.ts';
-import { catalogEventSeq, catalogHeads, catalogLogStats, catalogParents, countCatalogEntries, getCatalogSyncState, setCatalogSyncState, type CatalogKey } from '../db/catalog.ts';
+import { catalogEventSeq, catalogHeads, catalogMaxSeq, catalogParents, countCatalogEntries, getCatalogSyncState, setCatalogSyncState, type CatalogKey } from '../db/catalog.ts';
 import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
 import { replayCatalog } from './catalog-replay.ts';
@@ -175,6 +175,7 @@ export class CatalogService {
 		clearInterval(entry.timer);
 		entry.abort.abort(new Error('catalog no longer followed'));
 		this.tracked.delete(networkID);
+		this.entryCounts.delete(networkID);
 	}
 
 	// -- comparison with peers --
@@ -296,7 +297,18 @@ export class CatalogService {
 	private answer(raw: unknown): CatalogResponse {
 		const request = parseCatalogRequest(raw);
 		if (!request) return { error: 'invalid-request' };
-		return answerCatalogRequest({ db: this.deps.db, hasCatalog: key => this.tracked.get(key.networkID)?.key.genesis === key.genesis }, request);
+		return answerCatalogRequest({ db: this.deps.db, hasCatalog: key => this.tracked.get(key.networkID)?.key.genesis === key.genesis, entryCount: key => this.entryCount(key) }, request);
+	}
+
+	/** Live items of a catalog, counted once and then kept by every rebuild. */
+	private readonly entryCounts = new Map<string, number>();
+	private entryCount(key: CatalogKey): number {
+		let count = this.entryCounts.get(key.networkID);
+		if (count === undefined) {
+			count = countCatalogEntries(this.deps.db, key);
+			this.entryCounts.set(key.networkID, count);
+		}
+		return count;
 	}
 
 	// -- gossip --
@@ -465,6 +477,7 @@ export class CatalogService {
 		const owner = this.deps.networks.trustedOwnerOf(key.networkID);
 		if (!owner) return;
 		const change = this.deps.db.transaction(() => rebuildCatalogState(this.deps.db, key, owner))();
+		if (change.entries) this.entryCounts.set(key.networkID, countCatalogEntries(this.deps.db, key));
 		if (change.entries || change.roles) this.deps.emit('catalog:changed', { networkID: key.networkID, genesis: key.genesis, entries: change.entries, roles: change.roles });
 	}
 
@@ -477,7 +490,7 @@ export class CatalogService {
 			networkID,
 			genesis: entry.key.genesis,
 			phase: entry.phase,
-			fetched: entry.fetched || catalogLogStats(this.deps.db, entry.key).maxSeq,
+			fetched: entry.fetched || catalogMaxSeq(this.deps.db, entry.key),
 			entries: countCatalogEntries(this.deps.db, entry.key),
 			rolesFinal: state.fullyLoaded,
 			comparedPeers: state.comparedPeers,

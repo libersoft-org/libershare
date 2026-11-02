@@ -1,5 +1,5 @@
 import { type Database } from 'bun:sqlite';
-import { catalogChainAt, catalogHeads, catalogLogPage, catalogLogStats, countCatalogEntries, getCatalogEvent, type CatalogKey } from '../db/catalog.ts';
+import { catalogChainAt, catalogHeads, catalogLogPage, catalogMaxSeq, countCatalogEntries, getCatalogEvent, type CatalogKey } from '../db/catalog.ts';
 import { CATALOG_HASH_PATTERN } from './catalog-event.ts';
 
 export { CATALOG_PROTOCOL } from '../protocol/constants.ts';
@@ -74,6 +74,8 @@ export interface CatalogResponderDeps {
 	readonly db: Database;
 	/** Whether this node holds the catalog (a joined network with that genesis). */
 	hasCatalog(key: CatalogKey): boolean;
+	/** Number of live items, preferably cached; a remote request must not cost a table scan. */
+	entryCount?(key: CatalogKey): number;
 }
 
 /**
@@ -86,8 +88,8 @@ export function answerCatalogRequest(deps: CatalogResponderDeps, request: Catalo
 	const { db } = deps;
 	if (request.type === 'heads') {
 		const heads = catalogHeads(db, key);
-		const stats = catalogLogStats(db, key);
-		return { heads: heads.slice(0, CATALOG_PROTOCOL_LIMITS.maxHeads), more: heads.length > CATALOG_PROTOCOL_LIMITS.maxHeads, maxSeq: stats.maxSeq, events: stats.events, entries: countCatalogEntries(db, key) };
+		const maxSeq = catalogMaxSeq(db, key);
+		return { heads: heads.slice(0, CATALOG_PROTOCOL_LIMITS.maxHeads), more: heads.length > CATALOG_PROTOCOL_LIMITS.maxHeads, maxSeq, events: maxSeq, entries: deps.entryCount?.(key) ?? countCatalogEntries(db, key) };
 	}
 	if (request.type === 'log') {
 		// The requester proves which prefix of our log it holds; anything else starts it over.
@@ -95,12 +97,17 @@ export function answerCatalogRequest(deps: CatalogResponderDeps, request: Catalo
 		if (chain === null || (request.afterSeq > 0 && chain !== request.afterHash)) return { mismatch: true };
 		const page = catalogLogPage(db, key, request.afterSeq, CATALOG_PROTOCOL_LIMITS.maxLogEvents, CATALOG_PROTOCOL_LIMITS.maxLogBytes);
 		const last = page[page.length - 1]?.seq ?? request.afterSeq;
-		return { events: page.map((row): [number, Uint8Array] => [row.seq, row.blob]), complete: last >= catalogLogStats(db, key).maxSeq };
+		return { events: page.map((row): [number, Uint8Array] => [row.seq, row.blob]), complete: last >= catalogMaxSeq(db, key) };
 	}
+	// The same byte budget as a `log` page, so the answer always fits one frame.
 	const events: Uint8Array[] = [];
+	let bytes = 0;
 	for (const hash of request.want) {
 		const row = getCatalogEvent(db, hash);
-		if (row && row.networkID === key.networkID && row.genesis === key.genesis) events.push(row.blob);
+		if (!row || row.networkID !== key.networkID || row.genesis !== key.genesis) continue;
+		if (events.length > 0 && bytes + row.blob.byteLength > CATALOG_PROTOCOL_LIMITS.maxLogBytes) break;
+		bytes += row.blob.byteLength;
+		events.push(row.blob);
 	}
 	return { events };
 }
