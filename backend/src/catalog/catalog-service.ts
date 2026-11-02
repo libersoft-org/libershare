@@ -33,6 +33,12 @@ export const CATALOG_SERVICE_TIMING = {
 	/** Concurrent inbound catalog streams, overall and per peer. */
 	maxInboundStreams: 8,
 	maxInboundStreamsPerPeer: 2,
+	/** New inbound catalog streams one peer may open per minute. */
+	inboundStreamsPerPeerPerMinute: 6,
+	/** Hard limit on how long one inbound stream is served (a whole sync session fits). */
+	inboundStreamMs: 75000,
+	/** Requests answered on one inbound stream: `heads`, a full session of pages and a few `events`. */
+	inboundRequestsPerStream: 80,
 	/** At most one progress notification per catalog and second. */
 	progressIntervalMs: 1000,
 } as const;
@@ -118,6 +124,7 @@ export class CatalogService {
 	private inboundTotal = 0;
 	private readonly forwarderWindows = new Map<string, Window>();
 	private readonly authorWindows = new Map<string, Window>();
+	private readonly streamWindows = new Map<string, Window>();
 	private membershipTimer: ReturnType<typeof setInterval> | null = null;
 	private removeListener: (() => void) | null = null;
 	private stopped = true;
@@ -296,7 +303,8 @@ export class CatalogService {
 	/** Answer an inbound catalog stream within the per-peer and overall stream budgets. */
 	async serve(stream: Stream, remotePeer: string, signal: AbortSignal): Promise<void> {
 		const own = this.inbound.get(remotePeer) ?? 0;
-		if (this.stopped || this.inboundTotal >= CATALOG_SERVICE_TIMING.maxInboundStreams || own >= CATALOG_SERVICE_TIMING.maxInboundStreamsPerPeer) {
+		// Slots are few, so a peer may not keep reopening them either.
+		if (this.stopped || this.inboundTotal >= CATALOG_SERVICE_TIMING.maxInboundStreams || own >= CATALOG_SERVICE_TIMING.maxInboundStreamsPerPeer || !this.take(this.streamWindows, remotePeer, CATALOG_SERVICE_TIMING.inboundStreamsPerPeerPerMinute, 60_000)) {
 			try {
 				stream.abort(new Error('catalog busy'));
 			} catch {}
@@ -305,7 +313,7 @@ export class CatalogService {
 		this.inbound.set(remotePeer, own + 1);
 		this.inboundTotal++;
 		try {
-			await serveCatalogStream(stream, raw => this.answer(raw), signal);
+			await serveCatalogStream(stream, raw => this.answer(raw), AbortSignal.any([signal, AbortSignal.timeout(CATALOG_SERVICE_TIMING.inboundStreamMs)]), CATALOG_SERVICE_TIMING.inboundRequestsPerStream);
 		} finally {
 			this.inboundTotal--;
 			const left = (this.inbound.get(remotePeer) ?? 1) - 1;
