@@ -391,11 +391,14 @@ describe('sending details', () => {
 		expect(inbox(n.founder).find(r => r.reason === 'y')!.itemName).toBe('ž'.repeat(512));
 	});
 
-	it('shows the current local name of the item in the outbox', async () => {
+	it('shows the current local name of the item in the outbox and the inbox', async () => {
 		const n = world();
 		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		await settle(n.publisher);
 		n.publisher.db.run("UPDATE catalog_entries SET name = 'Renamed'");
+		n.founder.db.run("UPDATE catalog_entries SET name = 'Renamed'");
 		expect(outbox(n.publisher)[0]!.itemName).toBe('Renamed');
+		expect(inbox(n.founder)[0]).toMatchObject({ localName: 'Renamed', itemName: 'Some item' });
 	});
 
 	it('lets only one of two concurrent reports take the last place in the queue', async () => {
