@@ -210,6 +210,8 @@ export async function verifyCatalogEventBlob(blob: Uint8Array, target: CatalogTa
 	};
 	const key = ed25519KeyOfPeerID(event.author, detail => failSignature(`author ${detail}`));
 	if (event.kind === 'grant') ed25519KeyOfPeerID((event as ICatalogEvent<'grant'>).body.subject, detail => invalid(`subject ${detail}`));
+	const publisher = event.kind === 'put' ? (event as ICatalogEvent<'put'>).body.manifest.publisher : undefined;
+	if (publisher !== undefined) ed25519KeyOfPeerID(publisher, detail => invalid(`manifest publisher ${detail}`));
 	const ok = await key.verify(catalogEventBytes(event), decodeSignature(sig));
 	if (!ok) failSignature('signature does not match the event');
 	return { hash: catalogEventHash(event), event, sig, blob };

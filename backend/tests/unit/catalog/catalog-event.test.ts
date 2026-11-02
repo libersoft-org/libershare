@@ -80,11 +80,13 @@ describe('signed catalog events', () => {
 		await expect(verifyCatalogEventBlob(await forge(event, bob.key), target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_SIGNATURE));
 	});
 
-	it('refuse an author or grant subject whose key is not Ed25519', async () => {
+	it('refuse an author, grant subject or manifest publisher whose key is not Ed25519', async () => {
 		const secp = await generateKeyPair('secp256k1');
 		const secpID = peerIdFromPrivateKey(secp).toString();
 		await expect(verifyCatalogEventBlob(await forge({ ...draft(), author: secpID }, secp), target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_SIGNATURE));
 		await expect(verifyCatalogEventBlob(await forge({ ...draft({ body: { subject: secpID, role: 'publisher' } }), author: alice.peerID }), target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
+		const put = { ...draft({ kind: 'put', body: { lishID: 'x', manifest: { hash: 'sha256:' + '1'.repeat(64), publisher: secpID }, name: 'n', totalSize: 1, fileCount: 1 } } as Partial<ICatalogEvent>), author: alice.peerID };
+		await expect(verifyCatalogEventBlob(await forge(put), target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
 	});
 
 	it('refuse values outside the closed schema', async () => {
