@@ -1,5 +1,6 @@
 import { type Database } from 'bun:sqlite';
 import { catalogChainStart, catalogEventSeq, getCatalogCursor, nextCatalogChain, setCatalogCursor, type CatalogCursor, type CatalogKey } from '../db/catalog.ts';
+import { CATALOG_PROTOCOL_LIMITS } from './catalog-protocol.ts';
 import { verifyCatalogEventBlob, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { type CatalogEventsResponse, type CatalogHeadsResponse, type CatalogLogResponse } from './catalog-protocol.ts';
 import { type CatalogStore } from './catalog-store.ts';
@@ -89,10 +90,14 @@ export async function syncCatalogFromPeer(deps: CatalogSyncDeps, key: CatalogKey
 			if (cursor.backoffUntil > now()) return { end: 'backoff', stored, heads, lastSeq: 0 };
 			continue;
 		}
+		// A page larger than any honest one is refused before a single signature is checked.
+		if (!Array.isArray(page.events) || page.events.length > CATALOG_PROTOCOL_LIMITS.maxLogEvents) return { end: 'blocked', stored, heads, lastSeq: cursor.lastSeq };
 		// Strictly increasing positions after the cursor, then signatures, before anything is stored.
 		const verified: Array<{ seq: number; event: IVerifiedCatalogEvent }> = [];
 		let previous = cursor.lastSeq;
-		for (const [seq, blob] of page.events) {
+		for (const record of page.events) {
+			if (!Array.isArray(record) || !(record[1] instanceof Uint8Array)) return { end: 'blocked', stored, heads, lastSeq: cursor.lastSeq };
+			const [seq, blob] = record as [number, Uint8Array];
 			if (!Number.isSafeInteger(seq) || seq <= previous) return { end: 'blocked', stored, heads, lastSeq: cursor.lastSeq };
 			previous = seq;
 			bytes += blob.byteLength;
