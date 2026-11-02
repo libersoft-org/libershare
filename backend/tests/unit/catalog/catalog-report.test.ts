@@ -67,6 +67,24 @@ describe('catalog report format', () => {
 		await expect(openReport({ ...envelope, box }, moderator)).rejects.toThrow();
 	});
 
+	it('binds the content key to the signature', async () => {
+		const report = await sample();
+		const envelope = envelopeFor(report, moderator.peerID);
+		expect(await verifyReportSignature({ ...envelope, keyHash: '0'.repeat(64) })).toBe(false);
+		// A different key sealed for another recipient cannot open a box signed for the first one.
+		const other = await sample();
+		const forged = { ...envelope, key: envelopeFor(other, moderator.peerID).key };
+		await expect(openReport(forged, moderator)).rejects.toThrow();
+	});
+
+	it('packs control characters compactly and refuses what cannot fit', async () => {
+		await expect(sample({ ...CONTENT, name: '\u0001'.repeat(1024) })).resolves.toBeDefined();
+		const cut = await sample({ ...CONTENT, name: 'ž'.repeat(5000) });
+		expect((await openReport(envelopeFor(cut, moderator.peerID), moderator)).name).toBe('ž'.repeat(512));
+		const lone = await sample({ ...CONTENT, name: 'a\ud800b' });
+		expect((await openReport(envelopeFor(lone, moderator.peerID), moderator)).name).toBe('a\ufffdb');
+	});
+
 	it('refuses malformed envelopes before any cryptography', async () => {
 		const envelope = envelopeFor(await sample(), moderator.peerID);
 		expect(() => parseReportEnvelope({ ...envelope, extra: 1 })).toThrow();
