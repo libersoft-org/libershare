@@ -51,8 +51,17 @@ export const CATALOG_PERMISSIONS: Readonly<Record<CatalogRole, ReadonlySet<Catal
 export type CatalogReaddPolicy = 'readd' | 'restore';
 
 /** Policy choices that are still open with the owner, in one place. */
+/**
+ * What concurrent first adds of one LISH ID with different manifests mean. `hide`: the item is in
+ * conflict, neither shown nor downloadable nor editable, until a role allowed to remove it deletes
+ * it. `strongest`: the strongest add wins (lets a publisher whose grant predates an item replace
+ * its content with a back-dated add, see review of 2 Nov 2026).
+ */
+export type CatalogConflictPolicy = 'hide' | 'strongest';
+
 export interface CatalogPolicy {
 	readonly readdAfterDelete: CatalogReaddPolicy;
+	readonly concurrentFirstPuts: CatalogConflictPolicy;
 	/** Roles whose additions moderators may not touch. Decided by the role in the adding event's `via`. */
 	readonly protectedAdderRoles: ReadonlySet<CatalogRole>;
 	/** Whether a moderator may add items without also being granted the publisher role. */
@@ -62,6 +71,7 @@ export interface CatalogPolicy {
 /** Current policy of rules version 1. */
 export const CATALOG_POLICY: CatalogPolicy = {
 	readdAfterDelete: 'readd',
+	concurrentFirstPuts: 'hide',
 	protectedAdderRoles: new Set<CatalogRole>(['founder', 'administrator']),
 	moderatorMayAdd: true,
 };

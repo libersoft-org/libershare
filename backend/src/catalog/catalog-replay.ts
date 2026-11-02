@@ -75,7 +75,7 @@ interface ItemSummary {
 }
 
 interface ItemView {
-	readonly state: 'none' | 'deleted' | 'live';
+	readonly state: 'none' | 'deleted' | 'live' | 'conflict';
 	readonly bound?: string;
 	readonly winner?: Node;
 	readonly summary: ItemSummary;
@@ -304,12 +304,19 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	 * State of an item seen from a summary. The ID is bound to the manifest of the strongest first
 	 * put; only puts of that manifest can win. A put survives when it descends from every valid
 	 * delete in the part (same delete count as below it); concurrent put and delete → deleted.
+	 * Concurrent first puts of different manifests are a conflict under the `hide` policy while any
+	 * put of the item survives.
 	 */
 	const viewOf = (track: ItemTrack, summary: ItemSummary): ItemView => {
 		if (summary.firsts.length === 0) return { state: 'none', summary };
 		const bound = hashOf(strongest(summary.firsts));
 		const deletes = deleteCount(track, summary.bits);
-		const survivors = (summary.maxByHash.get(bound) ?? []).filter(put => deleteCount(track, closureOf(put).bits) === deletes);
+		const surviving = (puts: readonly Node[]): Node[] => puts.filter(put => deleteCount(track, closureOf(put).bits) === deletes);
+		if (policy.concurrentFirstPuts === 'hide' && new Set(summary.firsts.map(hashOf)).size > 1) {
+			const any = [...summary.maxByHash.values()].some(puts => surviving(puts).length > 0);
+			return { state: any ? 'conflict' : 'deleted', bound, summary };
+		}
+		const survivors = surviving(summary.maxByHash.get(bound) ?? []);
 		if (survivors.length === 0) return { state: 'deleted', bound, summary };
 		return { state: 'live', bound, winner: strongest(survivors), summary };
 	};
@@ -325,6 +332,14 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		const { event } = node;
 		const track = trackOf(node);
 		const view = viewOf(track, beforeOf(node));
+		if (view.state === 'conflict') {
+			// Nothing is edited in a conflict; it ends only with a delete by someone allowed to remove
+			// every conflicting add (each author their own, or a role over all of them).
+			if (event.kind !== 'delete') return false;
+			const adds = view.summary.firsts.map(incarnationOf);
+			if (adds.every(add => add.owner === event.author)) return may(role, 'item:deleteOwn');
+			return adds.every(add => add.owner === event.author || mayChangeForeign(role, policy.protectedAdderRoles.has(add.addedAs)));
+		}
 		if (event.kind === 'delete') {
 			if (view.state !== 'live') return false;
 			const incarnation = incarnationOf(view.winner!);
@@ -385,7 +400,8 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	for (const [lishID, track] of tracks) {
 		const view = viewOf(track, merge(track, track.events.map(closureOf)));
 		if (view.state === 'none') continue;
-		if (view.state === 'deleted') {
+		// An item in conflict is kept out of the library like a deleted one.
+		if (view.state === 'deleted' || view.state === 'conflict') {
 			items.set(lishID, { lishID, manifestHash: view.bound!, deleted: true });
 			continue;
 		}

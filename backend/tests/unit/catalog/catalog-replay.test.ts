@@ -12,6 +12,7 @@ const P2 = await identity(35);
 const X = await identity(36); // member without a role
 const tail = (id: { peerID: string }) => id.peerID.slice(-6);
 const RESTORE = { ...CATALOG_POLICY, readdAfterDelete: 'restore' as const };
+const STRONGEST = { ...CATALOG_POLICY, concurrentFirstPuts: 'strongest' as const };
 
 function rolesOf(b: DagBuilder): string[] {
 	return summary(b.replay()).roles;
@@ -255,7 +256,7 @@ describe('replay review findings', () => {
 		b.put(hi, 'item', { via: gHi, after: [gLo], manifest: '1', name: 'hi' });
 		const pLo = b.put(lo, 'item', { via: gLo, after: [gLo], manifest: '2', name: 'lo' });
 		b.put(A, 'item', { via: gA, after: [pLo], manifest: '2', name: 'admin-edit-of-lo' });
-		const item = b.replay().items.get('item')!;
+		const item = b.replay(STRONGEST).items.get('item')!;
 		expect(item.manifestHash).toBe('sha256:' + '1'.repeat(64));
 		expect(item.live!.body.manifest.hash).toBe(item.manifestHash);
 		expect(item.live!.body.name).toBe('hi');
@@ -291,5 +292,46 @@ describe('replay review findings', () => {
 		b.put(M, 'item', { via: gM, after: [gM] });
 		expect(Object.keys(summary(b.replay()).items)).toEqual(['item']);
 		expect(Object.keys(summary(b.replay({ ...CATALOG_POLICY, moderatorMayAdd: false })).items)).toEqual([]);
+	});
+});
+
+describe('concurrent first adds of one ID with different manifests', () => {
+	/** P's grant predates V's item; P then signs a back-dated add of the same ID with other content. */
+	function hijack(): { b: DagBuilder; gP: string; legitEdit: string; evil: string; gM: string } {
+		const b = new DagBuilder(F);
+		const gM = b.grant(F, M, 'moderator');
+		const gP = b.grant(F, P, 'publisher', { after: [gM] });
+		const gV = b.grant(F, P2, 'publisher', { after: [gP] });
+		const legit = b.put(P2, 'item', { via: gV, after: [gV], manifest: 'a', name: 'legit' });
+		const legitEdit = b.put(P2, 'item', { via: gV, after: [legit], manifest: 'a', name: 'legit2' });
+		const evil = b.put(P, 'item', { via: gP, after: [gP], manifest: 'b', name: 'evil' });
+		return { b, gP, legitEdit, evil, gM };
+	}
+
+	it('hides the item instead of letting the back-dated add replace its content', () => {
+		const { b } = hijack();
+		const item = b.replay().items.get('item')!;
+		expect(item.deleted).toBe(true);
+		expect(item.live).toBeUndefined();
+	});
+
+	it('under the strongest policy one add wins, which is what the hide policy prevents', () => {
+		const { b } = hijack();
+		const item = b.replay(STRONGEST).items.get('item')!;
+		expect(item.deleted).toBe(false);
+		expect(['legit2', 'evil']).toContain(item.live!.body.name);
+	});
+
+	it('refuses edits during the conflict and lets a moderator end it by deleting', () => {
+		const { b, gP, legitEdit, evil, gM } = hijack();
+		const edit = b.put(P, 'item', { via: gP, after: [evil, legitEdit], manifest: 'b', name: 'evil2' });
+		const own = b.delete(P, 'item', { via: gP, after: [evil, legitEdit] });
+		const moderated = b.delete(M, 'item', { via: gM, after: [evil, legitEdit] });
+		const result = b.replay();
+		expect(result.valid.has(edit)).toBe(false);
+		// The attacker alone cannot clear a conflict that includes someone else's add.
+		expect(result.valid.has(own)).toBe(false);
+		expect(result.valid.has(moderated)).toBe(true);
+		expect(result.items.get('item')!.deleted).toBe(true);
 	});
 });
