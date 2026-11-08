@@ -18,9 +18,10 @@ type Peers = Record<string, IStoredLISH | Error>;
 
 /**
  * Catalog handlers over a real LISH database. Each network's library holds `item` pinned to the
- * manifest named in `pins`; the peers of every network answer from `peers`.
+ * manifest named in `pins`; the peers of every network answer from `peers`. Peers listed in
+ * `holders` are not topic peers: only the network search finds them, in that order.
  */
-async function setup(pins: Record<string, string>, peers: Peers) {
+async function setup(pins: Record<string, string>, peers: Peers, holders: string[] = []) {
 	const db = new Database(':memory:');
 	initCatalogTables(db);
 	initLISHsTables(db);
@@ -37,7 +38,14 @@ async function setup(pins: Record<string, string>, peers: Peers) {
 		getLISH: lishID => getLISH(db, lishID),
 		localPeerID: () => 'self',
 		assertLishIDFree: (lishID, hash, scope) => assertLishIDFree(db, lishID, hash, scope),
-		topicPeers: () => Object.keys(peers),
+		topicPeers: () => Object.keys(peers).filter(peer => !holders.includes(peer)),
+		findHolder: async (_networkID, _lishID, tryHolder) => {
+			for (const holder of holders) {
+				const done = await tryHolder(holder);
+				if (done !== null) return done;
+			}
+			return null;
+		},
 		fetchManifest: async peer => {
 			const answer = peers[peer]!;
 			if (answer instanceof Error) throw answer;
@@ -62,6 +70,20 @@ describe('download from the library', () => {
 
 	it('imports nothing when no peer offers the pinned manifest', async () => {
 		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { liar: manifest('other content') });
+		await expect(handlers.download({ networkID: NETWORK_A, lishID: 'item' })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
+		expect(imported).toEqual([]);
+	});
+
+	it('finds a holder through the network search when no topic peer has the item', async () => {
+		const notShared = Object.assign(new Error('not shared'), { code: ErrorCodes.PEER_LISH_NOT_SHARED });
+		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { bootstrap: notShared, liar: manifest('other content'), remote: manifest('pinned') }, ['liar', 'remote']);
+		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'remote' });
+		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
+	});
+
+	it('reports the last refusal when the network search finds no holder of the pinned manifest', async () => {
+		const notShared = Object.assign(new Error('not shared'), { code: ErrorCodes.PEER_LISH_NOT_SHARED });
+		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { bootstrap: notShared, liar: manifest('other content') }, ['liar']);
 		await expect(handlers.download({ networkID: NETWORK_A, lishID: 'item' })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
 		expect(imported).toEqual([]);
 	});

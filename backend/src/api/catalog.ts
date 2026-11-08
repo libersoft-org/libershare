@@ -54,6 +54,11 @@ export interface CatalogHandlerDeps {
 	assertLishIDFree(lishID: LISHid, manifestHash: string, scope: string): void;
 	/** Peers of the network's topic, best first. */
 	topicPeers(networkID: string): string[];
+	/**
+	 * Ask the network who shares `lishID` and hand each answering peer to `tryHolder` until it returns
+	 * a result; null when none did in time. Reaches holders this node has no connection to.
+	 */
+	findHolder<T>(networkID: string, lishID: LISHid, tryHolder: (peerID: string) => Promise<T | null>): Promise<T | null>;
 	/** Fetch a manifest from one peer; the signature and expected publisher are checked by the client. */
 	fetchManifest(peerID: string, lishID: LISHid, expectedPublisher: string | null): Promise<IStoredLISH>;
 	/** Import a verified manifest into the history of network `scope` and start downloading it. */
@@ -328,24 +333,35 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			deps.assertLishIDFree(lishID as LISHid, item.manifestHash, key.networkID);
 			if (deps.getLISH(lishID as LISHid)) return { lishID, alreadyHave: true };
 			const publisher = item.manifestPublisher ?? null;
-			const self = deps.localPeerID();
+			const tried = new Set([deps.localPeerID()]);
 			let lastError: unknown = new CodedError(ErrorCodes.PEER_UNREACHABLE, 'no peer of the network offers this item');
-			for (const peer of deps.topicPeers(key.networkID).filter(id => id !== self)) {
+			const fromPeer = async (peer: string): Promise<{ lishID: string; peerID: string } | null> => {
+				if (tried.has(peer)) return null;
+				tried.add(peer);
 				let manifest: IStoredLISH;
 				try {
 					manifest = await deps.fetchManifest(peer, lishID as LISHid, publisher);
 				} catch (error) {
 					lastError = error;
-					continue;
+					return null;
 				}
 				// A peer serving another version under this ID is refused, the next one is asked.
 				if (manifest.id !== lishID || catalogManifestHash(manifest) !== item.manifestHash) {
 					lastError = new CodedError(ErrorCodes.LISH_ID_CONFLICT, `peer ${peer.slice(0, 12)} offers another manifest`);
-					continue;
+					return null;
 				}
 				const imported = await deps.importForDownload(manifest, publisher, key.networkID);
 				return { lishID: imported.lishID, peerID: peer };
+			};
+			for (const peer of deps.topicPeers(key.networkID)) {
+				const done = await fromPeer(peer);
+				if (done) return done;
 			}
+			// The holder may be a member this node has no connection to or address of (no peer
+			// exchange, relay only): it is found by the network search, which it answers by dialing us.
+			console.log(`[Catalog] ${lishID.slice(0, 8)}: no connected peer offers it, searching the network`);
+			const found = await deps.findHolder(key.networkID, lishID as LISHid, fromPeer);
+			if (found) return found;
 			throw lastError;
 		},
 		async addImage(p) {

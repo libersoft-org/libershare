@@ -26,7 +26,7 @@ import { initEventsHandlers } from './events.ts';
 import { initSystemHandlers, restrictNetworkCapabilities } from './system.ts';
 import { createTimeApiHandlers, timeStatusForClient } from './system-time.ts';
 import { initRelayHandlers } from './relay.ts';
-import { initSearchManager } from './search.ts';
+import { findLISHHolder, initSearchManager } from './search.ts';
 import { buildFactoryResetHandler } from './factory-reset-orchestrator.ts';
 import { NetworkRestartManager } from './network-restart.ts';
 import { applyNetworkLimits } from '../protocol/network-limits.ts';
@@ -363,6 +363,7 @@ export class APIServer {
 			localPeerID: () => this.networks.getNetwork().getNodeInfo()?.peerID,
 			assertLishIDFree: (lishID, manifestHash, scope) => this.dataServer.assertLishIDFree(lishID, manifestHash, scope),
 			topicPeers: networkID => this.networks.getTopicPeers(networkID),
+			findHolder: (networkID, lishID, tryHolder) => findLISHHolder(this.networks.getRunningNetwork(), networkID, lishID, tryHolder),
 			fetchManifest: (peerID, lishID, expectedPublisher) => withLISHClient(this.networks.getRunningNetwork(), peerID, this.peerReadAbort.signal, client => client.requestManifest(lishID, undefined, expectedPublisher)),
 			importForDownload: (manifest, expectedPublisher, scope) =>
 				_lishs.runMutation(() =>
