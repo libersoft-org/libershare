@@ -2,7 +2,7 @@ import { type Database } from 'bun:sqlite';
 import type { Stream } from '@libp2p/interface';
 import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent, type IImageRef } from '@shared';
 import { decode } from '../protocol/codec.ts';
-import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogParents, countCatalogEntries, getCatalogImage, getCatalogSyncState, pruneCatalogImages, putCatalogImage, setCatalogSyncState, type CatalogImage, type CatalogKey } from '../db/catalog.ts';
+import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogParents, countCatalogEntries, deleteCatalogsOfNetwork, getCatalogImage, getCatalogLock, getCatalogSyncState, pruneCatalogImages, putCatalogImage, setCatalogLock, setCatalogSyncState, type CatalogImage, type CatalogKey, type CatalogLock } from '../db/catalog.ts';
 import { fetchCatalogImage, storeUploadedImage, type CatalogImageUpload } from './catalog-blobs.ts';
 import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
@@ -91,6 +91,10 @@ export interface CatalogSyncStatus {
 	readonly lastComparedAt?: number;
 	/** Whether this node may write now. */
 	readonly writable: boolean;
+	/** The catalog hit a local limit and may miss revocations: nothing of it is shown, downloaded or written. */
+	readonly locked: boolean;
+	/** Which limit locked it: the history cap (`cap`, the user decides) or the free-disk floor (`disk`, lifts by itself). */
+	readonly lockReason?: CatalogLock;
 }
 
 interface Tracked {
@@ -140,7 +144,7 @@ export class CatalogService {
 
 	constructor(deps: CatalogServiceDeps) {
 		this.deps = deps;
-		this.store = new CatalogStore({ db: deps.db, networkOwner: id => deps.networks.trustedOwnerOf(id), freeDiskBytes: () => deps.freeDiskBytes(), ...(deps.limits ? { limits: deps.limits } : {}), ...(deps.now ? { now: deps.now } : {}) });
+		this.store = new CatalogStore({ db: deps.db, networkOwner: id => deps.networks.trustedOwnerOf(id), freeDiskBytes: () => deps.freeDiskBytes(), onLock: key => this.onLock(key), ...(deps.limits ? { limits: deps.limits } : {}), ...(deps.now ? { now: deps.now } : {}) });
 		this.reports = new CatalogReportService({ db: deps.db, getNetwork: () => deps.getNetwork(), keyOf: id => this.keyOf(id), networkIDs: () => [...this.tracked.keys()], writable: id => this.writable(id), emit: (event, data) => deps.emit(event, data), ...(deps.now ? { now: deps.now } : {}), ...(deps.random ? { random: deps.random } : {}) });
 	}
 
@@ -241,6 +245,13 @@ export class CatalogService {
 
 	private async compareRound(entry: Tracked): Promise<void> {
 		const { key } = entry;
+		const lock = getCatalogLock(this.deps.db, key);
+		// A disk lock lifts once there is room again; a cap lock waits for the user (unlock or reset).
+		if (lock === 'disk' && (await this.roomFor(0))) setCatalogLock(this.deps.db, key, null);
+		else if (lock) {
+			this.setPhase(entry, 'full', true);
+			return;
+		}
 		if ((await this.store.retryPending(key)).stored.length > 0) this.rebuild(key);
 		// A log downloaded while this node did not have it yet is replayed whole once stored.
 		const downloading = !getCatalogSyncState(this.deps.db, key).fullyLoaded;
@@ -452,7 +463,7 @@ export class CatalogService {
 	 */
 	writable(networkID: string): boolean {
 		const entry = this.tracked.get(networkID);
-		if (!entry) return false;
+		if (!entry || this.locked(networkID)) return false;
 		// Only the founder's own renounce takes its rights, so no revocation it has not seen yet can void its writes.
 		if (this.deps.networks.trustedOwnerOf(networkID) === this.deps.getNetwork().getNodeInfo()?.peerID) return true;
 		const state = getCatalogSyncState(this.deps.db, entry.key);
@@ -468,6 +479,7 @@ export class CatalogService {
 		const entry = this.tracked.get(networkID);
 		const owner = this.deps.networks.trustedOwnerOf(networkID);
 		if (!entry || !owner) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		if (this.locked(networkID)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
 		if (!this.writable(networkID)) throw new CodedError(ErrorCodes.CATALOG_NOT_LOADED, networkID);
 		const self = this.deps.getNetwork().getNodeInfo()?.peerID;
 		if (!self) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
@@ -491,7 +503,7 @@ export class CatalogService {
 			const signed = await signCatalogEvent(this.deps.getNetwork(), draft);
 			const result = await this.store.admit(key, [signed], { sourcePeer: 'local', allowPending: false });
 			const admission = result.outcomes.get(signed.hash);
-			if (admission === 'full') throw new CodedError(ErrorCodes.CATALOG_FULL, networkID);
+			if (admission === 'full') throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
 			if (admission !== 'stored') throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, `local event ${admission}`);
 			this.rebuild(key);
 			await this.deps
@@ -575,6 +587,54 @@ export class CatalogService {
 		this.rebuild(entry.key, true);
 	}
 
+	// -- lock --
+
+	/** Why a followed catalog is locked, or null when it is not locked or not followed. */
+	locked(networkID: string): CatalogLock | null {
+		const entry = this.tracked.get(networkID);
+		return entry ? getCatalogLock(this.deps.db, entry.key) : null;
+	}
+
+	private onLock(key: CatalogKey): void {
+		const entry = this.tracked.get(key.networkID);
+		if (entry?.key.genesis === key.genesis) this.setPhase(entry, 'full', true);
+	}
+
+	/**
+	 * Unlock a catalog after the user raised the history cap, and resume syncing from the stored
+	 * cursors. Refused while the stored log still fills the cap, or the disk is still too full.
+	 */
+	unlock(networkID: string): void {
+		const entry = this.tracked.get(networkID);
+		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		const lock = getCatalogLock(this.deps.db, entry.key);
+		if (!lock) return;
+		if (lock === 'cap' && !this.store.belowCap(entry.key)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
+		if (lock === 'disk') {
+			// Checked by the next round, which also lifts it.
+			void this.compare(networkID);
+			return;
+		}
+		setCatalogLock(this.deps.db, entry.key, null);
+		void this.compare(networkID);
+	}
+
+	/**
+	 * Delete the catalog's log, derived state and images on this node and download it again from
+	 * peers, replayed whole once loaded. Its reports stay. Events nobody else has yet are lost.
+	 */
+	async reset(networkID: string): Promise<void> {
+		const entry = this.tracked.get(networkID);
+		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		const running = entry.comparing;
+		this.untrack(networkID);
+		// A session still running would move a peer cursor past events the wipe deletes.
+		await running;
+		this.deps.db.transaction(() => deleteCatalogsOfNetwork(this.deps.db, networkID, true))();
+		this.deps.emit('catalog:changed', { networkID, genesis: entry.key.genesis, entries: true, roles: true });
+		this.track(networkID);
+	}
+
 	/** Sync status of a followed catalog, or null. */
 	status(networkID: string): CatalogSyncStatus | null {
 		const entry = this.tracked.get(networkID);
@@ -589,7 +649,13 @@ export class CatalogService {
 			rolesFinal: state.fullyLoaded,
 			comparedPeers: state.comparedPeers,
 			writable: this.writable(networkID),
+			locked: false,
 		};
+		const lock = getCatalogLock(this.deps.db, entry.key);
+		if (lock) {
+			status['locked'] = true;
+			status['lockReason'] = lock;
+		}
 		if (entry.target !== undefined) status['target'] = entry.target;
 		if (entry.peerEntries !== undefined) status['peerEntries'] = entry.peerEntries;
 		if (state.lastComparedAt > 0) status['lastComparedAt'] = state.lastComparedAt;

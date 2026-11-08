@@ -40,6 +40,8 @@ export interface CatalogHandlers {
 	reports(p: { networkID: string }): ICatalogReports;
 	compare(p: { networkID: string }): Promise<ICatalogSyncStatus>;
 	rebuild(p: { networkID: string }): ICatalogSyncStatus;
+	unlock(p: { networkID: string }): ICatalogSyncStatus;
+	reset(p: { networkID: string }): Promise<ICatalogSyncStatus>;
 	download(p: { networkID: string; lishID: string }): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }>;
 	addImage(p: { networkID: string; data: string; mime: string; width: number; height: number }): Promise<IImageRef>;
 	image(p: { networkID: string; hash: string; lishID?: string }): Promise<{ hash: string; mime: string; size: number; data: string }>;
@@ -105,10 +107,22 @@ function checkMetadata(metadata: unknown): ICatalogItemMetadata {
 export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 	const { db, service } = deps;
 
-	function keyOf(networkID: unknown): CatalogKey {
+	/** Key of a followed catalog, locked or not: for status and for the ways out of a lock. */
+	function followedKey(networkID: unknown): CatalogKey {
 		if (typeof networkID !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'networkID must be a string');
 		const key = service.keyOf(networkID);
 		if (!key) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		return key;
+	}
+
+	/**
+	 * Key of a followed catalog that is not locked. Everything showing, downloading or writing
+	 * library content goes through here: a locked catalog may miss revocations, so this node
+	 * cannot vouch for any of it (CATALOG_LOCKED).
+	 */
+	function keyOf(networkID: unknown): CatalogKey {
+		const key = followedKey(networkID);
+		if (service.locked(key.networkID)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, key.networkID);
 		return key;
 	}
 
@@ -165,7 +179,7 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 	return {
 		status(p) {
 			assert(p, ['networkID']);
-			keyOf(p.networkID);
+			followedKey(p.networkID);
 			return service.status(p.networkID)!;
 		},
 		list(p) {
@@ -402,15 +416,29 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 		},
 		async compare(p) {
 			assert(p, ['networkID']);
-			const key = keyOf(p.networkID);
+			const key = followedKey(p.networkID);
 			await service.compare(key.networkID);
 			return service.status(key.networkID)!;
 		},
 		/** Recompute the library from its whole log; normally only the items a new batch touches are. */
 		rebuild(p) {
 			assert(p, ['networkID']);
-			const key = keyOf(p.networkID);
+			const key = followedKey(p.networkID);
 			service.recompute(key.networkID);
+			return service.status(key.networkID)!;
+		},
+		/** Unlock a catalog locked by the history cap once the cap was raised above its stored size. */
+		unlock(p) {
+			assert(p, ['networkID']);
+			const key = followedKey(p.networkID);
+			service.unlock(key.networkID);
+			return service.status(key.networkID)!;
+		},
+		/** Delete the library on this node and download it again (the other way out of a lock). */
+		async reset(p) {
+			assert(p, ['networkID']);
+			const key = followedKey(p.networkID);
+			await service.reset(key.networkID);
 			return service.status(key.networkID)!;
 		},
 	};

@@ -34,7 +34,7 @@ async function setup(pins: Record<string, string>, peers: Peers, holders: string
 	const imported: Array<{ name: string; scope: string }> = [];
 	const handlers = initCatalogHandlers({
 		db,
-		service: { keyOf } as never,
+		service: { keyOf, locked: () => null } as never,
 		getLISH: lishID => getLISH(db, lishID),
 		localPeerID: () => 'self',
 		assertLishIDFree: (lishID, hash, scope) => assertLishIDFree(db, lishID, hash, scope),

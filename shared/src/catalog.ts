@@ -221,6 +221,10 @@ export interface ICatalogSyncStatus {
 	comparedPeers: number;
 	lastComparedAt?: number;
 	writable: boolean;
+	/** The library hit a local limit and may miss revocations: nothing of it is shown, downloaded or written. */
+	locked: boolean;
+	/** Which limit locked it: the history cap (`cap`) or the free-disk floor (`disk`, lifts by itself). */
+	lockReason?: 'cap' | 'disk';
 }
 
 /** Editable metadata of a library item; the manifest itself never changes under an ID. */

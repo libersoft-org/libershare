@@ -1,7 +1,7 @@
 import { type Database } from 'bun:sqlite';
 import { CATALOG_VIA_GENESIS, type CatalogRole, type ICatalogEvent } from '@shared';
 import { decode } from '../protocol/codec.ts';
-import { addCatalogPending, anyCatalogRejected, appendCatalogEvent, catalogEventSeq, catalogLogStats, catalogMaxSeq, catalogParents, catalogReadyPendingEvents, catalogPendingWaitingFor, getCatalogEvent, markCatalogRejected, removeCatalogPending, type CatalogKey, type PendingLimits } from '../db/catalog.ts';
+import { addCatalogPending, anyCatalogRejected, appendCatalogEvent, catalogEventSeq, catalogLogStats, catalogMaxSeq, catalogParents, catalogReadyPendingEvents, catalogPendingWaitingFor, getCatalogEvent, getCatalogLock, markCatalogRejected, removeCatalogPending, setCatalogLock, type CatalogKey, type CatalogLock, type PendingLimits } from '../db/catalog.ts';
 import { validateCatalogEventShape, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { CATALOG_STORE_LIMITS, type CatalogStoreLimits } from './catalog-limits.ts';
 import { catalogRoleMay, mayGrant, mayRevoke } from './catalog-rules.ts';
@@ -34,6 +34,8 @@ export interface CatalogStoreDeps {
 	freeDiskBytes(): Promise<number>;
 	/** Current technical limits; a lazy accessor so changed settings apply to the next write. */
 	limits?(): CatalogStoreLimits;
+	/** Called after a batch newly locked a catalog. */
+	onLock?(key: CatalogKey, lock: CatalogLock): void;
 	now?(): number;
 }
 
@@ -87,6 +89,7 @@ export class CatalogStore {
 		const limits = this.limits();
 		if ((await this.deps.freeDiskBytes()) < limits.minFreeDisk) {
 			for (const event of events) outcomes.set(event.hash, 'full');
+			if (this.hasNetwork(key)) this.lock(key, 'disk');
 			return { outcomes, stored: [], full: 'disk' };
 		}
 		return this.db.transaction(() => {
@@ -111,6 +114,7 @@ export class CatalogStore {
 				stats.bytes += blob?.byteLength ?? 0;
 			}
 			options.inTransaction?.(outcomes);
+			if (full) this.lock(key, full);
 			return full ? { outcomes, stored, full } : { outcomes, stored };
 		})();
 	}
@@ -163,6 +167,25 @@ export class CatalogStore {
 				if (outcome === 'stored') queue.push(pending.hash);
 			}
 		}
+	}
+
+	/**
+	 * Lock a catalog that could not store everything offered: it may now miss a revocation, so it
+	 * must not be shown. A cap lock waits for the user and is never downgraded to a disk lock.
+	 * Purely local state; what is stored and how it replays stay the same.
+	 */
+	private lock(key: CatalogKey, lock: CatalogLock): void {
+		const current = getCatalogLock(this.db, key);
+		if (current === lock || (current === 'cap' && lock === 'disk')) return;
+		setCatalogLock(this.db, key, lock);
+		this.deps.onLock?.(key, lock);
+	}
+
+	/** Whether the stored log of a catalog is below both safety caps now in force. */
+	belowCap(key: CatalogKey): boolean {
+		const size = this.sizeOf(key);
+		const limits = this.limits();
+		return size.events < limits.maxEvents && size.bytes < limits.maxBytes;
 	}
 
 	/** Whether the catalog's network still exists (checked inside the caller's transaction). */

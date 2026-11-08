@@ -141,9 +141,18 @@ export function initCatalogTables(db: Database): void {
 			fully_loaded      BOOL NOT NULL DEFAULT FALSE,
 			last_compared_at  INTEGER NOT NULL DEFAULT 0,
 			compared_peers    INTEGER NOT NULL DEFAULT 0,
+			locked            TEXT,
 			PRIMARY KEY (network_id, genesis)
 		) WITHOUT ROWID
 	`);
+	// Databases created before the lock existed get the column; NULL means not locked.
+	if (
+		!db
+			.query<{ name: string }, []>('PRAGMA table_info(catalog_sync_state)')
+			.all()
+			.some(column => column.name === 'locked')
+	)
+		db.run('ALTER TABLE catalog_sync_state ADD COLUMN locked TEXT');
 	// Original images by hash, kept while a live item refers to them or an upload is reserved. The
 	// bytes are stored in transfer-sized chunks, so serving one chunk never reads the whole file.
 	db.run(`
@@ -268,8 +277,11 @@ function initDerivedTables(db: Database): void {
 	db.run("INSERT INTO catalog_meta (name, version) VALUES ('derived', ?) ON CONFLICT (name) DO UPDATE SET version = excluded.version", [DERIVED_SCHEMA_VERSION]);
 }
 
+/** Catalog tables holding a network's log, everything derived from it and its images. */
+const CATALOG_LOG_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', ...DERIVED_TABLES, 'catalog_image_files', 'catalog_image_chunks'];
+
 /** Every catalog table that belongs to a network's library (expectations of running downloads do not). */
-export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', ...DERIVED_TABLES, 'catalog_image_files', 'catalog_image_chunks', ...CATALOG_REPORT_TABLES];
+export const CATALOG_NETWORK_TABLES: readonly string[] = [...CATALOG_LOG_TABLES, ...CATALOG_REPORT_TABLES];
 
 /** `C₀` of a catalog's log chain. */
 export function catalogChainStart(key: CatalogKey): string {
@@ -525,6 +537,20 @@ export function getCatalogSyncState(db: Database, key: CatalogKey): CatalogSyncS
 	return { fullyLoaded: row?.fully_loaded === 1, lastComparedAt: row?.last_compared_at ?? 0, comparedPeers: row?.compared_peers ?? 0 };
 }
 
+/** Why a catalog is locked: it reached the local history cap or the free-disk floor. */
+export type CatalogLock = 'cap' | 'disk';
+
+/** The lock of a catalog, or null when it is not locked. */
+export function getCatalogLock(db: Database, key: CatalogKey): CatalogLock | null {
+	const row = db.query<{ locked: string | null }, [string, string]>('SELECT locked FROM catalog_sync_state WHERE network_id = ? AND genesis = ?').get(key.networkID, key.genesis);
+	return row?.locked === 'cap' || row?.locked === 'disk' ? row.locked : null;
+}
+
+/** Lock a catalog, or unlock it with null. Leaves the rest of its sync state alone. */
+export function setCatalogLock(db: Database, key: CatalogKey, lock: CatalogLock | null): void {
+	db.run('INSERT INTO catalog_sync_state (network_id, genesis, locked) VALUES (?, ?, ?) ON CONFLICT (network_id, genesis) DO UPDATE SET locked = excluded.locked', [key.networkID, key.genesis, lock]);
+}
+
 /** Store the sync state of a catalog. */
 export function setCatalogSyncState(db: Database, key: CatalogKey, state: CatalogSyncState): void {
 	db.run('INSERT INTO catalog_sync_state (network_id, genesis, fully_loaded, last_compared_at, compared_peers) VALUES (?, ?, ?, ?, ?) ON CONFLICT (network_id, genesis) DO UPDATE SET fully_loaded = excluded.fully_loaded, last_compared_at = excluded.last_compared_at, compared_peers = excluded.compared_peers', [key.networkID, key.genesis, state.fullyLoaded ? 1 : 0, state.lastComparedAt, state.comparedPeers]);
@@ -533,12 +559,13 @@ export function setCatalogSyncState(db: Database, key: CatalogKey, state: Catalo
 /**
  * Delete every catalog of a network: events, edges, heads, pending, refusals, cursors, sync
  * state and reports. Run inside the transaction that deletes the network row, so a re-added network starts
- * from an empty library and nothing half-deleted is ever visible.
+ * from an empty library and nothing half-deleted is ever visible. `keepReports` keeps the reports
+ * of a network that stays, whose library is only downloaded again.
  */
-export function deleteCatalogsOfNetwork(db: Database, networkID: string): void {
+export function deleteCatalogsOfNetwork(db: Database, networkID: string, keepReports: boolean = false): void {
 	db.run('DELETE FROM catalog_edges WHERE child IN (SELECT hash FROM catalog_events WHERE network_id = ?)', [networkID]);
 	db.run('DELETE FROM catalog_pending_wants WHERE pending IN (SELECT hash FROM catalog_pending WHERE network_id = ?)', [networkID]);
-	for (const table of CATALOG_NETWORK_TABLES) db.run(`DELETE FROM ${table} WHERE network_id = ?`, [networkID]);
+	for (const table of keepReports ? CATALOG_LOG_TABLES : CATALOG_NETWORK_TABLES) db.run(`DELETE FROM ${table} WHERE network_id = ?`, [networkID]);
 }
 
 /** Delete every catalog of every network (factory reset of networks). */

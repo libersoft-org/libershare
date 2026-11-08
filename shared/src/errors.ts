@@ -97,6 +97,8 @@ const errorCodes = [
 	'CATALOG_ITEM_NOT_FOUND',
 	// The disk is below the catalog's free-space floor or the catalog reached its safety cap.
 	'CATALOG_FULL',
+	// The catalog hit a local limit and may miss revocations: its content is not served until it is unlocked or reset.
+	'CATALOG_LOCKED',
 	// An uploaded image is empty, too large or carries an invalid MIME type or dimensions.
 	'CATALOG_IMAGE_INVALID',
 	// No live item of the library refers to this image, or no peer delivered it intact.

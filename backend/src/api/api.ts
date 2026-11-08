@@ -508,6 +508,8 @@ export class APIServer {
 			'catalog.reports': _catalog.reports,
 			'catalog.compare': _catalog.compare,
 			'catalog.rebuild': _catalog.rebuild,
+			'catalog.unlock': _catalog.unlock,
+			'catalog.reset': _catalog.reset,
 			'catalog.download': _catalog.download,
 			'catalog.addImage': _catalog.addImage,
 			'catalog.image': _catalog.image,

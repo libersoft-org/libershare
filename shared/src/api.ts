@@ -702,4 +702,14 @@ class CatalogAPI {
 	rebuild(networkID: string): Promise<ICatalogSyncStatus> {
 		return this.client.call<ICatalogSyncStatus>('catalog.rebuild', { networkID });
 	}
+
+	/** Unlock a library locked by the history cap after the cap was raised above its size. */
+	unlock(networkID: string): Promise<ICatalogSyncStatus> {
+		return this.client.call<ICatalogSyncStatus>('catalog.unlock', { networkID });
+	}
+
+	/** Delete the library on this node and download it again from peers. */
+	reset(networkID: string): Promise<ICatalogSyncStatus> {
+		return this.client.call<ICatalogSyncStatus>('catalog.reset', { networkID });
+	}
 }
