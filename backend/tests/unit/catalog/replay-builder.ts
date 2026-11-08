@@ -91,7 +91,8 @@ export function summary(result: ReplayResult): { roles: string[]; items: Record<
 	return { roles, items };
 }
 
-function mulberry32(seed: number): () => number {
+/** Small seeded PRNG, so randomized tests replay the same cases. */
+export function mulberry32(seed: number): () => number {
 	let state = seed >>> 0;
 	return () => {
 		state = (state + 0x6d2b79f5) >>> 0;
