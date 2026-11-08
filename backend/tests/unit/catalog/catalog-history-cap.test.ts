@@ -82,7 +82,7 @@ function node(db: Database, self: TestIdentity | null, source: Database | null):
 		openClient: async peer => peerFrom(peer, source!),
 	});
 	services.push(service);
-	const api = initCatalogHandlers({ db, service, getLISH: id => lish(id), localPeerID: () => self?.peerID, knownManifestHash: () => null, topicPeers: () => state.peers, fetchManifest: async () => lish('x'), importForDownload: async () => ({ lishID: 'x' }) });
+	const api = initCatalogHandlers({ db, service, getLISH: id => lish(id), localPeerID: () => self?.peerID, assertLishIDFree: () => {}, topicPeers: () => state.peers, findHolder: async () => null, fetchManifest: async () => lish('x'), importForDownload: async () => ({ lishID: 'x' }) });
 	return Object.assign(state, { service, api });
 }
 
