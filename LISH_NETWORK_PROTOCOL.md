@@ -414,7 +414,7 @@ A responder whose log no longer has that prefix (a restored backup, lost commits
 
 ### Images
 
-An item names its images as `{ hash, mime, size, width, height }`; `hash` is `sha256:` + hex of the original file, which is stored and sent unchanged in its own format (no conversion, no fixed format list). A node serves with `blob` only images that a live item of that catalog names. The requester asks chunk by chunk from offset 0, accepts an answer only with the announced `size` and a non-empty chunk that continues at the requested offset, and stores the file only when its length and hash match the item; otherwise it tries another peer. An uploaded image stays reserved for 24 hours until an item names it; images no live item names are deleted.
+An item names its images as `{ hash, mime, size, width, height }`; `hash` is `sha256:` + hex of the original file, which is stored and sent unchanged in its own format (no conversion). A node accepts an upload only as PNG, JPEG, GIF, WebP or BMP, recognised by the file's leading bytes, and records the type the bytes have; these are the formats every desktop WebView shows. Images of other types received from peers are stored and served as they are, but not displayed. A node serves with `blob` only images that a live item of that catalog names. The requester asks chunk by chunk from offset 0, accepts an answer only with the announced `size` and a non-empty chunk that continues at the requested offset, and stores the file only when its length and hash match the item; otherwise it tries another peer. An uploaded image stays reserved for 24 hours until an item names it; images no live item names are deleted.
 
 ### Gossip
 
