@@ -5,7 +5,7 @@ import { SettingsCommittedError } from './network-restart.ts';
 import { type CompressionAlgorithm, type SuccessResponse, type ISettingsImportResult, CodedError, ErrorCodes } from '@shared';
 const assert = Utils.assertParams;
 
-const ALLOWED_ROOT_KEYS = new Set(['language', 'ui', 'audio', 'storage', 'network', 'system', 'export', 'input']);
+const ALLOWED_ROOT_KEYS = new Set(['language', 'ui', 'audio', 'storage', 'network', 'system', 'export', 'input', 'catalog']);
 
 function validateBackup(data: unknown): asserts data is Record<string, unknown> {
 	if (!data || typeof data !== 'object' || Array.isArray(data)) throw new CodedError(ErrorCodes.INVALID_SETTINGS_BACKUP);

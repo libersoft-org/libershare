@@ -12,6 +12,7 @@ import { initLISHnetsHandlers } from './lishnets.ts';
 import { initCatalogHandlers } from './catalog.ts';
 import { withLISHClient } from '../protocol/lish-client-session.ts';
 import { CatalogService } from '../catalog/catalog-service.ts';
+import { catalogLimits } from '../catalog/catalog-limits.ts';
 import { getDatabase } from '../db/database.ts';
 import { statfs } from 'node:fs/promises';
 import { initIdentityHandlers } from './identity.ts';
@@ -355,6 +356,7 @@ export class APIServer {
 				return space.bavail * space.bsize;
 			},
 			emit: broadcastFn,
+			limits: () => catalogLimits(this.settings.get('catalog')),
 		});
 		const _catalog = initCatalogHandlers({
 			db: getDatabase(),

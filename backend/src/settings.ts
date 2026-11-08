@@ -2,6 +2,7 @@ import { mkdir } from 'fs/promises';
 import { Mutex } from 'async-mutex';
 import { JSONStorage } from './storage.ts';
 import { Utils } from './utils.ts';
+import { CATALOG_STORE_LIMITS } from './catalog/catalog-limits.ts';
 import { productName, productEnvPrefix, minMessageSizeFor, DEFAULT_MAX_RELAY_RESERVATIONS, type CompressionAlgorithm, CodedError, ErrorCodes } from '@shared';
 // Default upper bound for chunk size accepted by the app (configurable via settings).
 export const DEFAULT_MAX_CHUNK_SIZE: number = 100 * 1024 * 1024;
@@ -149,6 +150,13 @@ export interface SettingsData {
 		repeatDelay: number;
 		gamepadDeadzone: number;
 	};
+	/** Local history cap of each network's library; a library that reaches it is locked until raised or reset. */
+	catalog: {
+		/** Stored events per library. */
+		maxEvents: number;
+		/** Stored event bytes per library. */
+		maxBytes: number;
+	};
 }
 
 function storagePath(envName: string, defaultRelative: string, fallback: string): string {
@@ -249,6 +257,10 @@ const DEFAULT_SETTINGS: SettingsData = {
 		repeatDelay: 150,
 		gamepadDeadzone: 0.5,
 	},
+	catalog: {
+		maxEvents: CATALOG_STORE_LIMITS.maxEvents,
+		maxBytes: CATALOG_STORE_LIMITS.maxBytes,
+	},
 };
 
 /**
@@ -311,6 +323,7 @@ export class Settings {
 				[{ path, value }],
 				draft => {
 					Settings.checkChunkWindow(this.storage.list().network, draft.network);
+					Settings.checkCatalogCap(draft.catalog);
 					Settings.repairDraft(draft);
 				},
 				'throw'
@@ -383,6 +396,11 @@ export class Settings {
 		if (changed.length === 0) return;
 		for (const key of changed) if (!Number.isSafeInteger(after[key]) || after[key] <= 0) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.${key}`);
 		if (after.chunkWindowBytes > after.chunkInflightBudgetBytes) throw new CodedError(ErrorCodes.SETTINGS_CHUNK_WINDOW_EXCEEDS_BUDGET);
+	}
+
+	/** Refuse a library history cap that is not a positive whole number. */
+	private static checkCatalogCap(catalog: SettingsData['catalog']): void {
+		for (const key of ['maxEvents', 'maxBytes'] as const) if (!Number.isSafeInteger(catalog[key]) || catalog[key] <= 0) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `catalog.${key}`);
 	}
 
 	/**

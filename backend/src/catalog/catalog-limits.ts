@@ -29,6 +29,16 @@ export const CATALOG_STORE_LIMITS: CatalogStoreLimits = {
 };
 
 /**
+ * Limits with the history cap from the node's settings (`catalog.maxEvents`, `catalog.maxBytes`).
+ * A value that is not a positive whole number (a hand-edited or imported file) keeps the default:
+ * NaN would compare as room for everything.
+ */
+export function catalogLimits(cap: { readonly maxEvents?: unknown; readonly maxBytes?: unknown } | undefined): CatalogStoreLimits {
+	const valid = (value: unknown, fallback: number): number => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fallback);
+	return { ...CATALOG_STORE_LIMITS, maxEvents: valid(cap?.maxEvents, CATALOG_STORE_LIMITS.maxEvents), maxBytes: valid(cap?.maxBytes, CATALOG_STORE_LIMITS.maxBytes) };
+}
+
+/**
  * Budgets of item images (plan 4.7). The original bytes are never changed; these only bound memory
  * and transfer. Proposals until measured; how long originals are kept is an open owner decision.
  */
