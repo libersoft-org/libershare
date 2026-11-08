@@ -10,6 +10,7 @@ import { verifyManifestSignature } from '../lish/manifest-signature.ts';
 import { type Database } from 'bun:sqlite';
 import { Utils } from '../utils.ts';
 import { MAX_SEARCH_QUERY_LENGTH } from '../protocol/constants.ts';
+import { LISTING_REFUSAL_RETRY_MS, MAX_LISTING_REFUSAL_RETRIES } from './search.ts';
 
 const assert = Utils.assertParams;
 
@@ -360,7 +361,16 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			// The holder may be a member this node has no connection to or address of (no peer
 			// exchange, relay only): it is found by the network search, which it answers by dialing us.
 			console.log(`[Catalog] ${lishID.slice(0, 8)}: no connected peer offers it, searching the network`);
-			const found = await deps.findHolder(key.networkID, lishID as LISHid, fromPeer);
+			const found = await deps.findHolder(key.networkID, lishID as LISHid, async peer => {
+				// A holder that has just dialed us may not have seen our membership yet and refuses the
+				// manifest for a moment, like a listing right after a connect (see search.ts).
+				for (let attempt = 0; ; attempt++) {
+					const done = await fromPeer(peer);
+					if (done || attempt >= MAX_LISTING_REFUSAL_RETRIES || (lastError as { code?: string } | null)?.code !== ErrorCodes.PEER_LISH_NOT_SHARED) return done;
+					tried.delete(peer);
+					await Bun.sleep(LISTING_REFUSAL_RETRY_MS);
+				}
+			});
 			if (found) return found;
 			throw lastError;
 		},

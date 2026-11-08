@@ -14,7 +14,7 @@ const keyOf = (networkID: string) => ({ networkID, genesis: catalogGenesisHash(n
 const manifest = (name: string): IStoredLISH => ({ id: 'item', name, created: '2026-11-02T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['aa'] }], directories: [], links: [] }) as IStoredLISH;
 const ITEM = 'item' as LISHid;
 
-type Peers = Record<string, IStoredLISH | Error>;
+type Peers = Record<string, IStoredLISH | Error | (() => IStoredLISH | Error)>;
 
 /**
  * Catalog handlers over a real LISH database. Each network's library holds `item` pinned to the
@@ -47,7 +47,7 @@ async function setup(pins: Record<string, string>, peers: Peers, holders: string
 			return null;
 		},
 		fetchManifest: async peer => {
-			const answer = peers[peer]!;
+			const answer = typeof peers[peer] === 'function' ? (peers[peer] as () => IStoredLISH | Error)() : peers[peer]!;
 			if (answer instanceof Error) throw answer;
 			return answer;
 		},
@@ -79,6 +79,14 @@ describe('download from the library', () => {
 		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { bootstrap: notShared, liar: manifest('other content'), remote: manifest('pinned') }, ['liar', 'remote']);
 		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'remote' });
 		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
+	});
+
+	it('asks a holder found by the search again while it does not yet see this node as a member', async () => {
+		let asked = 0;
+		const notShared = Object.assign(new Error('not shared'), { code: ErrorCodes.PEER_LISH_NOT_SHARED });
+		const { handlers } = await setup({ [NETWORK_A]: 'pinned' }, { remote: () => (++asked < 2 ? notShared : manifest('pinned')) }, ['remote']);
+		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'remote' });
+		expect(asked).toBe(2);
 	});
 
 	it('reports the last refusal when the network search finds no holder of the pinned manifest', async () => {
