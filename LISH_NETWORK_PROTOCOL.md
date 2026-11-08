@@ -347,21 +347,23 @@ interface ICatalogEvent {
 	catalog: string; // network ID
 	genesis: string; // genesis hash
 	author: string; // canonical Ed25519 Peer ID of the signer
-	kind: 'grant' | 'revoke' | 'put' | 'delete';
+	kind: 'grant' | 'revoke' | 'put' | 'delete' | 'category';
 	via: string; // 'genesis' (the founder) or the hash of the grant the author acts through
 	parents: string[]; // 0–16 event hashes, sorted, unique
-	body: GrantBody | RevokeBody | PutBody | DeleteBody;
+	body: GrantBody | RevokeBody | PutBody | DeleteBody | CategoryBody;
 	created: string; // informative only
 }
 // grant:  { subject: PeerID, role: 'administrator' | 'moderator' | 'publisher' }
 // revoke: { target: grantHash }   (or 'genesis' when the founder gives up the role)
-// put:    { lishID, manifest: { hash, publisher? }, name, description?, tags?, contentType?, totalSize, fileCount, images? }
-// delete: { lishID }
+// put:      { lishID, manifest: { hash, publisher? }, name, description?, tags?, contentType?, totalSize, fileCount, images?, category? }
+// delete:   { lishID }
+// category: { id, name } creates or renames a custom category, { id, deleted: true } deletes it
 ```
 
 - **Hash** of an event: `"sha256:" + hex(SHA-256("libershare/catalog-event/v1\n" + canonicalJSON(event)))`; it is the event's identity.
 - **Signature**: Ed25519 by `author` over the same bytes, base64url without padding. The wire form of an event is the MessagePack map `{ event, sig }`, at most 64 KiB.
 - **Manifest hash** in `put`: `"sha256:" + hex(SHA-256("libershare/catalog-manifest/v1\n" + canonicalJSON(signedManifestPayload(lish))))` — the exact manifest version a download from the library accepts.
+- A custom category `id` is 32 lowercase hex digits (16 random bytes chosen by its creator); a category `name` has 1–128 bytes. `category` in `put` names such an `id`. A `category` body has exactly one of `name` and `deleted`.
 - The schema is closed: unknown kinds or fields, `null`, floats, binary values, lone surrogates and texts over their limits are refused before the signature is checked.
 
 ### Admission
@@ -380,10 +382,13 @@ Roles are explicit grants to one Peer ID: Founder (the network owner) > Administ
 | edit / delete own item | yes | yes | yes | yes |
 | edit / delete someone else's item | yes | yes | only items added by a Moderator or Publisher | – |
 | receive reports | yes | yes | yes | – |
+| create / rename / delete custom categories | yes | yes | – | – |
 
 - An event is valid when the grant in its `via` is valid, gives the right needed, and every valid revocation of that grant descends from the event. A revocation therefore wins over every concurrent use of the revoked grant, and what was done before it stays.
 - A revocation removes exactly one grant; grants the revoked holder made earlier stay valid. A role is revoked only by a strictly higher role; anyone may revoke their own grant (renounce).
 - Items: a `put` survives when every valid `delete` of the item is its ancestor (concurrent `put` and `delete` → deleted). Among concurrent surviving `put`s the winner has the higher role in `via`, then the higher Peer ID (bytes), then, for the same author, the higher event hash. An item belongs to whoever added it.
+- Custom categories: a `category` event is valid when its `via` grants the right to manage categories and stays live by the rule above; categories have no owner, so the founder and administrators may change any of them. A node refuses for good a `category` event signed through a role that never manages categories. Per category `id`, a `{ id, name }` event survives when every valid delete of that `id` is its ancestor (concurrent rename and delete → deleted; a rename that descends from the delete brings the category back). Among concurrent surviving renames the winner is chosen as for items: role in `via`, then Peer ID, then event hash.
+- An item's category is an item field: changing it is an item edit with the rights above. A `put` may name any category `id`; the item is shown under it only while that category is live, otherwise under its `contentType` (the automatic category suggested from the file names). The `put` itself is never rewritten.
 - A LISH ID is bound for good to the manifest hash of its first `put`; a `put` with another hash under that ID is invalid, also after a delete.
 - Concurrent first `put`s of one ID with different manifest hashes put the item in conflict: it is neither shown nor downloadable, no `put` of it is valid, and only a `delete` by someone allowed to remove every conflicting add ends the conflict (rules version 1, policy `concurrentFirstPuts: hide`). After that the ID stays unused: no later `put` of it is valid, whatever its role. Only a protected role (founder, administrator) outranks the others: when the highest role among the first `put`s is protected, only that role's first `put`s count, and if they agree, they win as for any first `put`. Otherwise a publisher whose grant predates an item could replace its content, or hide a protected item, with a back-dated add, and a moderator could swap a publisher's content.
 
