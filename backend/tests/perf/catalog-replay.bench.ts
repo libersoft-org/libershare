@@ -1,14 +1,15 @@
 /**
  * Replay cost of the catalog (plan 4.8). Not part of the test suites; run by hand on the machine to
  * measure, from source (`bun tests/perf/catalog-replay.bench.ts`) or compiled for another one.
- * Target of the plan: 50 000 events with 100 revocations replayed in under 1 s.
+ * Target of the plan: 50 000 events with 100 revocations replayed in under 1 s, and an ordinary
+ * batch (one gossip event) applied in under 200 ms.
  */
 import { Database } from 'bun:sqlite';
 import { catalogGenesisHash, type IVerifiedCatalogEvent } from '../../src/catalog/catalog-event.ts';
-import { rebuildCatalogState } from '../../src/catalog/catalog-state.ts';
+import { CatalogLogDag, updateCatalogState } from '../../src/catalog/catalog-state.ts';
 import { CatalogStore } from '../../src/catalog/catalog-store.ts';
 import { initCatalogTables } from '../../src/db/catalog.ts';
-import { identity, NETWORK_A, putBody, signedEvent } from '../unit/catalog/helpers.ts';
+import { identity, NETWORK_A, putBody, signedEvent, type TestIdentity } from '../unit/catalog/helpers.ts';
 import { replayCatalog, type ReplayInput } from '../../src/catalog/catalog-replay.ts';
 import { DagBuilder } from '../unit/catalog/replay-builder.ts';
 
@@ -78,25 +79,55 @@ function measure(name: string, builder: DagBuilder): void {
 	measure('renounce flood', builder);
 }
 
-// What a node does after each stored batch: replay from SQLite and rewrite the derived tables.
-{
+// What a node does with stored events: the whole recompute (after a fresh download or on request),
+// then single gossip events after it, each followed by the incremental update of the derived tables.
+async function storedCatalog(events: number): Promise<void> {
 	const db = new Database(':memory:');
 	initCatalogTables(db);
 	const key = { networkID: NETWORK_A, genesis: catalogGenesisHash(NETWORK_A) };
 	const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
-	let parent: string | undefined;
-	let batch: IVerifiedCatalogEvent[] = [];
-	for (let i = 0; i < EVENTS; i++) {
-		const event = await signedEvent(founder, { kind: 'put', body: putBody(`item-${i}`), ...(parent ? { parents: [parent] } : {}) });
-		parent = event.hash;
-		batch.push(event);
-		if (batch.length === 1000 || i === EVENTS - 1) {
-			await store.admit(key, batch, { sourcePeer: 'bench', allowPending: false });
-			batch = [];
-		}
+	let pending: IVerifiedCatalogEvent[] = [];
+	const flush = async (): Promise<void> => {
+		await store.admit(key, pending, { sourcePeer: 'bench', allowPending: false });
+		pending = [];
+	};
+	// 100 publishers on their own branches, 10 of them revoked halfway through.
+	const grants: IVerifiedCatalogEvent[] = [];
+	for (const publisher of publishers) grants.push(await signedEvent(founder, { kind: 'grant', body: { subject: publisher.peerID, role: 'publisher' } }));
+	pending.push(...grants);
+	const tips = grants.map(grant => grant.hash);
+	const firstPut: string[] = [];
+	for (let i = 0; i < events - grants.length - 10; i++) {
+		const p = i % publishers.length;
+		if (i === Math.floor(events / 2)) for (let r = 0; r < 10; r++) pending.push(await signedEvent(founder, { kind: 'revoke', body: { target: grants[r]!.hash }, parents: [grants[r]!.hash] }));
+		const put = await signedEvent(publishers[p]!, { kind: 'put', via: grants[p]!.hash, parents: [tips[p]!], body: putBody(`p${p}-${i}`) });
+		tips[p] = put.hash;
+		firstPut[p] ??= `p${p}-${i}`;
+		pending.push(put);
+		if (pending.length >= 1000) await flush();
 	}
-	const start = performance.now();
-	db.transaction(() => rebuildCatalogState(db, key, founder.peerID))();
-	console.log(`db rebuild: ${EVENTS} stored events, ${(performance.now() - start).toFixed(0)} ms`);
+	await flush();
+	let start = performance.now();
+	db.transaction(() => updateCatalogState(db, key, founder.peerID, { full: true }))();
+	console.log(`db full recompute: ${events} stored events, ${(performance.now() - start).toFixed(0)} ms`);
+	const dag = new CatalogLogDag();
+	const single = async (name: string, author: TestIdentity, fields: Parameters<typeof signedEvent>[1]): Promise<void> => {
+		const event = await signedEvent(author, fields);
+		start = performance.now();
+		await store.admit(key, [event], { sourcePeer: 'bench', allowPending: false });
+		const stored = performance.now();
+		const update = db.transaction(() => updateCatalogState(db, key, founder.peerID, { dag }))();
+		const end = performance.now();
+		console.log(`  ${name}: store ${(stored - start).toFixed(1)} ms, ${update.mode} update ${(end - stored).toFixed(1)} ms`);
+	};
+	const p = publishers.length - 1;
+	const via = grants[p]!.hash;
+	await single('new item, cold DAG cache (first update after a restart)', publishers[p]!, { kind: 'put', via, parents: [tips[p]!], body: putBody('new-1') });
+	await single('new item', publishers[p]!, { kind: 'put', via, parents: [tips[p]!], body: putBody('new-2') });
+	await single('edit of the oldest own item', publishers[p]!, { kind: 'put', via, parents: [tips[p]!], body: putBody(firstPut[p]!, 'edited') });
+	await single('grant', founder, { kind: 'grant', body: { subject: publishers[0]!.peerID, role: 'moderator' }, parents: [tips[p]!] });
+	await single('item of a revoked publisher', publishers[0]!, { kind: 'put', via: grants[0]!.hash, parents: [tips[0]!], body: putBody('late') });
 }
+
+for (const events of [EVENTS, 2 * EVENTS]) await storedCatalog(events);
 console.log(`bun ${Bun.version}, ${process.platform}/${process.arch}`);
