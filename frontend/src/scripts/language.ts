@@ -117,6 +117,7 @@ const errorCodeKeys: Record<string, string> = {
 	LISH_INVALID_SIGNATURE: 'lish.errorInvalidSignature',
 	LISH_PUBLISHER_MISMATCH: 'lish.errorPublisherMismatch',
 	LISH_ID_CONFLICT: 'lish.errorIDConflict',
+	LISH_ID_STORED_CONFLICT: 'lish.errorIDStoredConflict',
 	CATALOG_NOT_FOUND: 'library.error.notFound',
 	CATALOG_NOT_LOADED: 'library.error.notLoaded',
 	CATALOG_NOT_ALLOWED: 'library.error.notAllowed',

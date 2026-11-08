@@ -432,7 +432,8 @@
 		"otherPublisherOnPeer": "Tento uzel nabízí pod stejným ID jiného vydavatele",
 		"errorInvalidSignature": "Podpis manifestu nesedí. Obsah se po podepsání změnil, nebo ho uvedený vydavatel nepodepsal.",
 		"errorPublisherMismatch": "Vydavatel tohoto LISHe není ten, kterého aplikace čekala.",
-		"errorIDConflict": "Toto ID LISHe už tento uzel zná s jiným obsahem. ID nikdy nedostane jiný obsah, ani po smazání.",
+		"errorIDConflict": "Toto ID LISHe už tu bylo použité s jiným obsahem (na tomto uzlu nebo v knihovně této sítě). Tam ID nikdy nedostane jiný obsah, ani po smazání.",
+		"errorIDStoredConflict": "Na tomto uzlu je uložený LISH se stejným ID, ale s jiným obsahem. Abyste získali tento, nejdřív ho smažte.",
 		"errorSigningUnsupportedKey": "Identita tohoto uzlu neumí podepisovat (je potřeba klíč Ed25519)"
 	},
 	"import": {

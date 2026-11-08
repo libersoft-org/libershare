@@ -432,7 +432,8 @@
 		"otherPublisherOnPeer": "This node offers a different publisher under the same ID",
 		"errorInvalidSignature": "The manifest signature does not match. The content changed after signing, or the stated publisher did not sign it.",
 		"errorPublisherMismatch": "The publisher of this LISH is not the one the app expected.",
-		"errorIDConflict": "This node already knows this LISH ID with other content. An ID never gets other content, not even after a delete.",
+		"errorIDConflict": "This LISH ID was already used here with other content (on this node, or in this network's library). An ID never gets other content there, not even after a delete.",
+		"errorIDStoredConflict": "A LISH with this ID is stored on this node with other content. Delete it first to get this one.",
 		"errorSigningUnsupportedKey": "This node identity cannot sign (an Ed25519 key is required)"
 	},
 	"import": {
