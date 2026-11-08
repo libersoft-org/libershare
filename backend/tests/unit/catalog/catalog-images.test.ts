@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { ErrorCodes, type IImageRef } from '@shared';
-import { catalogImageHash, fetchCatalogImage, storeUploadedImage, type CatalogBlobReader } from '../../../src/catalog/catalog-blobs.ts';
+import { catalogImageHash, fetchCatalogImage, sniffImageMime, storeUploadedImage, type CatalogBlobReader } from '../../../src/catalog/catalog-blobs.ts';
 import { catalogGenesisHash } from '../../../src/catalog/catalog-event.ts';
 import { CATALOG_IMAGE_LIMITS } from '../../../src/catalog/catalog-limits.ts';
 import { answerCatalogRequest, parseCatalogRequest } from '../../../src/catalog/catalog-protocol.ts';
@@ -47,14 +47,41 @@ describe('uploading an image', () => {
 		expect(pruneCatalogImages(db, KEY, 1000 + CATALOG_IMAGE_LIMITS.reservationMs + 1)).toBe(1);
 	});
 
-	it('accepts any MIME type but refuses empty, oversized or malformed uploads', () => {
+	it('records the type the bytes have, whatever the UI claimed, and refuses empty or oversized uploads', () => {
 		const db = database();
-		expect(storeUploadedImage(db, KEY, { data: PNG, mime: 'image/x-made-up+xml', width: 0, height: 0 }, 0).mime).toBe('image/x-made-up+xml');
+		expect(storeUploadedImage(db, KEY, { data: PNG, mime: 'text/html; x', width: 0, height: 0 }, 0).mime).toBe('image/png');
 		const invalid = expect.objectContaining({ code: ErrorCodes.CATALOG_IMAGE_INVALID });
 		expect(() => storeUploadedImage(db, KEY, { data: new Uint8Array(), mime: 'image/png', width: 1, height: 1 }, 0)).toThrow(invalid);
 		expect(() => storeUploadedImage(db, KEY, { data: new Uint8Array(CATALOG_IMAGE_LIMITS.maxImageBytes + 1), mime: 'image/png', width: 1, height: 1 }, 0)).toThrow(invalid);
-		expect(() => storeUploadedImage(db, KEY, { data: PNG, mime: 'text/html; x', width: 1, height: 1 }, 0)).toThrow(invalid);
 		expect(() => storeUploadedImage(db, KEY, { data: PNG, mime: 'image/png', width: -1, height: 1 }, 0)).toThrow(invalid);
+	});
+
+	it('accepts only PNG, JPEG, GIF, WebP and BMP, recognised by their bytes', () => {
+		const bytes = (hex: string, pad = 32): Uint8Array => new Uint8Array([...Buffer.from(hex, 'hex'), ...new Uint8Array(pad)]);
+		const ascii = (text: string): string => Buffer.from(text).toString('hex');
+		const bmp = bytes(ascii('BM') + '00'.repeat(8) + '1a000000');
+		expect(sniffImageMime(PNG)).toBe('image/png');
+		expect(sniffImageMime(bytes('ffd8ffe0'))).toBe('image/jpeg');
+		expect(sniffImageMime(bytes(ascii('GIF87a')))).toBe('image/gif');
+		expect(sniffImageMime(bytes(ascii('GIF89a')))).toBe('image/gif');
+		expect(sniffImageMime(bytes(ascii('RIFF') + '24000000' + ascii('WEBPVP8 ')))).toBe('image/webp');
+		expect(sniffImageMime(bmp)).toBe('image/bmp');
+		const refused: Record<string, Uint8Array> = {
+			avif: bytes('00000020' + ascii('ftypavif')),
+			heic: bytes('00000018' + ascii('ftypheic')),
+			jxl: bytes('ff0a'),
+			jxlContainer: bytes('0000000c' + ascii('JXL ') + '0d0a870a'),
+			svg: bytes(ascii('<svg xmlns="http://www.w3.org/2000/svg">')),
+			html: bytes(ascii('<!doctype html>')),
+			wave: bytes(ascii('RIFF') + '24000000' + ascii('WAVEfmt ')),
+			truncatedPNG: new Uint8Array(Buffer.from('89504e470d0a1a', 'hex')),
+			textStartingWithBM: bytes(ascii('BMW drivers wanted') + 'ffffffff'),
+		};
+		const db = database();
+		for (const [name, data] of Object.entries(refused)) {
+			expect([name, sniffImageMime(data)]).toEqual([name, null]);
+			expect(() => storeUploadedImage(db, KEY, { data, mime: 'image/png', width: 1, height: 1 }, 0)).toThrow(expect.objectContaining({ code: ErrorCodes.CATALOG_IMAGE_UNSUPPORTED }));
+		}
 	});
 
 	it('reports the type already stored for the same bytes', () => {
@@ -66,6 +93,7 @@ describe('uploading an image', () => {
 	it('keeps a large original in chunks and returns it whole', () => {
 		const db = database();
 		const big = new Uint8Array(CATALOG_IMAGE_LIMITS.chunkBytes * 2 + 5).map((_, i) => i % 199);
+		big.set(PNG.subarray(0, 8));
 		const ref = storeUploadedImage(db, KEY, { data: big, mime: 'image/png', width: 1, height: 1 }, 0);
 		expect(getCatalogImage(db, KEY, ref.hash)?.data).toEqual(big);
 		expect(db.query('SELECT COUNT(*) AS n FROM catalog_image_chunks').get()).toEqual({ n: 3 });
@@ -182,8 +210,8 @@ describe('catalog service image', () => {
 
 	it('fetches at most two images of a network at a time and does not ask again right after every peer failed', async () => {
 		const ref = storeUploadedImage(database(), KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
-		const otherRef = storeUploadedImage(database(), KEY, { data: new Uint8Array(PNG.length).fill(7), mime: 'image/png', width: 1, height: 1 }, 0);
-		const thirdRef = storeUploadedImage(database(), KEY, { data: new Uint8Array(PNG.length).fill(9), mime: 'image/png', width: 1, height: 1 }, 0);
+		const otherRef = storeUploadedImage(database(), KEY, { data: PNG.map((byte, i) => (i < 8 ? byte : 7)), mime: 'image/png', width: 1, height: 1 }, 0);
+		const thirdRef = storeUploadedImage(database(), KEY, { data: PNG.map((byte, i) => (i < 8 ? byte : 9)), mime: 'image/png', width: 1, height: 1 }, 0);
 		const db = database();
 		const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
 		await store.admit(KEY, [await signedEvent(founder, { kind: 'put', body: { ...putBody('a'), images: [ref, otherRef, thirdRef] } })], { sourcePeer: 's', allowPending: false });
