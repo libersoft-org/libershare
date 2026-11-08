@@ -204,6 +204,6 @@ describe('catalog replication between three nodes', () => {
 				() => nodes[i]!.call<{ category?: string; contentType?: string }>('catalog.get', { networkID, lishID: item.lishID }),
 				entry => entry.category === undefined && entry.contentType === item.contentType
 			);
-		expect(await nodes[2]!.call('catalog.categories', { networkID })).toEqual([]);
+		expect(await nodes[2]!.call<unknown[]>('catalog.categories', { networkID })).toEqual([]);
 	}, 120_000);
 });
