@@ -83,18 +83,22 @@ export async function readImageFile(file: File): Promise<{ data: string; mime: s
 	return { data: dataURL.slice(dataURL.indexOf(',') + 1), mime: file.type, width, height };
 }
 
-/** Enabled networks whose catalog this node follows. */
-export async function libraryNetworks(): Promise<string[]> {
-	const followed: string[] = [];
+/** Sync status of every library this node follows (enabled networks), locked ones included. */
+export async function libraryStatuses(): Promise<ICatalogSyncStatus[]> {
+	const followed: ICatalogSyncStatus[] = [];
 	for (const network of (await api.lishnets.list()).filter(n => n.enabled)) {
 		try {
-			await api.catalog.status(network.networkID);
-			followed.push(network.networkID);
+			followed.push(await api.catalog.status(network.networkID));
 		} catch {
 			// Not followed (yet): not joined, or a definition from an older build.
 		}
 	}
 	return followed;
+}
+
+/** Enabled networks whose catalog this node follows and may show: a locked library is left out. */
+export async function libraryNetworks(): Promise<string[]> {
+	return (await libraryStatuses()).filter(status => !status.locked).map(status => status.networkID);
 }
 
 /** A custom category together with the library it belongs to. */

@@ -125,6 +125,7 @@ const errorCodeKeys: Record<string, string> = {
 	CATALOG_ID_USED: 'library.error.idUsed',
 	CATALOG_ITEM_NOT_FOUND: 'library.error.itemNotFound',
 	CATALOG_FULL: 'library.error.full',
+	CATALOG_LOCKED: 'library.error.locked',
 	CATALOG_IMAGE_INVALID: 'library.error.imageInvalid',
 	CATALOG_IMAGE_NOT_FOUND: 'library.error.imageNotFound',
 	CATALOG_IMAGE_UNSUPPORTED: 'library.error.imageUnsupported',
