@@ -37,7 +37,7 @@ function handlersFor(self: TestIdentity, db: Database) {
 	});
 	service.start();
 	services.push(service);
-	return initCatalogHandlers({ db, service, getLISH: id => lish(id), localPeerID: () => self.peerID, knownManifestHash: () => null, topicPeers: () => [], fetchManifest: async () => lish('x'), importForDownload: async () => ({ lishID: 'x' }) });
+	return initCatalogHandlers({ db, service, getLISH: id => lish(id), localPeerID: () => self.peerID, assertLishIDFree: () => {}, topicPeers: () => [], findHolder: async () => null, fetchManifest: async () => lish('x'), importForDownload: async () => ({ lishID: 'x' }) });
 }
 
 describe('custom categories over the API', () => {
