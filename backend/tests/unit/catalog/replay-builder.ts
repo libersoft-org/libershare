@@ -43,8 +43,13 @@ export class DagBuilder {
 		return this.add(by, 'revoke', { target }, { after: [target, ...(options.after ?? [])], ...(options.via ? { via: options.via } : {}) });
 	}
 
-	put(by: TestIdentity, lishID: string, options: { via?: string; after?: string[]; name?: string; manifest?: string } = {}): string {
-		return this.add(by, 'put', { lishID, manifest: { hash: 'sha256:' + (options.manifest ?? '1').repeat(64) }, name: options.name ?? lishID, totalSize: 1, fileCount: 1 }, options);
+	put(by: TestIdentity, lishID: string, options: { via?: string; after?: string[]; name?: string; manifest?: string; category?: string } = {}): string {
+		return this.add(by, 'put', { lishID, manifest: { hash: 'sha256:' + (options.manifest ?? '1').repeat(64) }, name: options.name ?? lishID, totalSize: 1, fileCount: 1, ...(options.category ? { category: options.category } : {}) }, options);
+	}
+
+	/** Create or rename custom category `id` (with `name`), or delete it (`name` null). */
+	category(by: TestIdentity, id: string, name: string | null, options: { via?: string; after?: string[] } = {}): string {
+		return this.add(by, 'category', name === null ? { id, deleted: true } : { id, name }, options);
 	}
 
 	delete(by: TestIdentity, lishID: string, options: { via?: string; after?: string[] } = {}): string {

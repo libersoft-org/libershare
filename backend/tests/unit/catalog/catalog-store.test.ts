@@ -88,6 +88,15 @@ describe('catalog store admission', () => {
 		expect(catalogLogStats(db, KEY_A).events).toBe(1);
 	});
 
+	it('refuses for good a category event of a role that never manages categories', async () => {
+		const { grant } = await chainOfThree();
+		const byPublisher = await signedEvent(publisher, { kind: 'category', via: grant.hash, parents: [grant.hash], body: { id: 'a'.repeat(32), name: 'Films' } });
+		const byFounder = await signedEvent(founder, { kind: 'category', parents: [grant.hash], body: { id: 'b'.repeat(32), name: 'Music' } });
+		await store.admit(KEY_A, [grant], STRICT);
+		const result = await store.admit(KEY_A, [byPublisher, byFounder], STRICT);
+		expect([...result.outcomes.values()]).toEqual(['rejected', 'stored']);
+	});
+
 	it('requires a revocation target among the ancestors', async () => {
 		const { grant } = await chainOfThree();
 		const unrelated = await signedEvent(founder, { kind: 'grant', body: { subject: stranger.peerID, role: 'publisher' } });

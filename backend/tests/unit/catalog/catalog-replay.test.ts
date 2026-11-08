@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { peerIdFromString } from '@libp2p/peer-id';
 import { CATALOG_POLICY } from '../../../src/catalog/catalog-rules.ts';
 import { identity } from './helpers.ts';
 import { DagBuilder, summary } from './replay-builder.ts';
@@ -403,5 +404,125 @@ describe('replay cost against floods', () => {
 		const item = b.replay().items.get('item')!;
 		expect(performance.now() - start).toBeLessThan(2000);
 		expect(item.live!.body.name).toBe('n7999');
+	});
+});
+
+describe('custom categories', () => {
+	const C1 = '1'.repeat(32);
+	const C2 = '2'.repeat(32);
+	const categoriesOf = (b: DagBuilder): Record<string, string> => Object.fromEntries(b.replay().categories);
+
+	it('are created, renamed and deleted by the founder and administrators', () => {
+		const b = new DagBuilder(F);
+		const gA = b.grant(F, A, 'administrator');
+		const create = b.category(F, C1, 'Films', { after: [gA] });
+		const other = b.category(A, C2, 'Music', { via: gA, after: [create] });
+		const rename = b.category(A, C1, 'Movies', { via: gA, after: [other] });
+		expect(categoriesOf(b)).toEqual({ [C1]: 'Movies', [C2]: 'Music' });
+		b.category(F, C2, null, { after: [rename] });
+		expect(categoriesOf(b)).toEqual({ [C1]: 'Movies' });
+	});
+
+	it('refuses category events of moderators, publishers and members without a role', () => {
+		const b = new DagBuilder(F);
+		const gM = b.grant(F, M, 'moderator');
+		const gP = b.grant(F, P, 'publisher', { after: [gM] });
+		const create = b.category(F, C1, 'Films', { after: [gP] });
+		const byModerator = b.category(M, C1, 'Renamed by moderator', { via: gM, after: [create] });
+		const byPublisher = b.category(P, C2, 'Publisher category', { via: gP, after: [create] });
+		const byMember = b.category(X, C1, null, { after: [create] });
+		const result = b.replay();
+		for (const hash of [byModerator, byPublisher, byMember]) expect(result.valid.has(hash)).toBe(false);
+		expect(Object.fromEntries(result.categories)).toEqual({ [C1]: 'Films' });
+	});
+
+	it('lets a concurrent delete win over a rename, and a later rename bring the category back', () => {
+		const b = new DagBuilder(F);
+		const gA = b.grant(F, A, 'administrator');
+		const create = b.category(F, C1, 'Films', { after: [gA] });
+		const rename = b.category(F, C1, 'Movies', { after: [create] });
+		const del = b.category(A, C1, null, { via: gA, after: [create] });
+		expect(categoriesOf(b)).toEqual({});
+		for (let seed = 1; seed <= 50; seed++) expect(Object.fromEntries(b.replayShuffled(seed).categories)).toEqual({});
+		b.category(A, C1, 'Cinema', { via: gA, after: [rename, del] });
+		expect(categoriesOf(b)).toEqual({ [C1]: 'Cinema' });
+	});
+
+	it('resolves concurrent renames by role, then Peer ID, then event hash', () => {
+		const b = new DagBuilder(F);
+		const gA = b.grant(F, A, 'administrator');
+		const gA2 = b.grant(F, A2, 'administrator', { after: [gA] });
+		const create = b.category(A, C1, 'Films', { via: gA, after: [gA2] });
+		b.category(A, C1, 'By A', { via: gA, after: [create] });
+		b.category(F, C1, 'By founder', { after: [create] });
+		expect(categoriesOf(b)).toEqual({ [C1]: 'By founder' });
+
+		const peers = new DagBuilder(F);
+		const pA = peers.grant(F, A, 'administrator');
+		const pA2 = peers.grant(F, A2, 'administrator', { after: [pA] });
+		const base = peers.category(F, C1, 'Films', { after: [pA2] });
+		peers.category(A, C1, 'By A', { via: pA, after: [base] });
+		peers.category(A2, C1, 'By A2', { via: pA2, after: [base] });
+		const higher = Buffer.compare(Buffer.from(peerIdFromString(A.peerID).toMultihash().bytes), Buffer.from(peerIdFromString(A2.peerID).toMultihash().bytes)) > 0 ? 'By A' : 'By A2';
+		for (let seed = 1; seed <= 50; seed++) expect(Object.fromEntries(peers.replayShuffled(seed).categories)).toEqual({ [C1]: higher });
+
+		const same = new DagBuilder(F);
+		const first = same.category(F, C1, 'Films');
+		const one = same.category(F, C1, 'One', { after: [first] });
+		const two = same.category(F, C1, 'Two', { after: [first] });
+		expect(Object.fromEntries(same.replay().categories)).toEqual({ [C1]: one > two ? 'One' : 'Two' });
+	});
+
+	it('drops a rename signed concurrently with the revocation of its grant, keeps one signed before it', () => {
+		const b = new DagBuilder(F);
+		const gA = b.grant(F, A, 'administrator');
+		const before = b.category(A, C1, 'Before', { via: gA, after: [gA] });
+		const revoke = b.revoke(F, gA, { after: [before] });
+		const concurrent = b.category(A, C1, 'Concurrent', { via: gA, after: [before] });
+		const backdated = b.category(A, C2, 'Backdated', { via: gA, after: [gA] });
+		const result = b.replay();
+		expect(result.valid.has(revoke)).toBe(true);
+		expect(result.valid.has(concurrent)).toBe(false);
+		expect(result.valid.has(backdated)).toBe(false);
+		expect(Object.fromEntries(result.categories)).toEqual({ [C1]: 'Before' });
+	});
+
+	it('keeps an item event unchanged while its category is deleted', () => {
+		const b = new DagBuilder(F);
+		const gP = b.grant(F, P, 'publisher');
+		const create = b.category(F, C1, 'Films', { after: [gP] });
+		const put = b.put(P, 'item', { via: gP, after: [create], category: C1 });
+		b.category(F, C1, null, { after: [put] });
+		const result = b.replay();
+		expect(result.items.get('item')!.live!.body.category).toBe(C1);
+		expect(result.categories.has(C1)).toBe(false);
+	});
+
+	it('changes an item category as an item edit: own item by its publisher, a foreign one only with the right', () => {
+		const b = new DagBuilder(F);
+		const gM = b.grant(F, M, 'moderator');
+		const gP = b.grant(F, P, 'publisher', { after: [gM] });
+		const gP2 = b.grant(F, P2, 'publisher', { after: [gP] });
+		const create = b.category(F, C1, 'Films', { after: [gP2] });
+		const fItem = b.put(F, 'f-item', { after: [create] });
+		const pItem = b.put(P, 'p-item', { via: gP, after: [create] });
+		const own = b.put(P, 'p-item', { via: gP, after: [pItem], category: C1 });
+		const foreign = b.put(P2, 'p-item', { via: gP2, after: [own], category: C2 });
+		const protectedEdit = b.put(M, 'f-item', { via: gM, after: [fItem], category: C1 });
+		const result = b.replay();
+		expect(result.valid.has(own)).toBe(true);
+		expect(result.valid.has(foreign)).toBe(false);
+		expect(result.valid.has(protectedEdit)).toBe(false);
+		expect(result.items.get('p-item')!.live!.body.category).toBe(C1);
+	});
+
+	it('replays a long chain of renames quickly', () => {
+		const b = new DagBuilder(F);
+		let last = b.category(F, C1, 'n');
+		for (let i = 0; i < 2000; i++) last = b.category(F, C1, `n${i}`, { after: [last] });
+		const start = performance.now();
+		const result = b.replay();
+		expect(performance.now() - start).toBeLessThan(2000);
+		expect(result.categories.get(C1)).toBe('n1999');
 	});
 });

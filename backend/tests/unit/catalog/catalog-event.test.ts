@@ -32,6 +32,7 @@ async function forge(event: unknown, key = alice.key): Promise<Uint8Array> {
 	return encode({ event, sig: encodeSignature(signature) });
 }
 
+const CATEGORY_ID = 'c'.repeat(32);
 const rejectedAs = (code: string) => expect.objectContaining({ code });
 const sha256 = (text: string) => 'sha256:' + new Bun.CryptoHasher('sha256').update(text).digest('hex');
 
@@ -105,11 +106,32 @@ describe('signed catalog events', () => {
 			{ ...base, parents: ['sha256:' + '2'.repeat(64), 'sha256:' + '1'.repeat(64)] },
 			{ ...base, parents: Array.from({ length: 17 }, (_, i) => 'sha256:' + i.toString(16).padStart(64, '0')) },
 			{ ...base, via: 'admin' },
+			{ ...base, kind: 'put', body: { ...putBody, category: 'Films' } },
+			{ ...base, kind: 'category', body: { id: CATEGORY_ID } },
+			{ ...base, kind: 'category', body: { id: CATEGORY_ID, name: 'Films', deleted: true } },
+			{ ...base, kind: 'category', body: { id: CATEGORY_ID, deleted: false } },
+			{ ...base, kind: 'category', body: { id: CATEGORY_ID, name: '' } },
+			{ ...base, kind: 'category', body: { id: CATEGORY_ID, name: 'x'.repeat(129) } },
+			{ ...base, kind: 'category', body: { id: CATEGORY_ID.toUpperCase(), name: 'Films' } },
+			{ ...base, kind: 'category', body: { id: CATEGORY_ID, name: 'Films', color: 'red' } },
 		];
 		for (const event of cases) {
 			const blob = encode({ event, sig: encodeSignature(new Uint8Array(64)) });
 			await expect(verifyCatalogEventBlob(blob, target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
 		}
+	});
+
+	it('accept category events and an item naming a category', async () => {
+		for (const body of [
+			{ id: CATEGORY_ID, name: 'Films' },
+			{ id: CATEGORY_ID, deleted: true as const },
+		]) {
+			const signed = await signCatalogEvent(alice.signer, draft({ kind: 'category', body } as Partial<ICatalogEvent>));
+			expect((await verifyCatalogEventBlob(signed.blob, target)).event.body).toEqual(body);
+		}
+		const put = { lishID: 'x', manifest: { hash: 'sha256:' + '1'.repeat(64) }, name: 'n', totalSize: 1, fileCount: 1, category: CATEGORY_ID };
+		const signed = await signCatalogEvent(alice.signer, draft({ kind: 'put', body: put } as Partial<ICatalogEvent>));
+		expect((await verifyCatalogEventBlob(signed.blob, target)).event.body).toEqual(put);
 	});
 
 	it('never sign an event outside the schema', async () => {
