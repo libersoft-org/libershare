@@ -6,9 +6,8 @@ import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogP
 import { fetchCatalogImage, storeUploadedImage, type CatalogImageUpload } from './catalog-blobs.ts';
 import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
-import { replayCatalog } from './catalog-replay.ts';
 import { CATALOG_ROLE_RANK } from './catalog-rules.ts';
-import { rebuildCatalogState, replayStoredCatalog } from './catalog-state.ts';
+import { catalogRolesNow, catalogTrialValid, CatalogLogDag, updateCatalogState } from './catalog-state.ts';
 import { CatalogStore } from './catalog-store.ts';
 import { CatalogStreamClient, serveCatalogStream } from './catalog-stream.ts';
 import { syncCatalogFromPeer, type CatalogPeerClient, type CatalogSessionResult } from './catalog-sync.ts';
@@ -128,6 +127,8 @@ export class CatalogService {
 	/** Reports about library items, delivered out of band. */
 	readonly reports: CatalogReportService;
 	private readonly tracked = new Map<string, Tracked>();
+	/** DAG of each followed catalog's log, kept between updates (see {@link CatalogLogDag}). */
+	private readonly dags = new Map<string, CatalogLogDag>();
 	private readonly inbound = new Map<string, number>();
 	private inboundTotal = 0;
 	private readonly forwarderWindows = new Map<string, Window>();
@@ -192,6 +193,12 @@ export class CatalogService {
 		if (this.stopped || this.tracked.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
 		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false };
 		this.tracked.set(networkID, entry);
+		// Derived tables behind the log (a crash between a batch and its update, a schema change) catch
+		// up now, and the log's DAG is read here rather than on the first gossip event.
+		if (catalogMaxSeq(this.deps.db, entry.key) > 0) {
+			this.rebuild(entry.key);
+			this.dagOf(networkID).sync(this.deps.db, entry.key);
+		}
 		void this.compare(networkID);
 	}
 
@@ -202,6 +209,7 @@ export class CatalogService {
 		entry.abort.abort(new Error('catalog no longer followed'));
 		this.tracked.delete(networkID);
 		this.entryCounts.delete(networkID);
+		this.dags.delete(networkID);
 	}
 
 	// -- comparison with peers --
@@ -234,6 +242,8 @@ export class CatalogService {
 	private async compareRound(entry: Tracked): Promise<void> {
 		const { key } = entry;
 		if ((await this.store.retryPending(key)).stored.length > 0) this.rebuild(key);
+		// A log downloaded while this node did not have it yet is replayed whole once stored.
+		const downloading = !getCatalogSyncState(this.deps.db, key).fullyLoaded;
 		const network = this.deps.getNetwork();
 		const self = network.getNodeInfo()?.peerID;
 		const candidates = this.pickPeers(network.getTopicPeers(key.networkID).filter(peer => peer !== self));
@@ -273,7 +283,7 @@ export class CatalogService {
 			if (result.heads) entry.peerEntries = result.heads.entries;
 			if (result.end === 'complete') complete++;
 			if (result.end === 'full') full = true;
-			if (result.stored > 0) this.rebuild(key);
+			if (result.stored > 0) this.rebuild(key, downloading);
 		}
 		if (complete > 0) {
 			const previous = getCatalogSyncState(this.deps.db, key);
@@ -462,9 +472,8 @@ export class CatalogService {
 		const self = this.deps.getNetwork().getNodeInfo()?.peerID;
 		if (!self) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
 		const { key } = entry;
-		const current = replayStoredCatalog(this.deps.db, key, owner);
-		const inputs = this.storedInputs(key);
-		const vias = current.roles
+		const dag = this.dagOf(networkID);
+		const vias = catalogRolesNow(this.deps.db, key, owner, dag)
 			.filter(role => role.subject === self)
 			.sort((a, b) => CATALOG_ROLE_RANK[b.role] - CATALOG_ROLE_RANK[a.role])
 			.map(role => role.grant);
@@ -478,9 +487,7 @@ export class CatalogService {
 			const parents = this.chooseParents(key, [via, ...(kind === 'revoke' ? [(body as CatalogEventBodies['revoke']).target] : [])]);
 			const draft = { v: 1, catalog: networkID, genesis: key.genesis, kind, via, parents, body, created } as Omit<ICatalogEvent, 'author'>;
 			const trial = { ...draft, author: self } as ICatalogEvent;
-			const hash = catalogEventHash(trial);
-			const outcome = replayCatalog([...inputs, { hash, seq: Number.MAX_SAFE_INTEGER, event: trial }], owner);
-			if (!outcome.valid.has(hash)) continue;
+			if (!catalogTrialValid(this.deps.db, key, owner, dag, { hash: catalogEventHash(trial), event: trial })) continue;
 			const signed = await signCatalogEvent(this.deps.getNetwork(), draft);
 			const result = await this.store.admit(key, [signed], { sourcePeer: 'local', allowPending: false });
 			const admission = result.outcomes.get(signed.hash);
@@ -494,13 +501,6 @@ export class CatalogService {
 			return signed;
 		}
 		throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, kind);
-	}
-
-	private storedInputs(key: CatalogKey): Array<{ hash: string; seq: number; event: ICatalogEvent }> {
-		return this.deps.db
-			.query<{ hash: string; seq: number; blob: Uint8Array }, [string, string]>('SELECT hash, seq, blob FROM catalog_events WHERE network_id = ? AND genesis = ? ORDER BY seq')
-			.all(key.networkID, key.genesis)
-			.map(row => ({ hash: row.hash, seq: row.seq, event: decode<{ event: ICatalogEvent }>(row.blob).event }));
 	}
 
 	/**
@@ -542,10 +542,25 @@ export class CatalogService {
 
 	// -- state and notifications --
 
-	private rebuild(key: CatalogKey): void {
+	private dagOf(networkID: string): CatalogLogDag {
+		let dag = this.dags.get(networkID);
+		if (!dag) {
+			dag = new CatalogLogDag();
+			this.dags.set(networkID, dag);
+		}
+		return dag;
+	}
+
+	/**
+	 * Bring the derived tables up to the stored log: incrementally after an ordinary batch, whole when
+	 * `full` (a freshly downloaded log, a manual request) or when {@link updateCatalogState} finds it must.
+	 */
+	private rebuild(key: CatalogKey, full = false): void {
 		const owner = this.deps.networks.trustedOwnerOf(key.networkID);
 		if (!owner) return;
-		const change = this.deps.db.transaction(() => rebuildCatalogState(this.deps.db, key, owner))();
+		const start = performance.now();
+		const change = this.deps.db.transaction(() => updateCatalogState(this.deps.db, key, owner, { full, dag: this.dagOf(key.networkID) }))();
+		if (change.mode === 'full') console.log(`[Catalog] ${key.networkID.slice(0, 12)} recomputed whole (${change.reason}) in ${Math.round(performance.now() - start)} ms`);
 		if (change.entries) {
 			this.entryCounts.set(key.networkID, countCatalogEntries(this.deps.db, key));
 			pruneCatalogImages(this.deps.db, key, this.now());

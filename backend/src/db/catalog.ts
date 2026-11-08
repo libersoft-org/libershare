@@ -74,6 +74,8 @@ export function initCatalogTables(db: Database): void {
 			UNIQUE (network_id, genesis, seq)
 		)
 	`);
+	// An incremental update reads every grant and revocation; that must not scan the whole log.
+	db.run('CREATE INDEX IF NOT EXISTS idx_catalog_events_kind ON catalog_events(network_id, genesis, kind, seq)');
 	db.run(`
 		CREATE TABLE IF NOT EXISTS catalog_edges (
 			child   TEXT NOT NULL,
@@ -174,12 +176,15 @@ export function initCatalogTables(db: Database): void {
  * Version of the derived tables, rebuilt from the log by every replay. Bumping it drops and
  * recreates the derived tables only; the replay gives the same result from the same events.
  */
-const DERIVED_SCHEMA_VERSION = 3;
+const DERIVED_SCHEMA_VERSION = 4;
+
+/** Tables holding state derived from the log; dropped together on a schema change. */
+const DERIVED_TABLES: readonly string[] = ['catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_categories', 'catalog_item_events', 'catalog_derived_state'];
 
 function initDerivedTables(db: Database): void {
 	const stored = db.query<{ version: number }, []>("SELECT version FROM catalog_meta WHERE name = 'derived'").get()?.version;
 	if (stored !== undefined && stored !== DERIVED_SCHEMA_VERSION) {
-		for (const table of ['catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_categories']) db.run(`DROP TABLE IF EXISTS ${table}`);
+		for (const table of DERIVED_TABLES) db.run(`DROP TABLE IF EXISTS ${table}`);
 	}
 	db.run(`
 		CREATE TABLE IF NOT EXISTS catalog_entries (
@@ -202,6 +207,7 @@ function initDerivedTables(db: Database): void {
 			owner               TEXT,
 			added_as            TEXT,
 			protected           BOOL,
+			text_rowid          INTEGER,
 			PRIMARY KEY (network_id, genesis, lish_id)
 		) WITHOUT ROWID
 	`);
@@ -237,11 +243,33 @@ function initDerivedTables(db: Database): void {
 			PRIMARY KEY (network_id, genesis, id)
 		) WITHOUT ROWID
 	`);
+	db.run('CREATE INDEX IF NOT EXISTS idx_catalog_entry_images_item ON catalog_entry_images(network_id, genesis, lish_id)');
+	// Which stored events belong to which item, so an update replays only the items a batch touched.
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_item_events (
+			network_id  TEXT NOT NULL,
+			genesis     TEXT NOT NULL,
+			lish_id     TEXT NOT NULL,
+			seq         INTEGER NOT NULL,
+			PRIMARY KEY (network_id, genesis, lish_id, seq)
+		) WITHOUT ROWID
+	`);
+	// How far the derived tables follow the log: everything up to `applied_seq`, whose chain value
+	// pins exactly which prefix that was.
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_derived_state (
+			network_id     TEXT NOT NULL,
+			genesis        TEXT NOT NULL,
+			applied_seq    INTEGER NOT NULL,
+			applied_chain  TEXT NOT NULL,
+			PRIMARY KEY (network_id, genesis)
+		) WITHOUT ROWID
+	`);
 	db.run("INSERT INTO catalog_meta (name, version) VALUES ('derived', ?) ON CONFLICT (name) DO UPDATE SET version = excluded.version", [DERIVED_SCHEMA_VERSION]);
 }
 
 /** Every catalog table that belongs to a network's library (expectations of running downloads do not). */
-export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_categories', 'catalog_image_files', 'catalog_image_chunks', ...CATALOG_REPORT_TABLES];
+export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', ...DERIVED_TABLES, 'catalog_image_files', 'catalog_image_chunks', ...CATALOG_REPORT_TABLES];
 
 /** `C₀` of a catalog's log chain. */
 export function catalogChainStart(key: CatalogKey): string {
@@ -348,6 +376,44 @@ export function catalogLogPage(db: Database, key: CatalogKey, afterSeq: number, 
 /** Every stored event of a catalog in storage order (for replay). */
 export function catalogEventsInOrder(db: Database, key: CatalogKey): Array<{ hash: string; seq: number; blob: Uint8Array }> {
 	return db.query<{ hash: string; seq: number; blob: Uint8Array }, [string, string]>('SELECT hash, seq, blob FROM catalog_events WHERE network_id = ? AND genesis = ? ORDER BY seq').all(key.networkID, key.genesis);
+}
+
+/** Stored events of a catalog after `afterSeq`, in storage order. */
+export function catalogEventsAfter(db: Database, key: CatalogKey, afterSeq: number): Array<{ hash: string; seq: number; kind: string; blob: Uint8Array }> {
+	return db.query<{ hash: string; seq: number; kind: string; blob: Uint8Array }, [string, string, number]>('SELECT hash, seq, kind, blob FROM catalog_events WHERE network_id = ? AND genesis = ? AND seq > ? ORDER BY seq').all(key.networkID, key.genesis, afterSeq);
+}
+
+/** Every grant, revocation and category event of a catalog: what any item's state may depend on besides its own events. */
+export function catalogControlEvents(db: Database, key: CatalogKey): Array<{ hash: string; seq: number; blob: Uint8Array }> {
+	return db.query<{ hash: string; seq: number; blob: Uint8Array }, [string, string]>("SELECT hash, seq, blob FROM catalog_events WHERE network_id = ? AND genesis = ? AND kind IN ('grant', 'revoke', 'category')").all(key.networkID, key.genesis);
+}
+
+/** Stored events of one item, as far as {@link addCatalogItemEvents} recorded them. */
+export function catalogItemEvents(db: Database, key: CatalogKey, lishID: string): Array<{ hash: string; seq: number; blob: Uint8Array }> {
+	return db.query<{ hash: string; seq: number; blob: Uint8Array }, [string, string, string]>('SELECT e.hash, e.seq, e.blob FROM catalog_item_events i JOIN catalog_events e ON e.network_id = i.network_id AND e.genesis = i.genesis AND e.seq = i.seq WHERE i.network_id = ? AND i.genesis = ? AND i.lish_id = ?').all(key.networkID, key.genesis, lishID);
+}
+
+/** Record which item stored events belong to; `replace` first forgets every earlier record of the catalog. */
+export function addCatalogItemEvents(db: Database, key: CatalogKey, rows: ReadonlyArray<{ lishID: string; seq: number }>, replace: boolean = false): void {
+	if (replace) db.run('DELETE FROM catalog_item_events WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
+	const insert = db.prepare('INSERT OR IGNORE INTO catalog_item_events (network_id, genesis, lish_id, seq) VALUES (?, ?, ?, ?)');
+	for (const row of rows) insert.run(key.networkID, key.genesis, row.lishID, row.seq);
+}
+
+/** Parent links of the events after `afterSeq` as storage positions, ordered by child. */
+export function catalogParentSeqsAfter(db: Database, key: CatalogKey, afterSeq: number): Array<{ child: number; parent: number }> {
+	return db.query<{ child: number; parent: number }, [string, string, number]>('SELECT c.seq AS child, p.seq AS parent FROM catalog_events c JOIN catalog_edges ed ON ed.child = c.hash JOIN catalog_events p ON p.hash = ed.parent WHERE c.network_id = ? AND c.genesis = ? AND c.seq > ? ORDER BY c.seq').all(key.networkID, key.genesis, afterSeq);
+}
+
+/** How far the derived tables of a catalog follow its log, or null when nothing says so. */
+export function getCatalogDerivedMark(db: Database, key: CatalogKey): { appliedSeq: number; appliedChain: string } | null {
+	const row = db.query<{ applied_seq: number; applied_chain: string }, [string, string]>('SELECT applied_seq, applied_chain FROM catalog_derived_state WHERE network_id = ? AND genesis = ?').get(key.networkID, key.genesis);
+	return row ? { appliedSeq: row.applied_seq, appliedChain: row.applied_chain } : null;
+}
+
+/** Record that the derived tables now follow the log up to `appliedSeq` (in the transaction that wrote them). */
+export function setCatalogDerivedMark(db: Database, key: CatalogKey, appliedSeq: number, appliedChain: string): void {
+	db.run('INSERT INTO catalog_derived_state (network_id, genesis, applied_seq, applied_chain) VALUES (?, ?, ?, ?) ON CONFLICT (network_id, genesis) DO UPDATE SET applied_seq = excluded.applied_seq, applied_chain = excluded.applied_chain', [key.networkID, key.genesis, appliedSeq, appliedChain]);
 }
 
 /** Most refusals kept per catalog. Forgetting one is safe: a descendant still lacks a stored parent. */
@@ -523,26 +589,54 @@ export interface CatalogCategoryRow {
  */
 export function writeCatalogDerived(db: Database, key: CatalogKey, entries: readonly CatalogEntryRow[], roles: readonly CatalogRoleRow[], categories: readonly CatalogCategoryRow[]): { entries: boolean; roles: boolean } {
 	const beforeEntries = JSON.stringify([listCatalogEntries(db, key, true), listCatalogCategories(db, key)]);
-	const beforeRoles = JSON.stringify(listCatalogRoles(db, key));
 	db.run('DELETE FROM catalog_categories WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	const insertCategory = db.prepare('INSERT INTO catalog_categories (network_id, genesis, id, name) VALUES (?, ?, ?, ?)');
 	for (const c of categories) insertCategory.run(key.networkID, key.genesis, c.id, c.name);
 	db.run('DELETE FROM catalog_entries WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	db.run('DELETE FROM catalog_entries_fts WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
-	db.run('DELETE FROM catalog_roles WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	db.run('DELETE FROM catalog_entry_images WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
-	const insertImage = db.prepare('INSERT OR IGNORE INTO catalog_entry_images (network_id, genesis, hash, lish_id, mime, size) VALUES (?, ?, ?, ?, ?, ?)');
-	const insert = db.prepare('INSERT INTO catalog_entries (network_id, genesis, lish_id, manifest_hash, deleted, event, name, description, tags, content_type, category, total_size, file_count, images, manifest_publisher, editor, owner, added_as, protected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-	const insertText = db.prepare('INSERT INTO catalog_entries_fts (network_id, genesis, lish_id, name, description, tags) VALUES (?, ?, ?, ?, ?, ?)');
-	for (const e of entries) {
-		insert.run(key.networkID, key.genesis, e.lishID, e.manifestHash, e.deleted ? 1 : 0, e.event ?? null, e.name ?? null, e.description ?? null, e.tags ? JSON.stringify(e.tags) : null, e.contentType ?? null, e.category ?? null, e.totalSize ?? null, e.fileCount ?? null, e.images ? JSON.stringify(e.images) : null, e.manifestPublisher ?? null, e.editor ?? null, e.owner ?? null, e.addedAs ?? null, e.protected === undefined ? null : e.protected ? 1 : 0);
-		if (e.deleted) continue;
-		insertText.run(key.networkID, key.genesis, e.lishID, e.name ?? '', e.description ?? '', (e.tags ?? []).join(' '));
-		for (const image of (e.images ?? []) as Array<{ hash: string; mime: string; size: number }>) insertImage.run(key.networkID, key.genesis, image.hash, e.lishID, image.mime, image.size);
+	insertEntries(db, key, entries);
+	return { entries: beforeEntries !== JSON.stringify([listCatalogEntries(db, key, true), listCatalogCategories(db, key)]), roles: replaceCatalogRoles(db, key, roles) };
+}
+
+/**
+ * Replace the derived rows of the items `lishIDs` only, by primary key (and by rowid in the text
+ * index, which cannot look anything else up without a scan). Returns whether any of them changed.
+ */
+export function writeCatalogDerivedItems(db: Database, key: CatalogKey, lishIDs: readonly string[], entries: readonly CatalogEntryRow[]): boolean {
+	const before = JSON.stringify(lishIDs.map(lishID => getCatalogEntry(db, key, lishID)));
+	const textRowid = db.query<{ text_rowid: number | null }, [string, string, string]>('SELECT text_rowid FROM catalog_entries WHERE network_id = ? AND genesis = ? AND lish_id = ?');
+	for (const lishID of lishIDs) {
+		const rowid = textRowid.get(key.networkID, key.genesis, lishID)?.text_rowid;
+		if (rowid !== undefined && rowid !== null) db.run('DELETE FROM catalog_entries_fts WHERE rowid = ?', [rowid]);
+		db.run('DELETE FROM catalog_entries WHERE network_id = ? AND genesis = ? AND lish_id = ?', [key.networkID, key.genesis, lishID]);
+		db.run('DELETE FROM catalog_entry_images WHERE network_id = ? AND genesis = ? AND lish_id = ?', [key.networkID, key.genesis, lishID]);
 	}
+	insertEntries(db, key, entries);
+	return before !== JSON.stringify(lishIDs.map(lishID => getCatalogEntry(db, key, lishID)));
+}
+
+/** Replace the derived roles of a catalog; returns whether they changed. */
+export function replaceCatalogRoles(db: Database, key: CatalogKey, roles: readonly CatalogRoleRow[]): boolean {
+	const before = JSON.stringify(listCatalogRoles(db, key));
+	db.run('DELETE FROM catalog_roles WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	const insertRole = db.prepare('INSERT INTO catalog_roles (network_id, genesis, subject, role, grant_hash) VALUES (?, ?, ?, ?, ?)');
 	for (const r of roles) insertRole.run(key.networkID, key.genesis, r.subject, r.role, r.grant);
-	return { entries: beforeEntries !== JSON.stringify([listCatalogEntries(db, key, true), listCatalogCategories(db, key)]), roles: beforeRoles !== JSON.stringify(listCatalogRoles(db, key)) };
+	return before !== JSON.stringify(listCatalogRoles(db, key));
+}
+
+function insertEntries(db: Database, key: CatalogKey, entries: readonly CatalogEntryRow[]): void {
+	const insertImage = db.prepare('INSERT OR IGNORE INTO catalog_entry_images (network_id, genesis, hash, lish_id, mime, size) VALUES (?, ?, ?, ?, ?, ?)');
+	const insert = db.prepare('INSERT INTO catalog_entries (network_id, genesis, lish_id, manifest_hash, deleted, event, name, description, tags, content_type, category, total_size, file_count, images, manifest_publisher, editor, owner, added_as, protected, text_rowid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+	const insertText = db.prepare('INSERT INTO catalog_entries_fts (network_id, genesis, lish_id, name, description, tags) VALUES (?, ?, ?, ?, ?, ?)');
+	for (const e of entries) {
+		let textRowid: number | null = null;
+		if (!e.deleted) {
+			textRowid = Number(insertText.run(key.networkID, key.genesis, e.lishID, e.name ?? '', e.description ?? '', (e.tags ?? []).join(' ')).lastInsertRowid);
+			for (const image of (e.images ?? []) as Array<{ hash: string; mime: string; size: number }>) insertImage.run(key.networkID, key.genesis, image.hash, e.lishID, image.mime, image.size);
+		}
+		insert.run(key.networkID, key.genesis, e.lishID, e.manifestHash, e.deleted ? 1 : 0, e.event ?? null, e.name ?? null, e.description ?? null, e.tags ? JSON.stringify(e.tags) : null, e.contentType ?? null, e.category ?? null, e.totalSize ?? null, e.fileCount ?? null, e.images ? JSON.stringify(e.images) : null, e.manifestPublisher ?? null, e.editor ?? null, e.owner ?? null, e.addedAs ?? null, e.protected === undefined ? null : e.protected ? 1 : 0, textRowid);
+	}
 }
 
 interface EntryDBRow {
