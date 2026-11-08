@@ -1,4 +1,4 @@
-import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus, type ICatalogItem, type ICatalogItemPage, type ICatalogRole, type ICatalogSyncStatus, type ICatalogItemMetadata, type IImageRef, type CatalogGrantableRole, type CatalogRole, type ICatalogReports, type ICatalogReportOutboxItem } from './index.ts';
+import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspection, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus, type ICatalogItem, type ICatalogItemPage, type ICatalogRole, type ICatalogCategory, type ICatalogSyncStatus, type ICatalogItemMetadata, type IImageRef, type CatalogGrantableRole, type CatalogRole, type ICatalogReports, type ICatalogReportOutboxItem } from './index.ts';
 import { toNetworkMutationResponse, type NetworkMutationResponse } from './network-mutation.ts';
 
 type EventCallback = (data: any) => void;
@@ -619,6 +619,25 @@ class CatalogAPI {
 
 	roles(networkID: string): Promise<ICatalogRole[]> {
 		return this.client.call<ICatalogRole[]>('catalog.roles', { networkID });
+	}
+
+	/** Live custom categories of a library, sorted by name. */
+	categories(networkID: string): Promise<ICatalogCategory[]> {
+		return this.client.call<ICatalogCategory[]>('catalog.categories', { networkID });
+	}
+
+	/** Create a custom category (founder and administrators only). */
+	createCategory(networkID: string, name: string): Promise<ICatalogCategory> {
+		return this.client.call<ICatalogCategory>('catalog.createCategory', { networkID, name });
+	}
+
+	renameCategory(networkID: string, id: string, name: string): Promise<ICatalogCategory[]> {
+		return this.client.call<ICatalogCategory[]>('catalog.renameCategory', { networkID, id, name });
+	}
+
+	/** Delete a custom category; its items show under their automatic category again. */
+	deleteCategory(networkID: string, id: string): Promise<ICatalogCategory[]> {
+		return this.client.call<ICatalogCategory[]>('catalog.deleteCategory', { networkID, id });
 	}
 
 	/** Add a local LISH to the library under its current manifest. */

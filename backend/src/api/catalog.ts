@@ -1,9 +1,10 @@
-import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
+import { randomBytes } from 'node:crypto';
+import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogCategory, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
 import { CATALOG_REPORT_LIMITS } from '../catalog/catalog-limits.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
 import { suggestContentType } from '../catalog/catalog-content-type.ts';
 import { type CatalogService } from '../catalog/catalog-service.ts';
-import { extendCatalogImageReservations, getCatalogEntry, getCatalogImage, listCatalogRoles, releaseCatalogImageReservations, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
+import { extendCatalogImageReservations, getCatalogEntry, getCatalogImage, listCatalogCategories, listCatalogRoles, releaseCatalogImageReservations, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
 import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
 import { verifyManifestSignature } from '../lish/manifest-signature.ts';
 import { type Database } from 'bun:sqlite';
@@ -24,6 +25,10 @@ export interface CatalogHandlers {
 	list(p: { networkID: string; query?: string; offset?: number; limit?: number }): ICatalogItemPage;
 	get(p: { networkID: string; lishID: string }): ICatalogItem | null;
 	roles(p: { networkID: string }): ICatalogRole[];
+	categories(p: { networkID: string }): ICatalogCategory[];
+	createCategory(p: { networkID: string; name: string }): Promise<ICatalogCategory>;
+	renameCategory(p: { networkID: string; id: string; name: string }): Promise<ICatalogCategory[]>;
+	deleteCategory(p: { networkID: string; id: string }): Promise<ICatalogCategory[]>;
 	add(p: { networkID: string; lishID: string; metadata?: ICatalogItemMetadata }): Promise<ICatalogItem>;
 	update(p: { networkID: string; lishID: string; metadata: ICatalogItemMetadata }): Promise<ICatalogItem>;
 	delete(p: { networkID: string; lishID: string }): Promise<boolean>;
@@ -57,7 +62,7 @@ export interface CatalogHandlerDeps {
 /** The public form of a derived item row. */
 export function toCatalogItem(key: CatalogKey, row: CatalogEntryRow): ICatalogItem {
 	const item: Record<string, unknown> = { networkID: key.networkID, genesis: key.genesis, lishID: row.lishID, name: row.name ?? '', totalSize: row.totalSize ?? 0, fileCount: row.fileCount ?? 0, manifestHash: row.manifestHash, owner: row.owner ?? '', editor: row.editor ?? '', addedAs: row.addedAs ?? 'publisher', protected: row.protected === true };
-	for (const name of ['description', 'tags', 'contentType', 'images', 'manifestPublisher'] as const) if (row[name] !== undefined) item[name] = row[name];
+	for (const name of ['description', 'tags', 'contentType', 'category', 'images', 'manifestPublisher'] as const) if (row[name] !== undefined) item[name] = row[name];
 	return item as unknown as ICatalogItem;
 }
 
@@ -66,10 +71,11 @@ function checkMetadata(metadata: unknown): ICatalogItemMetadata {
 	if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'metadata must be an object');
 	const m = metadata as Record<string, unknown>;
 	const out: ICatalogItemMetadata = {};
-	for (const key of Object.keys(m)) if (!['name', 'description', 'tags', 'contentType', 'images'].includes(key)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `unknown metadata field ${key}`);
+	for (const key of Object.keys(m)) if (!['name', 'description', 'tags', 'contentType', 'images', 'category'].includes(key)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `unknown metadata field ${key}`);
 	if (m['name'] !== undefined) out.name = assertString(m['name'], 'name', CATALOG_LIMITS.maxNameBytes);
 	if (m['description'] !== undefined) out.description = assertString(m['description'], 'description', CATALOG_LIMITS.maxDescriptionBytes, 0);
 	if (m['contentType'] !== undefined) out.contentType = assertString(m['contentType'], 'contentType', CATALOG_LIMITS.maxContentTypeBytes);
+	if (m['category'] !== undefined) out.category = assertString(m['category'], 'category', 32, 0);
 	if (m['tags'] !== undefined) {
 		if (!Array.isArray(m['tags']) || m['tags'].length > CATALOG_LIMITS.maxTags) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'tags must be a short list');
 		out.tags = [...new Set(m['tags'].map(tag => assertString(tag, 'tag', CATALOG_LIMITS.maxTagBytes).trim()).filter(Boolean))];
@@ -111,6 +117,19 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 
 	function rolesOf(key: CatalogKey): ICatalogRole[] {
 		return listCatalogRoles(db, key) as ICatalogRole[];
+	}
+
+	/** A live custom category of the catalog, or throws. */
+	function liveCategory(key: CatalogKey, id: unknown): ICatalogCategory {
+		const category = listCatalogCategories(db, key).find(c => c.id === id);
+		if (!category) throw new CodedError(ErrorCodes.CATALOG_CATEGORY_NOT_FOUND, String(id));
+		return category;
+	}
+
+	function categoryName(value: unknown): string {
+		const name = assertString(value, 'name', CATALOG_LIMITS.maxCategoryNameBytes).trim();
+		if (name.length === 0 || Buffer.byteLength(name) > CATALOG_LIMITS.maxCategoryNameBytes) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `name must be text of 1-${CATALOG_LIMITS.maxCategoryNameBytes} bytes`);
+		return name;
 	}
 
 	/**
@@ -162,6 +181,31 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			assert(p, ['networkID']);
 			return rolesOf(keyOf(p.networkID));
 		},
+		categories(p) {
+			assert(p, ['networkID']);
+			return listCatalogCategories(db, keyOf(p.networkID));
+		},
+		async createCategory(p) {
+			assert(p, ['networkID', 'name']);
+			const key = keyOf(p.networkID);
+			const category = { id: randomBytes(16).toString('hex'), name: categoryName(p.name) };
+			await service.write(key.networkID, 'category', category);
+			return category;
+		},
+		async renameCategory(p) {
+			assert(p, ['networkID', 'id', 'name']);
+			const key = keyOf(p.networkID);
+			const { id } = liveCategory(key, p.id);
+			await service.write(key.networkID, 'category', { id, name: categoryName(p.name) });
+			return listCatalogCategories(db, key);
+		},
+		async deleteCategory(p) {
+			assert(p, ['networkID', 'id']);
+			const key = keyOf(p.networkID);
+			const { id } = liveCategory(key, p.id);
+			await service.write(key.networkID, 'category', { id, deleted: true });
+			return listCatalogCategories(db, key);
+		},
 		async add(p) {
 			assert(p, ['networkID', 'lishID']);
 			const key = keyOf(p.networkID);
@@ -187,6 +231,7 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			if (description) body.description = description;
 			if (metadata.tags?.length) body.tags = metadata.tags;
 			body.contentType = metadata.contentType ?? suggestContentType(lish);
+			if (metadata.category) body.category = liveCategory(key, metadata.category).id;
 			if (metadata.images?.length) {
 				checkImages(key, metadata.images);
 				body.images = metadata.images;
@@ -219,6 +264,9 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			if (tags?.length) body.tags = tags;
 			const contentType = metadata.contentType ?? current.contentType;
 			if (contentType) body.contentType = contentType;
+			// The current row names a category only while it is live, so a deleted one is dropped here.
+			const category = metadata.category ?? current.category;
+			if (category) body.category = liveCategory(key, category).id;
 			const images = metadata.images ?? (current.images as IImageRef[] | undefined);
 			if (metadata.images) checkImages(key, metadata.images, current.images);
 			if (images?.length) body.images = images;
