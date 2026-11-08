@@ -42,6 +42,8 @@ export interface ReplayItem {
 export interface ReplayResult {
 	readonly roles: readonly ReplayRole[];
 	readonly items: ReadonlyMap<string, ReplayItem>;
+	/** Live custom categories: ID to name. */
+	readonly categories: ReadonlyMap<string, string>;
 	/** Hashes of every valid event, for diagnostics and tests. */
 	readonly valid: ReadonlySet<string>;
 }
@@ -101,10 +103,12 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	const byHash = new Map(nodes.map(node => [node.hash, node]));
 	const revokesOf = new Map<string, Node[]>();
 	const itemEvents = new Map<string, Node[]>();
+	const categoryEvents = new Map<string, Node[]>();
 	for (const node of nodes) {
 		const { event } = node;
 		if (event.kind === 'revoke') push(revokesOf, (event as ICatalogEvent<'revoke'>).body.target, node);
 		else if (event.kind === 'put' || event.kind === 'delete') push(itemEvents, (event as ICatalogEvent<'put' | 'delete'>).body.lishID, node);
+		else if (event.kind === 'category') push(categoryEvents, (event as ICatalogEvent<'category'>).body.id, node);
 	}
 	const may = (role: CatalogRole, action: CatalogAction): boolean => catalogRoleMay(role, action, policy);
 
@@ -195,6 +199,8 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 			const target = grantOf((event as ICatalogEvent<'revoke'>).body.target);
 			return target !== undefined && mayRevoke(role, target.body.role) && viaLive(node);
 		}
+		// Categories have no owner: whoever may manage them may change any of them.
+		if (event.kind === 'category') return may(role, 'category:manage') && viaLive(node);
 		return viaLive(node) && itemRight(node, role);
 	};
 
@@ -237,7 +243,7 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	};
 
 	/** Events of the same item reachable from `node` without passing another event of that item. */
-	const nearestItemPredecessors = (track: ItemTrack, node: Node): Node[] => {
+	const nearestItemPredecessors = (track: Pick<ItemTrack, 'position' | 'minSeq'>, node: Node): Node[] => {
 		const found: Node[] = [];
 		const seen = new Set<string>();
 		const stack = [...node.event.parents];
@@ -418,6 +424,29 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		roles.push({ subject: body.subject, role: body.role as CatalogGrantableRole, grant: node.hash });
 	}
 
+	// Custom categories follow the item rules without owners: a rename survives when every valid
+	// delete of the category is its ancestor, and concurrent surviving renames go to `strongest`.
+	// shortcut: quadratic in the events of one category, fine while only founder and administrators write them; reuse the item summaries if that changes.
+	const categories = new Map<string, string>();
+	for (const [id, events] of categoryEvents) {
+		const track = { position: new Map(events.map((node, i) => [node.hash, i])), minSeq: events[0]!.seq };
+		const below = new Map<string, Set<string>>();
+		for (const node of events) {
+			const set = new Set<string>();
+			for (const predecessor of nearestItemPredecessors(track, node)) {
+				set.add(predecessor.hash);
+				for (const hash of below.get(predecessor.hash)!) set.add(hash);
+			}
+			below.set(node.hash, set);
+		}
+		const validEvents = events.filter(node => validSet.has(node.hash));
+		const isDelete = (node: Node): boolean => (node.event as ICatalogEvent<'category'>).body.deleted === true;
+		const deletes = validEvents.filter(isDelete);
+		const survivors = validEvents.filter(node => !isDelete(node) && deletes.every(del => below.get(node.hash)!.has(del.hash)));
+		const latest = survivors.filter(node => !survivors.some(other => below.get(other.hash)!.has(node.hash)));
+		if (latest.length > 0) categories.set(id, (strongest(latest).event as ICatalogEvent<'category'>).body.name!);
+	}
+
 	const items = new Map<string, ReplayItem>();
 	for (const [lishID, track] of tracks) {
 		// The whole item is the union of the closures of its topmost events; merging every event's
@@ -440,7 +469,7 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 			live: { event: winner.hash, body: (winner.event as ICatalogEvent<'put'>).body, editor: winner.event.author, owner: incarnation.owner, addedAs: incarnation.addedAs, protected: policy.protectedAdderRoles.has(incarnation.addedAs) },
 		});
 	}
-	return { roles, items, valid: validSet };
+	return { roles, items, categories, valid: validSet };
 }
 
 function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {

@@ -174,12 +174,12 @@ export function initCatalogTables(db: Database): void {
  * Version of the derived tables, rebuilt from the log by every replay. Bumping it drops and
  * recreates the derived tables only; the replay gives the same result from the same events.
  */
-const DERIVED_SCHEMA_VERSION = 2;
+const DERIVED_SCHEMA_VERSION = 3;
 
 function initDerivedTables(db: Database): void {
 	const stored = db.query<{ version: number }, []>("SELECT version FROM catalog_meta WHERE name = 'derived'").get()?.version;
 	if (stored !== undefined && stored !== DERIVED_SCHEMA_VERSION) {
-		for (const table of ['catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images']) db.run(`DROP TABLE IF EXISTS ${table}`);
+		for (const table of ['catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_categories']) db.run(`DROP TABLE IF EXISTS ${table}`);
 	}
 	db.run(`
 		CREATE TABLE IF NOT EXISTS catalog_entries (
@@ -193,6 +193,7 @@ function initDerivedTables(db: Database): void {
 			description         TEXT,
 			tags                TEXT,
 			content_type        TEXT,
+			category            TEXT,
 			total_size          INTEGER,
 			file_count          INTEGER,
 			images              TEXT,
@@ -227,11 +228,20 @@ function initDerivedTables(db: Database): void {
 			PRIMARY KEY (network_id, genesis, hash, lish_id)
 		) WITHOUT ROWID
 	`);
+	db.run(`
+		CREATE TABLE IF NOT EXISTS catalog_categories (
+			network_id  TEXT NOT NULL,
+			genesis     TEXT NOT NULL,
+			id          TEXT NOT NULL,
+			name        TEXT NOT NULL,
+			PRIMARY KEY (network_id, genesis, id)
+		) WITHOUT ROWID
+	`);
 	db.run("INSERT INTO catalog_meta (name, version) VALUES ('derived', ?) ON CONFLICT (name) DO UPDATE SET version = excluded.version", [DERIVED_SCHEMA_VERSION]);
 }
 
 /** Every catalog table that belongs to a network's library (expectations of running downloads do not). */
-export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_image_files', 'catalog_image_chunks', ...CATALOG_REPORT_TABLES];
+export const CATALOG_NETWORK_TABLES: readonly string[] = ['catalog_events', 'catalog_heads', 'catalog_pending', 'catalog_rejected', 'catalog_peer_cursors', 'catalog_sync_state', 'catalog_entries', 'catalog_entries_fts', 'catalog_roles', 'catalog_entry_images', 'catalog_categories', 'catalog_image_files', 'catalog_image_chunks', ...CATALOG_REPORT_TABLES];
 
 /** `C₀` of a catalog's log chain. */
 export function catalogChainStart(key: CatalogKey): string {
@@ -482,6 +492,7 @@ export interface CatalogEntryRow {
 	readonly description?: string;
 	readonly tags?: string[];
 	readonly contentType?: string;
+	readonly category?: string;
 	readonly totalSize?: number;
 	readonly fileCount?: number;
 	readonly images?: unknown[];
@@ -499,29 +510,39 @@ export interface CatalogRoleRow {
 	readonly grant: string;
 }
 
+/** One live custom category. */
+export interface CatalogCategoryRow {
+	readonly id: string;
+	readonly name: string;
+}
+
 /**
  * Replace the derived state of a catalog. Returns which halves changed, so one notification can
- * say whether lists, detail views or role-dependent buttons need a reload.
+ * say whether lists, detail views or role-dependent buttons need a reload; categories count as
+ * entries, since lists show and filter by them.
  */
-export function writeCatalogDerived(db: Database, key: CatalogKey, entries: readonly CatalogEntryRow[], roles: readonly CatalogRoleRow[]): { entries: boolean; roles: boolean } {
-	const beforeEntries = JSON.stringify(listCatalogEntries(db, key, true));
+export function writeCatalogDerived(db: Database, key: CatalogKey, entries: readonly CatalogEntryRow[], roles: readonly CatalogRoleRow[], categories: readonly CatalogCategoryRow[]): { entries: boolean; roles: boolean } {
+	const beforeEntries = JSON.stringify([listCatalogEntries(db, key, true), listCatalogCategories(db, key)]);
 	const beforeRoles = JSON.stringify(listCatalogRoles(db, key));
+	db.run('DELETE FROM catalog_categories WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
+	const insertCategory = db.prepare('INSERT INTO catalog_categories (network_id, genesis, id, name) VALUES (?, ?, ?, ?)');
+	for (const c of categories) insertCategory.run(key.networkID, key.genesis, c.id, c.name);
 	db.run('DELETE FROM catalog_entries WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	db.run('DELETE FROM catalog_entries_fts WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	db.run('DELETE FROM catalog_roles WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	db.run('DELETE FROM catalog_entry_images WHERE network_id = ? AND genesis = ?', [key.networkID, key.genesis]);
 	const insertImage = db.prepare('INSERT OR IGNORE INTO catalog_entry_images (network_id, genesis, hash, lish_id, mime, size) VALUES (?, ?, ?, ?, ?, ?)');
-	const insert = db.prepare('INSERT INTO catalog_entries (network_id, genesis, lish_id, manifest_hash, deleted, event, name, description, tags, content_type, total_size, file_count, images, manifest_publisher, editor, owner, added_as, protected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+	const insert = db.prepare('INSERT INTO catalog_entries (network_id, genesis, lish_id, manifest_hash, deleted, event, name, description, tags, content_type, category, total_size, file_count, images, manifest_publisher, editor, owner, added_as, protected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 	const insertText = db.prepare('INSERT INTO catalog_entries_fts (network_id, genesis, lish_id, name, description, tags) VALUES (?, ?, ?, ?, ?, ?)');
 	for (const e of entries) {
-		insert.run(key.networkID, key.genesis, e.lishID, e.manifestHash, e.deleted ? 1 : 0, e.event ?? null, e.name ?? null, e.description ?? null, e.tags ? JSON.stringify(e.tags) : null, e.contentType ?? null, e.totalSize ?? null, e.fileCount ?? null, e.images ? JSON.stringify(e.images) : null, e.manifestPublisher ?? null, e.editor ?? null, e.owner ?? null, e.addedAs ?? null, e.protected === undefined ? null : e.protected ? 1 : 0);
+		insert.run(key.networkID, key.genesis, e.lishID, e.manifestHash, e.deleted ? 1 : 0, e.event ?? null, e.name ?? null, e.description ?? null, e.tags ? JSON.stringify(e.tags) : null, e.contentType ?? null, e.category ?? null, e.totalSize ?? null, e.fileCount ?? null, e.images ? JSON.stringify(e.images) : null, e.manifestPublisher ?? null, e.editor ?? null, e.owner ?? null, e.addedAs ?? null, e.protected === undefined ? null : e.protected ? 1 : 0);
 		if (e.deleted) continue;
 		insertText.run(key.networkID, key.genesis, e.lishID, e.name ?? '', e.description ?? '', (e.tags ?? []).join(' '));
 		for (const image of (e.images ?? []) as Array<{ hash: string; mime: string; size: number }>) insertImage.run(key.networkID, key.genesis, image.hash, e.lishID, image.mime, image.size);
 	}
 	const insertRole = db.prepare('INSERT INTO catalog_roles (network_id, genesis, subject, role, grant_hash) VALUES (?, ?, ?, ?, ?)');
 	for (const r of roles) insertRole.run(key.networkID, key.genesis, r.subject, r.role, r.grant);
-	return { entries: beforeEntries !== JSON.stringify(listCatalogEntries(db, key, true)), roles: beforeRoles !== JSON.stringify(listCatalogRoles(db, key)) };
+	return { entries: beforeEntries !== JSON.stringify([listCatalogEntries(db, key, true), listCatalogCategories(db, key)]), roles: beforeRoles !== JSON.stringify(listCatalogRoles(db, key)) };
 }
 
 interface EntryDBRow {
@@ -533,6 +554,7 @@ interface EntryDBRow {
 	description: string | null;
 	tags: string | null;
 	content_type: string | null;
+	category: string | null;
 	total_size: number | null;
 	file_count: number | null;
 	images: string | null;
@@ -551,6 +573,7 @@ function toEntry(row: EntryDBRow): CatalogEntryRow {
 		['description', row.description],
 		['tags', row.tags === null ? null : JSON.parse(row.tags)],
 		['contentType', row.content_type],
+		['category', row.category],
 		['totalSize', row.total_size],
 		['fileCount', row.file_count],
 		['images', row.images === null ? null : JSON.parse(row.images)],
@@ -584,6 +607,11 @@ export function listCatalogRoles(db: Database, key: CatalogKey): CatalogRoleRow[
 		.query<{ subject: string; role: string; grant_hash: string }, [string, string]>('SELECT subject, role, grant_hash FROM catalog_roles WHERE network_id = ? AND genesis = ? ORDER BY subject, role, grant_hash')
 		.all(key.networkID, key.genesis)
 		.map(r => ({ subject: r.subject, role: r.role, grant: r.grant_hash }));
+}
+
+/** Live custom categories of a catalog, sorted by name. */
+export function listCatalogCategories(db: Database, key: CatalogKey): CatalogCategoryRow[] {
+	return db.query<CatalogCategoryRow, [string, string]>('SELECT id, name FROM catalog_categories WHERE network_id = ? AND genesis = ? ORDER BY name COLLATE NOCASE, id').all(key.networkID, key.genesis);
 }
 
 /** Number of live items of a catalog. */

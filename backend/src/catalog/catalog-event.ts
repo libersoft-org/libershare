@@ -7,6 +7,8 @@ import { ed25519KeyOfPeerID } from '../lish/manifest-signature.ts';
 export const CATALOG_HASH_PATTERN: RegExp = /^sha256:[0-9a-f]{64}$/;
 const NETWORK_ID_PATTERN = /^[0-9a-f]{64}$/;
 const PEER_ID_SHAPE = /^[1-9A-HJ-NP-Za-km-z]{1,128}$/;
+/** Form of a custom category ID: 16 random bytes in lowercase hex. */
+export const CATALOG_CATEGORY_ID_PATTERN: RegExp = /^[0-9a-f]{32}$/;
 const SIGNATURE_SHAPE = /^[A-Za-z0-9_-]{86}$/;
 const LONE_SURROGATE = /\p{Cs}/u;
 const EVENT_FIELDS = ['v', 'catalog', 'genesis', 'author', 'kind', 'via', 'parents', 'body', 'created'];
@@ -100,8 +102,21 @@ function count(where: string, value: unknown): void {
 	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalid(`${where} is not a non-negative safe integer`);
 }
 
+function categoryID(where: string, value: unknown): void {
+	if (typeof value !== 'string' || !CATALOG_CATEGORY_ID_PATTERN.test(value)) invalid(`${where} is not a category ID`);
+}
+
+function checkCategoryBody(value: unknown): void {
+	const body = exactKeys('category body', value, ['id'], ['name', 'deleted']);
+	categoryID('category id', body['id']);
+	if ((body['name'] === undefined) === (body['deleted'] === undefined)) invalid('category body needs exactly one of name and deleted');
+	if (body['deleted'] !== undefined && body['deleted'] !== true) invalid('category deleted is not true');
+	text('category name', body['name'], CATALOG_LIMITS.maxCategoryNameBytes, false);
+}
+
 function checkPutBody(value: unknown): void {
-	const body = exactKeys('put body', value, ['lishID', 'manifest', 'name', 'totalSize', 'fileCount'], ['description', 'tags', 'contentType', 'images']);
+	const body = exactKeys('put body', value, ['lishID', 'manifest', 'name', 'totalSize', 'fileCount'], ['description', 'tags', 'contentType', 'images', 'category']);
+	if (body['category'] !== undefined) categoryID('category', body['category']);
 	text('lishID', body['lishID'], CATALOG_LIMITS.maxLishIDBytes);
 	const manifest = exactKeys('manifest', body['manifest'], ['hash'], ['publisher']);
 	hash('manifest.hash', manifest['hash']);
@@ -161,7 +176,8 @@ export function validateCatalogEventShape(value: unknown): asserts value is ICat
 		if (target !== CATALOG_VIA_GENESIS) hash('target', target);
 	} else if (kind === 'delete') {
 		text('lishID', exactKeys('delete body', body, ['lishID'])['lishID'], CATALOG_LIMITS.maxLishIDBytes);
-	} else checkPutBody(body);
+	} else if (kind === 'category') checkCategoryBody(body);
+	else checkPutBody(body);
 }
 
 /** Wire form of a signed event: MessagePack `{ event, sig }`. */

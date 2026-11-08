@@ -47,8 +47,16 @@ export function rebuildCatalogState(db: Database, key: CatalogKey, owner: string
 		if (body.tags !== undefined) entry['tags'] = body.tags;
 		if (body.contentType !== undefined) entry['contentType'] = body.contentType;
 		if (body.images !== undefined) entry['images'] = body.images;
+		// A deleted category leaves the item under its automatic category; the put stays as signed.
+		if (body.category !== undefined && result.categories.has(body.category)) entry['category'] = body.category;
 		if (body.manifest.publisher !== undefined) entry['manifestPublisher'] = body.manifest.publisher;
 		entries.push(entry as unknown as CatalogEntryRow);
 	}
-	return writeCatalogDerived(db, key, entries, result.roles);
+	return writeCatalogDerived(
+		db,
+		key,
+		entries,
+		result.roles,
+		[...result.categories].map(([id, name]) => ({ id, name }))
+	);
 }

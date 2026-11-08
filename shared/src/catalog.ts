@@ -25,7 +25,7 @@ export type CatalogGrantableRole = (typeof CATALOG_GRANTABLE_ROLES)[number];
 export type CatalogRole = 'founder' | CatalogGrantableRole;
 
 /** Kinds of catalog events. The set is closed: an unknown kind is refused, not ignored. */
-export const CATALOG_EVENT_KINDS = ['grant', 'revoke', 'put', 'delete'] as const;
+export const CATALOG_EVENT_KINDS = ['grant', 'revoke', 'put', 'delete', 'category'] as const;
 
 /** Kind of a catalog event. */
 export type CatalogEventKind = (typeof CATALOG_EVENT_KINDS)[number];
@@ -49,6 +49,8 @@ export const CATALOG_LIMITS = {
 	maxCreatedBytes: 64,
 	/** Longest `lishID` a catalog item may carry; matches the manifest limit. */
 	maxLishIDBytes: 256,
+	/** Longest name of a custom category. */
+	maxCategoryNameBytes: 128,
 } as const;
 
 /**
@@ -104,11 +106,24 @@ export interface ICatalogPutBody {
 	totalSize: number;
 	fileCount: number;
 	images?: IImageRef[];
+	/** ID of a custom category; while that category is deleted the item shows under `contentType`. */
+	category?: string;
 }
 
 /** Body of a `delete`. */
 export interface ICatalogDeleteBody {
 	lishID: string;
+}
+
+/**
+ * Body of a `category`: with `name` it creates custom category `id` or renames it, with
+ * `deleted: true` it deletes it. Exactly one of the two is present.
+ */
+export interface ICatalogCategoryBody {
+	/** 32 lowercase hex digits, random, chosen by the creator. */
+	id: string;
+	name?: string;
+	deleted?: true;
 }
 
 /** Body type for each event kind. */
@@ -117,6 +132,7 @@ export interface CatalogEventBodies {
 	revoke: ICatalogRevokeBody;
 	put: ICatalogPutBody;
 	delete: ICatalogDeleteBody;
+	category: ICatalogCategoryBody;
 }
 
 /** One signed catalog event. Its hash and signature cover the canonical JSON of this object. */
@@ -153,6 +169,8 @@ export interface ICatalogItem {
 	description?: string;
 	tags?: string[];
 	contentType?: string;
+	/** Custom category of the item, present only while that category exists. */
+	category?: string;
 	totalSize: number;
 	fileCount: number;
 	images?: IImageRef[];
@@ -207,6 +225,14 @@ export interface ICatalogItemMetadata {
 	contentType?: string;
 	/** Images of the item, each uploaded first with `catalog.addImage`. */
 	images?: IImageRef[];
+	/** ID of a live custom category; an empty string puts the item back under its automatic category. */
+	category?: string;
+}
+
+/** A live custom category of a library. */
+export interface ICatalogCategory {
+	id: string;
+	name: string;
 }
 
 /** Where a report to one recipient stands. `dropped`: the recipient lost the right before delivery. `expired`: the report outlived its time to live. */

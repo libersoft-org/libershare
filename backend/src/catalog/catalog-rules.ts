@@ -23,7 +23,9 @@ export type CatalogAction =
 	/** Edit or delete an item someone else added, only when it is not protected. */
 	| 'item:editForeignUnprotected'
 	/** Receive and handle reports. */
-	| 'reports:receive';
+	| 'reports:receive'
+	/** Create, rename and delete custom categories. */
+	| 'category:manage';
 
 /** Strict order of roles: concurrent edits and "only a strictly higher role revokes" use it. */
 export const CATALOG_ROLE_RANK: Readonly<Record<CatalogRole, number>> = { founder: 4, administrator: 3, moderator: 2, publisher: 1 };
@@ -34,8 +36,8 @@ export const CATALOG_ROLE_RANK: Readonly<Record<CatalogRole, number>> = { founde
  * of concurrent revocations terminate.
  */
 export const CATALOG_PERMISSIONS: Readonly<Record<CatalogRole, ReadonlySet<CatalogAction>>> = {
-	founder: new Set<CatalogAction>(['grant:administrator', 'grant:moderator', 'grant:publisher', 'revoke:administrator', 'revoke:moderator', 'revoke:publisher', 'item:add', 'item:editOwn', 'item:deleteOwn', 'item:editForeign', 'item:editForeignUnprotected', 'reports:receive']),
-	administrator: new Set<CatalogAction>(['grant:moderator', 'grant:publisher', 'revoke:moderator', 'revoke:publisher', 'item:add', 'item:editOwn', 'item:deleteOwn', 'item:editForeign', 'item:editForeignUnprotected', 'reports:receive']),
+	founder: new Set<CatalogAction>(['grant:administrator', 'grant:moderator', 'grant:publisher', 'revoke:administrator', 'revoke:moderator', 'revoke:publisher', 'item:add', 'item:editOwn', 'item:deleteOwn', 'item:editForeign', 'item:editForeignUnprotected', 'reports:receive', 'category:manage']),
+	administrator: new Set<CatalogAction>(['grant:moderator', 'grant:publisher', 'revoke:moderator', 'revoke:publisher', 'item:add', 'item:editOwn', 'item:deleteOwn', 'item:editForeign', 'item:editForeignUnprotected', 'reports:receive', 'category:manage']),
 	// Whether a moderator may also add items is a policy choice (`moderatorMayAdd`).
 	moderator: new Set<CatalogAction>(['item:editOwn', 'item:deleteOwn', 'item:editForeignUnprotected', 'reports:receive']),
 	publisher: new Set<CatalogAction>(['item:add', 'item:editOwn', 'item:deleteOwn']),
