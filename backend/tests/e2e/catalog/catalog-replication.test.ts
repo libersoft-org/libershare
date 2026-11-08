@@ -132,6 +132,9 @@ describe('catalog replication between three nodes', () => {
 				() => summary(i),
 				state => JSON.stringify(state) === JSON.stringify(expected)
 			);
+		// A manual recompute from the whole log lands exactly where the incremental updates did.
+		await nodes[2]!.call('catalog.rebuild', { networkID });
+		expect(await summary(2)).toEqual(expected);
 	}, 240_000);
 
 	it('finds items by full-text search and refuses a second add of a live item', async () => {

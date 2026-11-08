@@ -38,6 +38,7 @@ export interface CatalogHandlers {
 	report(p: { networkID: string; lishID: string; reason: string }): Promise<ICatalogReportOutboxItem>;
 	reports(p: { networkID: string }): ICatalogReports;
 	compare(p: { networkID: string }): Promise<ICatalogSyncStatus>;
+	rebuild(p: { networkID: string }): ICatalogSyncStatus;
 	download(p: { networkID: string; lishID: string }): Promise<{ lishID: string; peerID?: string; alreadyHave?: boolean }>;
 	addImage(p: { networkID: string; data: string; mime: string; width: number; height: number }): Promise<IImageRef>;
 	image(p: { networkID: string; hash: string; lishID?: string }): Promise<{ hash: string; mime: string; size: number; data: string }>;
@@ -381,6 +382,13 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			assert(p, ['networkID']);
 			const key = keyOf(p.networkID);
 			await service.compare(key.networkID);
+			return service.status(key.networkID)!;
+		},
+		/** Recompute the library from its whole log; normally only the items a new batch touches are. */
+		rebuild(p) {
+			assert(p, ['networkID']);
+			const key = keyOf(p.networkID);
+			service.recompute(key.networkID);
 			return service.status(key.networkID)!;
 		},
 	};

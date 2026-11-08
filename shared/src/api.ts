@@ -697,4 +697,9 @@ class CatalogAPI {
 	compare(networkID: string): Promise<ICatalogSyncStatus> {
 		return this.client.call<ICatalogSyncStatus>('catalog.compare', { networkID });
 	}
+
+	/** Recompute the library from its whole log (normally only what new events touch is recomputed). */
+	rebuild(networkID: string): Promise<ICatalogSyncStatus> {
+		return this.client.call<ICatalogSyncStatus>('catalog.rebuild', { networkID });
+	}
 }

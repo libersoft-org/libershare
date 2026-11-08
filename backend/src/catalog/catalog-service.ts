@@ -568,6 +568,13 @@ export class CatalogService {
 		if (change.entries || change.roles) this.deps.emit('catalog:changed', { networkID: key.networkID, genesis: key.genesis, entries: change.entries, roles: change.roles });
 	}
 
+	/** Recompute a followed catalog's derived state from its whole log (the manual escape hatch). */
+	recompute(networkID: string): void {
+		const entry = this.tracked.get(networkID);
+		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		this.rebuild(entry.key, true);
+	}
+
 	/** Sync status of a followed catalog, or null. */
 	status(networkID: string): CatalogSyncStatus | null {
 		const entry = this.tracked.get(networkID);

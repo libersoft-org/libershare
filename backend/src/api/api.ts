@@ -505,6 +505,7 @@ export class APIServer {
 			'catalog.report': _catalog.report,
 			'catalog.reports': _catalog.reports,
 			'catalog.compare': _catalog.compare,
+			'catalog.rebuild': _catalog.rebuild,
 			'catalog.download': _catalog.download,
 			'catalog.addImage': _catalog.addImage,
 			'catalog.image': _catalog.image,
