@@ -98,6 +98,8 @@ const errorCodes = [
 	'CATALOG_IMAGE_INVALID',
 	// No live item of the library refers to this image, or no peer delivered it intact.
 	'CATALOG_IMAGE_NOT_FOUND',
+	// An uploaded image is not PNG, JPEG, GIF, WebP or BMP by its bytes, the formats every WebView shows.
+	'CATALOG_IMAGE_UNSUPPORTED',
 	// The library has no live custom category with this ID.
 	'CATALOG_CATEGORY_NOT_FOUND',
 	// Nobody but this node holds a role that receives reports, so there is no one to send to.

@@ -65,6 +65,12 @@ export interface ICatalogGenesis {
 	rules: 1;
 }
 
+/**
+ * Image types an upload may have: the ones every desktop WebView shows (WebView2, WKWebView,
+ * WebKitGTK). Images of other types received from peers are kept but not shown.
+ */
+export const CATALOG_IMAGE_MIMES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'];
+
 /** Image attached to a catalog item: the original file, unchanged, addressed by its SHA-256. */
 export interface IImageRef {
 	/** `sha256:` + hex of the original bytes. */
