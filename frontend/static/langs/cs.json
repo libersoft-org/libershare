@@ -133,6 +133,19 @@
 			"software": "Software",
 			"other": "Ostatní"
 		},
+		"categories": {
+			"title": "Kategorie",
+			"name": "Název kategorie",
+			"create": "Vytvořit kategorii",
+			"rename": "Přejmenovat na název výše",
+			"delete": "Smazat",
+			"created": "Kategorie {name} vytvořena",
+			"renamed": "Kategorie přejmenována na {name}",
+			"deleted": "Kategorie {name} smazána; její položky se vrátily do automatické kategorie",
+			"hint": "Vlastní kategorie sdílí všechny uzly sítě. Napište název výše a kategorii vytvořte nebo přejmenujte.",
+			"readOnly": "Kategorie spravuje jen zakladatel a správci sítě.",
+			"empty": "Knihovna zatím nemá žádné vlastní kategorie."
+		},
 		"loading": "Načítám knihovnu: záznamy {fetched} / ~{target}, práva předběžná",
 		"loaded": "Knihovna načtena · položky: {entries} · srovnáno s uzly: {peers} · před {minutes} min",
 		"addToLibrary": "Přidat do knihovny",
@@ -148,7 +161,8 @@
 			"imageInvalid": "Obrázek je prázdný, příliš velký nebo má neplatný typ",
 			"imageNotFound": "Obrázek se nepodařilo získat od žádného uzlu sítě",
 			"noReportRecipient": "V této síti hlášení nepřijímá nikdo jiný",
-			"reportQueueFull": "V této síti čeká na doručení příliš mnoho vašich hlášení"
+			"reportQueueFull": "V této síti čeká na doručení příliš mnoho vašich hlášení",
+			"categoryNotFound": "Taková kategorie v knihovně není"
 		},
 		"roles": {
 			"title": "Role",

@@ -7,7 +7,7 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { api } from '../../scripts/api.ts';
 	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type IImageRef } from '@shared';
-	import { catalogImageURL, LIBRARY_CATEGORIES, readImageFile } from '../../scripts/catalog.ts';
+	import { catalogImageURL, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
 	import ProductFile from './ProductFile.svelte';
@@ -39,6 +39,7 @@
 	let imageIndex = $state(0);
 	let imageURL = $state('');
 	let imageError = $state('');
+	let customCategories = $derived($libraryCategories.filter(category => category.networkID === item.networkID));
 	let shownImage = $derived(item.images?.length ? item.images[imageIndex % item.images.length] : undefined);
 
 	// The shown original comes from this node or, the first time, from peers of the network.
@@ -76,17 +77,23 @@
 		}
 	}
 
+	/** Name of a custom category of this library, or the translated automatic one. */
+	function categoryLabel(key: string): string {
+		return customCategories.find(custom => custom.id === key)?.name ?? (LIBRARY_CATEGORIES.includes(key) ? $t(`library.category.${key}`) : key);
+	}
+
 	function startEdit(): void {
 		name = item.name;
 		description = item.description ?? '';
 		tags = (item.tags ?? []).join(', ');
-		category = item.contentType ?? 'other';
+		category = itemCategory(item);
 		images = [...(item.images ?? [])];
 		editing = true;
 	}
 
 	function nextCategory(): void {
-		category = LIBRARY_CATEGORIES[(LIBRARY_CATEGORIES.indexOf(category) + 1) % LIBRARY_CATEGORIES.length]!;
+		const options = [...LIBRARY_CATEGORIES, ...customCategories.map(custom => custom.id)];
+		category = options[(options.indexOf(category) + 1) % options.length]!;
 	}
 
 	async function save(): Promise<void> {
@@ -100,7 +107,8 @@
 					.split(',')
 					.map(tag => tag.trim())
 					.filter(Boolean),
-				contentType: category,
+				// A custom category keeps the automatic one underneath, for when it is deleted.
+				...(category === item.category || customCategories.some(custom => custom.id === category) ? { category } : { contentType: category, category: '' }),
 				images,
 			});
 			editing = false;
@@ -323,7 +331,7 @@
 			<div class="facts">
 				<span>{$t('common.size')}: {formatBytes(item.totalSize)}</span>
 				<span>{$t('library.product.files')}: {item.fileCount}</span>
-				{#if item.contentType}<span>{$t('library.product.category')}: {LIBRARY_CATEGORIES.includes(item.contentType) ? $t(`library.category.${item.contentType}`) : item.contentType}</span>{/if}
+				{#if item.category || item.contentType}<span>{$t('library.product.category')}: {categoryLabel(itemCategory(item))}</span>{/if}
 				<span>{item.manifestPublisher ? $t('library.product.signed') : $t('library.product.unsigned')}</span>
 			</div>
 			{#if item.tags?.length}<div class="facts">{item.tags.join(', ')}</div>{/if}
@@ -355,7 +363,7 @@
 				<Input bind:value={description} label={$t('library.product.description')} multiline rows={4} position={[0, actionsRow + 2]} />
 				<Input bind:value={tags} label={$t('library.product.tags')} position={[0, actionsRow + 3]} />
 				<div class="actions">
-					<Button label={`${$t('library.product.category')}: ${LIBRARY_CATEGORIES.includes(category) ? $t(`library.category.${category}`) : category}`} position={[0, actionsRow + 4]} onConfirm={nextCategory} />
+					<Button label={`${$t('library.product.category')}: ${categoryLabel(category)}`} position={[0, actionsRow + 4]} onConfirm={nextCategory} />
 				</div>
 				<div class="actions">
 					<input bind:this={fileInput} type="file" accept="image/*" hidden onchange={event => void addImage((event.currentTarget as HTMLInputElement).files?.[0])} />

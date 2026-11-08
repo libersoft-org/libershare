@@ -8,6 +8,8 @@ import { type FooterPosition } from './footerWidgets.ts';
 import Items from '../pages/Products/Products.svelte';
 import Categories from '../pages/Categories/Categories.svelte';
 import LibraryRoles from '../pages/Library/LibraryRoles.svelte';
+import LibraryCategories from '../pages/Library/LibraryCategories.svelte';
+import { libraryCategories } from './catalog.ts';
 import LibraryReports from '../pages/Library/LibraryReports.svelte';
 import Storage from '../pages/Storage/Storage.svelte';
 import Download from '../pages/Download/Download.svelte';
@@ -60,7 +62,7 @@ export interface MenuStructure {
 	items: MenuItem[];
 }
 // Reactive menu structure - updates when language changes
-export const menuStructure = derived(t, (): MenuStructure => ({
+export const menuStructure = derived([t, libraryCategories], ([, customCategories]): MenuStructure => ({
 	title: productName,
 	items: [
 		{
@@ -145,6 +147,23 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 					props: {
 						category: 'other',
 					},
+				},
+				...customCategories.map(category => ({
+					id: `library-custom-${category.networkID}-${category.id}`,
+					label: category.name,
+					iconPosition: 'left' as const,
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: category.id,
+					},
+				})),
+				{
+					id: 'library-categories',
+					label: tt('library.categories.title'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: LibraryCategories,
 				},
 				{
 					id: 'library-roles',

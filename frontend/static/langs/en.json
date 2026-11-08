@@ -133,6 +133,19 @@
 			"software": "Software",
 			"other": "Other"
 		},
+		"categories": {
+			"title": "Categories",
+			"name": "Category name",
+			"create": "Create category",
+			"rename": "Rename to the name above",
+			"delete": "Delete",
+			"created": "Category {name} created",
+			"renamed": "Category renamed to {name}",
+			"deleted": "Category {name} deleted; its items are back in their automatic category",
+			"hint": "Custom categories are shared with every node of the network. Type a name above to create a category or rename one.",
+			"readOnly": "Only the founder and administrators of the network manage categories.",
+			"empty": "This library has no custom categories yet."
+		},
 		"loading": "Loading the library: {fetched} / ~{target} records, rights are provisional",
 		"loaded": "Library loaded · items: {entries} · compared with nodes: {peers} · {minutes} min ago",
 		"addToLibrary": "Add to library",
@@ -148,7 +161,8 @@
 			"imageInvalid": "The image is empty, too large or has an invalid type",
 			"imageNotFound": "No node of the network delivered this image",
 			"noReportRecipient": "Nobody else in this network receives reports",
-			"reportQueueFull": "Too many of your reports wait for delivery in this network"
+			"reportQueueFull": "Too many of your reports wait for delivery in this network",
+			"categoryNotFound": "The library has no such category"
 		},
 		"roles": {
 			"title": "Roles",

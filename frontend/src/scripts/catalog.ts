@@ -1,6 +1,7 @@
-import { writable, type Writable } from 'svelte/store';
-import { type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
+import { readable, writable, type Readable, type Writable } from 'svelte/store';
+import { type ICatalogCategory, type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
 import { api } from './api.ts';
+import { connected } from './ws-client.ts';
 
 /** Categories an item can be filed under, in menu order (`all` is only a filter). */
 export const LIBRARY_CATEGORIES: readonly string[] = ['video', 'audio', 'image', 'document', 'archive', 'software', 'other'];
@@ -91,15 +92,46 @@ export async function libraryNetworks(): Promise<string[]> {
 	return followed;
 }
 
+/** A custom category together with the library it belongs to. */
+export interface LibraryCategory extends ICatalogCategory {
+	networkID: string;
+}
+
+async function loadLibraryCategories(): Promise<LibraryCategory[]> {
+	const networks = await libraryNetworks();
+	const lists = await Promise.all(networks.map(async networkID => (await api.catalog.categories(networkID)).map(category => ({ ...category, networkID }))));
+	return lists.flat();
+}
+
+/** Custom categories of every followed library, reloaded on each library change while anything (the menu) listens. */
+export const libraryCategories: Readable<LibraryCategory[]> = readable<LibraryCategory[]>([], set => {
+	const refresh = (): void => void loadLibraryCategories().then(set, () => {});
+	const stopConnected = connected.subscribe(isConnected => {
+		if (!isConnected) return;
+		followCatalogEvents();
+		refresh();
+	});
+	const stopRevision = catalogRevision.subscribe(refresh);
+	return () => {
+		stopConnected();
+		stopRevision();
+	};
+});
+
+/** Category an item is filed under: its custom category while that exists, else its automatic one. */
+export function itemCategory(item: ICatalogItem): string {
+	return item.category ?? item.contentType ?? 'other';
+}
+
 /**
- * Items of the libraries of every followed network matching a search, optionally of one category.
- * Each item carries its network, which a download from the library needs.
+ * Items of the libraries of every followed network matching a search, optionally of one category
+ * (automatic or custom). Each item carries its network, which a download from the library needs.
  */
 export async function libraryItems(networkIDs: readonly string[], query: string, category?: string): Promise<ICatalogItem[]> {
 	const pages = await Promise.all(networkIDs.map(networkID => api.catalog.list(networkID, { query, limit: 200 })));
 	// shortcut: category filter on the first 200 matches per network, move it into catalog.list when libraries grow.
 	const items = pages.flatMap(page => page.items);
-	return (category ? items.filter(item => item.contentType === category) : items).sort((a, b) => a.name.localeCompare(b.name));
+	return (category ? items.filter(item => itemCategory(item) === category) : items).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
