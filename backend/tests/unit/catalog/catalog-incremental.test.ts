@@ -5,7 +5,7 @@ import { catalogEventHash, catalogGenesisHash } from '../../../src/catalog/catal
 import { replayCatalog } from '../../../src/catalog/catalog-replay.ts';
 import { CATALOG_POLICY, type CatalogPolicy } from '../../../src/catalog/catalog-rules.ts';
 import { catalogTrialValid, CatalogLogDag, rebuildCatalogState, updateCatalogState, type CatalogUpdate } from '../../../src/catalog/catalog-state.ts';
-import { appendCatalogEvent, initCatalogTables, listCatalogEntries, listCatalogRoles, setCatalogDerivedMark, type CatalogKey } from '../../../src/db/catalog.ts';
+import { appendCatalogEvent, initCatalogTables, listCatalogCategories, listCatalogEntries, listCatalogRoles, setCatalogDerivedMark, type CatalogKey } from '../../../src/db/catalog.ts';
 import { encode } from '../../../src/protocol/codec.ts';
 import { identity, NETWORK_A, type TestIdentity } from './helpers.ts';
 import { mulberry32 } from './replay-builder.ts';
@@ -15,6 +15,7 @@ const founder = await identity(70);
 const others = await Promise.all([71, 72, 73, 74, 75, 76].map(seed => identity(seed)));
 const everyone = [founder, ...others];
 const ITEMS = ['i0', 'i1', 'i2', 'i3', 'i4', 'i5'];
+const CATEGORIES = ['c0', 'c1', 'c2'];
 
 interface Generated {
 	readonly hash: string;
@@ -24,7 +25,8 @@ interface Generated {
 /**
  * A random log as a node would store it: parents always stored first, `via` (and a revocation's
  * target) always among them, everything else random: concurrent branches, edits from stale views,
- * deletes, re-adds with another manifest, grants and revocations by roles that may or may not hold.
+ * deletes, re-adds with another manifest, grants and revocations by roles that may or may not hold,
+ * custom categories created, renamed and deleted concurrently, and puts filed under them.
  */
 function randomLog(seed: number, length: number): Generated[] {
 	const random = mulberry32(seed);
@@ -63,7 +65,10 @@ function randomLog(seed: number, length: number): Generated[] {
 			kind = 'revoke';
 			body = { target };
 			required.push(target);
-		} else if (roll < 0.4) {
+		} else if (roll < 0.28) {
+			kind = 'category';
+			body = random() < 0.3 ? { id: pick(CATEGORIES), deleted: true } : { id: pick(CATEGORIES), name: `cat-${clock}` };
+		} else if (roll < 0.45) {
 			kind = 'delete';
 			body = { lishID: pick(ITEMS) };
 		} else {
@@ -72,6 +77,7 @@ function randomLog(seed: number, length: number): Generated[] {
 			const put: Record<string, unknown> = { lishID, manifest: { hash: 'sha256:' + (random() < 0.85 ? '1' : '2').repeat(64) }, name: `${lishID}-${clock}`, totalSize: 1 + Math.floor(random() * 9), fileCount: 1 };
 			if (random() < 0.4) put['description'] = `text ${clock}`;
 			if (random() < 0.4) put['tags'] = [pick(['a', 'b', 'c']), 'tag'];
+			if (random() < 0.5) put['category'] = pick(CATEGORIES);
 			if (random() < 0.3) put['images'] = [{ hash: 'sha256:' + pick(['3', '4']).repeat(64), mime: 'image/png', size: 10, width: 1, height: 1 }];
 			body = put;
 		}
@@ -112,6 +118,7 @@ function derived(db: Database): unknown {
 	return {
 		entries: listCatalogEntries(db, KEY, true),
 		roles: listCatalogRoles(db, KEY),
+		categories: listCatalogCategories(db, KEY),
 		text: db.query('SELECT lish_id, name, description, tags FROM catalog_entries_fts WHERE network_id = ? ORDER BY lish_id').all(KEY.networkID),
 		images: db.query('SELECT hash, lish_id, mime, size FROM catalog_entry_images WHERE network_id = ? ORDER BY hash, lish_id').all(KEY.networkID),
 	};
