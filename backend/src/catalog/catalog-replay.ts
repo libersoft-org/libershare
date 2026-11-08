@@ -48,10 +48,22 @@ export interface ReplayResult {
 	readonly valid: ReadonlySet<string>;
 }
 
+/**
+ * Parent links of a whole log by storage position (position `i` holds the event with `seq` i + 1),
+ * in compressed rows: the parents of `i` are `links[offsets[i]]` up to `links[offsets[i + 1] - 1]`.
+ * With it, a replay may be given only some of the events and still walk the history between them.
+ */
+export interface ReplayDag {
+	readonly size: number;
+	readonly offsets: ArrayLike<number>;
+	readonly links: ArrayLike<number>;
+}
+
 interface Node {
 	readonly hash: string;
 	readonly seq: number;
 	readonly event: ICatalogEvent;
+	/** Position in the DAG the walks use. */
 	readonly index: number;
 }
 
@@ -59,7 +71,8 @@ interface Node {
 interface ItemTrack {
 	readonly events: readonly Node[];
 	readonly position: ReadonlyMap<string, number>;
-	readonly minSeq: number;
+	/** Lowest DAG position of the item's events: no walk for its predecessors goes below it. */
+	readonly minIndex: number;
 	readonly words: number;
 	/** Positions of the item's deletes. */
 	readonly deletes: Uint32Array;
@@ -88,19 +101,36 @@ interface Incarnation {
 	readonly addedAs: CatalogRole;
 }
 
+/** Renounces of one grant that are taken into account (see `liveRegionOf`). */
+const MAX_COUNTED_RENOUNCES = 16;
+
 /**
  * Derive roles and items from the whole log of one catalog. Pure and deterministic: the result
  * depends only on the set of events, never on delivery order, time or `seq` (which only orders the
  * walk). Rights are judged at each event's causal position (its ancestors), revocations win over
  * concurrent use of the revoked grant, nothing cascades, and concurrent edits of an item are
  * resolved by role, then Peer ID, then event hash.
+ *
+ * Without `dag` the inputs are the whole log. With `dag` (the stored log, `seq` = position + 1) the
+ * inputs may be a part of it, and the result is exact for every input whose decision depends only
+ * on other inputs: each walk still covers the whole history, only the judged events are fewer.
  */
-/** Renounces of one grant that are taken into account (see `liveRegionOf`). */
-const MAX_COUNTED_RENOUNCES = 16;
-
-export function replayCatalog(inputs: readonly ReplayInput[], owner: string, policy: CatalogPolicy = CATALOG_POLICY): ReplayResult {
-	const nodes = [...inputs].sort((a, b) => a.seq - b.seq).map((input, index): Node => ({ ...input, index }));
+export function replayCatalog(inputs: readonly ReplayInput[], owner: string, policy: CatalogPolicy = CATALOG_POLICY, dag?: ReplayDag): ReplayResult {
+	const sorted = [...inputs].sort((a, b) => a.seq - b.seq);
+	const nodes = sorted.map((input, index): Node => ({ ...input, index: dag ? input.seq - 1 : index }));
 	const byHash = new Map(nodes.map(node => [node.hash, node]));
+	const graph = dag ?? dagOf(nodes, byHash);
+	const at: Array<Node | undefined> = dag ? new Array(graph.size) : nodes;
+	if (dag) {
+		for (const node of nodes) {
+			if (!Number.isSafeInteger(node.index) || node.index < 0 || node.index >= graph.size) throw new Error(`replay input ${node.hash} lies outside the log`);
+			at[node.index] = node;
+		}
+	}
+	const { offsets, links } = graph;
+	const pushParents = (stack: number[], position: number): void => {
+		for (let k = offsets[position]!; k < offsets[position + 1]!; k++) stack.push(links[k]!);
+	};
 	const revokesOf = new Map<string, Node[]>();
 	const itemEvents = new Map<string, Node[]>();
 	const categoryEvents = new Map<string, Node[]>();
@@ -113,13 +143,14 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	const may = (role: CatalogRole, action: CatalogAction): boolean => catalogRoleMay(role, action, policy);
 
 	const ancestorsOf = (node: Node): Uint8Array => {
-		const bits = new Uint8Array(nodes.length);
-		const stack = [...node.event.parents];
+		const bits = new Uint8Array(graph.size);
+		const stack: number[] = [];
+		pushParents(stack, node.index);
 		while (stack.length > 0) {
-			const parent = byHash.get(stack.pop()!);
-			if (!parent || bits[parent.index]) continue;
-			bits[parent.index] = 1;
-			stack.push(...parent.event.parents);
+			const parent = stack.pop()!;
+			if (bits[parent]) continue;
+			bits[parent] = 1;
+			pushParents(stack, parent);
 		}
 		return bits;
 	};
@@ -232,7 +263,7 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		events.forEach((node, i) => {
 			if (node.event.kind === 'delete') deletes[i >> 5]! |= 1 << (i & 31);
 		});
-		tracks.set(lishID, { events, position: new Map(events.map((node, i) => [node.hash, i])), minSeq: events[0]!.seq, words, deletes });
+		tracks.set(lishID, { events, position: new Map(events.map((node, i) => [node.hash, i])), minIndex: events[0]!.index, words, deletes });
 	}
 	const trackOf = (node: Node): ItemTrack => tracks.get((node.event as ICatalogEvent<'put' | 'delete'>).body.lishID)!;
 	const has = (bits: Uint32Array, i: number): boolean => ((bits[i >> 5]! >>> (i & 31)) & 1) === 1;
@@ -243,18 +274,19 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	};
 
 	/** Events of the same item reachable from `node` without passing another event of that item. */
-	const nearestItemPredecessors = (track: Pick<ItemTrack, 'position' | 'minSeq'>, node: Node): Node[] => {
+	const nearestItemPredecessors = (track: Pick<ItemTrack, 'position' | 'minIndex'>, node: Node): Node[] => {
 		const found: Node[] = [];
-		const seen = new Set<string>();
-		const stack = [...node.event.parents];
+		const seen = new Set<number>();
+		const stack: number[] = [];
+		pushParents(stack, node.index);
 		while (stack.length > 0) {
-			const hash = stack.pop()!;
-			if (seen.has(hash)) continue;
-			seen.add(hash);
-			const other = byHash.get(hash);
-			if (!other || other.seq < track.minSeq) continue;
-			if (track.position.has(hash)) found.push(other);
-			else stack.push(...other.event.parents);
+			const position = stack.pop()!;
+			// Parents always sit at lower positions, so nothing below the item's first event can lead to it.
+			if (position < track.minIndex || seen.has(position)) continue;
+			seen.add(position);
+			const other = at[position];
+			if (other !== undefined && track.position.has(other.hash)) found.push(other);
+			else pushParents(stack, position);
 		}
 		return found;
 	};
@@ -429,7 +461,7 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	// shortcut: quadratic in the events of one category, fine while only founder and administrators write them; reuse the item summaries if that changes.
 	const categories = new Map<string, string>();
 	for (const [id, events] of categoryEvents) {
-		const track = { position: new Map(events.map((node, i) => [node.hash, i])), minSeq: events[0]!.seq };
+		const track = { position: new Map(events.map((node, i) => [node.hash, i])), minIndex: events[0]!.index };
 		const below = new Map<string, Set<string>>();
 		for (const node of events) {
 			const set = new Set<string>();
@@ -470,6 +502,20 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		});
 	}
 	return { roles, items, categories, valid: validSet };
+}
+
+/** DAG of a whole log given as inputs; parents that are not among them are left out. */
+function dagOf(nodes: readonly Node[], byHash: ReadonlyMap<string, Node>): ReplayDag {
+	const offsets = new Int32Array(nodes.length + 1);
+	const links: number[] = [];
+	for (const node of nodes) {
+		for (const parent of node.event.parents) {
+			const found = byHash.get(parent);
+			if (found) links.push(found.index);
+		}
+		offsets[node.index + 1] = links.length;
+	}
+	return { size: nodes.length, offsets, links };
 }
 
 function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
