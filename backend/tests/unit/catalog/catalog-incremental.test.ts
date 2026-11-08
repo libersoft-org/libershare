@@ -131,7 +131,7 @@ describe('incremental catalog update', () => {
 				const log = randomLog(seed, 60 + Math.floor(random() * 60));
 				const incremental = openDatabase();
 				const dag = new CatalogLogDag();
-				for (let next = 0; next < log.length; ) {
+				for (let next = 0; next < log.length;) {
 					const batch = log.slice(next, next + 1 + Math.floor(random() * 4));
 					next += batch.length;
 					store(incremental, batch);
