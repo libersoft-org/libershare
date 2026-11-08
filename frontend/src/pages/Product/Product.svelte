@@ -7,7 +7,7 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { api } from '../../scripts/api.ts';
 	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type IImageRef } from '@shared';
-	import { catalogImageURL, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
+	import { catalogImageURL, IMAGE_ACCEPT, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
 	import ProductFile from './ProductFile.svelte';
@@ -366,7 +366,7 @@
 					<Button label={`${$t('library.product.category')}: ${categoryLabel(category)}`} position={[0, actionsRow + 4]} onConfirm={nextCategory} />
 				</div>
 				<div class="actions">
-					<input bind:this={fileInput} type="file" accept="image/*" hidden onchange={event => void addImage((event.currentTarget as HTMLInputElement).files?.[0])} />
+					<input bind:this={fileInput} type="file" accept={IMAGE_ACCEPT} hidden onchange={event => void addImage((event.currentTarget as HTMLInputElement).files?.[0])} />
 					<Button label={$t('library.product.addImage')} position={[0, actionsRow + 5]} disabled={busy || images.length >= CATALOG_LIMITS.maxImages} onConfirm={() => fileInput?.click()} />
 					{#each images as image, index (image.hash)}
 						<Button icon="/img/del.svg" label={`${$t('library.product.image')} ${index + 1}`} position={[index + 1, actionsRow + 5]} onConfirm={() => (images = images.filter(other => other.hash !== image.hash))} />

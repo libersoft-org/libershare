@@ -1,5 +1,5 @@
 import { readable, writable, type Readable, type Writable } from 'svelte/store';
-import { type ICatalogCategory, type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
+import { CATALOG_IMAGE_MIMES, CodedError, ErrorCodes, type ICatalogCategory, type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
 import { api } from './api.ts';
 import { connected } from './ws-client.ts';
 
@@ -29,9 +29,9 @@ export function followCatalogEvents(): void {
 
 const imageURLs = new Map<string, Promise<string>>();
 
-/** A peer names the MIME type; anything that is not a plain raster image is kept from running as a page (HTML, SVG). */
+/** A peer names the MIME type; only types every WebView shows are displayed, nothing else runs as a page (HTML, SVG). */
 function safeImageMime(mime: string): string {
-	return /^image\/(png|jpeg|gif|webp|avif|bmp|heic|heif|jxl)$/.test(mime) ? mime : 'application/octet-stream';
+	return CATALOG_IMAGE_MIMES.includes(mime) ? mime : 'application/octet-stream';
 }
 
 /**
@@ -57,8 +57,13 @@ export function releaseCatalogImages(): void {
 	imageURLs.clear();
 }
 
-/** Read a picked file for upload: base64 of the original bytes, and its size if this WebView can decode it. */
+/** `accept` of an image file picker: the types an upload may have. */
+export const IMAGE_ACCEPT: string = CATALOG_IMAGE_MIMES.join(',');
+
+/** Read a picked file for upload: base64 of the original bytes, and its size if this WebView can decode it. Other types than {@link CATALOG_IMAGE_MIMES} are refused. */
 export async function readImageFile(file: File): Promise<{ data: string; mime: string; width: number; height: number }> {
+	// The backend checks the bytes as well; this only saves uploading a file it would refuse.
+	if (!CATALOG_IMAGE_MIMES.includes(file.type)) throw new CodedError(ErrorCodes.CATALOG_IMAGE_UNSUPPORTED, file.type || file.name);
 	const dataURL = await new Promise<string>((resolve, reject) => {
 		const reader = new FileReader();
 		reader.onload = () => resolve(String(reader.result));
@@ -75,7 +80,7 @@ export async function readImageFile(file: File): Promise<{ data: string; mime: s
 	} catch {
 		// Not decodable here: still uploaded unchanged, other systems may show it.
 	}
-	return { data: dataURL.slice(dataURL.indexOf(',') + 1), mime: file.type || 'application/octet-stream', width, height };
+	return { data: dataURL.slice(dataURL.indexOf(',') + 1), mime: file.type, width, height };
 }
 
 /** Enabled networks whose catalog this node follows. */

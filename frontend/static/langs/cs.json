@@ -162,7 +162,8 @@
 			"imageNotFound": "Obrázek se nepodařilo získat od žádného uzlu sítě",
 			"noReportRecipient": "V této síti hlášení nepřijímá nikdo jiný",
 			"reportQueueFull": "V této síti čeká na doručení příliš mnoho vašich hlášení",
-			"categoryNotFound": "Taková kategorie v knihovně není"
+			"categoryNotFound": "Taková kategorie v knihovně není",
+			"imageUnsupported": "Přidat jde jen obrázky PNG, JPEG, GIF, WebP a BMP"
 		},
 		"roles": {
 			"title": "Role",

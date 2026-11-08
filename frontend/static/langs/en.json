@@ -162,7 +162,8 @@
 			"imageNotFound": "No node of the network delivered this image",
 			"noReportRecipient": "Nobody else in this network receives reports",
 			"reportQueueFull": "Too many of your reports wait for delivery in this network",
-			"categoryNotFound": "The library has no such category"
+			"categoryNotFound": "The library has no such category",
+			"imageUnsupported": "Only PNG, JPEG, GIF, WebP and BMP images can be added"
 		},
 		"roles": {
 			"title": "Roles",
