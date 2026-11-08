@@ -48,7 +48,7 @@ A LISH may be signed by its publisher. `publisher` and `signature` are either bo
 
 ### One ID, one manifest
 
-A LISH ID is random and never changes. Once a node has stored a LISH, that ID is bound on that node to the exact manifest version it stored (the catalog manifest hash, see `LISH_NETWORK_PROTOCOL.md`), and the binding outlives deleting the LISH. A manifest with other content under a known ID is refused (`LISH_ID_CONFLICT`), on import with or without overwrite and on download alike. A changed dataset is a new LISH with a new ID. Two nodes that never met can still accept different content under one ID; the conflict is refused when they meet.
+A LISH ID is random and never changes. A node stores one LISH per ID: while it stores one, a manifest with other content under that ID is refused (`LISH_ID_STORED_CONFLICT`), on import with or without overwrite and on download alike. Each ID is also remembered with the exact manifest version it carried (the catalog manifest hash, see `LISH_NETWORK_PROTOCOL.md`), and that memory outlives deleting the LISH: a later manifest with other content under the ID is refused (`LISH_ID_CONFLICT`). The memory is kept per scope. Creating, importing or downloading a LISH outside any library uses the node's own scope; a download from a network's library uses that network's scope and is refused only by what that network took under the ID, never by another network or by a plain import. A changed dataset is a new LISH with a new ID. Two nodes that never met can still accept different content under one ID; the conflict is refused when they meet.
 
 **Signed bytes.** The signature covers the UTF-8 bytes of `libershare/lish-manifest/v1` followed by one line feed (`\n`) and the canonical JSON of the manifest:
 
