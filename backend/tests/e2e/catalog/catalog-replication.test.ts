@@ -177,4 +177,32 @@ describe('catalog replication between three nodes', () => {
 		// node1 kept its verified copy and now serves it to its own peers as well.
 		expect(await nodes[1]!.call('catalog.image', { networkID, hash: ref.hash })).toMatchObject({ size: original.byteLength });
 	}, 120_000);
+
+	it('replicates custom categories, and an item falls back to its automatic category when its category is deleted', async () => {
+		const found = await nodes[0]!.call<ICatalogItemPage>('catalog.list', { networkID, query: 'founder' });
+		const item = found.items[0]!;
+		const category = await nodes[0]!.call<{ id: string; name: string }>('catalog.createCategory', { networkID, name: 'Films' });
+		await nodes[0]!.call('catalog.update', { networkID, lishID: item.lishID, metadata: { category: category.id } });
+		await nodes[0]!.call('catalog.renameCategory', { networkID, id: category.id, name: 'Movies' });
+		for (const i of [1, 2]) {
+			await waitFor(
+				`node${i} sees the renamed category`,
+				() => nodes[i]!.call<Array<{ id: string; name: string }>>('catalog.categories', { networkID }),
+				list => JSON.stringify(list) === JSON.stringify([{ id: category.id, name: 'Movies' }])
+			);
+			await waitFor(
+				`node${i} sees the item filed under it`,
+				() => nodes[i]!.call<{ category?: string }>('catalog.get', { networkID, lishID: item.lishID }),
+				entry => entry.category === category.id
+			);
+		}
+		await nodes[0]!.call('catalog.deleteCategory', { networkID, id: category.id });
+		for (const i of [1, 2])
+			await waitFor(
+				`node${i} drops the category and falls back`,
+				() => nodes[i]!.call<{ category?: string; contentType?: string }>('catalog.get', { networkID, lishID: item.lishID }),
+				entry => entry.category === undefined && entry.contentType === item.contentType
+			);
+		expect(await nodes[2]!.call('catalog.categories', { networkID })).toEqual([]);
+	}, 120_000);
 });
