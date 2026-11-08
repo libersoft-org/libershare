@@ -71,6 +71,12 @@
 		void run(() => (own ? api.catalog.renounce(network.id, entry.role) : api.catalog.revoke(network.id, entry.subject, entry.role as CatalogGrantableRole)), $t('library.roles.revoked'));
 	}
 
+	function recompute(): void {
+		if (!network) return;
+		const id = network.id;
+		void run(() => api.catalog.rebuild(id), $t('library.recomputed'));
+	}
+
 	createNavArea(() => ({ areaID, position, onBack, activate: true }));
 	followCatalogEvents();
 	void loadNetworks().catch(error => addNotification(translateError(error), 'error'));
@@ -124,7 +130,9 @@
 		{:else}
 			<div class="buttons">
 				<Button label={`${$t('library.roles.network')}: ${network?.name ?? ''}`} position={[0, 0]} onConfirm={() => (selected = (selected + 1) % networks.length)} />
+				<Button label={$t('library.recompute')} icon="/img/restart.svg" position={[1, 0]} onConfirm={recompute} />
 			</div>
+			<div class="hint">{$t('library.recomputeHint')}</div>
 			<div role="group" data-mouse-activate-area={areaID}>
 				<Input bind:value={subject} label={$t('library.roles.peerID')} position={[0, 1]} />
 			</div>

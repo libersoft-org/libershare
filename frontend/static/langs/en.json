@@ -165,6 +165,9 @@
 			"categoryNotFound": "The library has no such category",
 			"imageUnsupported": "Only PNG, JPEG, GIF, WebP and BMP images can be added"
 		},
+		"recompute": "Recompute library",
+		"recomputed": "Library recomputed",
+		"recomputeHint": "Normally only items touched by new changes are recomputed. Recompute the whole library from its log if something looks wrong.",
 		"roles": {
 			"title": "Roles",
 			"network": "Network",

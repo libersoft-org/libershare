@@ -165,6 +165,9 @@
 			"categoryNotFound": "Taková kategorie v knihovně není",
 			"imageUnsupported": "Přidat jde jen obrázky PNG, JPEG, GIF, WebP a BMP"
 		},
+		"recompute": "Přepočítat knihovnu",
+		"recomputed": "Knihovna přepočítána",
+		"recomputeHint": "Běžně se přepočítají jen položky, kterých se týkají nové změny. Pokud něco nesedí, přepočítejte celou knihovnu z jejího logu.",
 		"roles": {
 			"title": "Role",
 			"network": "Síť",
