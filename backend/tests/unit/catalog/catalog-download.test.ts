@@ -1,62 +1,102 @@
 import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { ErrorCodes, type IStoredLISH } from '@shared';
+import { ErrorCodes, type IStoredLISH, type LISHid } from '@shared';
 import { initCatalogHandlers } from '../../../src/api/catalog.ts';
 import { catalogGenesisHash, catalogManifestHash } from '../../../src/catalog/catalog-event.ts';
 import { rebuildCatalogState } from '../../../src/catalog/catalog-state.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
 import { initCatalogTables } from '../../../src/db/catalog.ts';
-import { identity, NETWORK_A, signedEvent } from './helpers.ts';
+import { addLISH, assertLishIDFree, deleteLISH, getLISH, initLISHsTables } from '../../../src/db/lishs.ts';
+import { identity, NETWORK_A, NETWORK_B, signedEvent } from './helpers.ts';
 
 const founder = await identity(80);
-const KEY = { networkID: NETWORK_A, genesis: catalogGenesisHash(NETWORK_A) };
+const keyOf = (networkID: string) => ({ networkID, genesis: catalogGenesisHash(networkID) });
 const manifest = (name: string): IStoredLISH => ({ id: 'item', name, created: '2026-11-02T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['aa'] }], directories: [], links: [] }) as IStoredLISH;
+const ITEM = 'item' as LISHid;
 
-async function setup(peers: Record<string, IStoredLISH | Error>, known: string | null = null) {
+type Peers = Record<string, IStoredLISH | Error>;
+
+/**
+ * Catalog handlers over a real LISH database. Each network's library holds `item` pinned to the
+ * manifest named in `pins`; the peers of every network answer from `peers`.
+ */
+async function setup(pins: Record<string, string>, peers: Peers) {
 	const db = new Database(':memory:');
 	initCatalogTables(db);
+	initLISHsTables(db);
 	const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
-	const pinned = manifest('pinned');
-	const put = await signedEvent(founder, { kind: 'put', body: { lishID: 'item', manifest: { hash: catalogManifestHash(pinned) }, name: 'Item', totalSize: 4, fileCount: 1 } });
-	await store.admit(KEY, [put], { sourcePeer: 'test', allowPending: false });
-	rebuildCatalogState(db, KEY, founder.peerID);
-	const imported: string[] = [];
+	for (const [networkID, name] of Object.entries(pins)) {
+		const put = await signedEvent(founder, { catalog: networkID, kind: 'put', body: { lishID: 'item', manifest: { hash: catalogManifestHash(manifest(name)) }, name: 'Item', totalSize: 4, fileCount: 1 } });
+		await store.admit(keyOf(networkID), [put], { sourcePeer: 'test', allowPending: false });
+		rebuildCatalogState(db, keyOf(networkID), founder.peerID);
+	}
+	const imported: Array<{ name: string; scope: string }> = [];
 	const handlers = initCatalogHandlers({
 		db,
-		service: { keyOf: () => KEY } as never,
-		getLISH: () => null,
+		service: { keyOf } as never,
+		getLISH: lishID => getLISH(db, lishID),
 		localPeerID: () => 'self',
-		knownManifestHash: () => known,
+		assertLishIDFree: (lishID, hash, scope) => assertLishIDFree(db, lishID, hash, scope),
 		topicPeers: () => Object.keys(peers),
 		fetchManifest: async peer => {
 			const answer = peers[peer]!;
 			if (answer instanceof Error) throw answer;
 			return answer;
 		},
-		importForDownload: async lish => {
-			imported.push(lish.name!);
+		importForDownload: async (lish, _publisher, scope) => {
+			addLISH(db, { ...lish, directory: '/downloads/item' }, { scope });
+			imported.push({ name: lish.name!, scope });
 			return { lishID: lish.id };
 		},
 	});
-	return { handlers, imported, pinned };
+	return { db, handlers, imported, peers };
 }
 
 describe('download from the library', () => {
 	it('skips peers offering another manifest under the ID and imports only the pinned one', async () => {
-		const { handlers, imported } = await setup({ liar: manifest('other content'), broken: new Error('unreachable'), honest: manifest('pinned') });
+		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { liar: manifest('other content'), broken: new Error('unreachable'), honest: manifest('pinned') });
 		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'honest' });
-		expect(imported).toEqual(['pinned']);
+		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
+		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', alreadyHave: true });
 	});
 
 	it('imports nothing when no peer offers the pinned manifest', async () => {
-		const { handlers, imported } = await setup({ liar: manifest('other content') });
+		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { liar: manifest('other content') });
 		await expect(handlers.download({ networkID: NETWORK_A, lishID: 'item' })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
 		expect(imported).toEqual([]);
 	});
 
-	it('refuses when this node already knows the ID with other content', async () => {
-		const { handlers, imported } = await setup({ honest: manifest('pinned') }, catalogManifestHash(manifest('older local content')));
+	it('refuses other content this network took under the ID, also after it was deleted', async () => {
+		const { db, handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { honest: manifest('pinned') });
+		addLISH(db, { ...manifest('older content'), directory: '/x' }, { scope: NETWORK_A });
+		deleteLISH(db, ITEM);
 		await expect(handlers.download({ networkID: NETWORK_A, lishID: 'item' })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
 		expect(imported).toEqual([]);
+	});
+
+	it('is not refused by what a plain import once stored under the ID', async () => {
+		const { db, handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { honest: manifest('pinned') });
+		addLISH(db, { ...manifest('older content'), directory: '/x' });
+		deleteLISH(db, ITEM);
+		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'honest' });
+		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
+	});
+
+	it('another network poisoning the ID blocks the genuine item only while its fake copy is stored', async () => {
+		const peers: Peers = { evil: manifest('fake') };
+		const { db, handlers, imported } = await setup({ [NETWORK_A]: 'fake', [NETWORK_B]: 'genuine' }, peers);
+		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'evil' });
+
+		delete peers['evil'];
+		peers['honest'] = manifest('genuine');
+		await expect(handlers.download({ networkID: NETWORK_B, lishID: 'item' })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
+
+		deleteLISH(db, ITEM);
+		expect(await handlers.download({ networkID: NETWORK_B, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'honest' });
+		expect(imported).toEqual([
+			{ name: 'fake', scope: NETWORK_A },
+			{ name: 'genuine', scope: NETWORK_B },
+		]);
+		expect(getLISH(db, ITEM)?.name).toBe('genuine');
 	});
 });

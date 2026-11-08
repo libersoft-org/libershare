@@ -87,7 +87,7 @@ describe('failed overwrite import', () => {
 		dataServer.add(original as never);
 		// A regular file where the download directory's parent should be: mkdir must fail.
 		writeFileSync(join(base, 'blocker'), 'not a directory');
-		await expect(handlers.importManifest({ ...original } as never, join(base, 'blocker'), { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.not.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
+		await expect(handlers.importManifest({ ...original } as never, join(base, 'blocker'), { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.not.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
 		expect(dataServer.get('kept-record' as never)?.name).toBe('kept-record');
 		expect(dataServer.get('kept-record' as never)?.directory).toBe(join(base, 'original'));
 	});
@@ -121,7 +121,7 @@ describe('failed overwrite import', () => {
 	it('refuses an overwrite with another name as another manifest before preparing any directory', async () => {
 		const original = { id: 'kept-by-id', name: 'kept-by-id', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: ['c0'] }], directory: join(base, 'first-by-id') } as const;
 		dataServer.add(original as never);
-		await expect(handlers.importManifest({ ...original, name: 'renamed' } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_CONFLICT });
+		await expect(handlers.importManifest({ ...original, name: 'renamed' } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
 		expect(existsSync(join(base, 'renamed'))).toBe(false);
 		expect(dataServer.get('kept-by-id' as never)?.name).toBe('kept-by-id');
 	});

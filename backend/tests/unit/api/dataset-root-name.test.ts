@@ -71,7 +71,7 @@ it('preserves the previous record when an unsafe import requests overwrite', asy
 it('refuses an overwrite import with another name as another manifest, keeping the previous record', async () => {
 	const id = crypto.randomUUID();
 	data.add({ id, name: 'Original', created: '2026-01-01T00:00:00Z', chunkSize: 4, checksumAlgo: 'sha256', directory: target, files: [] });
-	await expect(handlers.importFromJSON({ json: JSON.stringify({ id, name: '..', created: '2026-01-01T00:00:00Z', chunkSize: 4, checksumAlgo: 'sha256', files: [] }), downloadPath: target, overwrite: true })).rejects.toMatchObject({ code: 'LISH_ID_CONFLICT' });
+	await expect(handlers.importFromJSON({ json: JSON.stringify({ id, name: '..', created: '2026-01-01T00:00:00Z', chunkSize: 4, checksumAlgo: 'sha256', files: [] }), downloadPath: target, overwrite: true })).rejects.toMatchObject({ code: 'LISH_ID_STORED_CONFLICT' });
 	expect(data.get(id)?.name).toBe('Original');
 	expect(data.get(id)?.directory).toBe(target);
 });

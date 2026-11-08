@@ -676,7 +676,7 @@ describe('addLISH – upsert preserves enabled flags', () => {
 		setUploadEnabled(db, TEST_LISH_ID, true);
 		const before = getLISH(db, TEST_LISH_ID)!;
 
-		expect(() => addLISH(db, { ...before, name: 'Updated Name' })).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_ID_CONFLICT }));
+		expect(() => addLISH(db, { ...before, name: 'Updated Name' })).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_ID_STORED_CONFLICT }));
 
 		expect(getUploadEnabledLishs(db).has(TEST_LISH_ID)).toBe(true);
 		expect(getLISH(db, TEST_LISH_ID)!.name).toBe(before.name);

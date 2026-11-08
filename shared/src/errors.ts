@@ -26,8 +26,11 @@ const errorCodes = [
 	'LISH_CREATE_CANCELLED',
 	'LISH_INVALID_SIGNATURE',
 	'LISH_PUBLISHER_MISMATCH',
-	// This LISH ID is already known here with another manifest; an ID never carries other content.
+	// This LISH ID was already used here with another manifest (on this node outside any library,
+	// or in this network's library); an ID never carries other content there, not even after a delete.
 	'LISH_ID_CONFLICT',
+	// A LISH with this ID is stored on this node with other content; one ID holds one LISH.
+	'LISH_ID_STORED_CONFLICT',
 	'LISH_SIGNING_UNSUPPORTED_KEY',
 	'PATH_ACCESS_DENIED',
 	'INVALID_FILE_INDEX',

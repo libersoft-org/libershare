@@ -13,6 +13,8 @@ const LISHS_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 	['publisher', 'TEXT DEFAULT NULL'],
 	['signature', 'TEXT DEFAULT NULL'],
 	['verify_pending', 'BOOL NOT NULL DEFAULT FALSE'],
+	// Hash of the manifest stored under this ID, as it was received (see catalogManifestHash).
+	['manifest_hash', 'TEXT DEFAULT NULL'],
 ];
 
 /**
@@ -26,15 +28,6 @@ export function initLISHsTables(db: Database): void {
 }
 
 function createLISHsSchema(db: Database): void {
-	// Every LISH ID this node has ever stored and the manifest it carried. Deleting the LISH keeps
-	// the row: an ID once used never carries other content here. Only a reset of downloads clears it.
-	db.run(`
-		CREATE TABLE IF NOT EXISTS lish_id_history (
-			lish_id        TEXT PRIMARY KEY,
-			manifest_hash  TEXT NOT NULL,
-			first_seen     INTEGER NOT NULL
-		)
-	`);
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishs (
 			id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,6 +62,7 @@ function createLISHsSchema(db: Database): void {
 			throw new Error(`Cannot add column lishs.${column}: ${(error as Error).message}`, { cause: error });
 		}
 	}
+	createLishIDHistory(db);
 
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishs_files (
@@ -137,6 +131,37 @@ function createLISHsSchema(db: Database): void {
 		root TEXT NOT NULL,
 		PRIMARY KEY (lish_id, is_final)
 	)`);
+}
+
+/**
+ * The LISH IDs each scope has seen and the manifest each carried: scope '' is this node outside any
+ * library, a network ID is that network's library. Deleting the LISH keeps the rows, so an ID once
+ * used never carries other content in that scope; only a reset of downloads clears them. Scopes are
+ * independent: what one network's library downloaded never refuses a download in another one.
+ */
+function createLishIDHistory(db: Database): void {
+	const columns = db
+		.query<{ name: string }, []>('PRAGMA table_info(lish_id_history)')
+		.all()
+		.map(c => c.name);
+	// Older databases kept one node-wide row per ID, whatever stored it. It becomes the node scope:
+	// a plain import still meets everything it met before, a library download no longer does.
+	const nodeWide = columns.length > 0 && !columns.includes('scope');
+	if (nodeWide) db.run('ALTER TABLE lish_id_history RENAME TO lish_id_history_node');
+	db.run(`
+		CREATE TABLE IF NOT EXISTS lish_id_history (
+			scope          TEXT NOT NULL,
+			lish_id        TEXT NOT NULL,
+			manifest_hash  TEXT NOT NULL,
+			first_seen     INTEGER NOT NULL,
+			PRIMARY KEY (scope, lish_id)
+		)
+	`);
+	if (!nodeWide) return;
+	db.run("INSERT INTO lish_id_history (scope, lish_id, manifest_hash, first_seen) SELECT '', lish_id, manifest_hash, first_seen FROM lish_id_history_node");
+	// The node-wide row recorded the manifest a stored LISH was received with; it is that copy's content.
+	db.run('UPDATE lishs SET manifest_hash = (SELECT manifest_hash FROM lish_id_history_node h WHERE h.lish_id = lishs.lish_id) WHERE manifest_hash IS NULL');
+	db.run('DROP TABLE lish_id_history_node');
 }
 
 /**

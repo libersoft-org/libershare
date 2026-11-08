@@ -361,15 +361,16 @@ export class APIServer {
 			service: this.catalog,
 			getLISH: lishID => this.dataServer.get(lishID),
 			localPeerID: () => this.networks.getNetwork().getNodeInfo()?.peerID,
-			knownManifestHash: lishID => this.dataServer.knownManifestHash(lishID),
+			assertLishIDFree: (lishID, manifestHash, scope) => this.dataServer.assertLishIDFree(lishID, manifestHash, scope),
 			topicPeers: networkID => this.networks.getTopicPeers(networkID),
 			fetchManifest: (peerID, lishID, expectedPublisher) => withLISHClient(this.networks.getRunningNetwork(), peerID, this.peerReadAbort.signal, client => client.requestManifest(lishID, undefined, expectedPublisher)),
-			importForDownload: (manifest, expectedPublisher) =>
+			importForDownload: (manifest, expectedPublisher, scope) =>
 				_lishs.runMutation(() =>
 					_lishs.importManifestAdmitted(manifest, this.settings.get('storage.downloadPath') ?? `~/${productName}/finished/`, {
 						enableSharing: this.settings.get('network.autoStartSharing') ?? true,
 						enableDownloading: true,
 						expectedPublisher,
+						scope,
 					})
 				),
 		});

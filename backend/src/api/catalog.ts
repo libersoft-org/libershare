@@ -50,14 +50,14 @@ export interface CatalogHandlerDeps {
 	readonly service: CatalogService;
 	getLISH(lishID: LISHid): IStoredLISH | null;
 	localPeerID(): string | undefined;
-	/** Manifest hash this node first stored under an ID, kept after a delete. */
-	knownManifestHash(lishID: LISHid): string | null;
+	/** Refuse a manifest under an ID the stored LISH or the history of `scope` holds with other content. */
+	assertLishIDFree(lishID: LISHid, manifestHash: string, scope: string): void;
 	/** Peers of the network's topic, best first. */
 	topicPeers(networkID: string): string[];
 	/** Fetch a manifest from one peer; the signature and expected publisher are checked by the client. */
 	fetchManifest(peerID: string, lishID: LISHid, expectedPublisher: string | null): Promise<IStoredLISH>;
-	/** Import a verified manifest and start downloading it. */
-	importForDownload(manifest: IStoredLISH, expectedPublisher: string | null): Promise<{ lishID: string }>;
+	/** Import a verified manifest into the history of network `scope` and start downloading it. */
+	importForDownload(manifest: IStoredLISH, expectedPublisher: string | null, scope: string): Promise<{ lishID: string }>;
 }
 
 /** The public form of a derived item row. */
@@ -316,21 +316,17 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 		/**
 		 * Download a library item. Only a manifest whose hash equals the pinned hash of the item (and
 		 * whose publisher matches, when the item names one) is imported; a peer offering anything else
-		 * is skipped. Once stored, the ID is bound to that manifest, so no later answer can change it.
+		 * is skipped. Once stored, the ID is bound to that manifest in this network's history, so no
+		 * later answer can change it here. Only that history and the LISH stored now can refuse it:
+		 * what another network's library or a plain import once took under the ID does not.
 		 */
 		async download(p) {
 			assert(p, ['networkID', 'lishID']);
 			const key = keyOf(p.networkID);
 			const lishID = lishIDOf(p.lishID);
 			const item = liveItem(key, lishID);
-			const known = deps.knownManifestHash(lishID as LISHid);
-			if (known !== null && known !== item.manifestHash) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lishID);
-			// A local copy decides by its own content, recorded binding or not.
-			const local = deps.getLISH(lishID as LISHid);
-			if (local) {
-				if (catalogManifestHash(local) !== item.manifestHash) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lishID);
-				return { lishID, alreadyHave: true };
-			}
+			deps.assertLishIDFree(lishID as LISHid, item.manifestHash, key.networkID);
+			if (deps.getLISH(lishID as LISHid)) return { lishID, alreadyHave: true };
 			const publisher = item.manifestPublisher ?? null;
 			const self = deps.localPeerID();
 			let lastError: unknown = new CodedError(ErrorCodes.PEER_UNREACHABLE, 'no peer of the network offers this item');
@@ -347,7 +343,7 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 					lastError = new CodedError(ErrorCodes.LISH_ID_CONFLICT, `peer ${peer.slice(0, 12)} offers another manifest`);
 					continue;
 				}
-				const imported = await deps.importForDownload(manifest, publisher);
+				const imported = await deps.importForDownload(manifest, publisher, key.networkID);
 				return { lishID: imported.lishID, peerID: peer };
 			}
 			throw lastError;

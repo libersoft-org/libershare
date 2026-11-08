@@ -482,7 +482,7 @@ export class Downloader {
 			}
 			// Another manifest under an ID this node already knows: that peer serves other content,
 			// so it is dropped and the next pass asks someone else instead of the same peer again.
-			if (error instanceof CodedError && error.code === ErrorCodes.LISH_ID_CONFLICT) {
+			if (error instanceof CodedError && (error.code === ErrorCodes.LISH_ID_CONFLICT || error.code === ErrorCodes.LISH_ID_STORED_CONFLICT)) {
 				console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${peerID.slice(0, 12)} offers other content under this ID`);
 				this.peerManager.remove(peerID, 'drop');
 				return false;

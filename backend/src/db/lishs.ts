@@ -19,32 +19,55 @@ export * from './lishs-queries.ts';
 
 // -- Public API --
 
+/** Scope of LISHs stored outside any network library: created here, imported, or fetched from a peer. */
+export const LOCAL_LISH_SCOPE = '';
+
 /**
- * Record the manifest of every stored LISH from before the ID binding existed, so deleting it
- * later still leaves its ID bound. One pass at start; a row already recorded costs nothing.
+ * Record the manifest of every stored LISH from before the hash was kept with it, so it decides
+ * conflicts like any other and deleting it later still leaves its ID bound here. One pass at
+ * start; a LISH already recorded costs nothing.
  */
 export function backfillLishIDHistory(db: Database): number {
-	const missing = db.query<{ lish_id: string }, []>('SELECT lish_id FROM lishs WHERE lish_id NOT IN (SELECT lish_id FROM lish_id_history)').all();
+	const missing = db.query<{ lish_id: string }, []>('SELECT lish_id FROM lishs WHERE manifest_hash IS NULL').all();
 	for (const { lish_id } of missing) {
 		const lish = getLISH(db, lish_id as LISHid);
-		if (lish) db.run('INSERT OR IGNORE INTO lish_id_history (lish_id, manifest_hash, first_seen) VALUES (?, ?, ?)', [lish_id, catalogManifestHash(lish), Date.now()]);
+		if (!lish) continue;
+		const hash = catalogManifestHash(lish);
+		db.run('UPDATE lishs SET manifest_hash = ? WHERE lish_id = ?', [hash, lish_id]);
+		db.run('INSERT OR IGNORE INTO lish_id_history (scope, lish_id, manifest_hash, first_seen) VALUES (?, ?, ?, ?)', [LOCAL_LISH_SCOPE, lish_id, hash, Date.now()]);
 	}
 	return missing.length;
 }
 
-/** Manifest hash this node first stored under `lishID`, also after the LISH was deleted. */
-export function knownManifestHash(db: Database, lishID: LISHid): string | null {
-	return db.query<{ manifest_hash: string }, [string]>('SELECT manifest_hash FROM lish_id_history WHERE lish_id = ?').get(lishID)?.manifest_hash ?? null;
+/** Manifest hash `scope` first saw under `lishID`, also after the LISH was deleted. */
+export function knownManifestHash(db: Database, lishID: LISHid, scope: string = LOCAL_LISH_SCOPE): string | null {
+	return db.query<{ manifest_hash: string }, [string, string]>('SELECT manifest_hash FROM lish_id_history WHERE scope = ? AND lish_id = ?').get(scope, lishID)?.manifest_hash ?? null;
+}
+
+/** Manifest hash of the LISH stored under `lishID`, or null when none is stored. */
+export function storedManifestHash(db: Database, lishID: LISHid): string | null {
+	const row = db.query<{ manifest_hash: string | null }, [string]>('SELECT manifest_hash FROM lishs WHERE lish_id = ?').get(lishID);
+	if (!row) return null;
+	return row.manifest_hash ?? catalogManifestHash(getLISH(db, lishID)!);
 }
 
 /**
- * Remember that `lishID` carries the manifest `manifestHash`, or refuse with `LISH_ID_CONFLICT`
- * when this node already knows that ID with another manifest. Run inside the storing transaction.
+ * Refuse a manifest `manifestHash` under `lishID`: with `LISH_ID_STORED_CONFLICT` while this node
+ * stores other content under the ID (one LISH per ID, whatever scope stored it), and with
+ * `LISH_ID_CONFLICT` when `scope` has seen the ID with another manifest, also after a delete.
+ * Other scopes are not consulted: a network's library is never refused by what another one did.
  */
-export function recordLishID(db: Database, lishID: LISHid, manifestHash: string): void {
-	const known = knownManifestHash(db, lishID);
+export function assertLishIDFree(db: Database, lishID: LISHid, manifestHash: string, scope: string): void {
+	const stored = storedManifestHash(db, lishID);
+	if (stored !== null && stored !== manifestHash) throw new CodedError(ErrorCodes.LISH_ID_STORED_CONFLICT, lishID);
+	const known = knownManifestHash(db, lishID, scope);
 	if (known !== null && known !== manifestHash) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lishID);
-	if (known === null) db.run('INSERT INTO lish_id_history (lish_id, manifest_hash, first_seen) VALUES (?, ?, ?)', [lishID, manifestHash, Date.now()]);
+}
+
+/** {@link assertLishIDFree}, then remember the ID in `scope`. Run inside the storing transaction. */
+export function recordLishID(db: Database, lishID: LISHid, manifestHash: string, scope: string): void {
+	assertLishIDFree(db, lishID, manifestHash, scope);
+	db.run('INSERT OR IGNORE INTO lish_id_history (scope, lish_id, manifest_hash, first_seen) VALUES (?, ?, ?, ?)', [scope, lishID, manifestHash, Date.now()]);
 }
 
 export function lishExists(db: Database, lishID: LISHid): boolean {
@@ -56,6 +79,8 @@ export function lishExists(db: Database, lishID: LISHid): boolean {
 export interface AddLISHOptions {
 	/** Refuse with `LISH_ALREADY_EXISTS` when the ID is already stored (checked inside the write). */
 	readonly requireNew?: boolean;
+	/** Whose history the ID is checked against and recorded in; {@link LOCAL_LISH_SCOPE} when omitted. */
+	readonly scope?: string;
 }
 
 export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions = {}): void {
@@ -66,11 +91,12 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 		if (stored && options.requireNew) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		const publisher = lish.publisher ?? null;
 		if (stored && stored.publisher !== publisher) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${stored.publisher ?? 'unsigned'}, received ${publisher ?? 'unsigned'}`);
-		recordLishID(db, lish.id as LISHid, catalogManifestHash(lish));
+		const manifestHash = catalogManifestHash(lish);
+		recordLishID(db, lish.id as LISHid, manifestHash, options.scope ?? LOCAL_LISH_SCOPE);
 		// Upsert main record — preserves upload_enabled/download_enabled on conflict
 		db.run(
-			`INSERT INTO lishs (lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO lishs (lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature, manifest_hash)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(lish_id) DO UPDATE SET
 			   name = excluded.name,
 			   description = excluded.description,
@@ -80,8 +106,9 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 			   directory = excluded.directory,
 			   final_directory = excluded.final_directory,
 			   publisher = excluded.publisher,
-			   signature = excluded.signature`,
-			[lish.id, lish.name ?? null, lish.description ?? null, lish.created ?? null, lish.chunkSize, lish.checksumAlgo, lish.directory ?? null, lish.finalDirectory ?? null, publisher, lish.signature ?? null]
+			   signature = excluded.signature,
+			   manifest_hash = excluded.manifest_hash`,
+			[lish.id, lish.name ?? null, lish.description ?? null, lish.created ?? null, lish.chunkSize, lish.checksumAlgo, lish.directory ?? null, lish.finalDirectory ?? null, publisher, lish.signature ?? null, manifestHash]
 		);
 		// A signed body is replaced whole: a collection it leaves out is empty, never "keep the old
 		// rows", or the stored body would no longer match its signature.

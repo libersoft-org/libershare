@@ -60,7 +60,7 @@ describe('addLISH keeps the stored publisher', () => {
 			const db = createTestDB();
 			addLISH(db, (await sign(manifest({ directories: [{ path: 'old' }], links: [{ path: 'l', target: 'a.txt' }] }), keyA)) as IStoredLISH);
 			const signed = (await sign(replacement as ILISH, keyA)) as IStoredLISH;
-			expect(() => addLISH(db, signed)).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_ID_CONFLICT }));
+			expect(() => addLISH(db, signed)).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_ID_STORED_CONFLICT }));
 			const stored = getLISH(db, ID)!;
 			expect(stored.directories).toEqual([{ path: 'old' }]);
 			expect(stored.links).toHaveLength(1);

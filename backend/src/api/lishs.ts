@@ -16,6 +16,7 @@ import { catalogManifestHash } from '../catalog/catalog-event.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { assertExpectedPublisher, verifyManifestSignature, type ExpectedPublisher } from '../lish/manifest-signature.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
+import { LOCAL_LISH_SCOPE } from '../db/lishs.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -108,12 +109,22 @@ interface LISHsHandlers {
 	finalizeDownloadAdmitted: (lishID: string) => Promise<SuccessResponse>;
 	importManifest: (lish: ILISH, downloadPath: string, opts?: { overwrite?: boolean; enableSharing?: boolean; enableDownloading?: boolean }) => Promise<ImportLISHResponse>; // Shared import entrypoint
 	/** As {@link LISHsHandlers.importManifest}, for a caller that already holds mutation admission. */
-	importManifestAdmitted: (lish: ILISH, downloadPath: string, opts?: { overwrite?: boolean; enableSharing?: boolean; enableDownloading?: boolean; expectedPublisher?: ExpectedPublisher }) => Promise<ImportLISHResponse>;
+	importManifestAdmitted: (lish: ILISH, downloadPath: string, opts?: ImportManifestOptions) => Promise<ImportLISHResponse>;
 	pauseMutations: () => Promise<void>;
 	/** Pause verification without discarding the user's queue during a network restart. */
 	pauseForNetworkRestart: () => Promise<void>;
 	resumeMutations: () => void;
 	runMutation: <T>(operation: () => Promise<T>) => Promise<T>;
+}
+
+/** Options of {@link LISHsHandlers.importManifestAdmitted}. */
+export interface ImportManifestOptions {
+	overwrite?: boolean;
+	enableSharing?: boolean;
+	enableDownloading?: boolean;
+	expectedPublisher?: ExpectedPublisher;
+	/** History the ID is checked against and recorded in: a network ID for a library download, else the node's own. */
+	scope?: string;
 }
 
 /** Synchronous admission gate plus drain barrier for LISH state mutations. */
@@ -387,7 +398,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * broadcasts, applies sharing/downloading flags, and starts verification.
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean }): Promise<void> {
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; scope?: string }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
@@ -396,7 +407,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			await dataset.close();
 		}
-		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false });
+		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, scope: opts.scope ?? LOCAL_LISH_SCOPE });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
@@ -412,7 +423,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		enqueueVerification(lish.id);
 	}
 
-	async function importCommon(lish: ILISH, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean, expectedPublisher?: ExpectedPublisher): Promise<ImportLISHResponse> {
+	async function importCommon(lish: ILISH, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean, expectedPublisher?: ExpectedPublisher, scope: string = LOCAL_LISH_SCOPE): Promise<ImportLISHResponse> {
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -420,14 +431,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		assertExpectedPublisher(signature, expectedPublisher);
 		// Owning the ID from here on: the stored state is re-read and a conflicting publisher refused
 		// before any existing work is stopped or any directory prepared.
-		return withLISHOwnership(lish.id, () => importOwned(lish, signature.signed ? signature.publisher : null, downloadPath, overwrite, enableSharing, enableDownloading));
+		return withLISHOwnership(lish.id, () => importOwned(lish, signature.signed ? signature.publisher : null, downloadPath, overwrite, enableSharing, enableDownloading, scope));
 	}
 
-	async function importOwned(lish: ILISH, publisher: string | null, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
+	async function importOwned(lish: ILISH, publisher: string | null, downloadPath: string, overwrite: boolean, enableSharing: boolean | undefined, enableDownloading: boolean | undefined, scope: string): Promise<ImportLISHResponse> {
 		const existing = dataServer.get(lish.id);
 		// Checked before anything is prepared on disk; the storing transaction checks it again.
-		const known = dataServer.knownManifestHash(lish.id as LISHid);
-		if (known !== null && known !== catalogManifestHash(lish)) throw new CodedError(ErrorCodes.LISH_ID_CONFLICT, lish.id);
+		dataServer.assertLishIDFree(lish.id as LISHid, catalogManifestHash(lish), scope);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		if (existing && (existing.publisher ?? null) !== publisher) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${existing.publisher ?? 'unsigned'}, received ${publisher ?? 'unsigned'}`);
 		const dirName = datasetRootName(lish);
@@ -472,7 +482,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing });
+		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, scope });
 		return { lishID: lish.id, directory };
 	}
 
@@ -920,8 +930,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return runMutation(() => importManifestAdmitted(lish, downloadPath, opts));
 	}
 
-	async function importManifestAdmitted(lish: ILISH, downloadPath: string, opts?: { overwrite?: boolean; enableSharing?: boolean; enableDownloading?: boolean; expectedPublisher?: ExpectedPublisher }): Promise<ImportLISHResponse> {
-		return importCommon(lish, downloadPath, opts?.overwrite ?? false, opts?.enableSharing, opts?.enableDownloading, opts?.expectedPublisher);
+	async function importManifestAdmitted(lish: ILISH, downloadPath: string, opts?: ImportManifestOptions): Promise<ImportLISHResponse> {
+		return importCommon(lish, downloadPath, opts?.overwrite ?? false, opts?.enableSharing, opts?.enableDownloading, opts?.expectedPublisher, opts?.scope);
 	}
 
 	async function pauseMutations(): Promise<void> {
