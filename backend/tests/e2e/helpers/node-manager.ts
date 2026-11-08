@@ -212,7 +212,7 @@ export function getNodeListenAddresses(index: number): string[] {
 	return [...node.listenAddresses];
 }
 
-export function nodeTransferProbe(index: number, command: ProbeCommand, lishID?: string): Promise<void> {
+export function nodeTransferProbe(index: number, command: ProbeCommand, lishID?: string, address?: string): Promise<void> {
 	const node = nodes[index];
 	if (!node || node.process.exitCode !== null) return Promise.reject(new Error(`node${index} is not running`));
 	const id = ++probeID;
@@ -226,7 +226,7 @@ export function nodeTransferProbe(index: number, command: ProbeCommand, lishID?:
 		const timer = setTimeout(() => finish(`node${index} transfer probe ${command} timed out`), 30_000);
 		node.probes.set(id, finish);
 		try {
-			const request: ProbeRequest = { type: 'transfer-probe', id, command, lishID };
+			const request: ProbeRequest = { type: 'transfer-probe', id, command, lishID, address };
 			node.process.send(request);
 		} catch (error) {
 			finish(String(error));
