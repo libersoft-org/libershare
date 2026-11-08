@@ -154,7 +154,8 @@ describe('incremental catalog update', () => {
 			}
 			// The property means something only if most updates really were incremental.
 			expect(modes.incremental).toBeGreaterThan(modes.full * 2);
-		});
+			// 40 seeds with a full replay after every batch take ~5 s under a loaded full-suite run.
+		}, 60_000);
 	}
 
 	it('judges a trial event exactly like a full replay', () => {
