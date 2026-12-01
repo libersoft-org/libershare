@@ -39,8 +39,8 @@ export function catalogLimits(cap: { readonly maxEvents?: unknown; readonly maxB
 }
 
 /**
- * Budgets of item images (plan 4.7). The original bytes are never changed; these only bound memory
- * and transfer. Proposals until measured; how long originals are kept is an open owner decision.
+ * Budgets of item images. The original bytes are never changed; these only bound memory and
+ * transfer. Proposals until measured.
  */
 export const CATALOG_IMAGE_LIMITS = {
 	/** Largest original image accepted from the UI or a peer. */

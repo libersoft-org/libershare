@@ -406,7 +406,7 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		}
 		// An ID once used never carries other content, not even after a deletion.
 		if (view.bound !== undefined && hashOf(node) !== view.bound) return false;
-		// shortcut: an ID that ended in a conflict stays unused for good, until the owner picks how content comes back (Deck 963).
+		// shortcut: an ID that ended in a conflict stays unused for good; letting content back needs a rule for who may bring it, in a new rules version.
 		if (view.state === 'deleted' && everContested(view.summary)) return false;
 		if (view.state === 'none' || (view.state === 'deleted' && policy.readdAfterDelete === 'readd')) {
 			if (!may(role, 'item:add')) return false;

@@ -45,22 +45,22 @@ export const CATALOG_PERMISSIONS: Readonly<Record<CatalogRole, ReadonlySet<Catal
 
 /**
  * How an item is treated after it was deleted, when someone puts the same ID and manifest again.
- * - `readd`: a new item owned by whoever puts it, needing only the right to add (owner's
- *   correction of 30 Oct 2026; safeguards against undoing moderation are still open);
+ * - `readd`: a new item owned by whoever puts it, needing only the right to add (it lets a
+ *   publisher undo a moderator's deletion by adding the item again);
  * - `restore`: the same item comes back with its original owner, and undoing someone else's
- *   deletion needs the right to edit their items (the earlier matrix row).
+ *   deletion needs the right to edit their items.
  */
 export type CatalogReaddPolicy = 'readd' | 'restore';
 
-/** Policy choices that are still open with the owner, in one place. */
 /**
  * What concurrent first adds of one LISH ID with different manifests mean. `hide`: the item is in
  * conflict, neither shown nor downloadable nor editable, until a role allowed to remove it deletes
  * it. `strongest`: the strongest add wins (lets a publisher whose grant predates an item replace
- * its content with a back-dated add, see review of 2 Nov 2026).
+ * its content with a back-dated add).
  */
 export type CatalogConflictPolicy = 'hide' | 'strongest';
 
+/** Policy choices of one rules version, in one place. */
 export interface CatalogPolicy {
 	readonly readdAfterDelete: CatalogReaddPolicy;
 	readonly concurrentFirstPuts: CatalogConflictPolicy;

@@ -1,7 +1,7 @@
 /**
- * Replay cost of the catalog (plan 4.8). Not part of the test suites; run by hand on the machine to
+ * Replay cost of the catalog. Not part of the test suites; run by hand on the machine to
  * measure, from source (`bun tests/perf/catalog-replay.bench.ts`) or compiled for another one.
- * Target of the plan: 50 000 events with 100 revocations replayed in under 1 s, and an ordinary
+ * Target: 50 000 events with 100 revocations replayed in under 1 s, and an ordinary
  * batch (one gossip event) applied in under 200 ms.
  */
 import { Database } from 'bun:sqlite';
@@ -48,7 +48,7 @@ function measure(name: string, builder: DagBuilder): void {
 	measure('wide', builder);
 }
 
-// The plan's case: 100 publishers are revoked after their writes, which stay valid.
+// 100 publishers are revoked after their writes, which stay valid.
 {
 	const builder = new DagBuilder(founder);
 	const grants = publishers.map(p => builder.grant(founder, p, 'publisher'));
@@ -60,7 +60,7 @@ function measure(name: string, builder: DagBuilder): void {
 	for (let p = 0; p < grants.length; p++) builder.revoke(founder, grants[p]!, { after: [tips[p]!] });
 	measure('revocations', builder);
 }
-// One publisher edits one item over and over (review of 2 Nov 2026: was quadratic).
+// One publisher edits one item over and over (was quadratic once).
 {
 	const builder = new DagBuilder(founder);
 	const grant = builder.grant(founder, publishers[0]!, 'publisher');
