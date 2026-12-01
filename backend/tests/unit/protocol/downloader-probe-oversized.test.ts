@@ -29,6 +29,11 @@ useNetworkSettings(
 		}) as SettingsData['network']
 );
 const priv = (o: unknown): Record<string, any> => o as unknown as Record<string, any>;
+/** Wait for everything the downloader started on its own (discovery rounds, reconnects) to end. */
+async function settled(dl: unknown): Promise<void> {
+	const active = priv(dl)['activeLifecyclePromises'] as Set<Promise<unknown>>;
+	while (active.size > 0) await Promise.allSettled([...active]);
+}
 
 /** Manifest declaring a chunk size well past the limit set below. */
 function oversizedManifest(): IStoredLISH {
@@ -134,9 +139,36 @@ test('the same answer is terminal while the manifest is still missing and no oth
 	priv(dl)['lish'] = null;
 
 	await priv(dl)['probeTopicPeers']();
+	// Not yet: the refusal came from the probe itself, so one more round asks around first.
+	expect(dl.getError()).toBeNull();
+	await settled(dl);
 
 	expect(priv(dl)['state']).toBe('error');
 	expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
+});
+
+test('a peer answering first with an over-limit size does not end the download when asking around finds an honest one', async () => {
+	chunkLimit = CHUNK_LIMIT;
+	const added: IStoredLISH[] = [];
+	// The honest peer is on the topic but was not connected when the other one answered.
+	const dl = makeDownloader(new Map([['peer-probe-0002', validManifest]]), added);
+	priv(dl)['state'] = 'awaiting-manifest';
+	priv(dl)['needsManifest'] = true;
+	priv(dl)['lish'] = null;
+	priv(dl)['peerManager'].peers.set('peer-connected-01', {
+		async requestManifest(): Promise<IStoredLISH> {
+			throw new CodedError(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE, '8.00 MB > 1.00 MB');
+		},
+		async close(): Promise<void> {},
+	});
+	try {
+		await dl.doWork();
+		await settled(dl);
+		expect(priv(dl)['errorCode']).not.toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
+		expect(added.map(lish => lish.chunkSize)).toEqual([1024]);
+	} finally {
+		await dl.destroy();
+	}
 });
 
 test('an over-limit answer from the last connected peer does not fail the download while a probe is about to store a valid manifest', async () => {
