@@ -147,6 +147,33 @@ test('the same answer is terminal while the manifest is still missing and no oth
 	expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
 });
 
+test('a peer that comes back and refuses again does not put the report off a second time', async () => {
+	chunkLimit = CHUNK_LIMIT;
+	const dl = makeDownloader();
+	priv(dl)['state'] = 'awaiting-manifest';
+	priv(dl)['needsManifest'] = true;
+	priv(dl)['lish'] = null;
+	// The only peer answers every call for peers, as its HAVE would: it is asked again in each round.
+	priv(dl)['network'].broadcast = async () => {
+		priv(dl)['peerManager'].clearDropped('peer-probe-0001');
+	};
+	priv(dl)['peerManager'].peers.set('peer-probe-0001', {
+		async requestManifest(): Promise<IStoredLISH> {
+			throw new CodedError(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE, '8.00 MB > 1.00 MB');
+		},
+		async close(): Promise<void> {},
+	});
+	try {
+		await dl.doWork();
+		await settled(dl);
+		// One round asked around; the same peer refusing in it again is nothing new.
+		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
+		expect(priv(dl)['discoveryRoundsBegun']).toBe(1);
+	} finally {
+		await dl.destroy();
+	}
+});
+
 test('a peer answering first with an over-limit size does not end the download when asking around finds an honest one', async () => {
 	chunkLimit = CHUNK_LIMIT;
 	const added: IStoredLISH[] = [];
