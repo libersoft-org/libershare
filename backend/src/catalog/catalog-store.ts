@@ -11,6 +11,13 @@ const MAX_KNOWN_DESCENDANTS = 64;
 /** Most grants with remembered descendants; beyond it the memory starts over. */
 const MAX_REMEMBERED_GRANTS = 4096;
 
+/** What one batch may still store under the caps, and whether a parked event had to be left parked for lack of it. */
+interface Room {
+	events: number;
+	bytes: number;
+	parkedLeft: boolean;
+}
+
 /** What happened to one event offered to the store. */
 export type CatalogAdmission =
 	/** Stored now. */
@@ -105,13 +112,16 @@ export class CatalogStore {
 				return { outcomes, stored };
 			}
 			const stats = this.sizeOf(key);
-			const room = { events: limits.maxEvents - stats.events, bytes: limits.maxBytes - stats.bytes };
+			const room: Room = { events: limits.maxEvents - stats.events, bytes: limits.maxBytes - stats.bytes, parkedLeft: false };
 			let full: 'cap' | undefined;
 			for (const event of events) {
 				const outcome = this.admitOne(key, owner, event.event, event.hash, event.blob, options, room, stored);
 				outcomes.set(event.hash, outcome);
 				if (outcome === 'full') full = 'cap';
 			}
+			// A parked event (a revocation, for all the store knows) that no longer fits is as much
+			// a reason to lock as an offered one.
+			if (room.parkedLeft) full = 'cap';
 			// Keep the running size in step with what this batch stored.
 			for (const hash of stored) {
 				const blob = events.find(event => event.hash === hash)?.blob ?? getCatalogEvent(this.db, hash)?.blob;
@@ -124,7 +134,7 @@ export class CatalogStore {
 		})();
 	}
 
-	private admitOne(key: CatalogKey, owner: string, event: ICatalogEvent, hash: string, blob: Uint8Array, options: CatalogAdmitOptions, room: { events: number; bytes: number }, stored: string[]): CatalogAdmission {
+	private admitOne(key: CatalogKey, owner: string, event: ICatalogEvent, hash: string, blob: Uint8Array, options: CatalogAdmitOptions, room: Room, stored: string[]): CatalogAdmission {
 		// Callers verify the target, but an event parked for one catalog must never land in another.
 		if (event.catalog !== key.networkID || event.genesis !== key.genesis) return 'rejected';
 		if (catalogEventSeq(this.db, key, hash) !== null) {
@@ -157,13 +167,16 @@ export class CatalogStore {
 	}
 
 	/** Store pending events whose last missing parent was just stored, transitively. */
-	private releasePending(key: CatalogKey, owner: string, parent: string, room: { events: number; bytes: number }, stored: string[]): void {
+	private releasePending(key: CatalogKey, owner: string, parent: string, room: Room, stored: string[]): void {
 		const queue = [parent];
 		while (queue.length > 0) {
 			const next = queue.shift()!;
 			for (const pending of catalogPendingWaitingFor(this.db, key, next)) {
 				if (pending.missing.some(hash => catalogEventSeq(this.db, key, hash) === null)) continue;
-				if (room.events < 1 || room.bytes < pending.blob.byteLength) return;
+				if (room.events < 1 || room.bytes < pending.blob.byteLength) {
+					room.parkedLeft = true;
+					return;
+				}
 				removeCatalogPending(this.db, pending.hash);
 				// Verified when it was parked; decoding again only rebuilds the object.
 				const { event } = decode<{ event: unknown }>(pending.blob);

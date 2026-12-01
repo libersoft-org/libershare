@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { catalogGenesisHash } from '../../../src/catalog/catalog-event.ts';
 import { CATALOG_STORE_LIMITS, type CatalogStoreLimits } from '../../../src/catalog/catalog-limits.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
-import { catalogChainAt, catalogChainStart, catalogHeads, catalogLogStats, catalogPendingTotals, clearCatalogData, deleteCatalogsOfNetwork, initCatalogTables, MAX_CATALOG_REJECTED, nextCatalogChain, type CatalogKey } from '../../../src/db/catalog.ts';
+import { catalogChainAt, catalogChainStart, catalogHeads, catalogLogStats, catalogPendingTotals, clearCatalogData, deleteCatalogsOfNetwork, getCatalogLock, initCatalogTables, MAX_CATALOG_REJECTED, nextCatalogChain, type CatalogKey } from '../../../src/db/catalog.ts';
 import { rebuildCatalogState } from '../../../src/catalog/catalog-state.ts';
 import { identity, NETWORK_A, NETWORK_B, putBody, signedEvent } from './helpers.ts';
 
@@ -192,7 +192,9 @@ describe('catalog store review findings', () => {
 		const { grant, put, edit } = await chainOfThree();
 		await store.admit(KEY_A, [edit, put], LENIENT);
 		limits = { ...CATALOG_STORE_LIMITS, maxEvents: 2 };
-		await store.admit(KEY_A, [grant], LENIENT);
+		// The grant itself is stored, but a parked event it released no longer fits: that locks too.
+		expect((await store.admit(KEY_A, [grant], LENIENT)).full).toBe('cap');
+		expect(getCatalogLock(db, KEY_A)).toBe('cap');
 		expect(catalogLogStats(db, KEY_A).events).toBe(2);
 		limits = CATALOG_STORE_LIMITS;
 		expect((await store.retryPending(KEY_A)).stored).toEqual([edit.hash]);
