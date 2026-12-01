@@ -110,8 +110,8 @@ export class Downloader {
 	private destroyed = false;
 	/** In-flight probes and HAVE attempts can still supply a manifest or another peer. */
 	private manifestDiscoveryInFlight = 0;
-	/** Last manifest refusal the user can act on, and the discovery round under way or last begun when it came. */
-	private manifestRefusal: { error: CodedError; round: number } | null = null;
+	/** Last manifest refusal the user can act on, the discovery round under way or last begun when it came, and the peers that refused. */
+	private manifestRefusal: { error: CodedError; round: number; peers: Set<NodeID> } | null = null;
 	/** Discovery rounds begun, and the last one that asked every peer it could find. */
 	private discoveryRoundsBegun = 0;
 	private lastFullDiscoveryRound = 0;
@@ -299,9 +299,13 @@ export class Downloader {
 		console.error(`[DL] Error ${this.lishID.slice(0, 8)}: ${code}${detail ? ` — ${detail}` : ''}`);
 	}
 
-	private noteManifestRefusal(error: unknown): void {
+	private noteManifestRefusal(error: unknown, peerID: NodeID): void {
 		const refusal = reportableRefusal(error);
-		if (refusal) this.manifestRefusal = { error: refusal, round: this.discoveryRoundsBegun };
+		if (!refusal) return;
+		// A peer refusing again says nothing new. Only one not heard before puts the report off by
+		// another round, so a peer that answers every call cannot keep the download asking around.
+		if (this.manifestRefusal?.peers.has(peerID)) return;
+		this.manifestRefusal = { error: refusal, round: this.discoveryRoundsBegun, peers: new Set(this.manifestRefusal?.peers).add(peerID) };
 	}
 
 	/**
@@ -706,7 +710,7 @@ export class Downloader {
 						manifest = await this.requestPeerManifest(client);
 					} catch (error: any) {
 						if (this.destroyed) return;
-						this.noteManifestRefusal(error);
+						this.noteManifestRefusal(error, peerID);
 						if (error instanceof CodedError && error.code === ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE) {
 							// Any peer can claim an over-limit chunk size under this ID, so one answer
 							// must not end the download while another peer may serve the real manifest.
@@ -943,7 +947,7 @@ export class Downloader {
 					// connected peer or discovery attempt remains (see reportManifestRefusal).
 					// Mid-download the probe is just a "do you have this LISH?" test, so it never fails
 					// the transfer there.
-					if (this.needsManifest) this.noteManifestRefusal(error);
+					if (this.needsManifest) this.noteManifestRefusal(error, peerID);
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
 					this.peerManager.remove(peerID, 'drop');
 				}
