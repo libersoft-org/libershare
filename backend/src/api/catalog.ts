@@ -23,7 +23,7 @@ const MAX_PAGE = 200;
 /** Handlers of the `catalog.*` RPC methods. */
 export interface CatalogHandlers {
 	status(p: { networkID: string }): ICatalogSyncStatus;
-	list(p: { networkID: string; query?: string; offset?: number; limit?: number }): ICatalogItemPage;
+	list(p: { networkID: string; query?: string; offset?: number; limit?: number; category?: string }): ICatalogItemPage;
 	get(p: { networkID: string; lishID: string }): ICatalogItem | null;
 	roles(p: { networkID: string }): ICatalogRole[];
 	categories(p: { networkID: string }): ICatalogCategory[];
@@ -189,7 +189,8 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			if (query.length > MAX_SEARCH_QUERY_LENGTH) throw new CodedError(ErrorCodes.SEARCH_QUERY_TOO_LONG);
 			const offset = Math.max(0, Math.floor(Number(p.offset ?? 0)) || 0);
 			const limit = Math.min(MAX_PAGE, Math.max(1, Math.floor(Number(p.limit ?? 50)) || 50));
-			const { entries, total } = searchCatalogEntries(db, key, query, offset, limit);
+			const category = p.category === undefined ? undefined : assertString(p.category, 'category', CATALOG_LIMITS.maxContentTypeBytes);
+			const { entries, total } = searchCatalogEntries(db, key, query, offset, limit, category);
 			return { items: entries.map(row => toCatalogItem(key, row)), total };
 		},
 		get(p) {

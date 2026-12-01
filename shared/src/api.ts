@@ -609,7 +609,7 @@ class CatalogAPI {
 		return this.client.call<ICatalogSyncStatus>('catalog.status', { networkID });
 	}
 
-	list(networkID: string, options: { query?: string; offset?: number; limit?: number } = {}): Promise<ICatalogItemPage> {
+	list(networkID: string, options: { query?: string; offset?: number; limit?: number; category?: string } = {}): Promise<ICatalogItemPage> {
 		return this.client.call<ICatalogItemPage>('catalog.list', { networkID, ...options });
 	}
 

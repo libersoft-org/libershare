@@ -69,6 +69,26 @@ describe('custom categories over the API', () => {
 		await expect(api.createCategory({ networkID: NETWORK_A, name: ' ' })).rejects.toMatchObject({ code: ErrorCodes.INVALID_INPUT_TYPE });
 	});
 
+	it('lists the items of one category from the whole library, not from the first page of it', async () => {
+		const db = new Database(':memory:');
+		initCatalogTables(db);
+		const api = handlersFor(founder, db);
+		const films = await api.createCategory({ networkID: NETWORK_A, name: 'Films' });
+		// Three items sort before the filed ones; a page of two would hold none of the category.
+		for (const id of ['a1', 'a2', 'a3']) await api.add({ networkID: NETWORK_A, lishID: id, metadata: { contentType: 'audio' } });
+		for (const id of ['z1', 'z2', 'z3']) await api.add({ networkID: NETWORK_A, lishID: id, metadata: { category: films.id } });
+		await api.add({ networkID: NETWORK_A, lishID: 'plain', metadata: { contentType: 'video' } });
+		const page = api.list({ networkID: NETWORK_A, category: films.id, limit: 2 });
+		expect(page.total).toBe(3);
+		expect(page.items.map(item => item.lishID)).toEqual(['z1', 'z2']);
+		expect(api.list({ networkID: NETWORK_A, category: films.id, limit: 2, offset: 2 }).items.map(item => item.lishID)).toEqual(['z3']);
+		// An automatic category holds what has no live custom one; a search narrows within the category.
+		expect(api.list({ networkID: NETWORK_A, category: 'video' }).items.map(item => item.lishID)).toEqual(['plain']);
+		expect(api.list({ networkID: NETWORK_A, category: 'audio', query: 'a2' })).toMatchObject({ total: 1 });
+		await api.deleteCategory({ networkID: NETWORK_A, id: films.id });
+		expect(api.list({ networkID: NETWORK_A, category: 'video' }).total).toBe(4);
+	});
+
 	it('refuses category management to a publisher before signing', async () => {
 		const db = new Database(':memory:');
 		initCatalogTables(db);

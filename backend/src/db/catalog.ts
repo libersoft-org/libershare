@@ -744,17 +744,22 @@ export function countCatalogEntries(db: Database, key: CatalogKey): number {
  * Live items of a catalog matching a full-text query (every word as a quoted FTS5 phrase, so no
  * query syntax leaks through), or all live items without one; sorted by name.
  */
-export function searchCatalogEntries(db: Database, key: CatalogKey, query: string, offset: number, limit: number): { entries: CatalogEntryRow[]; total: number } {
+export function searchCatalogEntries(db: Database, key: CatalogKey, query: string, offset: number, limit: number, category?: string): { entries: CatalogEntryRow[]; total: number } {
 	const words = query.split(/\s+/).filter(Boolean);
+	// The category an item is filed under: its custom one while that exists, else its automatic one.
+	// Filtered here, before the page is cut: filtering a page afterwards hides everything past it.
+	const filed = category === undefined ? '' : " AND COALESCE(e.category, e.content_type, 'other') = ?";
+	const filedBy = category === undefined ? [] : [category];
 	if (words.length === 0) {
-		const total = countCatalogEntries(db, key);
-		const rows = db.query<EntryDBRow, [string, string, number, number]>('SELECT * FROM catalog_entries WHERE network_id = ? AND genesis = ? AND deleted = 0 ORDER BY name COLLATE NOCASE, lish_id LIMIT ? OFFSET ?').all(key.networkID, key.genesis, limit, offset);
+		const where = `FROM catalog_entries e WHERE e.network_id = ? AND e.genesis = ? AND e.deleted = 0${filed}`;
+		const total = db.query<{ c: number }, string[]>(`SELECT COUNT(*) AS c ${where}`).get(key.networkID, key.genesis, ...filedBy)?.c ?? 0;
+		const rows = db.query<EntryDBRow, Array<string | number>>(`SELECT e.* ${where} ORDER BY e.name COLLATE NOCASE, e.lish_id LIMIT ? OFFSET ?`).all(key.networkID, key.genesis, ...filedBy, limit, offset);
 		return { entries: rows.map(toEntry), total };
 	}
 	const match = words.map(word => `"${word.replace(/"/g, '""')}"`).join(' ');
-	const filter = 'FROM catalog_entries e JOIN catalog_entries_fts f ON f.network_id = e.network_id AND f.genesis = e.genesis AND f.lish_id = e.lish_id WHERE e.network_id = ? AND e.genesis = ? AND e.deleted = 0 AND catalog_entries_fts MATCH ?';
-	const total = db.query<{ c: number }, [string, string, string]>(`SELECT COUNT(*) AS c ${filter}`).get(key.networkID, key.genesis, match)?.c ?? 0;
-	const rows = db.query<EntryDBRow, [string, string, string, number, number]>(`SELECT e.* ${filter} ORDER BY e.name COLLATE NOCASE, e.lish_id LIMIT ? OFFSET ?`).all(key.networkID, key.genesis, match, limit, offset);
+	const filter = `FROM catalog_entries e JOIN catalog_entries_fts f ON f.network_id = e.network_id AND f.genesis = e.genesis AND f.lish_id = e.lish_id WHERE e.network_id = ? AND e.genesis = ? AND e.deleted = 0 AND catalog_entries_fts MATCH ?${filed}`;
+	const total = db.query<{ c: number }, string[]>(`SELECT COUNT(*) AS c ${filter}`).get(key.networkID, key.genesis, match, ...filedBy)?.c ?? 0;
+	const rows = db.query<EntryDBRow, Array<string | number>>(`SELECT e.* ${filter} ORDER BY e.name COLLATE NOCASE, e.lish_id LIMIT ? OFFSET ?`).all(key.networkID, key.genesis, match, ...filedBy, limit, offset);
 	return { entries: rows.map(toEntry), total };
 }
 
