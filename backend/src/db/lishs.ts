@@ -32,9 +32,20 @@ export function backfillLishIDHistory(db: Database): number {
 	for (const { lish_id } of missing) {
 		const lish = getLISH(db, lish_id as LISHid);
 		if (!lish) continue;
-		const hash = catalogManifestHash(lish);
-		db.run('UPDATE lishs SET manifest_hash = ? WHERE lish_id = ?', [hash, lish_id]);
-		db.run('INSERT OR IGNORE INTO lish_id_history (scope, lish_id, manifest_hash, first_seen) VALUES (?, ?, ?, ?)', [LOCAL_LISH_SCOPE, lish_id, hash, Date.now()]);
+		let hash: string;
+		try {
+			hash = catalogManifestHash(lish);
+		} catch (error) {
+			// A manifest stored before its shape was checked may not hash (a timestamp SQLite turned
+			// into a fraction): it stays unrecorded and only its own ID is affected, not the start.
+			console.warn(`[DB] cannot record the manifest of ${lish_id}: ${error instanceof Error ? error.message : String(error)}`);
+			continue;
+		}
+		// Both or neither: a crash between them would leave a stored hash this pass no longer picks up.
+		db.transaction(() => {
+			db.run('UPDATE lishs SET manifest_hash = ? WHERE lish_id = ?', [hash, lish_id]);
+			db.run('INSERT OR IGNORE INTO lish_id_history (scope, lish_id, manifest_hash, first_seen) VALUES (?, ?, ?, ?)', [LOCAL_LISH_SCOPE, lish_id, hash, Date.now()]);
+		})();
 	}
 	return missing.length;
 }

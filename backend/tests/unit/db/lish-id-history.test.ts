@@ -74,6 +74,16 @@ describe('LISH ID is bound to one manifest', () => {
 		deleteLISH(db, TEST_LISH_ID);
 		expect(() => addLISH(db, renamed())).toThrow(conflict);
 	});
+
+	it('does not stop the start on an old manifest that cannot be hashed', () => {
+		const db = fixture();
+		addLISH(db, createTestLISH(TEST_LISH_ID));
+		// A numeric-looking timestamp comes back from its column as a fraction, which no manifest hash takes.
+		db.run('UPDATE lishs SET manifest_hash = NULL, created = 1.5');
+		db.run('DELETE FROM lish_id_history');
+		expect(() => backfillLishIDHistory(db)).not.toThrow();
+		expect(knownManifestHash(db, TEST_LISH_ID)).toBeNull();
+	});
 });
 
 describe('the history of each network library is its own', () => {
