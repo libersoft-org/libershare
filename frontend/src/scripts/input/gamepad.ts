@@ -103,6 +103,9 @@ export class GamepadManager {
 			cancelAnimationFrame(this.animationID);
 			this.animationID = null;
 		}
+		// Nobody is left to see A released, so a press still open is cancelled: the last gamepad
+		// going away, or the window losing focus, must not leave it waiting to confirm.
+		if (this.previousButtons[0] && !this.pressWithSelect[0]) this.emit('aCancel');
 		this.firstInputTime = 0;
 		this.lastInputTime = 0;
 		this.previousButtons = [];
@@ -132,6 +135,7 @@ export class GamepadManager {
 			this.isConnected = false;
 			gamepadConnected.set(false);
 			this.animationID = null;
+			this.stopPolling();
 			return;
 		}
 		const { buttons, stickX: leftStickX, stickY: leftStickY } = mergeGamepads(gamepads);

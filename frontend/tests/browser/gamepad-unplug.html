@@ -86,6 +86,17 @@
 				second.buttons[DOWN].pressed = false;
 				assert(seen.length > 0 && seen.every(action => action === 'down'), `Down on the second gamepad reported ${seen.join()}`);
 			});
+			// Last: it leaves no gamepad plugged in, and polling stops with it.
+			await test('the only gamepad unplugged while it holds A cancels the press too', async () => {
+				plugged = [first];
+				first.buttons[A].pressed = true;
+				await frames();
+				assert(seen.join() === 'aDown', `Holding A reported ${seen.join()}`);
+				plugged = [null];
+				window.dispatchEvent(Object.assign(new Event('gamepaddisconnected'), { gamepad: first }));
+				await frames();
+				assert(seen.join() === 'aDown,aCancel', `Unplugging the only gamepad reported ${seen.join()}`);
+			});
 		} catch (error) {
 			results.push({ name: 'setup', passed: false, error: error.message });
 		} finally {
@@ -93,7 +104,7 @@
 			if (originalGamepads) Object.defineProperty(navigator, 'getGamepads', originalGamepads);
 			else delete navigator.getGamepads;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 4 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 5 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
