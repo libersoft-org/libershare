@@ -16,9 +16,11 @@ const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 const PERMISSIONS = /^[0-7]{1,4}$/;
 // Shape only: parsing the Peer ID and checking its key type needs libp2p, which lives in the backend.
 const PEER_ID_SHAPE = /^[1-9A-HJ-NP-Za-km-z]{1,128}$/;
-const SIGNATURE_SHAPE = /^[A-Za-z0-9_-]{86}$/;
-// 128 random bits as base64url without padding.
-const NONCE_SHAPE = /^[A-Za-z0-9_-]{22}$/;
+// 64 bytes and 16 bytes as base64url without padding. The last character of each carries only two
+// bits of data, so just four letters can end it: with any other, one value would have several
+// spellings, and a manifest could be respelled without breaking its signature.
+const SIGNATURE_SHAPE = /^[A-Za-z0-9_-]{85}[AQgw]$/;
+const NONCE_SHAPE = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 // A version 8 UUID (RFC 9562): the form of an ID derived from its publisher.
 const DERIVED_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 

@@ -55,6 +55,7 @@ A LISH may be signed by its publisher. `publisher`, `nonce` and `signature` are 
 - `publisher` is the canonical base58btc string of an Ed25519 libp2p Peer ID. The public key is embedded in it, so anyone can verify the signature without another lookup
 - `nonce` is 16 random bytes, encoded as base64url without padding (22 characters)
 - `signature` is the 64-byte Ed25519 signature, encoded as base64url without padding (86 characters)
+- each of the two has one accepted spelling: the last character carries two bits of data, its four spare bits are zero (so it is `A`, `Q`, `g` or `w`), and any other ending is rejected
 
 **ID of a signed LISH.** Signing replaces the ID with one derived from the publisher:
 

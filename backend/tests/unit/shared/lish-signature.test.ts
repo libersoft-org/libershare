@@ -124,6 +124,17 @@ describe('signed manifest shape', () => {
 		reject(signed({ signature: 'short' }));
 	});
 
+	it('accepts one spelling only of a signature and of a nonce', () => {
+		// The last character holds two bits of data; with its four spare bits set the text would
+		// decode to the same bytes, so a relay could respell a manifest under a signature that holds.
+		for (const last of ['B', 'S', 'x', '_']) {
+			reject(signed({ signature: 'A'.repeat(85) + last }));
+			reject(signed({ nonce: 'A'.repeat(21) + last }));
+			expect(() => decodeSignature('A'.repeat(85) + last)).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_INVALID_MANIFEST }));
+		}
+		for (const last of ['A', 'Q', 'g', 'w']) expect(() => validateSignedLISHShape(signed({ signature: 'A'.repeat(85) + last, nonce: 'A'.repeat(21) + last }))).not.toThrow();
+	});
+
 	it('requires the current format version when signed', () => {
 		reject({ ...signed(), version: undefined });
 		reject(signed({ version: 2 }));
