@@ -22,8 +22,13 @@ export function followCatalogEvents(): void {
 	api.on('catalog:changed', () => catalogRevision.update(n => n + 1));
 	api.on('catalog:sync', (status: ICatalogSyncStatus) => catalogSync.update(all => ({ ...all, [status.networkID]: status })));
 	api.on('catalog:reports', () => catalogReportsRevision.update(n => n + 1));
-	api.subscribe('catalog:changed', 'catalog:sync', 'catalog:reports').catch(() => {
-		following = false;
+	// Every new connection starts without subscriptions, and what changed while it was down was
+	// never announced: subscribe again and make open views reload.
+	connected.subscribe(isConnected => {
+		if (!isConnected) return;
+		api.subscribe('catalog:changed', 'catalog:sync', 'catalog:reports').catch(() => {});
+		catalogRevision.update(n => n + 1);
+		catalogReportsRevision.update(n => n + 1);
 	});
 }
 
