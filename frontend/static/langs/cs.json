@@ -124,6 +124,8 @@
 		},
 		"noNetwork": "Připojte se k síti, abyste viděli její knihovnu.",
 		"empty": "V knihovně nic neodpovídá.",
+		"shown": "Zobrazeno {shown} z {total}",
+		"showMore": "Zobrazit další",
 		"category": {
 			"all": "Vše",
 			"video": "Video",

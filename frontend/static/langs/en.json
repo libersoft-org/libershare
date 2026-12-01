@@ -124,6 +124,8 @@
 		},
 		"noNetwork": "Join a network to see its library.",
 		"empty": "Nothing in the library matches.",
+		"shown": "Showing {shown} of {total}",
+		"showMore": "Show more",
 		"category": {
 			"all": "Everything",
 			"video": "Video",

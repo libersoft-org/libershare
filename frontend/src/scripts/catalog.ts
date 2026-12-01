@@ -141,12 +141,32 @@ export function itemCategory(item: ICatalogItem): string {
  * Items of the libraries of every followed network matching a search, optionally of one category
  * (automatic or custom). Each item carries its network, which a download from the library needs.
  */
-export async function libraryItems(networkIDs: readonly string[], query: string, category?: string): Promise<ICatalogItem[]> {
-	const pages = await Promise.all(networkIDs.map(networkID => api.catalog.list(networkID, { query, limit: 200 })));
-	// shortcut: category filter on the first 200 matches per network, move it into catalog.list when libraries grow.
-	const items = pages.flatMap(page => page.items);
-	return (category ? items.filter(item => itemCategory(item) === category) : items).sort((a, b) => a.name.localeCompare(b.name));
+export async function libraryItems(networkIDs: readonly string[], query: string, category: string | undefined, limit: number): Promise<{ items: ICatalogItem[]; total: number }> {
+	// The first `limit` of every library, so the first `limit` of them all together is among them.
+	const perNetwork = await Promise.all(
+		networkIDs.map(async networkID => {
+			const items: ICatalogItem[] = [];
+			let total = 0;
+			do {
+				const page = await api.catalog.list(networkID, { query, offset: items.length, limit: Math.min(LIBRARY_PAGE, limit - items.length), ...(category ? { category } : {}) });
+				total = page.total;
+				items.push(...page.items);
+				if (page.items.length === 0) break;
+			} while (items.length < Math.min(limit, total));
+			return { items, total };
+		})
+	);
+	return {
+		items: perNetwork
+			.flatMap(library => library.items)
+			.sort((a, b) => a.name.localeCompare(b.name))
+			.slice(0, limit),
+		total: perNetwork.reduce((sum, library) => sum + library.total, 0),
+	};
 }
+
+/** Items a library list shows at first and adds with each "show more"; also the most one request returns. */
+export const LIBRARY_PAGE = 200;
 
 /**
  * Names of the networks this node founded. Its identity is their owner: losing it means nobody

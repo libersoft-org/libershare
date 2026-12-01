@@ -5,7 +5,7 @@
 	import { createNavArea, navItem, type NavPos } from '../../scripts/navArea.svelte.ts';
 	import SearchBar from '../../components/Search/SearchBar.svelte';
 	import ProductsList, { type LibraryListItem } from './ProductsList.svelte';
-	import { catalogRevision, catalogSync, followCatalogEvents, libraryItems, libraryStatuses, releaseCatalogImages } from '../../scripts/catalog.ts';
+	import { catalogRevision, catalogSync, followCatalogEvents, LIBRARY_PAGE, libraryItems, libraryStatuses, releaseCatalogImages } from '../../scripts/catalog.ts';
 	import { api } from '../../scripts/api.ts';
 	import { type ICatalogSyncStatus } from '@shared';
 	import { t, tt, translateError } from '../../scripts/language.ts';
@@ -29,6 +29,9 @@
 	let items = $state<LibraryListItem[]>([]);
 	let query = $state('');
 	let message = $state('');
+	/** How many items the list asks for, and how many match in all: the rest waits for "show more". */
+	let shown = $state(LIBRARY_PAGE);
+	let total = $state(0);
 	let statuses = $state<ICatalogSyncStatus[]>([]);
 	/** Libraries that hit a local limit: shown only as a message with the ways out, never their content. */
 	let locked = $state<{ networkID: string; name: string; reason: 'cap' | 'disk' }[]>([]);
@@ -54,6 +57,7 @@
 
 	async function load(currentQuery: string): Promise<void> {
 		const own = ++generation;
+		const limit = shown;
 		const all = await libraryStatuses();
 		const lockedStatuses = all.filter(status => status.locked);
 		const names = lockedStatuses.length > 0 ? new Map((await api.lishnets.list()).map(n => [n.networkID, n.name])) : new Map<string, string>();
@@ -62,20 +66,29 @@
 		const networks = all.filter(status => !status.locked).map(status => status.networkID);
 		if (networks.length === 0) {
 			items = [];
+			total = 0;
 			statuses = [];
 			message = locked.length > 0 ? '' : $t('library.noNetwork');
 			return;
 		}
-		const [loadedStatuses, found] = await Promise.all([Promise.all(networks.map(networkID => api.catalog.status(networkID))), libraryItems(networks, currentQuery, category)]);
+		const [loadedStatuses, found] = await Promise.all([Promise.all(networks.map(networkID => api.catalog.status(networkID))), libraryItems(networks, currentQuery, category, limit)]);
 		if (own !== generation) return;
 		statuses = loadedStatuses;
-		items = found.map(item => ({ id: `${item.networkID}/${item.lishID}`, title: item.name, item }));
-		message = found.length === 0 ? $t('library.empty') : '';
+		items = found.items.map(item => ({ id: `${item.networkID}/${item.lishID}`, title: item.name, item }));
+		total = found.total;
+		message = found.items.length === 0 ? $t('library.empty') : '';
 	}
 
-	// Reload on a new search and whenever the backend reports a changed library.
+	// A new search starts from the first page again.
+	$effect(() => {
+		void query;
+		shown = LIBRARY_PAGE;
+	});
+
+	// Reload on a new search, on "show more" and whenever the backend reports a changed library.
 	$effect(() => {
 		void $catalogRevision;
+		void shown;
 		load(query).catch(error => (message = translateError(error)));
 	});
 
@@ -163,6 +176,15 @@
 		gap: 1vh;
 	}
 
+	.more {
+		display: flex;
+		align-items: center;
+		gap: 2vh;
+		padding: 1vh 2vh 0 2vh;
+		font-size: 1.8vh;
+		color: var(--disabled-foreground);
+	}
+
 	.message {
 		padding: 2vh;
 		font-size: 2.4vh;
@@ -188,6 +210,12 @@
 {/each}
 {#if message}
 	<div class="message">{message}</div>
+{/if}
+{#if total > items.length}
+	<div class="more">
+		<span>{tt('library.shown', { shown: String(items.length), total: String(total) })}</span>
+		<Button label={$t('library.showMore')} position={[0, 1 + locked.length]} onConfirm={() => (shown += LIBRARY_PAGE)} />
+	</div>
 {/if}
 <ProductsList areaID={listAreaID} position={listPosition} {title} {items} {onBack} />
 {#if raising}
