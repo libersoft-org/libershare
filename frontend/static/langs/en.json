@@ -108,6 +108,7 @@
 			"deleteConfirm": "Really remove?",
 			"deleteWarning": "The item disappears from the library on every node. Press once more to remove it.",
 			"deleted": "{name} was removed from the library",
+			"gone": "{name} is no longer in the library",
 			"saved": "Changes saved",
 			"name": "Name",
 			"description": "Description",

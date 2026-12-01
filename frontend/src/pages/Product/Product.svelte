@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { CONTENT_POSITIONS } from '../../scripts/navigationLayout.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
@@ -7,7 +7,7 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { api } from '../../scripts/api.ts';
 	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type IImageRef } from '@shared';
-	import { catalogImageURL, IMAGE_ACCEPT, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
+	import { catalogImageURL, catalogRevision, IMAGE_ACCEPT, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
 	import ProductFile from './ProductFile.svelte';
@@ -19,9 +19,35 @@
 		onBack?: () => void;
 	}
 	let { areaID, position = CONTENT_POSITIONS.main, item: initial, onBack }: Props = $props();
-	// The version this page last saved; the list behind it reloads on its own.
+	// The item as the library has it now: what this page last saved, or what a library change brought.
 	let saved = $state<ICatalogItem | null>(null);
 	let item = $derived(saved ?? initial);
+
+	// The page outlives the list behind it: on every library change it asks for its item again, so
+	// someone else's edit shows here, and an item deleted meanwhile (or a library locked) closes the page.
+	$effect(() => {
+		void $catalogRevision;
+		const { networkID, lishID, name: shownName } = untrack(() => item);
+		api.catalog.get(networkID, lishID).then(
+			found => {
+				if (leaving) return;
+				if (found) saved = found;
+				else {
+					leaving = true;
+					addNotification(tt('library.product.gone', { name: shownName }), 'warning');
+					onBack?.();
+				}
+			},
+			error => {
+				if (leaving) return;
+				leaving = true;
+				addNotification(translateError(error), 'error');
+				onBack?.();
+			}
+		);
+	});
+	// Set once this page is on its way out (deleted here or gone from the library), so it closes once.
+	let leaving = false;
 	let files = $derived([{ id: item.lishID, name: item.name, size: formatBytes(item.totalSize) }]);
 	let downloading = $state(false);
 	let busy = $state(false);
@@ -144,10 +170,12 @@
 		}
 		busy = true;
 		try {
+			leaving = true;
 			await api.catalog.delete(item.networkID, item.lishID);
 			addNotification(tt('library.product.deleted', { name: item.name }), 'success');
 			onBack?.();
 		} catch (error) {
+			leaving = false;
 			addNotification(translateError(error), 'error');
 		} finally {
 			busy = false;

@@ -108,6 +108,7 @@
 			"deleteConfirm": "Opravdu odebrat?",
 			"deleteWarning": "Položka zmizí z knihovny na všech uzlech. Stiskněte ještě jednou pro odebrání.",
 			"deleted": "Položka {name} byla odebrána z knihovny",
+			"gone": "Položka {name} už v knihovně není",
 			"saved": "Změny uloženy",
 			"name": "Název",
 			"description": "Popis",
