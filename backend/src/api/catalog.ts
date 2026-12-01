@@ -360,11 +360,21 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 					lastError = error;
 					return null;
 				}
+				// Only a manifest that comes back from storage unchanged has the hash it is pinned by: a
+				// value storage would turn into another one (a number for a flag) is refused like other content.
+				try {
+					validateStableLISHShape(manifest);
+				} catch (error) {
+					lastError = error;
+					return null;
+				}
 				// A peer serving another version under this ID is refused, the next one is asked.
 				if (manifest.id !== lishID || catalogManifestHash(manifest) !== item.manifestHash) {
 					lastError = new CodedError(ErrorCodes.LISH_ID_CONFLICT, `peer ${peer.slice(0, 12)} offers another manifest`);
 					return null;
 				}
+				// The peer took its time: meanwhile the library may have been locked, or the item deleted.
+				if (liveItem(keyOf(p.networkID), lishID).manifestHash !== item.manifestHash) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, lishID);
 				const imported = await deps.importForDownload(manifest, publisher, key.networkID);
 				return { lishID: imported.lishID, peerID: peer };
 			};
