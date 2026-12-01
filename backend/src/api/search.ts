@@ -117,9 +117,12 @@ export interface SearchManager {
 export async function findLISHHolder<T>(network: Network, networkID: string, lishID: string, tryHolder: (peerID: string) => Promise<T | null>, timeoutMs: number = HOLDER_SEARCH_TIMEOUT_MS): Promise<T | null> {
 	const searchID = randomUUID();
 	const holders: string[] = [];
+	// Each answering peer is tried once, however many answers it sends.
+	const answered = new Set<string>();
 	let wake = (): void => {};
 	registerSearchResultHandler(searchID, ann => {
-		if (!ann.lishs.some(lish => lish.id === lishID)) return;
+		if (answered.has(ann.peerID) || !ann.lishs.some(lish => lish.id === lishID)) return;
+		answered.add(ann.peerID);
 		holders.push(ann.peerID);
 		wake();
 	});
@@ -128,7 +131,8 @@ export async function findLISHHolder<T>(network: Network, networkID: string, lis
 		await network.broadcast(lishTopic(networkID), { type: 'searchLishs', searchID, query: lishID });
 		for (;;) {
 			const holder = holders.shift();
-			if (holder !== undefined) {
+			// No holder is started after the time is up, whatever is still queued.
+			if (holder !== undefined && Date.now() < deadline) {
 				const result = await tryHolder(holder);
 				if (result !== null) return result;
 				continue;
