@@ -164,6 +164,7 @@
 		padding: 2vh;
 		border-radius: 2vh;
 		background-color: var(--secondary-background);
+		color: var(--secondary-foreground);
 	}
 
 	.locked .text {

@@ -229,6 +229,7 @@
 		border-radius: 2vh;
 		box-sizing: border-box;
 		background-color: var(--secondary-background);
+		color: var(--secondary-foreground);
 		box-shadow: 0 0 2vh var(--secondary-background);
 	}
 

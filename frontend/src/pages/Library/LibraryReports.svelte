@@ -79,6 +79,7 @@
 	.title {
 		font-size: 2.6vh;
 		font-weight: bold;
+		color: var(--secondary-foreground);
 	}
 
 	.main {
