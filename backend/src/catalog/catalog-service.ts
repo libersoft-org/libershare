@@ -359,7 +359,7 @@ export class CatalogService {
 		this.inbound.set(remotePeer, own + 1);
 		this.inboundTotal++;
 		try {
-			await serveCatalogStream(stream, raw => this.answer(raw), AbortSignal.any([signal, AbortSignal.timeout(CATALOG_SERVICE_TIMING.inboundStreamMs)]), CATALOG_SERVICE_TIMING.inboundRequestsPerStream);
+			await serveCatalogStream(stream, raw => this.answer(raw, remotePeer), AbortSignal.any([signal, AbortSignal.timeout(CATALOG_SERVICE_TIMING.inboundStreamMs)]), CATALOG_SERVICE_TIMING.inboundRequestsPerStream);
 		} finally {
 			this.inboundTotal--;
 			const left = (this.inbound.get(remotePeer) ?? 1) - 1;
@@ -368,10 +368,21 @@ export class CatalogService {
 		}
 	}
 
-	private answer(raw: unknown): CatalogResponse {
+	private answer(raw: unknown, remotePeer: string): CatalogResponse {
 		const request = parseCatalogRequest(raw);
 		if (!request) return { error: 'invalid-request' };
-		return answerCatalogRequest({ db: this.deps.db, hasCatalog: key => this.tracked.get(key.networkID)?.key.genesis === key.genesis, entryCount: key => this.entryCount(key) }, request);
+		// A library is content of its network: only a member reads it, like everything else there.
+		const network = this.deps.getNetwork();
+		if (!network.getTopicPeers(request.catalog).includes(remotePeer) && !network.getRecentTopicMembers(request.catalog).includes(remotePeer)) return { error: 'unknown-catalog' };
+		return answerCatalogRequest({ db: this.deps.db, hasCatalog: key => this.serves(key), entryCount: key => this.entryCount(key) }, request);
+	}
+
+	/**
+	 * Whether this node answers for a catalog. A locked one is not served: its log may end before a
+	 * revocation, and a peer that pulled it whole would take its own copy for complete.
+	 */
+	private serves(key: CatalogKey): boolean {
+		return this.tracked.get(key.networkID)?.key.genesis === key.genesis && getCatalogLock(this.deps.db, key) === null;
 	}
 
 	/** Live items of a catalog, counted once and then kept by every rebuild. */

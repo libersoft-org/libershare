@@ -9,7 +9,9 @@ import { CatalogService } from '../../../src/catalog/catalog-service.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
 import { type CatalogPeerClient } from '../../../src/catalog/catalog-sync.ts';
 import { catalogLogStats, getCatalogLock, initCatalogTables, listCatalogRoles, type CatalogKey } from '../../../src/db/catalog.ts';
+import { CatalogStreamClient } from '../../../src/catalog/catalog-stream.ts';
 import { identity, NETWORK_A, putBody, signedEvent, type TestIdentity } from './helpers.ts';
+import { memoryStreamPair } from './memory-stream.ts';
 
 const founder = await identity(110);
 const spammer = await identity(111);
@@ -172,6 +174,30 @@ describe('library locked at the local history cap', () => {
 		await freshRound(n);
 		expect(catalogLogStats(db, KEY).events).toBe(10);
 		expect(n.api.status({ networkID: NETWORK_A })).toMatchObject({ locked: false, rolesFinal: true });
+	});
+
+	it('answers members of the network only, and nobody while it is locked', async () => {
+		const source = await spammedSource(8);
+		const db = database();
+		const n = node(db, null, source.db);
+		n.service.start();
+		await freshRound(n);
+		const ask = async (answering: Node, peer: string): Promise<unknown> => {
+			const [near, far] = memoryStreamPair();
+			void answering.service.serve(far, peer, new AbortController().signal);
+			const client = new CatalogStreamClient(near);
+			const answer = await client.request({ type: 'heads', catalog: KEY.networkID, genesis: KEY.genesis }, new AbortController().signal);
+			await client.close();
+			return answer;
+		};
+		expect(await ask(n, 'source')).toMatchObject({ maxSeq: 10 });
+		expect(await ask(n, 'stranger')).toEqual({ error: 'unknown-catalog' });
+		// Locked: its log ends before the revocation, so no peer may take it for a whole one.
+		const capped = node(database(), null, source.db);
+		capped.limits = { ...CATALOG_STORE_LIMITS, maxEvents: 5 };
+		capped.service.start();
+		await freshRound(capped);
+		expect(await ask(capped, 'source')).toEqual({ error: 'unknown-catalog' });
 	});
 
 	it('does not follow the library again while a reset waits for a running round', async () => {
