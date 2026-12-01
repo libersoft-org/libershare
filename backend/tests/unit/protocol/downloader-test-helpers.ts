@@ -126,6 +126,16 @@ export class MockDataServer {
 		return this.storedLishs.get(lishID) ?? null;
 	}
 
+	getPublisher(lishID: LISHid): string | null | undefined {
+		const stored = this.storedLishs.get(lishID);
+		return stored ? (stored.publisher ?? null) : undefined;
+	}
+
+	/** Every item of this mock counts as verified, so the publisher it names is the verified one. */
+	getNamedPublisher(lishID: LISHid): string | null | undefined {
+		return this.getPublisher(lishID);
+	}
+
 	isCompleteLISH(lish: IStoredLISH): boolean {
 		return this.completeLishs.has(lish.id);
 	}
@@ -155,4 +165,10 @@ export function makeMissingChunk(chunkID: ChunkID, fileIndex = 0, chunkIndex = 0
 /** Access private members for test assertions. */
 export function priv(d: Downloader): Record<string, unknown> {
 	return d as unknown as Record<string, unknown>;
+}
+
+/** Wait for everything the downloader started on its own (discovery rounds, reconnects) to end. */
+export async function settled(d: Downloader): Promise<void> {
+	const active = priv(d)['activeLifecyclePromises'] as Set<Promise<unknown>>;
+	while (active.size > 0) await Promise.allSettled([...active]);
 }
