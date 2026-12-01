@@ -5,7 +5,7 @@ import { answerCatalogRequest, CATALOG_PROTOCOL_LIMITS, type CatalogLogResponse 
 import { CatalogService, encodeBase64url } from '../../../src/catalog/catalog-service.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
 import { type CatalogPeerClient } from '../../../src/catalog/catalog-sync.ts';
-import { catalogLogStats, getCatalogSyncState, initCatalogTables, type CatalogKey } from '../../../src/db/catalog.ts';
+import { catalogLogStats, getCatalogSyncState, initCatalogTables, listCatalogRoles, type CatalogKey } from '../../../src/db/catalog.ts';
 import { identity, NETWORK_A, putBody, signedEvent } from './helpers.ts';
 
 const founder = await identity(90);
@@ -116,6 +116,28 @@ describe('catalog service against hostile peers', () => {
 		await svc.compare(NETWORK_A);
 		expect(svc.writable(NETWORK_A)).toBe(true);
 		expect(catalogLogStats(db, KEY).events).toBe(1);
+	});
+
+	it('applies what a session stored before the connection broke', async () => {
+		const db = database();
+		const source = database();
+		const grant = await signedEvent(founder, { kind: 'grant', body: { subject: attacker.peerID, role: 'publisher' } });
+		const put = await signedEvent(attacker, { kind: 'put', via: grant.hash, parents: [grant.hash], body: putBody('a') });
+		const revoke = await signedEvent(founder, { kind: 'revoke', parents: [put.hash], body: { target: grant.hash } });
+		await new CatalogStore({ db: source, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 }).admit(KEY, [grant, put, revoke], { sourcePeer: 's', allowPending: false });
+		const honest = peerFrom('peer-1', source);
+		// The first page announces more; asking for it fails, after the page with the revocation was stored.
+		const breaking = peerFrom('peer-1', source, {
+			log: async (key, afterSeq, afterHash, signal) => {
+				if (afterSeq > 0) throw new Error('connection lost');
+				return { ...(await honest.log(key, afterSeq, afterHash, signal)), complete: false };
+			},
+		});
+		const svc = service(db, ['peer-1'], { 'peer-1': breaking });
+		svc.start();
+		await svc.compare(NETWORK_A);
+		expect(catalogLogStats(db, KEY).events).toBe(3);
+		expect(listCatalogRoles(db, KEY).map(role => role.role)).toEqual(['founder']);
 	});
 
 	it('blocks a peer whose log page is larger than any honest page', async () => {

@@ -270,6 +270,7 @@ export class CatalogService {
 		let full = false;
 		for (const peer of candidates) {
 			if (entry.abort.signal.aborted) return;
+			const storedBefore = catalogMaxSeq(this.deps.db, key);
 			let result: CatalogSessionResult;
 			try {
 				result = await this.withPeer(peer, entry.abort.signal, client =>
@@ -292,11 +293,14 @@ export class CatalogService {
 			} catch (error) {
 				console.log(`[Catalog] compare with ${peer.slice(0, 12)} failed: ${error instanceof Error ? error.message : String(error)}`);
 				continue;
+			} finally {
+				// Also after a session that broke midway: the pages it stored (a revocation among them)
+				// must not wait for the next new event to take effect.
+				if (catalogMaxSeq(this.deps.db, key) !== storedBefore) this.rebuild(key, downloading);
 			}
 			if (result.heads) entry.peerEntries = result.heads.entries;
 			if (result.end === 'complete') complete++;
 			if (result.end === 'full') full = true;
-			if (result.stored > 0) this.rebuild(key, downloading);
 		}
 		if (complete > 0) {
 			const previous = getCatalogSyncState(this.deps.db, key);
