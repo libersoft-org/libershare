@@ -103,6 +103,15 @@ async function getStats(fullPath: string): Promise<FileStats> {
 	};
 }
 
+/** Whether the path itself is a symbolic link. A path that cannot be read is refused the way {@link getStats} refuses it. */
+async function isSymbolicLink(fullPath: string): Promise<boolean> {
+	try {
+		return (await fsPromises.lstat(fullPath)).isSymbolicLink();
+	} catch {
+		throw new CodedError(ErrorCodes.PATH_ACCESS_DENIED, fullPath);
+	}
+}
+
 // Calculate checksums sequentially (single-threaded, no worker overhead)
 async function calculateChecksumsSequential(filePath: string, fileSize: number, chunkSize: number, algo: HashAlgorithm, _maxWorkers: number, onProgress?: (completed: number, total: number) => void, signal?: AbortSignal): Promise<string[]> {
 	const totalChunks = Math.ceil(fileSize / chunkSize);
@@ -289,7 +298,7 @@ async function processDirectory(dirPath: string, basePath: string, chunkSize: nu
 		const fullPath = `${dirPath}/${entry}`;
 		// A LISH lists no links, so a symbolic link is skipped. lstat does not follow it, and it is
 		// asked first: a link that leads nowhere would fail the stat below.
-		if ((await fsPromises.lstat(fullPath)).isSymbolicLink()) continue;
+		if (await isSymbolicLink(fullPath)) continue;
 		const stat = await getStats(fullPath);
 		if (stat.isDirectory()) {
 			// Recursively process subdirectory
@@ -352,7 +361,7 @@ export async function createLISH(inputPath: string, name: string | undefined, ch
 	const stat = await getStats(inputPath);
 	if (stat.isFile()) {
 		// A link to a file is not shared on its own either. A folder picked through a link stays a valid root.
-		if ((await fsPromises.lstat(inputPath)).isSymbolicLink()) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE);
+		if (await isSymbolicLink(inputPath)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE);
 		// Single file processing
 		const totalChunks = Math.ceil(stat.size / chunkSize);
 		// Get filename from path

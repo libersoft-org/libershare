@@ -75,6 +75,25 @@ describe('createLISH keeps two files a filesystem reports under one inode', () =
 	});
 });
 
+describe('createLISH and a file that goes away during the scan', () => {
+	it('refuses with the path, as for any entry it cannot read', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'lish-gone-'));
+		dirs.push(dir);
+		await writeFile(join(dir, 'a.bin'), 'first file');
+		await writeFile(join(dir, 'gone.bin'), 'deleted between the listing and the look at it');
+		const realLstat = fsPromises.lstat;
+		const spy = spyOn(fsPromises, 'lstat').mockImplementation((async (path: any, opts?: any) => {
+			if (String(path).endsWith('gone.bin')) throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+			return (realLstat as any)(path, opts);
+		}) as any);
+		try {
+			await expect(createLISH(dir, 'gone', 1024, 'sha256')).rejects.toMatchObject({ code: 'PATH_ACCESS_DENIED', detail: expect.stringContaining('gone.bin') });
+		} finally {
+			spy.mockRestore();
+		}
+	});
+});
+
 describe('createLISH refuses a size a JS number cannot hold exactly', () => {
 	it('fails before hashing instead of recording a rounded size', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'lish-size-'));
