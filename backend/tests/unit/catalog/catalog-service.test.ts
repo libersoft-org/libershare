@@ -95,4 +95,24 @@ describe('catalog service writes', () => {
 		expect(event.event.parents).toContain(grant.hash);
 		expect(listCatalogEntries(db, KEY).some(e => e.lishID === 'mine')).toBe(true);
 	});
+
+	it('builds an edit on the version it edits, even with more than 16 heads', async () => {
+		const db = database();
+		const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
+		const grant = await signedEvent(founder, { kind: 'grant', body: { subject: writer.peerID, role: 'publisher' } });
+		// 17 concurrent heads; the publisher's item has the largest hash, so the smallest 16 leave it out.
+		const roots: IVerifiedCatalogEvent[] = [];
+		for (let i = 0; i < 16; i++) roots.push(await signedEvent(founder, { kind: 'put', parents: [grant.hash], body: putBody(`root-${i}`) }));
+		let item: IVerifiedCatalogEvent;
+		for (let attempt = 0; ; attempt++) {
+			item = await signedEvent(writer, { kind: 'put', via: grant.hash, parents: [grant.hash], body: putBody('item'), created: `2026-11-02T10:00:00.${attempt}Z` });
+			if (roots.every(root => root.hash < item.hash)) break;
+		}
+		await store.admit(KEY, [grant, ...roots, item], { sourcePeer: 'test', allowPending: false });
+		const { service } = serviceFor(founder, db);
+		const edit = await service.write(NETWORK_A, 'put', putBody('item', 'renamed') as never);
+		expect(edit.event.parents).toContain(item.hash);
+		// Without the item's version among its ancestors the edit would be a new add, owned by the founder.
+		expect(listCatalogEntries(db, KEY).find(e => e.lishID === 'item')).toMatchObject({ name: 'renamed', owner: writer.peerID });
+	});
 });

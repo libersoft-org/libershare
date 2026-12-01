@@ -2,7 +2,7 @@ import { type Database } from 'bun:sqlite';
 import type { Stream } from '@libp2p/interface';
 import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent, type IImageRef } from '@shared';
 import { decode } from '../protocol/codec.ts';
-import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogParents, countCatalogEntries, deleteCatalogsOfNetwork, getCatalogImage, getCatalogLock, getCatalogSyncState, pruneCatalogImages, putCatalogImage, setCatalogLock, setCatalogSyncState, type CatalogImage, type CatalogKey, type CatalogLock } from '../db/catalog.ts';
+import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogParents, countCatalogEntries, deleteCatalogsOfNetwork, getCatalogEntry, getCatalogImage, getCatalogLock, getCatalogSyncState, pruneCatalogImages, putCatalogImage, setCatalogLock, setCatalogSyncState, type CatalogImage, type CatalogKey, type CatalogLock } from '../db/catalog.ts';
 import { fetchCatalogImage, storeUploadedImage, type CatalogImageUpload } from './catalog-blobs.ts';
 import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
@@ -521,8 +521,13 @@ export class CatalogService {
 			if (vias.includes(target)) vias.splice(0, vias.length, target);
 		}
 		const created = new Date(this.now()).toISOString();
+		// An edit or a delete builds on the version of the item it changes. Left out of the ancestors
+		// (a log with more heads than an event may name), it would count as a new add of the item and
+		// take it from its owner.
+		const edited = kind === 'put' || kind === 'delete' ? getCatalogEntry(this.deps.db, key, (body as CatalogEventBodies['put' | 'delete']).lishID)?.event : undefined;
+		const built = [...(kind === 'revoke' ? [(body as CatalogEventBodies['revoke']).target] : []), ...(edited ? [edited] : [])];
 		for (const via of vias) {
-			const parents = this.chooseParents(key, [via, ...(kind === 'revoke' ? [(body as CatalogEventBodies['revoke']).target] : [])]);
+			const parents = this.chooseParents(key, [via, ...built]);
 			const draft = { v: 1, catalog: networkID, genesis: key.genesis, kind, via, parents, body, created } as Omit<ICatalogEvent, 'author'>;
 			const trial = { ...draft, author: self } as ICatalogEvent;
 			if (!catalogTrialValid(this.deps.db, key, owner, dag, { hash: catalogEventHash(trial), event: trial })) continue;
