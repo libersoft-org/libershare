@@ -59,6 +59,12 @@
 		void run(() => api.catalog.grant(network.id, peer, role), tt('library.roles.granted', { role: $t(`library.roles.${role}`) }));
 	}
 
+	function switchNetwork(): void {
+		selected = (selected + 1) % networks.length;
+		// The warning was about the network shown then; the next press must not renounce in this one.
+		confirmFounder = false;
+	}
+
 	function revoke(entry: ICatalogRole): void {
 		if (!network) return;
 		const own = entry.subject === self;
@@ -129,7 +135,7 @@
 			<div class="hint">{$t('library.noNetwork')}</div>
 		{:else}
 			<div class="buttons">
-				<Button label={`${$t('library.roles.network')}: ${network?.name ?? ''}`} position={[0, 0]} onConfirm={() => (selected = (selected + 1) % networks.length)} />
+				<Button label={`${$t('library.roles.network')}: ${network?.name ?? ''}`} position={[0, 0]} onConfirm={switchNetwork} />
 				<Button label={$t('library.recompute')} icon="/img/restart.svg" position={[1, 0]} onConfirm={recompute} />
 			</div>
 			<div class="hint">{$t('library.recomputeHint')}</div>
