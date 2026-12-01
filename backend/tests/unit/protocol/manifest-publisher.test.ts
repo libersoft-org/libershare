@@ -13,7 +13,7 @@ useNetworkSettings(() => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadP
 const CHECKSUM = 'a'.repeat(64);
 
 function manifest(overrides: Record<string, unknown> = {}): ILISH {
-	return { id: ID, name: 'Demo', created: '2026-10-08T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.txt', size: 4, checksums: [CHECKSUM] }], directories: [], links: [], ...overrides } as ILISH;
+	return { id: ID, name: 'Demo', created: '2026-10-08T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.txt', size: 4, checksums: [CHECKSUM] }], directories: [], ...overrides } as ILISH;
 }
 
 const keyA = await generateKeyPairFromSeed(
