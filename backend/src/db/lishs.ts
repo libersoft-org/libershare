@@ -58,6 +58,9 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 		const verified = publisher !== null && (options.checks === undefined || isVerifiedLISH(options.checks));
 		if (stored && (stored.publisher !== publisher || (stored.publisher !== null && stored.signature_checks === null) !== verified)) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${describePublisher(stored.publisher, stored.signature_checks === null)}, received ${describePublisher(publisher, verified)}`);
 		// Upsert main record — preserves upload_enabled/download_enabled on conflict
+		// Only a signed manifest has a nonce, and only there is its shape checked: whatever an unsigned
+		// one carries under that name is not stored.
+		const nonce = publisher !== null ? (lish.nonce ?? null) : null;
 		db.run(
 			`INSERT INTO lishs (lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature, version, nonce)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -73,7 +76,7 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 			   signature = excluded.signature,
 			   version = excluded.version,
 			   nonce = excluded.nonce`,
-			[lish.id, lish.name ?? null, lish.description ?? null, lish.created ?? null, lish.chunkSize, lish.checksumAlgo, lish.directory ?? null, lish.finalDirectory ?? null, publisher, lish.signature ?? null, lish.version ?? null, lish.nonce ?? null]
+			[lish.id, lish.name ?? null, lish.description ?? null, lish.created ?? null, lish.chunkSize, lish.checksumAlgo, lish.directory ?? null, lish.finalDirectory ?? null, publisher, lish.signature ?? null, lish.version ?? null, nonce]
 		);
 		if (options.checks) db.run('UPDATE lishs SET signature_checks = ? WHERE lish_id = ?', [failedChecksBits(options.checks), lish.id]);
 		// A signed body is replaced whole: a collection it leaves out is empty, never "keep the old

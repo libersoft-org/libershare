@@ -44,6 +44,14 @@ describe('addLISH keeps the stored publisher', () => {
 		expect(getLISH(db, ID)?.publisher).toBeUndefined();
 	});
 
+	it('stores no nonce for an unsigned body, whatever it carries under that name', () => {
+		const db = createTestDB();
+		// Nothing checks the shape of an unsigned manifest's `nonce`; a peer can send anything there.
+		for (const nonce of [{ not: 'text' }, 'A'.repeat(22)]) addLISH(db, { ...manifest(), nonce } as never);
+		expect(db.query<{ nonce: string | null }, [string]>('SELECT nonce FROM lishs WHERE lish_id = ?').get(ID)).toEqual({ nonce: null });
+		expect(getLISH(db, ID)).toMatchObject({ name: 'Demo' });
+	});
+
 	it('refuses an existing ID when the write requires a new one', () => {
 		const db = createTestDB();
 		addLISH(db, manifest() as IStoredLISH);
