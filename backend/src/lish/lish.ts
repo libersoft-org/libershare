@@ -52,7 +52,8 @@ function getPermissions(mode: number): string {
  * routinely exceed that (the sequence number lives in the top bits), so two different files
  * could round to the same `dev:ino` and the second one was taken for a hard link of the
  * first — left out of the LISH with its content. The key is built from the bigint
- * values; `identity` is null when the filesystem reports no inode (0), so nothing is deduped.
+ * values; `identity` is null when the filesystem reports no inode (0) or a single name for the
+ * file, so nothing is deduped.
  */
 interface FileStats {
 	isFile(): boolean;
@@ -85,7 +86,9 @@ async function getStats(fullPath: string): Promise<FileStats> {
 		mode: Number(stat.mode & 0o7777n),
 		mtime: stat.mtime,
 		birthtime: stat.birthtime,
-		identity: stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`,
+		// A file with one name cannot be a further name of another, whatever its inode says: an
+		// inode reused or made up by the filesystem must not make a file drop out of the LISH.
+		identity: stat.ino === 0n || stat.nlink <= 1n ? null : `${stat.dev}:${stat.ino}`,
 	};
 }
 
