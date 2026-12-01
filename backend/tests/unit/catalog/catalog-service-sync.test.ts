@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { catalogGenesisHash, encodeCatalogEventBlob, type IVerifiedCatalogEvent } from '../../../src/catalog/catalog-event.ts';
 import { answerCatalogRequest, CATALOG_PROTOCOL_LIMITS, type CatalogLogResponse } from '../../../src/catalog/catalog-protocol.ts';
-import { CatalogService, encodeBase64url } from '../../../src/catalog/catalog-service.ts';
+import { CATALOG_SERVICE_TIMING, CatalogService, encodeBase64url } from '../../../src/catalog/catalog-service.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
 import { type CatalogPeerClient } from '../../../src/catalog/catalog-sync.ts';
 import { catalogLogStats, getCatalogSyncState, initCatalogTables, listCatalogRoles, type CatalogKey } from '../../../src/db/catalog.ts';
@@ -116,6 +116,25 @@ describe('catalog service against hostile peers', () => {
 		await svc.compare(NETWORK_A);
 		expect(svc.writable(NETWORK_A)).toBe(true);
 		expect(catalogLogStats(db, KEY).events).toBe(1);
+	});
+
+	it('compares at the next membership check after gossip it had to drop unread', async () => {
+		const db = database();
+		const source = database();
+		const sourceStore = new CatalogStore({ db: source, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
+		const first = await signedEvent(founder, { kind: 'put', body: putBody('a') });
+		await sourceStore.admit(KEY, [first], { sourcePeer: 's', allowPending: false });
+		const svc = service(db, ['peer-1'], { 'peer-1': peerFrom('peer-1', source) });
+		svc.start();
+		await svc.compare(NETWORK_A);
+		expect(svc.writable(NETWORK_A)).toBe(true);
+		// A burst over the forwarder's budget; what is over it is dropped before it is decoded.
+		for (let i = 0; i <= CATALOG_SERVICE_TIMING.gossipPerForwarderPerMinute; i++) svc.onGossip(NETWORK_A, { type: 'catalog_event', catalog: NETWORK_A, genesis: KEY.genesis, blob: '!' }, 'peer-1');
+		await sourceStore.admit(KEY, [await signedEvent(founder, { kind: 'put', parents: [first.hash], body: putBody('b') })], { sourcePeer: 's', allowPending: false });
+		// A writable node otherwise waits for the four-minute interval.
+		svc.reconcileMemberships();
+		await Bun.sleep(50);
+		expect(catalogLogStats(db, KEY).events).toBe(2);
 	});
 
 	it('applies what a session stored before the connection broke', async () => {

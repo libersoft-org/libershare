@@ -107,7 +107,7 @@ interface Tracked {
 	target?: number;
 	peerEntries?: number;
 	lastEmit: number;
-	/** The last round found nobody to compare with (e.g. right after start): retry soon. */
+	/** A round is wanted soon: the last one found nobody to compare with (e.g. right after start), or events were missed since (gossip dropped by a rate limit, parents still missing). */
 	waitingForPeers: boolean;
 	/** Someone asked for a round while one was running: run another right after it. */
 	rerun: boolean;
@@ -411,7 +411,12 @@ export class CatalogService {
 		const entry = this.tracked.get(networkID);
 		if (!entry || !forwarder) return;
 		if (message['catalog'] !== networkID || message['genesis'] !== entry.key.genesis || typeof message['blob'] !== 'string' || message['blob'].length > CATALOG_SERVICE_TIMING.maxGossipBytes) return;
-		if (!this.take(this.forwarderWindows, forwarder, CATALOG_SERVICE_TIMING.gossipPerForwarderPerMinute, 60_000)) return;
+		if (!this.take(this.forwarderWindows, forwarder, CATALOG_SERVICE_TIMING.gossipPerForwarderPerMinute, 60_000)) {
+			// Dropped unread, so there is something this node does not have: the next membership check
+			// compares, instead of the log waiting for the full interval after a burst of writes.
+			entry.waitingForPeers = true;
+			return;
+		}
 		let blob: Uint8Array;
 		try {
 			blob = decodeBase64url(message['blob']);
@@ -426,7 +431,10 @@ export class CatalogService {
 		const verified = await verifyCatalogEventBlob(blob, { catalog: key.networkID, genesis: key.genesis });
 		if (catalogEventSeq(this.deps.db, key, verified.hash) !== null) return;
 		// Charged only for verified new events: a forged author cannot spend someone else's budget.
-		if (!this.take(this.authorWindows, verified.event.author, CATALOG_SERVICE_TIMING.gossipPerAuthorPerHour, 3_600_000)) return;
+		if (!this.take(this.authorWindows, verified.event.author, CATALOG_SERVICE_TIMING.gossipPerAuthorPerHour, 3_600_000)) {
+			entry.waitingForPeers = true;
+			return;
+		}
 		const result = await this.store.admit(key, [verified], { sourcePeer: forwarder, allowPending: true });
 		if (result.outcomes.get(verified.hash) === 'pending') {
 			// Ask the forwarder for the missing parents first; whatever is still missing comes over `log`.
