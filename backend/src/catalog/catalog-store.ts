@@ -6,6 +6,11 @@ import { validateCatalogEventShape, type IVerifiedCatalogEvent } from './catalog
 import { CATALOG_STORE_LIMITS, type CatalogStoreLimits } from './catalog-limits.ts';
 import { catalogRoleMay, mayGrant, mayRevoke } from './catalog-rules.ts';
 
+/** Most events remembered as descendants of one grant (see `CatalogStore.descendants`). */
+const MAX_KNOWN_DESCENDANTS = 64;
+/** Most grants with remembered descendants; beyond it the memory starts over. */
+const MAX_REMEMBERED_GRANTS = 4096;
+
 /** What happened to one event offered to the store. */
 export type CatalogAdmission =
 	/** Stored now. */
@@ -135,7 +140,7 @@ export class CatalogStore {
 			if (!options.allowPending) return 'missing';
 			return addCatalogPending(this.db, key, { hash, blob, missing, sourcePeer: options.sourcePeer }, this.now(), this.pendingLimits()) ? 'pending' : 'dropped';
 		}
-		const refusal = this.structuralRefusal(key, owner, event);
+		const refusal = this.structuralRefusal(key, owner, event, hash);
 		if (refusal) {
 			this.reject(key, hash, refusal);
 			return 'rejected';
@@ -243,7 +248,7 @@ export class CatalogStore {
 	 * bytes and the event's ancestors count: `via` must be an ancestor grant to the author (or
 	 * `genesis` signed by the network owner), and a revocation's target an ancestor grant.
 	 */
-	private structuralRefusal(key: CatalogKey, owner: string, event: ICatalogEvent): string | null {
+	private structuralRefusal(key: CatalogKey, owner: string, event: ICatalogEvent, hash: string): string | null {
 		let role: CatalogRole = 'founder';
 		if (event.via === CATALOG_VIA_GENESIS) {
 			if (event.author !== owner) return 'genesis used by someone other than the network owner';
@@ -251,7 +256,7 @@ export class CatalogStore {
 			const grant = this.storedGrant(key, event.via);
 			if (!grant) return 'via is not a grant of this catalog';
 			if (grant.body.subject !== event.author) return 'via is a grant to someone else';
-			if (!this.isAncestor(key, event.via, event.parents)) return 'via is not an ancestor';
+			if (!this.isAncestor(key, event.via, event.parents, hash)) return 'via is not an ancestor';
 			role = grant.body.role;
 		}
 		// The permission matrix is fixed per rules version: a role that may never issue this grant
@@ -263,7 +268,7 @@ export class CatalogStore {
 			if (target === CATALOG_VIA_GENESIS) return event.via === CATALOG_VIA_GENESIS ? null : 'only the founder renounces genesis';
 			const targetGrant = this.storedGrant(key, target);
 			if (!targetGrant) return 'revoke target is not a grant of this catalog';
-			if (!this.isAncestor(key, target, event.parents)) return 'revoke target is not an ancestor';
+			if (!this.isAncestor(key, target, event.parents, hash)) return 'revoke target is not an ancestor';
 			if (target !== event.via && !mayRevoke(role, targetGrant.body.role)) return `${role} may not revoke ${targetGrant.body.role}`;
 		}
 		return null;
@@ -277,18 +282,43 @@ export class CatalogStore {
 	}
 
 	/**
-	 * Whether `ancestor` is reachable from `parents`. Every stored parent has a smaller `seq` than
-	 * its child, so any path down to `ancestor` stays at or above its `seq` and the walk prunes
-	 * everything below it.
+	 * The latest events found to descend from each grant, at most {@link MAX_KNOWN_DESCENDANTS} per
+	 * grant. A holder's next event builds on its previous one, directly or a few events above it, so
+	 * the walk for it ends there instead of going down the whole log to the grant. A hash pins the
+	 * whole history below its event, so an entry never goes stale, not even after the log was deleted
+	 * and downloaded again.
 	 */
-	private isAncestor(key: CatalogKey, ancestor: string, parents: readonly string[]): boolean {
+	private readonly descendants = new Map<string, Set<string>>();
+
+	private rememberDescendant(ancestor: string, descendant: string): void {
+		let known = this.descendants.get(ancestor);
+		if (!known) {
+			// One entry per grant that was ever used; a flood of grants must not keep them all.
+			if (this.descendants.size >= MAX_REMEMBERED_GRANTS) this.descendants.clear();
+			this.descendants.set(ancestor, (known = new Set()));
+		}
+		known.add(descendant);
+		if (known.size > MAX_KNOWN_DESCENDANTS) known.delete(known.values().next().value!);
+	}
+
+	/**
+	 * Whether `ancestor` is reachable from `parents`, the parents of the event `descendant`. Every
+	 * stored parent has a smaller `seq` than its child, so any path down to `ancestor` stays at or
+	 * above its `seq` and the walk prunes everything below it; it also ends at any event already
+	 * known to descend from `ancestor`.
+	 */
+	private isAncestor(key: CatalogKey, ancestor: string, parents: readonly string[], descendant: string): boolean {
 		const floor = catalogEventSeq(this.db, key, ancestor);
 		if (floor === null) return false;
+		const known = this.descendants.get(ancestor);
 		const seen = new Set<string>();
 		const stack = [...parents];
 		while (stack.length > 0) {
 			const hash = stack.pop()!;
-			if (hash === ancestor) return true;
+			if (hash === ancestor || known?.has(hash)) {
+				this.rememberDescendant(ancestor, descendant);
+				return true;
+			}
 			if (seen.has(hash)) continue;
 			seen.add(hash);
 			const seq = catalogEventSeq(this.db, key, hash);

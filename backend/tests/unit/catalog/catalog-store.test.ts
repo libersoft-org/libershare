@@ -198,6 +198,48 @@ describe('catalog store review findings', () => {
 		expect((await store.retryPending(KEY_A)).stored).toEqual([edit.hash]);
 	});
 
+	it('does not walk the log down to the grant for every event of a holder', async () => {
+		// Counts the parent lookups of the ancestor walk; everything else goes to the database as it is.
+		let parentLookups = 0;
+		const counting = new Proxy(db, {
+			get(target, property) {
+				if (property === 'query')
+					return (sql: string) => {
+						if (sql.includes('FROM catalog_edges WHERE child')) parentLookups++;
+						return target.query(sql);
+					};
+				const value = Reflect.get(target, property, target);
+				return typeof value === 'function' ? value.bind(target) : value;
+			},
+		});
+		const counted = new CatalogStore({ db: counting, networkOwner: id => owners.get(id), freeDiskBytes: async () => freeDisk });
+		const grant = await signedEvent(founder, { kind: 'grant', body: { subject: publisher.peerID, role: 'publisher' } });
+		const events = [grant];
+		// The founder writes between the publisher's events, as other members do in a real log.
+		for (let i = 0; i < 200; i++) {
+			const last = events[events.length - 1]!.hash;
+			events.push(i % 2 === 0 ? await signedEvent(publisher, { kind: 'put', via: grant.hash, parents: [last], body: putBody(`p-${i}`) }) : await signedEvent(founder, { kind: 'put', parents: [last], body: putBody(`f-${i}`) }));
+		}
+		const result = await counted.admit(KEY_A, events, STRICT);
+		expect(result.stored.length).toBe(events.length);
+		// Two steps per publisher event (the founder's event, then its own previous one); walking to the grant each time is over 10 000.
+		expect(parentLookups).toBeLessThan(events.length * 3);
+	});
+
+	it('still refuses a grant that is not an ancestor after other grants of the author were found to be', async () => {
+		const first = await signedEvent(founder, { kind: 'grant', body: { subject: publisher.peerID, role: 'publisher' } });
+		const put = await signedEvent(publisher, { kind: 'put', via: first.hash, parents: [first.hash], body: putBody('own') });
+		const next = await signedEvent(publisher, { kind: 'put', via: first.hash, parents: [put.hash], body: putBody('own-2') });
+		// A second grant on a branch of its own: nothing the publisher wrote descends from it.
+		const second = await signedEvent(founder, { kind: 'grant', body: { subject: publisher.peerID, role: 'moderator' } });
+		await store.admit(KEY_A, [first, put, next, second], STRICT);
+		const wrong = await signedEvent(publisher, { kind: 'put', via: second.hash, parents: [next.hash], body: putBody('own-3') });
+		const right = await signedEvent(publisher, { kind: 'put', via: second.hash, parents: [next.hash, second.hash], body: putBody('own-4') });
+		const result = await store.admit(KEY_A, [wrong, right], STRICT);
+		expect(result.outcomes.get(wrong.hash)).toBe('rejected');
+		expect(result.outcomes.get(right.hash)).toBe('stored');
+	});
+
 	it('keeps at most a bounded number of refusals', async () => {
 		for (let i = 0; i < MAX_CATALOG_REJECTED + 5; i++) db.run('INSERT INTO catalog_rejected (hash, network_id, genesis, reason) VALUES (?, ?, ?, ?)', ['sha256:' + i.toString(16).padStart(64, '0'), NETWORK_A, KEY_A.genesis, 'test']);
 		await store.admit(KEY_A, [await signedEvent(stranger, { kind: 'grant', body: { subject: stranger.peerID, role: 'administrator' } })], STRICT);
