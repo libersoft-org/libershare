@@ -428,7 +428,7 @@ After joining, after a start and every 4 minutes, a node compares its catalog wi
 
 - Every event is signed; every node checks the network, the genesis, the schema and the signature of every event, and replays rights itself.
 - Two nodes that never met can accept different content under the same LISH ID outside the catalog; the conflict is refused when they meet. The catalog itself binds each ID to one manifest for all nodes holding its log.
-- A node stops storing catalog events when its disk falls below a free-space floor or the catalog reaches a safety cap. Such a node keeps reading its last state; it also misses later revocations until space is freed (a known limitation).
+- A node stops storing catalog events when its disk falls below a free-space floor or the catalog reaches its local history cap. Its copy may then end before a revocation, so the node locks the library: it shows, downloads and writes nothing of it and answers no catalog request for it. The lock is lifted by the first comparison that loads a peer's whole log again, after free space returned or the user raised the cap; the user may also delete the local copy and download it again.
 
 ### Reports (`/lish/catalog-report/1.0.0`)
 

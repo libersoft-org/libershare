@@ -144,8 +144,16 @@ describe('library locked at the local history cap', () => {
 		await freshRound(n);
 		expect(() => n.api.unlock({ networkID: NETWORK_A })).toThrow(expect.objectContaining(locked));
 
+		// With no peer to load the missing history from, the raised cap alone shows nothing: the
+		// stored copy still ends before the revocation.
 		n.limits = { ...CATALOG_STORE_LIMITS, maxEvents: 100 };
-		expect(n.api.unlock({ networkID: NETWORK_A }).locked).toBe(false);
+		n.peers = [];
+		n.api.unlock({ networkID: NETWORK_A });
+		await freshRound(n);
+		expect(n.api.status({ networkID: NETWORK_A })).toMatchObject({ locked: true, lockReason: 'cap' });
+		expect(() => n.api.list({ networkID: NETWORK_A })).toThrow(expect.objectContaining(locked));
+
+		n.peers = ['source'];
 		await freshRound(n);
 		expect(catalogLogStats(db, KEY).events).toBe(10);
 		expect(getCatalogLock(db, KEY)).toBeNull();

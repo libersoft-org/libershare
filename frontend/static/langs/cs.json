@@ -158,7 +158,7 @@
 			"resetConfirm": "Knihovna této sítě se z tohoto zařízení smaže a stáhne se znovu od ostatních uzlů. Změny, které si od vás zatím nikdo nestáhl, se ztratí.",
 			"maxEvents": "Limit knihovny: počet změn",
 			"maxBytes": "Limit knihovny: velikost (např. 32GB)",
-			"unlocked": "Knihovna je odemčená a pokračuje v načítání",
+			"unlocked": "Limit je zvýšený. Knihovna se zobrazí, až se celá načte od jiného uzlu.",
 			"resetDone": "Knihovna se stahuje znovu"
 		},
 		"error": {

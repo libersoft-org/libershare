@@ -158,7 +158,7 @@
 			"resetConfirm": "The library of this network will be deleted from this device and downloaded again from other nodes. Changes nobody has downloaded from you yet will be lost.",
 			"maxEvents": "Library limit: number of changes",
 			"maxBytes": "Library limit: size (e.g. 32GB)",
-			"unlocked": "The library is unlocked and continues loading",
+			"unlocked": "The limit is raised. The library shows again once it is loaded whole from another node.",
 			"resetDone": "The library is being downloaded again"
 		},
 		"error": {

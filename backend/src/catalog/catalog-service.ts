@@ -113,6 +113,8 @@ interface Tracked {
 	rerun: boolean;
 	/** A parent fetch after gossip is running; at most one per catalog. */
 	fetching: boolean;
+	/** The user raised the cap and asked to unlock: rounds run again and the first whole one lifts the lock. */
+	unlockAsked: boolean;
 }
 
 interface Window {
@@ -197,7 +199,7 @@ export class CatalogService {
 
 	private track(networkID: string): void {
 		if (this.stopped || this.tracked.has(networkID) || this.resetting.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
-		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false };
+		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false, unlockAsked: false };
 		this.tracked.set(networkID, entry);
 		// Derived tables behind the log (a crash between a batch and its update, a schema change) catch
 		// up now, and the log's DAG is read here rather than on the first gossip event.
@@ -248,9 +250,11 @@ export class CatalogService {
 	private async compareRound(entry: Tracked): Promise<void> {
 		const { key } = entry;
 		const lock = getCatalogLock(this.deps.db, key);
-		// A disk lock lifts once there is room again; a cap lock waits for the user (unlock or reset).
-		if (lock === 'disk' && (await this.roomFor(0))) setCatalogLock(this.deps.db, key, null);
-		else if (lock) {
+		// A disk lock may lift once there is room again; a cap lock waits for the user (unlock or reset).
+		// Either is lifted by this round, never before it: until a peer's whole log is loaded again,
+		// the stored copy may still end before a revocation, so it stays hidden.
+		const lifting = lock === 'disk' ? await this.roomFor(0) : lock === 'cap' && entry.unlockAsked && this.store.belowCap(key);
+		if (lock && !lifting) {
 			this.setPhase(entry, 'full', true);
 			return;
 		}
@@ -305,6 +309,11 @@ export class CatalogService {
 		if (complete > 0) {
 			const previous = getCatalogSyncState(this.deps.db, key);
 			if (this.deps.networks.trustedOwnerOf(key.networkID)) setCatalogSyncState(this.deps.db, key, { fullyLoaded: true, lastComparedAt: this.now(), comparedPeers: Math.max(complete, previous.lastComparedAt > this.now() - CATALOG_SERVICE_TIMING.writeFreshnessMs ? previous.comparedPeers : 0) });
+		}
+		if (lifting && complete > 0 && !full && getCatalogLock(this.deps.db, key) === lock) {
+			setCatalogLock(this.deps.db, key, null);
+			entry.unlockAsked = false;
+			this.deps.emit('catalog:changed', { networkID: key.networkID, genesis: key.genesis, entries: true, roles: true });
 		}
 		this.setPhase(entry, full ? 'full' : complete > 0 ? 'done' : 'failed', true);
 	}
@@ -618,8 +627,9 @@ export class CatalogService {
 	}
 
 	/**
-	 * Unlock a catalog after the user raised the history cap, and resume syncing from the stored
-	 * cursors. Refused while the stored log still fills the cap, or the disk is still too full.
+	 * Resume syncing a locked catalog from the stored cursors after the user raised the history cap.
+	 * Refused while the stored log still fills the cap. The lock itself is lifted by the round that
+	 * loads a peer's whole log (see `compareRound`), so nothing is shown before that.
 	 */
 	unlock(networkID: string): void {
 		const entry = this.tracked.get(networkID);
@@ -627,12 +637,7 @@ export class CatalogService {
 		const lock = getCatalogLock(this.deps.db, entry.key);
 		if (!lock) return;
 		if (lock === 'cap' && !this.store.belowCap(entry.key)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
-		if (lock === 'disk') {
-			// Checked by the next round, which also lifts it.
-			void this.compare(networkID);
-			return;
-		}
-		setCatalogLock(this.deps.db, entry.key, null);
+		entry.unlockAsked = true;
 		void this.compare(networkID);
 	}
 
