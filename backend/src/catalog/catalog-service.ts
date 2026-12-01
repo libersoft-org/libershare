@@ -3,7 +3,7 @@ import type { Stream } from '@libp2p/interface';
 import { CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, encodeSignature, ErrorCodes, type CatalogEventKind, type CatalogEventBodies, type ICatalogEvent, type IImageRef } from '@shared';
 import { decode } from '../protocol/codec.ts';
 import { catalogEventSeq, catalogHeads, catalogImageRef, catalogMaxSeq, catalogParents, countCatalogEntries, deleteCatalogsOfNetwork, getCatalogEntry, getCatalogImage, getCatalogLock, getCatalogSyncState, pruneCatalogImages, putCatalogImage, setCatalogLock, setCatalogSyncState, type CatalogImage, type CatalogKey, type CatalogLock } from '../db/catalog.ts';
-import { fetchCatalogImage, storeUploadedImage, type CatalogImageUpload } from './catalog-blobs.ts';
+import { fetchCatalogImage, sniffImageMime, storeUploadedImage, type CatalogImageUpload } from './catalog-blobs.ts';
 import { catalogEventHash, catalogGenesisHash, signCatalogEvent, verifyCatalogEventBlob, type CatalogEventSigner, type IVerifiedCatalogEvent } from './catalog-event.ts';
 import { answerCatalogRequest, parseCatalogRequest, type CatalogResponse } from './catalog-protocol.ts';
 import { CATALOG_ROLE_RANK } from './catalog-rules.ts';
@@ -790,7 +790,8 @@ export class CatalogService {
 					const blob = client.blob;
 					return fetchCatalogImage((offset, signal) => blob(entry.key, hash, offset, signal), { hash, size: ref.size }, entry.abort.signal);
 				});
-				const image: CatalogImage = { hash, mime: ref.mime, size: data.byteLength, data };
+				// The type comes from the verified bytes, as for an upload; the item only claims one.
+				const image: CatalogImage = { hash, mime: sniffImageMime(data) ?? 'application/octet-stream', size: data.byteLength, data };
 				// The item may have gone meanwhile; an image nobody refers to is not kept.
 				if (catalogImageRef(this.deps.db, entry.key, hash)) putCatalogImage(this.deps.db, entry.key, image, null);
 				return image;

@@ -208,6 +208,19 @@ describe('catalog service image', () => {
 		expect(getCatalogImage(db, KEY, ref.hash)?.data).toEqual(PNG);
 	});
 
+	it('records a fetched image under the type its bytes have, not the one the item claims', async () => {
+		const holder = database();
+		const ref = storeUploadedImage(holder, KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
+		const claimed = { ...ref, mime: 'image/gif' };
+		await catalogWithImage(holder, claimed);
+		const db = database();
+		await catalogWithImage(db, claimed);
+		const svc = service(db, { holder });
+		await Bun.sleep(20);
+		expect((await svc.image(NETWORK_A, ref.hash)).mime).toBe('image/png');
+		expect(getCatalogImage(db, KEY, ref.hash)?.mime).toBe('image/png');
+	});
+
 	it('fetches at most two images of a network at a time and does not ask again right after every peer failed', async () => {
 		const ref = storeUploadedImage(database(), KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
 		const otherRef = storeUploadedImage(database(), KEY, { data: PNG.map((byte, i) => (i < 8 ? byte : 7)), mime: 'image/png', width: 1, height: 1 }, 0);
