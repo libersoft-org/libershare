@@ -329,9 +329,9 @@ describe('late manifest answers against the real store', () => {
 		});
 	}
 
-	it('connected: a newer signed body of the same publisher replaces old directories and links', async () => {
+	it('connected: a newer signed body of the same publisher replaces old directories', async () => {
 		const ds = new DataServer(createTestDB());
-		ds.add((await sign(manifest({ directories: [{ path: 'old' }], links: [{ path: 'l', target: 'a.bin' }] }), keyA)) as IStoredLISH);
+		ds.add((await sign(manifest({ directories: [{ path: 'old' }] }), keyA)) as IStoredLISH);
 		const stored = ds.get(ID as never)!;
 		const dl = awaitingManifest(ds as never, stored);
 		const newer = await sign(manifest(), keyA);
@@ -340,7 +340,6 @@ describe('late manifest answers against the real store', () => {
 		await dl.doWork().catch(() => {});
 		const reloaded = ds.get(ID as never)!;
 		expect(reloaded.directories ?? []).toEqual([]);
-		expect(reloaded.links ?? []).toEqual([]);
 		expect(await ManifestAdmission.check(reloaded)).toEqual(VERIFIED);
 		await dl.destroy();
 	});

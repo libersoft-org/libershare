@@ -80,7 +80,7 @@
 		};
 		api.lishnets.getPeerLish = async (...args) => {
 			calls.push(['getPeerLish', ...args]);
-			return { id: X, name: 'Item', created: '2026-10-08T10:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', totalSize: 4, fileCount: 1, directoryCount: 0, files: [{ path: 'a.bin', size: 4 }], directories: [], links: [], publisher: args[3] ?? undefined, checks: args[3] ? VERIFIED : UNSIGNED };
+			return { id: X, name: 'Item', created: '2026-10-08T10:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', totalSize: 4, fileCount: 1, directoryCount: 0, files: [{ path: 'a.bin', size: 4 }], directories: [], publisher: args[3] ?? undefined, checks: args[3] ? VERIFIED : UNSIGNED };
 		};
 		api.lishnets.getPeerLishs = async () => ({ lishs: structuredClone(peerListing) });
 		api.lishs.get = async id => (id === 'existing-id' ? { id } : null);
@@ -240,7 +240,7 @@
 					assert(target.querySelector('.wrap.highlight'), 'Matching target is not highlighted');
 				});
 
-				const detailOf = extra => ({ id: X, name: 'Item', created: '2026-10-08T10:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', totalSize: 4, fileCount: 1, directoryCount: 0, files: [{ path: 'a.bin', size: 4 }], directories: [], links: [], ...extra });
+				const detailOf = extra => ({ id: X, name: 'Item', created: '2026-10-08T10:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', totalSize: 4, fileCount: 1, directoryCount: 0, files: [{ path: 'a.bin', size: 4 }], directories: [], ...extra });
 				/** The check rows of the detail as [label, passed], read from the icon each row shows. */
 				const checkRows = () => [...target.querySelectorAll('.info-section .row')].filter(row => row.querySelector('.icon')).map(row => [row.querySelector('.label').textContent.replace(':', ''), row.innerHTML.includes('check.svg')]);
 

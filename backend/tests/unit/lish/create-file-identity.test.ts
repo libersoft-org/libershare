@@ -16,7 +16,7 @@ afterAll(async () => {
  * demand, so the stat call is wrapped to report two adjacent ones for two real files.
  */
 describe('createLISH keeps files whose inode numbers differ only above 2^53', () => {
-	it('records both files with their own content, none as a hard link', async () => {
+	it('records both files with their own content, none skipped as a hard link', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'lish-ino-'));
 		dirs.push(dir);
 		await writeFile(join(dir, 'a.bin'), 'first file');
@@ -27,7 +27,7 @@ describe('createLISH keeps files whose inode numbers differ only above 2^53', ()
 			const real: any = await (realStat as any)(path, opts);
 			if (!opts?.bigint || !real.isFile()) return real;
 			const ino = String(path).endsWith('a.bin') ? huge : huge + 1n;
-			return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { ino, dev: 7n });
+			return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { ino, dev: 7n, nlink: 2n });
 		}) as any);
 		// The same two IDs as they arrive through a number-based stat: identical after rounding.
 		const realFile = Bun.file;
@@ -45,11 +45,32 @@ describe('createLISH keeps files whose inode numbers differ only above 2^53', ()
 		try {
 			const lish = await createLISH(dir, 'ino', 1024, 'sha256');
 			expect((lish.files ?? []).map(f => f.path).sort()).toEqual(['a.bin', 'b.bin']);
-			expect(lish.links ?? []).toEqual([]);
 			for (const f of lish.files ?? []) expect(f.checksums.length).toBe(1);
 		} finally {
 			spy.mockRestore();
 			fileSpy.mockRestore();
+		}
+	});
+});
+
+describe('createLISH keeps two files a filesystem reports under one inode', () => {
+	it('lists both when each has a single name, so neither can be a hard link of the other', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'lish-ino-same-'));
+		dirs.push(dir);
+		await writeFile(join(dir, 'a.bin'), 'first file');
+		await writeFile(join(dir, 'b.bin'), 'second file!');
+		const realStat = fsPromises.stat;
+		// Some filesystems hand out the same number twice, or a made-up one; the link count still says one name.
+		const spy = spyOn(fsPromises, 'stat').mockImplementation((async (path: any, opts?: any) => {
+			const real: any = await (realStat as any)(path, opts);
+			if (!opts?.bigint || !real.isFile()) return real;
+			return Object.assign(Object.create(Object.getPrototypeOf(real)), real, { ino: 42n, dev: 7n, nlink: 1n });
+		}) as any);
+		try {
+			const lish = await createLISH(dir, 'ino', 1024, 'sha256');
+			expect((lish.files ?? []).map(f => f.path).sort()).toEqual(['a.bin', 'b.bin']);
+		} finally {
+			spy.mockRestore();
 		}
 	});
 });

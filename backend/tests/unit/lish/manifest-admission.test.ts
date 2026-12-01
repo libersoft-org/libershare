@@ -40,7 +40,7 @@ describe('ManifestAdmission.check', () => {
 		// Ed25519 is deterministic, so the key seed, the nonce and the manifest pin all three values.
 		const lish = await sign(manifest());
 		expect(lish.publisher).toBe(PUBLISHER);
-		expect(lish.signature).toBe('ZHlpENUcDtrgMTa4toHMdSVzfzpFw-SJuZWBa0C7LP_grm4EMF_ArZlybCnR7B2uRMy2Q2pjBhy8tuK7z5EoCA');
+		expect(lish.signature).toBe('5qqODf6515sl6Cl49972Na-n5IqeRTT8lomLgfEwlDX6KjGd-lG20fi2e-zYGpJrlQvcUo8AjoPUVjaoG-yvAQ');
 		expect(lish.id).toBe(FIXED_ID);
 		expect(await ManifestAdmission.check(lish)).toEqual(VERIFIED);
 	});
@@ -275,13 +275,13 @@ describe('a manifest waiting for the answer', () => {
 			expect(await stillHeld(second)).toBe(true);
 		});
 
-		it('counts directories and links too, so a manifest made only of them is not held for free', async () => {
+		it('counts directories too, so a manifest made only of them is not held for free', async () => {
 			const { tokenOf, stillHeld } = limited({ bytes: 100_000 });
 			const entries = Array.from({ length: 1000 }, (_, i) => `${'d'.repeat(60)}${i}`);
 			const directories = await tokenOf('directories', 1, { directories: entries.map(path => ({ path })) });
-			const links = await tokenOf('links', 1, { links: entries.map(path => ({ path, target: path })) });
+			const second = await tokenOf('second', 1, { directories: entries.map(path => ({ path })) });
 			expect(await stillHeld(directories)).toBe(false);
-			expect(await stillHeld(links)).toBe(true);
+			expect(await stillHeld(second)).toBe(true);
 		});
 
 		it('counts the description and every entry, however short its path', async () => {

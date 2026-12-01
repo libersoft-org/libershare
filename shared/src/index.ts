@@ -188,7 +188,6 @@ export interface IPeerLishDetail {
 	directoryCount: number;
 	files: Array<{ path: string; size: number; permissions?: string; modified?: string; created?: string } & IInvalidEntryFields>;
 	directories: Array<import('./lish.ts').IDirectoryEntry & IInvalidEntryFields>;
-	links: Array<import('./lish.ts').ILinkEntry & IInvalidEntryFields>;
 	/** Peer ID whose signature over the whole manifest was verified; absent when unsigned or not verified. */
 	publisher?: string | undefined;
 	/** What checking the manifest's signature found. */

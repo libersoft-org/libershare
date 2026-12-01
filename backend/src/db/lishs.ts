@@ -78,7 +78,7 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 		if (options.checks) db.run('UPDATE lishs SET signature_checks = ? WHERE lish_id = ?', [failedChecksBits(options.checks), lish.id]);
 		// A signed body is replaced whole: a collection it leaves out is empty, never "keep the old
 		// rows", or the stored body would no longer match its signature.
-		if (lish.signature !== undefined) lish = { ...lish, files: lish.files ?? [], directories: lish.directories ?? [], links: lish.links ?? [] };
+		if (lish.signature !== undefined) lish = { ...lish, files: lish.files ?? [], directories: lish.directories ?? [] };
 		const internalID = getInternalID(db, lish.id as LISHid)!;
 
 		// Replace child records only when replacement data is provided (prevents wiping download progress)
@@ -103,17 +103,6 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 					`INSERT INTO lishs_directories (id_lishs, path, permissions, modified, created)
 					 VALUES (?, ?, ?, ?, ?)`,
 					[internalID, dir.path, dir.permissions ?? null, dir.modified ?? null, dir.created ?? null]
-				);
-			}
-		}
-
-		if (lish.links) {
-			db.run('DELETE FROM lishs_links WHERE id_lishs = ?', [internalID]);
-			for (const link of lish.links) {
-				db.run(
-					`INSERT INTO lishs_links (id_lishs, path, target, hardlink, modified, created)
-					 VALUES (?, ?, ?, ?, ?, ?)`,
-					[internalID, link.path, link.target, link.hardlink ? 1 : 0, link.modified ?? null, link.created ?? null]
 				);
 			}
 		}

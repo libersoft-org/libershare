@@ -22,7 +22,6 @@ function signed(overrides: Record<string, unknown> = {}): ILISH {
 		checksumAlgo: 'sha256',
 		directories: [{ path: 'docs', permissions: '755' }],
 		files: [{ path: 'docs/a.txt', size: 5, permissions: '644', modified: '2026-10-08T09:00:00Z', checksums: ['aa', 'bb'] }],
-		links: [{ path: 'docs/l', target: 'docs/a.txt' }],
 		...overrides,
 	} as ILISH;
 }
@@ -31,7 +30,7 @@ describe('signed manifest bytes', () => {
 	it('match a fixed vector', () => {
 		const text = new TextDecoder().decode(signedManifestBytes(signed()));
 		// Nothing precedes the JSON; the format version is the `version` field inside it.
-		expect(text).toBe('{"checksumAlgo":"sha256","chunkSize":4,"created":"2026-10-08T10:00:00.000Z","directories":[{"path":"docs","permissions":"755"}],"files":[{"checksums":["aa","bb"],"modified":"2026-10-08T09:00:00Z","path":"docs/a.txt","permissions":"644","size":5}],"id":"5f0c6d2e-0000-4000-8000-000000000001","links":[{"hardlink":false,"path":"docs/l","target":"docs/a.txt"}],"name":"Demo","nonce":"AAAAAAAAAAAAAAAAAAAAAA","publisher":"12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo","version":1}');
+		expect(text).toBe('{"checksumAlgo":"sha256","chunkSize":4,"created":"2026-10-08T10:00:00.000Z","directories":[{"path":"docs","permissions":"755"}],"files":[{"checksums":["aa","bb"],"modified":"2026-10-08T09:00:00Z","path":"docs/a.txt","permissions":"644","size":5}],"id":"5f0c6d2e-0000-4000-8000-000000000001","name":"Demo","nonce":"AAAAAAAAAAAAAAAAAAAAAA","publisher":"12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo","version":1}');
 	});
 
 	it('ignore key order, the signature itself and node-local fields', () => {
@@ -43,11 +42,9 @@ describe('signed manifest bytes', () => {
 	});
 
 	it('normalize what the database rebuilds differently', () => {
-		const stored = signed({ directories: undefined, links: undefined, files: [{ path: 'docs/a.txt', size: 5, permissions: '644', modified: '2026-10-08T09:00:00Z', checksums: ['aa', 'bb'] }], description: undefined });
-		const explicit = signed({ directories: [], links: [], description: '' });
+		const stored = signed({ directories: undefined, files: [{ path: 'docs/a.txt', size: 5, permissions: '644', modified: '2026-10-08T09:00:00Z', checksums: ['aa', 'bb'] }], description: undefined });
+		const explicit = signed({ directories: [], description: '' });
 		expect(signedManifestBytes(stored)).toEqual(signedManifestBytes(explicit));
-		const hardlinkFalse = signed({ links: [{ path: 'docs/l', target: 'docs/a.txt', hardlink: false }] });
-		expect(signedManifestBytes(hardlinkFalse)).toEqual(signedManifestBytes(signed()));
 	});
 
 	it('change with any signed content', () => {
@@ -64,7 +61,6 @@ describe('signed manifest bytes', () => {
 				{ path: 'a', size: 1, checksums: ['bb'] },
 			],
 			directories: [],
-			links: [],
 		});
 		const swapped = signed({
 			files: [
@@ -72,7 +68,6 @@ describe('signed manifest bytes', () => {
 				{ path: 'b', size: 1, checksums: ['aa'] },
 			],
 			directories: [],
-			links: [],
 		});
 		expect(signedManifestPayload(two)['files']).not.toEqual(signedManifestPayload(swapped)['files']);
 	});
@@ -98,11 +93,12 @@ describe('signed manifest shape', () => {
 
 	it('rejects fields the database would drop', () => {
 		reject({ ...signed(), extra: 'x' });
+		// A LISH lists no links, so the field is one more that nobody defined.
+		reject({ ...signed(), links: [] });
 		reject(signed({ files: [{ path: 'docs/a.txt', size: 5, checksums: ['aa', 'bb'], extra: 1 } as never] }));
 	});
 
 	it('rejects values that do not survive storage', () => {
-		reject(signed({ links: [{ path: 'docs/l', target: 'docs/a.txt', hardlink: 1 as never }] }));
 		reject(signed({ files: [{ path: 'docs/a.txt', size: 5, modified: '123', checksums: ['aa', 'bb'] }] }));
 		reject({ ...signed(), name: null });
 		reject({ ...signed(), created: new Date() });

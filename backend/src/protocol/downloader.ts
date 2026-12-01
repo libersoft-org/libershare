@@ -479,7 +479,7 @@ export class Downloader {
 		const ids = Array.isArray(networkIDs) ? [...networkIDs] : [networkIDs];
 		this.networkIDs = ids;
 		this.originalNetworkIDs = originalNetworkIDs ? [...originalNetworkIDs] : [...ids];
-		this.fileAllocator = new FileAllocator(this.datasetRoot, () => this.dataServer.getDatasetLinkBindings(this.lishID));
+		this.fileAllocator = new FileAllocator(this.datasetRoot);
 	}
 
 	/**
@@ -556,7 +556,7 @@ export class Downloader {
 		if (this.localPublisher !== null) {
 			({ lish: this.lish, root: this.datasetRoot } = await bindSignedDataset(this.dataServer, this.lish, dirname(this.downloadDir)));
 			this.downloadDir = datasetRootPath(this.datasetRoot);
-			this.fileAllocator = new FileAllocator(this.datasetRoot, () => this.dataServer.getDatasetLinkBindings(this.lishID));
+			this.fileAllocator = new FileAllocator(this.datasetRoot);
 		}
 		this.peerManager.setLishID(this.lishID);
 		this.chunkDownloader = this.createChunkDownloader();

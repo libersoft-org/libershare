@@ -11,7 +11,7 @@ import { VERIFIED, fixedIDOf, signFixed as sign, signKeepingID } from '../helper
 const CHECKSUM = 'a'.repeat(64);
 
 function manifest(overrides: Record<string, unknown> = {}): ILISH {
-	return { id: ID, name: 'Demo', created: '2026-10-08T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.txt', size: 4, checksums: [CHECKSUM] }], directories: [], links: [], ...overrides } as ILISH;
+	return { id: ID, name: 'Demo', created: '2026-10-08T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.txt', size: 4, checksums: [CHECKSUM] }], directories: [], ...overrides } as ILISH;
 }
 
 const keyA = await generateKeyPairFromSeed(
@@ -51,15 +51,14 @@ describe('addLISH keeps the stored publisher', () => {
 	});
 
 	it('replaces every collection of a signed body, so the reloaded body still verifies', async () => {
-		const { directories: _d, links: _l, ...withoutCollections } = manifest();
-		for (const replacement of [withoutCollections, { ...withoutCollections, directories: [], links: [] }]) {
+		const { directories: _d, ...withoutCollections } = manifest();
+		for (const replacement of [withoutCollections, { ...withoutCollections, directories: [] }]) {
 			const db = createTestDB();
-			addLISH(db, (await sign(manifest({ directories: [{ path: 'old' }], links: [{ path: 'l', target: 'a.txt' }] }), keyA)) as IStoredLISH);
+			addLISH(db, (await sign(manifest({ directories: [{ path: 'old' }] }), keyA)) as IStoredLISH);
 			addLISH(db, (await sign(replacement as ILISH, keyA)) as IStoredLISH);
 			const stored = getLISH(db, ID)!;
 			expect(stored.directories ?? []).toEqual([]);
-			expect(stored.links ?? []).toEqual([]);
-			// Rebuilt from the rows: stale directories or links would change the signed bytes.
+			// Rebuilt from the rows: stale directories would change the signed bytes.
 			expect(await ManifestAdmission.check(stored)).toEqual(VERIFIED);
 		}
 	});

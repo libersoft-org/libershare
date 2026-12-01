@@ -1,6 +1,6 @@
 import { CodedError, ErrorCodes } from './errors.ts';
 import { formatUntrustedValue } from './untrusted-value.ts';
-import type { IDirectoryEntry, IFileEntry, ILinkEntry, ILISH } from './lish.ts';
+import type { IDirectoryEntry, IFileEntry, ILISH } from './lish.ts';
 
 /**
  * Manifest format version this code writes and reads. It is part of the signed bytes, so a
@@ -8,10 +8,9 @@ import type { IDirectoryEntry, IFileEntry, ILinkEntry, ILISH } from './lish.ts';
  */
 export const LISH_FORMAT_VERSION = 1;
 
-const ROOT_FIELDS = new Set(['version', 'id', 'publisher', 'nonce', 'signature', 'name', 'description', 'created', 'chunkSize', 'checksumAlgo', 'directories', 'files', 'links', 'directory', 'finalDirectory', 'chunks']);
+const ROOT_FIELDS = new Set(['version', 'id', 'publisher', 'nonce', 'signature', 'name', 'description', 'created', 'chunkSize', 'checksumAlgo', 'directories', 'files', 'directory', 'finalDirectory', 'chunks']);
 const DIRECTORY_FIELDS = new Set(['path', 'permissions', 'modified', 'created']);
 const FILE_FIELDS = new Set(['path', 'size', 'permissions', 'modified', 'created', 'checksums']);
-const LINK_FIELDS = new Set(['path', 'target', 'hardlink', 'modified', 'created']);
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
 const PERMISSIONS = /^[0-7]{1,4}$/;
 // Shape only: parsing the Peer ID and checking its key type needs libp2p, which lives in the backend.
@@ -89,7 +88,7 @@ function checkSafeCount(where: string, key: string, value: unknown): void {
  * Strict shape of a signed manifest, on top of {@link validateLISHStructure}. The signed bytes are
  * rebuilt from the stored manifest, so every field must survive SQLite and MessagePack unchanged:
  * no unknown fields, ISO timestamps (a numeric-looking string would come back from a TIMESTAMP
- * column as a number), octal permissions, boolean `hardlink`, plain JSON values only.
+ * column as a number), octal permissions, plain JSON values only.
  */
 export function validateSignedLISHShape(lish: ILISH): void {
 	if (!isPlainObject(lish)) reject('signed manifest is not a plain object');
@@ -106,7 +105,6 @@ export function validateSignedLISHShape(lish: ILISH): void {
 	for (const [key, list, allowed] of [
 		['directory', lish.directories, DIRECTORY_FIELDS],
 		['file', lish.files, FILE_FIELDS],
-		['link', lish.links, LINK_FIELDS],
 	] as const) {
 		if (list === undefined) continue;
 		if (!Array.isArray(list)) reject(`${key} list is not an array`);
@@ -122,9 +120,6 @@ export function validateSignedLISHShape(lish: ILISH): void {
 		checkSafeCount('file', 'size', file.size);
 		if (!Array.isArray(file.checksums) || file.checksums.some(cs => typeof cs !== 'string')) reject('file checksums are not strings');
 	}
-	for (const link of lish.links ?? []) {
-		if (link.hardlink !== undefined && typeof link.hardlink !== 'boolean') reject(`link: invalid hardlink ${formatUntrustedValue(link.hardlink)}`);
-	}
 }
 
 function directoryPayload(entry: IDirectoryEntry): Record<string, unknown> {
@@ -133,10 +128,6 @@ function directoryPayload(entry: IDirectoryEntry): Record<string, unknown> {
 
 function filePayload(entry: IFileEntry): Record<string, unknown> {
 	return withOptional({ path: entry.path, size: entry.size, checksums: [...entry.checksums] }, entry, ['permissions', 'modified', 'created']);
-}
-
-function linkPayload(entry: ILinkEntry): Record<string, unknown> {
-	return withOptional({ path: entry.path, target: entry.target, hardlink: entry.hardlink === true }, entry, ['modified', 'created']);
 }
 
 function withOptional(base: Record<string, unknown>, source: object, keys: readonly string[]): Record<string, unknown> {
@@ -150,7 +141,7 @@ function withOptional(base: Record<string, unknown>, source: object, keys: reado
 /**
  * The object the publisher signs: the whole manifest without `signature` and without the
  * node-local fields, normalized so the copy rebuilt from the database yields the same bytes
- * (collections always present, `hardlink` always boolean, empty name/description absent).
+ * (collections always present, empty name/description absent).
  * Item order is kept exactly; only object keys are ordered, by the canonical encoder.
  */
 export function signedManifestPayload(lish: ILISH): Record<string, unknown> {
@@ -164,7 +155,6 @@ export function signedManifestPayload(lish: ILISH): Record<string, unknown> {
 		checksumAlgo: lish.checksumAlgo,
 		directories: (lish.directories ?? []).map(directoryPayload),
 		files: (lish.files ?? []).map(filePayload),
-		links: (lish.links ?? []).map(linkPayload),
 	};
 	if (lish.name) payload['name'] = lish.name;
 	if (lish.description) payload['description'] = lish.description;

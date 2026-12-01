@@ -403,7 +403,7 @@ describe('adding a manifest that is not verified', () => {
 
 describe('export and import keep the signed bytes', () => {
 	it('single and bulk export, plain and compressed, import on another store with a valid signature', async () => {
-		const original = await sign(manifest({ directories: [], links: [{ path: 'l', target: 'a.bin' }] }), keyA);
+		const original = await sign(manifest({ directories: [{ path: 'docs' }] }), keyA);
 		await handlers().importManifest(original, downloadDir);
 		const out = await tempDir('lish-sig-out-');
 		const exports = handlers();
