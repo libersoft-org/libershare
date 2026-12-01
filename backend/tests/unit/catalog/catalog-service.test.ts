@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { ErrorCodes } from '@shared';
 import { catalogGenesisHash, type IVerifiedCatalogEvent } from '../../../src/catalog/catalog-event.ts';
-import { CatalogService } from '../../../src/catalog/catalog-service.ts';
+import { CatalogService, encodeBase64url } from '../../../src/catalog/catalog-service.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
-import { initCatalogTables, listCatalogEntries, listCatalogRoles, setCatalogSyncState, type CatalogKey } from '../../../src/db/catalog.ts';
+import { catalogLogStats, initCatalogTables, listCatalogEntries, listCatalogRoles, setCatalogSyncState, type CatalogKey } from '../../../src/db/catalog.ts';
 import { identity, NETWORK_A, putBody, signedEvent, type TestIdentity } from './helpers.ts';
 
 const founder = await identity(70);
@@ -116,5 +116,58 @@ describe('catalog service writes', () => {
 		expect(edit.event.parents).toContain(item.hash);
 		// Without the item's version among its ancestors the edit would be a new add, owned by the founder.
 		expect(listCatalogEntries(db, KEY).find(e => e.lishID === 'item')).toMatchObject({ name: 'renamed', owner: writer.peerID });
+	});
+});
+
+describe('catalog service among several nodes', () => {
+	it('lets the roles undo a takeover by a forged add of the same content: revoke, delete, add again', async () => {
+		const moderator = await identity(72);
+		const [victim, forger] = [writer, await identity(73)].sort((a, b) => (a.peerID < b.peerID ? -1 : 1)) as [TestIdentity, TestIdentity];
+		const mesh = [founder, moderator, victim].map(self => {
+			const db = database();
+			return { db, ...serviceFor(self, db) };
+		});
+		const [first, second, third] = mesh as [(typeof mesh)[0], (typeof mesh)[0], (typeof mesh)[0]];
+		for (const node of [second, third]) setCatalogSyncState(node.db, KEY, { fullyLoaded: true, lastComparedAt: Date.now(), comparedPeers: 1 });
+		let total = 0;
+		// Every node hears what the others published, and what the forger sends, as gossip.
+		const spread = async (forged: IVerifiedCatalogEvent[] = []): Promise<void> => {
+			for (const from of mesh) {
+				for (const message of from.published.splice(0)) {
+					total++;
+					for (const to of mesh) if (to !== from) to.service.onGossip(NETWORK_A, message as Record<string, unknown>, 'peer');
+				}
+			}
+			for (const event of forged) {
+				total++;
+				for (const to of mesh) to.service.onGossip(NETWORK_A, { type: 'catalog_event', catalog: NETWORK_A, genesis: KEY.genesis, blob: encodeBase64url(event.blob) }, 'forger');
+			}
+			for (let waited = 0; mesh.some(node => catalogLogStats(node.db, KEY).events !== total); waited += 5) {
+				if (waited > 2000) throw new Error('the nodes did not end with the same log');
+				await Bun.sleep(5);
+			}
+		};
+		const item = (node: (typeof mesh)[0]) => listCatalogEntries(node.db, KEY).find(e => e.lishID === 'item');
+
+		await first.service.write(NETWORK_A, 'grant', { subject: moderator.peerID, role: 'moderator' } as never);
+		await first.service.write(NETWORK_A, 'grant', { subject: victim.peerID, role: 'publisher' } as never);
+		const grant = await first.service.write(NETWORK_A, 'grant', { subject: forger.peerID, role: 'publisher' } as never);
+		await spread();
+		await third.service.write(NETWORK_A, 'put', putBody('item', 'original') as never);
+		await spread();
+		// Forged parents: the add claims it never saw the item it copies. Among equal roles the higher Peer ID wins.
+		await spread([await signedEvent(forger, { kind: 'put', via: grant.hash, parents: [grant.hash], body: putBody('item', 'taken') })]);
+		for (const node of mesh) expect(item(node)).toMatchObject({ name: 'taken', owner: forger.peerID });
+
+		await first.service.write(NETWORK_A, 'revoke', { target: grant.hash } as never);
+		await spread();
+		await second.service.write(NETWORK_A, 'delete', { lishID: 'item' } as never);
+		await spread();
+		for (const node of mesh) expect(item(node)).toBeUndefined();
+		await third.service.write(NETWORK_A, 'put', putBody('item', 'original') as never);
+		await spread();
+		// The revoked forger tries the same again: stored, never valid.
+		await spread([await signedEvent(forger, { kind: 'put', via: grant.hash, parents: [grant.hash], body: putBody('item', 'taken again'), created: '2026-11-02T11:00:00.000Z' })]);
+		for (const node of mesh) expect(item(node)).toMatchObject({ name: 'original', owner: victim.peerID });
 	});
 });

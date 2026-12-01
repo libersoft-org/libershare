@@ -184,6 +184,25 @@ describe('items', () => {
 		expect(summary(b.replay()).items).toEqual({ item: `item@${tail(P2)}` });
 	});
 
+	it('undoes a takeover by a back-dated add of the same content: revoke, delete, add again', () => {
+		const [low, high] = P.peerID < P2.peerID ? [P, P2] : [P2, P];
+		const b = new DagBuilder(F);
+		const gM = b.grant(F, M, 'moderator');
+		const gLow = b.grant(F, low, 'publisher', { after: [gM] });
+		const gHigh = b.grant(F, high, 'publisher', { after: [gLow] });
+		const original = b.put(low, 'item', { via: gLow, after: [gHigh], name: 'original' });
+		// Forged parents: the add claims it never saw the item it copies. Among equal roles the higher Peer ID wins.
+		const forged = b.put(high, 'item', { via: gHigh, after: [gHigh], name: 'taken' });
+		expect(summary(b.replay()).items).toEqual({ item: `taken@${tail(high)}` });
+		const revoked = b.revoke(F, gHigh, { after: [original, forged] });
+		const removed = b.delete(M, 'item', { via: gM, after: [revoked] });
+		b.put(low, 'item', { via: gLow, after: [removed], name: 'original' });
+		// The revoked publisher tries again, with forged parents and with honest ones.
+		b.put(high, 'item', { via: gHigh, after: [gHigh], name: 'taken again' });
+		b.put(high, 'item', { via: gHigh, after: [removed], name: 'taken openly' });
+		for (let seed = 0; seed < 20; seed++) expect(summary(b.replayShuffled(seed)).items).toEqual({ item: `original@${tail(low)}` });
+	});
+
 	it('replays a long chain of edits by a revoked publisher without running out of stack', () => {
 		const b = new DagBuilder(F);
 		const g = b.grant(F, P, 'publisher');
