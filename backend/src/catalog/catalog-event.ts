@@ -98,6 +98,16 @@ function peerID(where: string, value: unknown): void {
 	if (typeof value !== 'string' || !PEER_ID_SHAPE.test(value)) invalid(`${where} is not a Peer ID`);
 }
 
+/**
+ * A Peer ID an event names besides its author: it must be an Ed25519 key in its one canonical form.
+ * Checked when an event is signed as well as when it is received: an event signed with anything
+ * else is refused by every other node, and with it everything written after it.
+ */
+function namedPeer(where: string, value: unknown): void {
+	peerID(where, value);
+	ed25519KeyOfPeerID(value as string, detail => invalid(`${where} ${detail}`));
+}
+
 function count(where: string, value: unknown): void {
 	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalid(`${where} is not a non-negative safe integer`);
 }
@@ -120,7 +130,7 @@ function checkPutBody(value: unknown): void {
 	text('lishID', body['lishID'], CATALOG_LIMITS.maxLishIDBytes);
 	const manifest = exactKeys('manifest', body['manifest'], ['hash'], ['publisher']);
 	hash('manifest.hash', manifest['hash']);
-	if (manifest['publisher'] !== undefined) peerID('manifest.publisher', manifest['publisher']);
+	if (manifest['publisher'] !== undefined) namedPeer('manifest.publisher', manifest['publisher']);
 	text('name', body['name'], CATALOG_LIMITS.maxNameBytes);
 	text('description', body['description'], CATALOG_LIMITS.maxDescriptionBytes, false);
 	text('contentType', body['contentType'], CATALOG_LIMITS.maxContentTypeBytes, false);
@@ -168,7 +178,7 @@ export function validateCatalogEventShape(value: unknown): asserts value is ICat
 	const body = event['body'];
 	if (kind === 'grant') {
 		const grant = exactKeys('grant body', body, ['subject', 'role']);
-		peerID('subject', grant['subject']);
+		namedPeer('subject', grant['subject']);
 		if (!(CATALOG_GRANTABLE_ROLES as readonly unknown[]).includes(grant['role'])) invalid(`unknown role ${formatUntrustedValue(grant['role'])}`);
 	} else if (kind === 'revoke') {
 		// The founder gives up the role by revoking `genesis` itself; every other target is one grant.
@@ -225,9 +235,6 @@ export async function verifyCatalogEventBlob(blob: Uint8Array, target: CatalogTa
 		throw new CodedError(ErrorCodes.CATALOG_INVALID_SIGNATURE, detail);
 	};
 	const key = ed25519KeyOfPeerID(event.author, detail => failSignature(`author ${detail}`));
-	if (event.kind === 'grant') ed25519KeyOfPeerID((event as ICatalogEvent<'grant'>).body.subject, detail => invalid(`subject ${detail}`));
-	const publisher = event.kind === 'put' ? (event as ICatalogEvent<'put'>).body.manifest.publisher : undefined;
-	if (publisher !== undefined) ed25519KeyOfPeerID(publisher, detail => invalid(`manifest publisher ${detail}`));
 	const ok = await key.verify(catalogEventBytes(event), decodeSignature(sig));
 	if (!ok) failSignature('signature does not match the event');
 	return { hash: catalogEventHash(event), event, sig, blob };

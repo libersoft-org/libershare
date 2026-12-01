@@ -139,6 +139,14 @@ describe('signed catalog events', () => {
 		await expect(signCatalogEvent(alice.signer, draft({ kind: 'put', body } as Partial<ICatalogEvent>))).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
 	});
 
+	it('never sign a grant or a manifest publisher that other nodes would refuse', async () => {
+		// A mistyped Peer ID has the right alphabet; signed, it would be refused by every other node with all that follows it.
+		await expect(signCatalogEvent(alice.signer, draft({ body: { subject: 'abc', role: 'publisher' } } as Partial<ICatalogEvent>))).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
+		const secpID = peerIdFromPrivateKey(await generateKeyPair('secp256k1')).toString();
+		const body = { lishID: 'x', manifest: { hash: 'sha256:' + '1'.repeat(64), publisher: secpID }, name: 'n', totalSize: 1, fileCount: 1 };
+		await expect(signCatalogEvent(alice.signer, draft({ kind: 'put', body } as Partial<ICatalogEvent>))).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
+	});
+
 	it('refuse an oversized blob before decoding it', async () => {
 		await expect(verifyCatalogEventBlob(new Uint8Array(65537), target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
 	});
