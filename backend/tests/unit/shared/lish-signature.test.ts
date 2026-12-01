@@ -3,7 +3,7 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalJSON, decodeSignature, encodeSignature, ErrorCodes, signedManifestBytes, signedManifestPayload, validateLISHStructure, validateSignedLISHShape, type ILISH } from '@shared';
-import { createLISH, getPermissions } from '../../../src/lish/lish.ts';
+import { createLISH, entryTimes, getPermissions } from '../../../src/lish/lish.ts';
 
 const PUBLISHER = '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo';
 const SIGNATURE = 'A'.repeat(86);
@@ -160,6 +160,18 @@ describe('signed manifest shape', () => {
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	it('leaves out of a new manifest a file time the format cannot write', () => {
+		const fine = new Date('2026-10-08T09:00:00.000Z');
+		// A year of five digits or below zero has no four-digit form, and a signed manifest refuses any other.
+		for (const odd of [new Date('+010000-01-01T00:00:00.000Z'), new Date('-000001-12-31T00:00:00.000Z'), new Date(Number.NaN)]) {
+			expect(entryTimes({ mtime: odd, birthtime: fine })).toEqual({ created: fine.toISOString() });
+			expect(entryTimes({ mtime: fine, birthtime: odd })).toEqual({ modified: fine.toISOString() });
+		}
+		const times = entryTimes({ mtime: new Date('9999-12-31T23:59:59.999Z'), birthtime: new Date('0000-01-01T00:00:00.000Z') });
+		expect(times).toEqual({ modified: '9999-12-31T23:59:59.999Z', created: '0000-01-01T00:00:00.000Z' });
+		expect(() => validateSignedLISHShape(signed({ files: [{ path: 'docs/a.txt', size: 5, checksums: ['aa', 'bb'], ...times }] }))).not.toThrow();
 	});
 });
 

@@ -34,9 +34,19 @@ function getRelativePath(fullPath: string, basePath: string): string {
 	return normalized;
 }
 
-// Helper to format timestamp to ISO 8601 UTC
-function formatTimestamp(date: Date): string {
-	return date.toISOString();
+/**
+ * `modified` and `created` of an entry, in ISO 8601 UTC. A time the format cannot write (it has a
+ * four-digit year) is left out, both fields being optional: a file dated outside the years 0000
+ * to 9999 would otherwise give a manifest that cannot be signed, found only after hashing it all.
+ */
+export function entryTimes(stat: { mtime: Date; birthtime: Date }): { modified?: string; created?: string } {
+	const format = (date: Date): string | undefined => {
+		const year = date.getUTCFullYear();
+		return year >= 0 && year <= 9999 ? date.toISOString() : undefined;
+	};
+	const modified = format(new Date(stat.mtime));
+	const created = format(new Date(stat.birthtime || stat.mtime));
+	return { ...(modified !== undefined ? { modified } : {}), ...(created !== undefined ? { created } : {}) };
 }
 
 // Helper to extract permission bits from mode and format as octal string (remove file type bits)
@@ -259,8 +269,7 @@ async function processDirectory(dirPath: string, basePath: string, chunkSize: nu
 		directories.push({
 			path: relativePath,
 			permissions: getPermissions(stat.mode),
-			modified: formatTimestamp(new Date(stat.mtime)),
-			created: formatTimestamp(new Date(stat.birthtime || stat.mtime)),
+			...entryTimes(stat),
 		});
 	}
 	// Read directory contents. Checked before the listing and while it is collected, the same
@@ -297,8 +306,7 @@ async function processDirectory(dirPath: string, basePath: string, chunkSize: nu
 				links.push({
 					path: getRelativePath(fullPath, basePath),
 					target: normalizePath(target),
-					modified: formatTimestamp(new Date(stat.mtime)),
-					created: formatTimestamp(new Date(stat.birthtime || stat.mtime)),
+					...entryTimes(stat),
 				});
 			} catch (e) {
 				console.warn(`Warning: Could not read symlink ${fullPath}`);
@@ -317,8 +325,7 @@ async function processDirectory(dirPath: string, basePath: string, chunkSize: nu
 					path: relativePath,
 					target: inodeMap[inodeKey],
 					hardlink: true,
-					modified: formatTimestamp(new Date(stat.mtime)),
-					created: formatTimestamp(new Date(stat.birthtime || stat.mtime)),
+					...entryTimes(stat),
 				});
 			} else {
 				// First occurrence of this inode - process as regular file
@@ -348,8 +355,7 @@ async function processDirectory(dirPath: string, basePath: string, chunkSize: nu
 					path: relativePath,
 					size: stat.size,
 					permissions: getPermissions(stat.mode),
-					modified: formatTimestamp(new Date(stat.mtime)),
-					created: formatTimestamp(new Date(stat.birthtime || stat.mtime)),
+					...entryTimes(stat),
 					checksums,
 				});
 				// Progress feedback - file complete
@@ -407,8 +413,7 @@ export async function createLISH(inputPath: string, name: string | undefined, ch
 				path: filename,
 				size: stat.size,
 				permissions: getPermissions(stat.mode),
-				modified: formatTimestamp(new Date(stat.mtime)),
-				created: formatTimestamp(new Date(stat.birthtime || stat.mtime)),
+				...entryTimes(stat),
 				checksums,
 			},
 		];
