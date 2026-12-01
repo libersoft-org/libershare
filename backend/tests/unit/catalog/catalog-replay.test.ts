@@ -184,6 +184,15 @@ describe('items', () => {
 		expect(summary(b.replay()).items).toEqual({ item: `item@${tail(P2)}` });
 	});
 
+	it('replays a long chain of edits by a revoked publisher without running out of stack', () => {
+		const b = new DagBuilder(F);
+		const g = b.grant(F, P, 'publisher');
+		let last = b.put(P, 'item', { via: g, after: [g] });
+		last = b.revoke(F, g, { after: [last] });
+		for (let i = 0; i < 30_000; i++) last = b.put(P, 'item', { via: g, after: [last], name: `late-${i}` });
+		expect(summary(b.replay()).items).toEqual({ item: `item@${tail(P)}` });
+	});
+
 	it('deletes for good when a later put knows only one of two concurrent deletes', () => {
 		const b = new DagBuilder(F);
 		const gA = b.grant(F, A, 'administrator');

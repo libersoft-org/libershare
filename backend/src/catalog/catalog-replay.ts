@@ -288,6 +288,8 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 
 	/** Union of summaries (each downward closed): first puts unite as they are, maximal puts are filtered per hash. */
 	const merge = (track: ItemTrack, parts: readonly ItemSummary[]): ItemSummary => {
+		// Summaries are never changed in place, so a chain of events shares one instead of copying it.
+		if (parts.length === 1) return parts[0]!;
 		const bits = new Uint32Array(track.words);
 		const firsts = new Map<string, Node>();
 		const candidates = new Map<string, Map<string, Node>>();
@@ -462,9 +464,14 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 		return incarnationOf(strongest(deletedPuts));
 	};
 
-	// Walk in storage order so every ancestor is judged before its descendants.
+	// Walk in storage order so every ancestor is judged before its descendants. An item event's
+	// summary is built here too, on the ready summaries of the events below it: left for later, a
+	// long chain of refused events (a revoked holder's) is one recursion as deep as the chain.
 	const validSet = new Set<string>();
-	for (const node of nodes) if (valid(node)) validSet.add(node.hash);
+	for (const node of nodes) {
+		if (valid(node)) validSet.add(node.hash);
+		if (node.event.kind === 'put' || node.event.kind === 'delete') closureOf(node);
+	}
 
 	const roles: ReplayRole[] = [];
 	const founderRenounced = (revokesOf.get(CATALOG_VIA_GENESIS) ?? []).some(node => validSet.has(node.hash));
