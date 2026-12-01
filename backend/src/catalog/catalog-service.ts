@@ -271,6 +271,7 @@ export class CatalogService {
 		this.setPhase(entry, 'comparing', true);
 		let complete = 0;
 		let full = false;
+		let more = false;
 		for (const peer of candidates) {
 			if (entry.abort.signal.aborted) return;
 			const storedBefore = catalogMaxSeq(this.deps.db, key);
@@ -304,6 +305,7 @@ export class CatalogService {
 			if (result.heads) entry.peerEntries = result.heads.entries;
 			if (result.end === 'complete') complete++;
 			if (result.end === 'full') full = true;
+			if (result.end === 'budget' && result.stored > 0) more = true;
 		}
 		if (complete > 0) {
 			const previous = getCatalogSyncState(this.deps.db, key);
@@ -314,7 +316,11 @@ export class CatalogService {
 			entry.unlockAsked = false;
 			this.deps.emit('catalog:changed', { networkID: key.networkID, genesis: key.genesis, entries: true, roles: true });
 		}
-		this.setPhase(entry, full ? 'full' : complete > 0 ? 'done' : 'failed', true);
+		// A session that spent its budget while still storing has more to pull: the next round follows
+		// at once instead of with the next membership check, and the round is not called failed.
+		const unfinished = complete === 0 && more && !full;
+		if (unfinished) entry.rerun = true;
+		this.setPhase(entry, full ? 'full' : complete > 0 ? 'done' : unfinished ? 'fetching' : 'failed', true);
 	}
 
 	private pickPeers(peers: string[]): string[] {

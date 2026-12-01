@@ -137,6 +137,29 @@ describe('catalog service against hostile peers', () => {
 		expect(catalogLogStats(db, KEY).events).toBe(2);
 	});
 
+	it('goes on at once when a session spent its budget before the end of a log', async () => {
+		const db = database();
+		const source = database();
+		const events: IVerifiedCatalogEvent[] = [];
+		for (let i = 0; i < 150; i++) events.push(await signedEvent(founder, { kind: 'put', parents: events.length > 0 ? [events[events.length - 1]!.hash] : [], body: putBody(`item-${i}`) }));
+		await new CatalogStore({ db: source, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 }).admit(KEY, events, { sourcePeer: 's', allowPending: false });
+		const honest = peerFrom('peer-1', source);
+		// One event per page: a session of 64 pages ends long before the log does.
+		const slow = peerFrom('peer-1', source, {
+			log: async (key, afterSeq, afterHash, signal) => {
+				const page = await honest.log(key, afterSeq, afterHash, signal);
+				return 'events' in page ? { events: page.events.slice(0, 1), complete: page.complete && page.events.length <= 1 } : page;
+			},
+		});
+		const svc = service(db, ['peer-1'], { 'peer-1': slow });
+		svc.start();
+		await svc.compare(NETWORK_A);
+		// No further call: the rounds that follow are the service's own.
+		await Bun.sleep(400);
+		expect(catalogLogStats(db, KEY).events).toBe(150);
+		expect(svc.writable(NETWORK_A)).toBe(true);
+	});
+
 	it('applies what a session stored before the connection broke', async () => {
 		const db = database();
 		const source = database();
