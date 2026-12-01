@@ -115,7 +115,8 @@ async function main(): Promise<void> {
 	try {
 		const startTime = Date.now();
 		const network = toLISHNetworkFile(await new API(client).lishnets.create({ name, description: args.description ?? '', bootstrapPeers: args.bootstrap }));
-		const outputFile = outputTemplate.replace(/\[ID\]/g, network.networkID).replace(/\[NAME\]/g, name);
+		// [UUID] is the placeholder's earlier name; scripts written for it must not all write one literal path.
+		const outputFile = outputTemplate.replace(/\[(?:ID|UUID)\]/g, network.networkID).replace(/\[NAME\]/g, name);
 		console.log('\x1b[33mCreation time:\x1b[0m        ' + new Date().toLocaleString());
 		console.log('');
 		console.log('\x1b[33mNetwork ID:\x1b[0m           ' + network.networkID);
