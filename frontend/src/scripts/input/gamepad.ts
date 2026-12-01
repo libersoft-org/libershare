@@ -176,11 +176,14 @@ export class GamepadManager {
 		if (buttons[13]) directions.push('down');
 		if (buttons[14]) directions.push('left');
 		if (buttons[15]) directions.push('right');
-		// Analog stick
-		if (stickY < -this.deadzone) directions.push('up');
-		else if (stickY > this.deadzone) directions.push('down');
-		if (stickX < -this.deadzone) directions.push('left');
-		else if (stickX > this.deadzone) directions.push('right');
+		// Analog stick. With SELECT held a direction pages, and a stick pushed diagonally would move by a
+		// page and jump to an end in the same step: only the axis pushed further counts then.
+		const vertical = !buttons[8] || Math.abs(stickY) >= Math.abs(stickX);
+		const horizontal = !buttons[8] || !vertical;
+		if (vertical && stickY < -this.deadzone) directions.push('up');
+		else if (vertical && stickY > this.deadzone) directions.push('down');
+		if (horizontal && stickX < -this.deadzone) directions.push('left');
+		else if (horizontal && stickX > this.deadzone) directions.push('right');
 		// Deduplicate
 		const uniqueDirections = [...new Set(directions)];
 		if (uniqueDirections.length === 0) {
