@@ -60,6 +60,7 @@ function addNode(who: TestIdentity, roles: Array<[TestIdentity, string]> = ROLES
 		keyOf: id => (id === NETWORK_A && !node.gone ? KEY : null),
 		networkIDs: () => [NETWORK_A],
 		writable: () => node.loaded,
+		rolesFinal: () => node.loaded,
 		emit: (_event, data) => void events.push(data),
 		now: () => clock.t,
 		random: () => 0.5,
@@ -238,6 +239,41 @@ describe('delivery bookkeeping', () => {
 		expect(states(n.publisher)[outsider.peerID]).toBe('delivered');
 		expect(inbox(n.moderator)).toHaveLength(0);
 		expect(inbox(n.outsider)).toHaveLength(1);
+	});
+
+	it('keeps a pending recipient while the library is loaded again and nobody holds a role yet', async () => {
+		const n = world();
+		n.moderator.online = false;
+		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		await settle(n.publisher);
+		// A reset: the roles are gone until the log is back.
+		n.publisher.loaded = false;
+		setRoles(n.publisher.db, []);
+		await n.publisher.service.tick();
+		await settle(n.publisher);
+		expect(states(n.publisher)[moderator.peerID]).toBe('pending');
+		n.publisher.loaded = true;
+		setRoles(n.publisher.db, ROLES);
+		n.moderator.online = true;
+		clock.t += CATALOG_REPORT_LIMITS.retryBaseMs;
+		await n.publisher.service.tick();
+		await settle(n.publisher);
+		expect(states(n.publisher)[moderator.peerID]).toBe('delivered');
+	});
+
+	it('sends nothing to a recipient revoked while it was being dialed', async () => {
+		const n = world();
+		// The moderator's role goes exactly while the reporter dials it.
+		Object.defineProperty(n.moderator, 'online', {
+			get() {
+				setRoles(n.publisher.db, [ROLES[0]!, ROLES[1]!, ROLES[3]!]);
+				return true;
+			},
+		});
+		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		await settle(n.publisher);
+		expect(inbox(n.moderator)).toHaveLength(0);
+		expect(inbox(n.founder)).toHaveLength(1);
 	});
 
 	it('does not take back a report already received when the role is removed afterwards', async () => {

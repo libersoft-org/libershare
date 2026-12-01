@@ -29,6 +29,8 @@ export interface CatalogReportDeps {
 	networkIDs(): string[];
 	/** Whether this node may write to the catalog now (whole log loaded and compared recently). */
 	writable(networkID: string): boolean;
+	/** Whether the roles of the network's library are known for good: the whole log of a peer is loaded. */
+	rolesFinal(networkID: string): boolean;
 	emit(event: 'catalog:reports', data: Record<string, unknown>): void;
 	now?(): number;
 	random?(): number;
@@ -194,11 +196,14 @@ export class CatalogReportService {
 				addPendingDelivery(db, id, networkID, recipient, now);
 				changed = true;
 			}
-			for (const recipient of pendingRecipients(db, id))
-				if (!current.has(recipient)) {
-					endDelivery(db, id, recipient, 'dropped');
-					changed = true;
-				}
+			// Only roles known for good take a recipient away: while the library is loaded again (after
+			// a reset) nobody holds a role yet, and dropping then would lose the report for good.
+			if (this.deps.rolesFinal(networkID))
+				for (const recipient of pendingRecipients(db, id))
+					if (!current.has(recipient)) {
+						endDelivery(db, id, recipient, 'dropped');
+						changed = true;
+					}
 		}
 		if (changed) this.deps.emit('catalog:reports', { networkID });
 	}
@@ -211,6 +216,13 @@ export class CatalogReportService {
 			const stored = decode<ReportCore & { sig: string }>(report.core);
 			const envelope = envelopeFor({ core: stored, sig: stored.sig, contentKey: report.contentKey }, due.recipient);
 			const { stream } = await this.deps.getNetwork().dialProtocolByPeerId(due.recipient, CATALOG_REPORT_PROTOCOL, AbortSignal.any([this.abort.signal, AbortSignal.timeout(CATALOG_REPORT_LIMITS.attemptTimeoutMs)]));
+			// The dial took a while: a recipient revoked meanwhile gets nothing. The attempt counts as
+			// failed, so it waits its backoff, and the next pass drops the recipient.
+			const key = this.deps.keyOf(due.networkID);
+			if (!key || !this.recipientsOf(key).includes(due.recipient)) {
+				stream.abort(new Error('no longer a recipient'));
+				throw new Error('no longer a recipient');
+			}
 			const answer = (await exchangeReportFrame(stream, encode(envelope), this.abort.signal)) as Partial<Record<'ack' | 'error', unknown>> | null;
 			if (answer?.['ack'] !== report.id) throw new Error(`recipient answered ${typeof answer?.['error'] === 'string' ? answer['error'].slice(0, 40) : 'nothing usable'}`);
 			markDelivered(db, due.reportID, due.recipient, this.now());
