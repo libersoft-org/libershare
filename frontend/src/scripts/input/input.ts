@@ -75,6 +75,7 @@ class InputManager {
 		gamepad.on('right', () => emit('right'));
 		gamepad.on('aDown', () => emit('confirmDown'));
 		gamepad.on('aUp', () => emit('confirmUp'));
+		gamepad.on('aCancel', () => emit('confirmCancel'));
 		gamepad.on('bDown', () => emit('back'));
 		// SELECT + A/B/X/Y combos (emitted by gamepad manager only when SELECT is held)
 		gamepad.on('pageDown', () => emit('pageDown'));
@@ -90,19 +91,21 @@ class InputManager {
 	private stopGamepad(): void {
 		if (!this.gamepadStarted) return;
 		const gamepad = getGamepadManager();
+		// Stopped first: stopping cancels a press still held, and that has to reach its listener.
+		gamepad.stop();
 		gamepad.off('up');
 		gamepad.off('down');
 		gamepad.off('left');
 		gamepad.off('right');
 		gamepad.off('aDown');
 		gamepad.off('aUp');
+		gamepad.off('aCancel');
 		gamepad.off('bDown');
 		gamepad.off('pageDown');
 		gamepad.off('pageUp');
 		gamepad.off('end');
 		gamepad.off('home');
 		gamepad.off('reload');
-		gamepad.stop();
 		this.gamepadStarted = false;
 	}
 
