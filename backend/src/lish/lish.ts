@@ -52,7 +52,8 @@ function getPermissions(mode: number): string {
  * routinely exceed that (the sequence number lives in the top bits), so two different files
  * could round to the same `dev:ino` and the second one was taken for a hard link of the
  * first — left out of the LISH with its content. The key is built from the bigint
- * values; `identity` is null when the filesystem reports no inode (0), so nothing is deduped.
+ * values; `identity` is null when the filesystem reports no inode (0) or a single name for the
+ * file, so nothing is deduped.
  */
 interface FileStats {
 	isFile(): boolean;
@@ -85,8 +86,19 @@ async function getStats(fullPath: string): Promise<FileStats> {
 		mode: Number(stat.mode & 0o7777n),
 		mtime: stat.mtime,
 		birthtime: stat.birthtime,
-		identity: stat.ino === 0n ? null : `${stat.dev}:${stat.ino}`,
+		// A file with one name cannot be a further name of another, whatever its inode says: an
+		// inode reused or made up by the filesystem must not make a file drop out of the LISH.
+		identity: stat.ino === 0n || stat.nlink <= 1n ? null : `${stat.dev}:${stat.ino}`,
 	};
+}
+
+/** Whether the path itself is a symbolic link. A path that cannot be read is refused the way {@link getStats} refuses it. */
+async function isSymbolicLink(fullPath: string): Promise<boolean> {
+	try {
+		return (await fsPromises.lstat(fullPath)).isSymbolicLink();
+	} catch {
+		throw new CodedError(ErrorCodes.PATH_ACCESS_DENIED, fullPath);
+	}
 }
 
 // Calculate checksums sequentially (single-threaded, no worker overhead)
@@ -276,7 +288,7 @@ async function processDirectory(dirPath: string, basePath: string, chunkSize: nu
 		const fullPath = `${dirPath}/${entry}`;
 		// A LISH lists no links, so a symbolic link is skipped. lstat does not follow it, and it is
 		// asked first: a link that leads nowhere would fail the stat below.
-		if ((await fsPromises.lstat(fullPath)).isSymbolicLink()) continue;
+		if (await isSymbolicLink(fullPath)) continue;
 		const stat = await getStats(fullPath);
 		if (stat.isDirectory()) {
 			// Recursively process subdirectory
@@ -339,7 +351,7 @@ export async function createLISH(inputPath: string, name: string | undefined, ch
 	const stat = await getStats(inputPath);
 	if (stat.isFile()) {
 		// A link to a file is not shared on its own either. A folder picked through a link stays a valid root.
-		if ((await fsPromises.lstat(inputPath)).isSymbolicLink()) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE);
+		if (await isSymbolicLink(inputPath)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE);
 		// Single file processing
 		const totalChunks = Math.ceil(stat.size / chunkSize);
 		// Get filename from path
