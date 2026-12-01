@@ -62,7 +62,7 @@ interface Node {
 	peers: string[];
 }
 
-function node(db: Database, self: TestIdentity | null, source: Database | null): Node {
+function node(db: Database, self: TestIdentity | null, source: Database | null, peerReady: Promise<void> = Promise.resolve()): Node {
 	const state = { limits: CATALOG_STORE_LIMITS, freeDisk: 1e12, peers: source ? ['source'] : [] } as Node;
 	const service = new CatalogService({
 		db,
@@ -79,7 +79,10 @@ function node(db: Database, self: TestIdentity | null, source: Database | null):
 		freeDiskBytes: async () => state.freeDisk,
 		limits: () => state.limits,
 		emit: () => {},
-		openClient: async peer => peerFrom(peer, source!),
+		openClient: async peer => {
+			await peerReady;
+			return peerFrom(peer, source!);
+		},
 	});
 	services.push(service);
 	const api = initCatalogHandlers({ db, service, getLISH: id => lish(id), localPeerID: () => self?.peerID, assertLishIDFree: () => {}, topicPeers: () => state.peers, findHolder: async () => null, fetchManifest: async () => lish('x'), importForDownload: async () => ({ lishID: 'x' }) });
@@ -169,6 +172,25 @@ describe('library locked at the local history cap', () => {
 		await freshRound(n);
 		expect(catalogLogStats(db, KEY).events).toBe(10);
 		expect(n.api.status({ networkID: NETWORK_A })).toMatchObject({ locked: false, rolesFinal: true });
+	});
+
+	it('does not follow the library again while a reset waits for a running round', async () => {
+		const source = await spammedSource(3);
+		const db = database();
+		let release = (): void => {};
+		const n = node(db, null, source.db, new Promise<void>(resolve => (release = resolve)));
+		// The first round starts here and hangs on the peer.
+		n.service.start();
+		const reset = n.api.reset({ networkID: NETWORK_A });
+		// The periodic membership check fires while the reset waits for that round.
+		n.service.reconcileMemberships();
+		const followedMeanwhile = n.service.keyOf(NETWORK_A);
+		release();
+		await reset;
+		expect(followedMeanwhile).toBeNull();
+		expect(n.service.keyOf(NETWORK_A)).not.toBeNull();
+		await freshRound(n);
+		expect(catalogLogStats(db, KEY).events).toBe(5);
 	});
 
 	it('locks below the free-disk floor and lifts by itself once there is room again', async () => {

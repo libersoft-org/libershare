@@ -131,6 +131,8 @@ export class CatalogService {
 	/** Reports about library items, delivered out of band. */
 	readonly reports: CatalogReportService;
 	private readonly tracked = new Map<string, Tracked>();
+	/** Networks whose library is being deleted for a fresh download: not followed until that is done. */
+	private readonly resetting = new Set<string>();
 	/** DAG of each followed catalog's log, kept between updates (see {@link CatalogLogDag}). */
 	private readonly dags = new Map<string, CatalogLogDag>();
 	private readonly inbound = new Map<string, number>();
@@ -194,7 +196,7 @@ export class CatalogService {
 	}
 
 	private track(networkID: string): void {
-		if (this.stopped || this.tracked.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
+		if (this.stopped || this.tracked.has(networkID) || this.resetting.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
 		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false };
 		this.tracked.set(networkID, entry);
 		// Derived tables behind the log (a crash between a batch and its update, a schema change) catch
@@ -627,11 +629,17 @@ export class CatalogService {
 		const entry = this.tracked.get(networkID);
 		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
 		const running = entry.comparing;
-		this.untrack(networkID);
-		// A session still running would move a peer cursor past events the wipe deletes.
-		await running;
-		this.deps.db.transaction(() => deleteCatalogsOfNetwork(this.deps.db, networkID, true))();
-		this.deps.emit('catalog:changed', { networkID, genesis: entry.key.genesis, entries: true, roles: true });
+		// The membership check would follow the network again while the round below is awaited.
+		this.resetting.add(networkID);
+		try {
+			this.untrack(networkID);
+			// A session still running would move a peer cursor past events the wipe deletes.
+			await running;
+			this.deps.db.transaction(() => deleteCatalogsOfNetwork(this.deps.db, networkID, true))();
+			this.deps.emit('catalog:changed', { networkID, genesis: entry.key.genesis, entries: true, roles: true });
+		} finally {
+			this.resetting.delete(networkID);
+		}
 		this.track(networkID);
 	}
 
