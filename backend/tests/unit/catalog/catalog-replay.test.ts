@@ -164,6 +164,26 @@ describe('items', () => {
 		expect(summary(b.replay()).items).toEqual({ item: 'deleted' });
 	});
 
+	it('does not let a publisher delete a protected item through a back-dated add of the same content', () => {
+		const b = new DagBuilder(F);
+		const gP = b.grant(F, P, 'publisher');
+		b.put(F, 'item', { after: [gP] });
+		// Forged parents: the publisher's add and its delete never saw the founder's item.
+		const own = b.put(P, 'item', { via: gP, after: [gP] });
+		b.delete(P, 'item', { via: gP, after: [own] });
+		for (let seed = 0; seed < 5; seed++) expect(summary(b.replayShuffled(seed)).items).toEqual({ item: `item@${tail(F)}` });
+	});
+
+	it("leaves another publisher's add of the same content alive when a publisher deletes its own", () => {
+		const b = new DagBuilder(F);
+		const gP = b.grant(F, P, 'publisher');
+		const gP2 = b.grant(F, P2, 'publisher', { after: [gP] });
+		b.put(P2, 'item', { via: gP2, after: [gP2] });
+		const own = b.put(P, 'item', { via: gP, after: [gP] });
+		b.delete(P, 'item', { via: gP, after: [own] });
+		expect(summary(b.replay()).items).toEqual({ item: `item@${tail(P2)}` });
+	});
+
 	it('deletes for good when a later put knows only one of two concurrent deletes', () => {
 		const b = new DagBuilder(F);
 		const gA = b.grant(F, A, 'administrator');
@@ -331,12 +351,21 @@ describe('concurrent first adds of one ID with different manifests', () => {
 	it('keeps an ID that ended in a conflict unused even for a back-dated add of a higher role', () => {
 		const { b, legitEdit, evil, gM } = hijack();
 		const gA = b.grant(F, A, 'administrator', { after: [gM] });
-		const moderated = b.delete(M, 'item', { via: gM, after: [evil, legitEdit] });
-		const backdated = b.put(A, 'item', { via: gA, after: [gA], manifest: 'c', name: 'admin' });
-		const follow = b.put(A, 'item', { via: gA, after: [backdated, moderated], manifest: 'c', name: 'admin2' });
+		const removed = b.delete(A, 'item', { via: gA, after: [evil, legitEdit, gA] });
+		const backdated = b.put(M, 'item', { via: gM, after: [gM], manifest: 'c', name: 'moderator' });
+		const follow = b.put(M, 'item', { via: gM, after: [backdated, removed], manifest: 'c', name: 'moderator2' });
 		const result = b.replay();
 		expect(result.valid.has(follow)).toBe(false);
 		expect(result.items.get('item')!.live).toBeUndefined();
+	});
+
+	it("keeps an administrator's add that a moderator ending a conflict never saw and could not have removed", () => {
+		const { b, legitEdit, evil, gM } = hijack();
+		const gA = b.grant(F, A, 'administrator', { after: [gM] });
+		const moderated = b.delete(M, 'item', { via: gM, after: [evil, legitEdit] });
+		const concurrent = b.put(A, 'item', { via: gA, after: [gA], manifest: 'c', name: 'admin' });
+		b.put(A, 'item', { via: gA, after: [concurrent, moderated], manifest: 'c', name: 'admin2' });
+		expect(summary(b.replay()).items).toEqual({ item: `admin2@${tail(A)}` });
 	});
 
 	it('keeps an ID that ended in a conflict unused, whichever manifest comes back', () => {

@@ -267,11 +267,6 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	}
 	const trackOf = (node: Node): ItemTrack => tracks.get((node.event as ICatalogEvent<'put' | 'delete'>).body.lishID)!;
 	const has = (bits: Uint32Array, i: number): boolean => ((bits[i >> 5]! >>> (i & 31)) & 1) === 1;
-	const deleteCount = (track: ItemTrack, bits: Uint32Array): number => {
-		let count = 0;
-		for (let w = 0; w < track.words; w++) count += popcount(bits[w]! & track.deletes[w]!);
-		return count;
-	};
 
 	/** Events of the same item reachable from `node` without passing another event of that item. */
 	const nearestItemPredecessors = (track: Pick<ItemTrack, 'position' | 'minIndex'>, node: Node): Node[] => {
@@ -348,8 +343,9 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 
 	/**
 	 * State of an item seen from a summary. The ID is bound to the manifest of the strongest first
-	 * put; only puts of that manifest can win. A put survives when it descends from every valid
-	 * delete in the part (same delete count as below it); concurrent put and delete → deleted.
+	 * put; only puts of that manifest can win. A put survives the valid deletes of the part that it
+	 * descends from or whose author had no right over its add (`survives`); otherwise a concurrent
+	 * put and delete end deleted.
 	 * Under the `hide` policy, concurrent first puts of different manifests are a conflict while any
 	 * put of the item survives; only a protected role's adds outrank the others, so a publisher cannot
 	 * hide a founder's item, and a moderator cannot swap a publisher's content.
@@ -365,11 +361,35 @@ export function replayCatalog(inputs: readonly ReplayInput[], owner: string, pol
 	/** Whether first puts of different manifests ever met; a later add of any role must not undo that. */
 	const everContested = (summary: ItemSummary): boolean => policy.concurrentFirstPuts === 'hide' && new Set(summary.firsts.map(hashOf)).size > 1;
 
+	/** Whether the author of the delete `del` may remove an add of `add`: its own, or one its role may remove. */
+	const mayRemove = (del: Node, add: Incarnation): boolean => {
+		const role = roleOfVia(del.event)!;
+		return add.owner === del.event.author ? may(role, 'item:deleteOwn') : mayChangeForeign(role, policy.protectedAdderRoles.has(add.addedAs));
+	};
+	/**
+	 * A put survives the valid deletes of a part when it descends from each of them, or when the
+	 * delete's author had no right over the put's add. Without the second half, adding an item again
+	 * with forged parents and deleting that add would remove everyone else's add of it, protected ones
+	 * included.
+	 */
+	const survives = (track: ItemTrack, summary: ItemSummary, put: Node): boolean => {
+		const below = closureOf(put).bits;
+		const add = incarnationOf(put);
+		for (let w = 0; w < track.words; w++) {
+			let others = summary.bits[w]! & track.deletes[w]! & ~below[w]!;
+			while (others !== 0) {
+				const bit = others & -others;
+				others ^= bit;
+				if (mayRemove(track.events[w * 32 + 31 - Math.clz32(bit)]!, add)) return false;
+			}
+		}
+		return true;
+	};
+
 	const viewOf = (track: ItemTrack, summary: ItemSummary): ItemView => {
 		if (summary.firsts.length === 0) return { state: 'none', summary };
 		const bound = hashOf(strongest(summary.firsts));
-		const deletes = deleteCount(track, summary.bits);
-		const surviving = (puts: readonly Node[]): Node[] => puts.filter(put => deleteCount(track, closureOf(put).bits) === deletes);
+		const surviving = (puts: readonly Node[]): Node[] => puts.filter(put => survives(track, summary, put));
 		if (contested(summary)) {
 			const any = [...summary.maxByHash.values()].some(puts => surviving(puts).length > 0);
 			return { state: any ? 'conflict' : 'deleted', bound, summary };
@@ -522,12 +542,6 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 	const list = map.get(key);
 	if (list) list.push(value);
 	else map.set(key, [value]);
-}
-
-function popcount(value: number): number {
-	let v = value - ((value >>> 1) & 0x55555555);
-	v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-	return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
