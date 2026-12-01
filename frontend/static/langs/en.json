@@ -444,7 +444,7 @@
 			"maxChunkSize": "Maximum chunk size accepted when adding LISHs — larger LISHs are rejected (e.g. 100MB)",
 			"maxMessageSize": "Maximum P2P message size — must be greater than chunk size (e.g. 128MB)",
 			"chunkWindowBytes": "How much data to request from one peer at a time — always at least one chunk (e.g. 16MB)",
-			"chunkInflightBudgetBytes": "Memory for data being downloaded, shared by all downloads — a chunk larger than this is not downloaded (e.g. 256MB)",
+			"chunkInflightBudgetBytes": "Memory for data being downloaded, shared by all downloads — at least the largest chunk size allowed (e.g. 256MB)",
 			"errorChunkWindowExceedsBudget": "The data requested from one peer must not be larger than the memory for data being downloaded",
 			"errorChunkWindowInvalid": "Enter a size greater than zero (e.g. 16MB)",
 			"allowRelay": "Act as a relay node (forward data traffic for other peers; applies after restart)",

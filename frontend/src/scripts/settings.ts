@@ -265,6 +265,8 @@ export function setMaxChunkSize(value: number): void {
 	// enforces the same floor — doing it here too spares the UI a round-trip.
 	const floor = minMessageSizeFor(clampedValue);
 	if (get(maxMessageSize) < floor) updateSetting(maxMessageSize, 'network.maxMessageSize', floor);
+	// The memory for data being downloaded has to hold one chunk of that size; the backend raises it too.
+	if (get(chunkInflightBudgetBytes) < clampedValue) updateSetting(chunkInflightBudgetBytes, 'network.chunkInflightBudgetBytes', clampedValue);
 }
 
 export function setMaxMessageSize(value: number): void {
@@ -290,6 +292,8 @@ export async function setChunkWindowLimits(windowBytes: number, budgetBytes: num
 		addNotification(tt(error), 'error');
 		return;
 	}
+	// Never below the largest chunk this node takes: the backend brings it up to that anyway.
+	budgetBytes = Math.max(budgetBytes, get(maxChunkSize));
 	// Write in the order that never leaves the saved window above the saved budget: the backend
 	// refuses each write on its own.
 	if (windowBytes > get(chunkInflightBudgetBytes)) {

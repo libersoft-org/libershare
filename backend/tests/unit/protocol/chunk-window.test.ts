@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir, totalmem } from 'os';
 import { pipelineDepth } from '../../../src/protocol/chunk-downloader.ts';
@@ -179,12 +179,46 @@ describe('chunk window settings', () => {
 	it('brings an imported window down to the imported budget instead of dropping the import', async () => {
 		const settings = await create();
 		const result = await settings.setMany([
-			{ path: 'network.chunkWindowBytes', value: 128 * MiB },
-			{ path: 'network.chunkInflightBudgetBytes', value: 32 * MiB },
+			{ path: 'network.chunkWindowBytes', value: 512 * MiB },
+			{ path: 'network.chunkInflightBudgetBytes', value: 192 * MiB },
 		]);
 		expect(result.skipped).toEqual([]);
-		expect(settings.get('network.chunkWindowBytes')).toBe(32 * MiB);
-		expect(settings.get('network.chunkInflightBudgetBytes')).toBe(32 * MiB);
+		expect(settings.get('network.chunkWindowBytes')).toBe(192 * MiB);
+		expect(settings.get('network.chunkInflightBudgetBytes')).toBe(192 * MiB);
+	});
+
+	it('keeps the budget at least as large as the largest chunk the node takes', async () => {
+		const settings = await create();
+		const budget = (): number => settings.get('network.chunkInflightBudgetBytes');
+		const largest: number = settings.get('network.maxChunkSize');
+		// Set below it, on its own or in an import: brought up to it, the way the message limit is.
+		await settings.set('network.chunkInflightBudgetBytes', largest - MiB);
+		expect(budget()).toBe(largest);
+		await settings.setMany([{ path: 'network.chunkInflightBudgetBytes', value: 32 * MiB }]);
+		expect(budget()).toBe(largest);
+		// A larger chunk limit takes the budget up with it; a smaller one leaves it where it is.
+		await settings.set('network.maxChunkSize', largest + 28 * MiB);
+		expect(budget()).toBe(largest + 28 * MiB);
+		await settings.set('network.maxChunkSize', 4 * MiB);
+		expect(budget()).toBe(largest + 28 * MiB);
+	});
+
+	it('holds a settings file saved with a smaller budget to the same rule when it is loaded', async () => {
+		const first = await create();
+		const largest: number = first.get('network.maxChunkSize');
+		const file = join(dir, 'settings.json');
+		const saved = JSON.parse(readFileSync(file, 'utf8'));
+		// What a node installed with a 64 MiB budget has on disk.
+		saved.network.chunkInflightBudgetBytes = 64 * MiB;
+		writeFileSync(file, JSON.stringify(saved));
+		const settings = await Settings.create(dir);
+		expect(settings.get('network.chunkInflightBudgetBytes')).toBe(largest);
+		// Saved, so the settings screen shows the value that applies.
+		expect(JSON.parse(readFileSync(file, 'utf8')).network.chunkInflightBudgetBytes).toBe(largest);
+		// A budget the user chose above the largest chunk is left alone.
+		saved.network.chunkInflightBudgetBytes = largest + MiB;
+		writeFileSync(file, JSON.stringify(saved));
+		expect((await Settings.create(dir)).get('network.chunkInflightBudgetBytes')).toBe(largest + MiB);
 	});
 
 	it('does not refuse an unrelated write', async () => {

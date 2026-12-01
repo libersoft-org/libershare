@@ -364,6 +364,12 @@ export class Settings {
 	static async create(dataDir: string): Promise<Settings> {
 		const instance = new Settings();
 		instance.storage = await JSONStorage.create(dataDir, 'settings.json', DEFAULT_SETTINGS);
+		// A file written before a rule existed is held to it as well: what the screen shows must be
+		// what applies, so the repaired document is saved rather than only read that way.
+		const loaded = instance.storage.list();
+		const repaired = structuredClone(loaded);
+		Settings.repairDraft(repaired);
+		if (JSON.stringify(repaired) !== JSON.stringify(loaded)) await instance.storage.commit(repaired);
 		return instance;
 	}
 
@@ -431,7 +437,8 @@ export class Settings {
 	}
 
 	/**
-	 * Bring a message-size limit that cannot carry one chunk back up to the floor, on a draft
+	 * Bring a message-size limit that cannot carry one chunk back up to the floor, and a chunk
+	 * budget that cannot hold one, on a draft
 	 * that has not been published yet. Done on the draft rather than as a second write, a
 	 * concurrent import could land between the two and the repair would derive the floor from
 	 * the wrong chunk size. The protocol layer enforces the same floor at runtime; persisting
@@ -440,6 +447,9 @@ export class Settings {
 	private static repairDraft(draft: SettingsData): void {
 		const floor = minMessageSizeFor(draft.network.maxChunkSize);
 		if (draft.network.maxMessageSize < floor) draft.network.maxMessageSize = floor;
+		// The memory shared by all downloads has to hold one chunk of the largest size this node takes:
+		// below that, a LISH the node accepts could never be downloaded.
+		if (draft.network.chunkInflightBudgetBytes < draft.network.maxChunkSize) draft.network.chunkInflightBudgetBytes = draft.network.maxChunkSize;
 		// An import keeps its other keys; a per-peer window above the shared budget would be capped by it anyway.
 		if (draft.network.chunkWindowBytes > draft.network.chunkInflightBudgetBytes) draft.network.chunkWindowBytes = draft.network.chunkInflightBudgetBytes;
 	}
