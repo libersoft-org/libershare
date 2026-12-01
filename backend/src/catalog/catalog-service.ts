@@ -202,11 +202,10 @@ export class CatalogService {
 		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false, unlockAsked: false };
 		this.tracked.set(networkID, entry);
 		// Derived tables behind the log (a crash between a batch and its update, a schema change) catch
-		// up now, and the log's DAG is read here rather than on the first gossip event.
-		if (catalogMaxSeq(this.deps.db, entry.key) > 0) {
-			this.rebuild(entry.key);
-			this.dagOf(networkID).sync(this.deps.db, entry.key);
-		}
+		// up now, and the log's DAG is read here rather than on the first gossip event. An empty log
+		// is replayed too: its one role, the founder, is what lets the founder's UI offer the first write.
+		this.rebuild(entry.key);
+		this.dagOf(networkID).sync(this.deps.db, entry.key);
 		void this.compare(networkID);
 	}
 

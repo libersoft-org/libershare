@@ -4,7 +4,7 @@ import { ErrorCodes } from '@shared';
 import { catalogGenesisHash, type IVerifiedCatalogEvent } from '../../../src/catalog/catalog-event.ts';
 import { CatalogService } from '../../../src/catalog/catalog-service.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
-import { initCatalogTables, listCatalogEntries, setCatalogSyncState, type CatalogKey } from '../../../src/db/catalog.ts';
+import { initCatalogTables, listCatalogEntries, listCatalogRoles, setCatalogSyncState, type CatalogKey } from '../../../src/db/catalog.ts';
 import { identity, NETWORK_A, putBody, signedEvent, type TestIdentity } from './helpers.ts';
 
 const founder = await identity(70);
@@ -63,6 +63,8 @@ describe('catalog service writes', () => {
 		const db = database();
 		const { service } = serviceFor(founder, db);
 		expect(service.writable(NETWORK_A)).toBe(true);
+		// Known before the first event: the UI offers management to the roles it is told about.
+		expect(listCatalogRoles(db, KEY)).toEqual([{ subject: founder.peerID, role: 'founder', grant: 'genesis' }]);
 		await service.write(NETWORK_A, 'grant', { subject: writer.peerID, role: 'publisher' } as never);
 		await service.write(NETWORK_A, 'put', putBody('x') as never);
 		expect(listCatalogEntries(db, KEY).map(e => e.lishID)).toEqual(['x']);
