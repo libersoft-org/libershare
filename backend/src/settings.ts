@@ -384,6 +384,9 @@ export class Settings {
 		if (draft.network.maxMessageSize < floor) draft.network.maxMessageSize = floor;
 		// An import keeps its other keys; a per-peer window above the shared budget would be capped by it anyway.
 		if (draft.network.chunkWindowBytes > draft.network.chunkInflightBudgetBytes) draft.network.chunkWindowBytes = draft.network.chunkInflightBudgetBytes;
+		// An imported file is not checked key by key: a history cap that is no positive whole number
+		// would make every later write fail its check, so it goes back to the default.
+		for (const key of ['maxEvents', 'maxBytes'] as const) if (!Number.isSafeInteger(draft.catalog[key]) || draft.catalog[key] <= 0) draft.catalog[key] = CATALOG_STORE_LIMITS[key];
 	}
 
 	/**
