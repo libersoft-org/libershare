@@ -47,7 +47,7 @@ function peerFrom(peer: string, db: Database, override: Partial<CatalogPeerClien
 	};
 }
 
-function service(db: Database, topicPeers: string[], clients: Record<string, ReturnType<typeof peerFrom>>): CatalogService {
+function service(db: Database, topicPeers: string[], clients: Record<string, ReturnType<typeof peerFrom>>, random?: () => number): CatalogService {
 	const instance = new CatalogService({
 		db,
 		getNetwork: () => ({ signAsNode: founder.signer.signAsNode, unsealAsNode: founder.unsealAsNode, getRecentTopicMembers: () => [], getNodeInfo: () => ({ peerID: 'self' }), broadcast: async () => {}, getTopicPeers: () => topicPeers, dialProtocolByPeerId: async () => Promise.reject(new Error('not used')) }),
@@ -55,6 +55,7 @@ function service(db: Database, topicPeers: string[], clients: Record<string, Ret
 		freeDiskBytes: async () => 1e12,
 		emit: () => {},
 		openClient: async peer => clients[peer]!,
+		...(random ? { random } : {}),
 	});
 	services.push(instance);
 	return instance;
@@ -158,6 +159,38 @@ describe('catalog service against hostile peers', () => {
 		await Bun.sleep(400);
 		expect(catalogLogStats(db, KEY).events).toBe(150);
 		expect(svc.writable(NETWORK_A)).toBe(true);
+	});
+
+	it('continues with the peer whose session ran out of budget instead of starting over with others', async () => {
+		const db = database();
+		const source = database();
+		const events: IVerifiedCatalogEvent[] = [];
+		for (let i = 0; i < 150; i++) events.push(await signedEvent(founder, { kind: 'put', parents: events.length > 0 ? [events[events.length - 1]!.hash] : [], body: putBody(`item-${i}`) }));
+		await new CatalogStore({ db: source, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 }).admit(KEY, events, { sourcePeer: 's', allowPending: false });
+		const names = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+		// Every peer has the whole log and hands it out one event per page.
+		const clients = Object.fromEntries(
+			names.map(name => {
+				const honest = peerFrom(name, source);
+				return [
+					name,
+					peerFrom(name, source, {
+						log: async (key, afterSeq, afterHash, signal) => {
+							const page = await honest.log(key, afterSeq, afterHash, signal);
+							return 'events' in page ? { events: page.events.slice(0, 1), complete: page.complete && page.events.length <= 1 } : page;
+						},
+					}),
+				];
+			})
+		);
+		// The first round draws the last three peers, every later draw the first ones: without going
+		// back to the peer it was reading from, the second round only reads what it already has.
+		let draws = 0;
+		const svc = service(db, names, clients, () => (draws++ < 3 ? 0.99 : 0));
+		svc.start();
+		await svc.compare(NETWORK_A);
+		await Bun.sleep(600);
+		expect(catalogLogStats(db, KEY).events).toBe(150);
 	});
 
 	it('applies what a session stored before the connection broke', async () => {

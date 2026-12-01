@@ -115,6 +115,8 @@ interface Tracked {
 	fetching: boolean;
 	/** The user raised the cap and asked to unlock: rounds run again and the first whole one lifts the lock. */
 	unlockAsked: boolean;
+	/** Peers whose last session ended on its budget while still storing: the next round continues with them. */
+	readonly resume: Set<string>;
 }
 
 interface Window {
@@ -199,7 +201,7 @@ export class CatalogService {
 
 	private track(networkID: string): void {
 		if (this.stopped || this.tracked.has(networkID) || this.resetting.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
-		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false, unlockAsked: false };
+		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false, unlockAsked: false, resume: new Set() };
 		this.tracked.set(networkID, entry);
 		// Derived tables behind the log (a crash between a batch and its update, a schema change) catch
 		// up now, and the log's DAG is read here rather than on the first gossip event. An empty log
@@ -262,7 +264,12 @@ export class CatalogService {
 		const downloading = !getCatalogSyncState(this.deps.db, key).fullyLoaded;
 		const network = this.deps.getNetwork();
 		const self = network.getNodeInfo()?.peerID;
-		const candidates = this.pickPeers(network.getTopicPeers(key.networkID).filter(peer => peer !== self));
+		const peers = network.getTopicPeers(key.networkID).filter(peer => peer !== self);
+		// A peer whose last session spent its budget goes first: the cursor kept for it is the furthest
+		// along, while every other peer's log would be read again from its own cursor.
+		const resumed = peers.filter(peer => entry.resume.has(peer));
+		const candidates = [...resumed, ...this.pickPeers(peers.filter(peer => !entry.resume.has(peer)))].slice(0, CATALOG_SERVICE_TIMING.peersPerRound);
+		entry.resume.clear();
 		entry.waitingForPeers = candidates.length === 0;
 		if (candidates.length === 0) {
 			this.setPhase(entry, 'idle', true);
@@ -305,7 +312,10 @@ export class CatalogService {
 			if (result.heads) entry.peerEntries = result.heads.entries;
 			if (result.end === 'complete') complete++;
 			if (result.end === 'full') full = true;
-			if (result.end === 'budget' && result.stored > 0) more = true;
+			if (result.end === 'budget' && result.stored > 0) {
+				more = true;
+				entry.resume.add(peer);
+			}
 		}
 		if (complete > 0) {
 			const previous = getCatalogSyncState(this.deps.db, key);
