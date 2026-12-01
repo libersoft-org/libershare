@@ -91,6 +91,8 @@ class InputManager {
 	private stopGamepad(): void {
 		if (!this.gamepadStarted) return;
 		const gamepad = getGamepadManager();
+		// Stopped first: stopping cancels a press still held, and that has to reach its listener.
+		gamepad.stop();
 		gamepad.off('up');
 		gamepad.off('down');
 		gamepad.off('left');
@@ -104,7 +106,6 @@ class InputManager {
 		gamepad.off('end');
 		gamepad.off('home');
 		gamepad.off('reload');
-		gamepad.stop();
 		this.gamepadStarted = false;
 	}
 

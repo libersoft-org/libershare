@@ -6,6 +6,8 @@
 	<script type="module">
 		import { getGamepadManager } from '/src/scripts/input/gamepad.ts';
 		import { inputInitialDelay, inputRepeatDelay } from '/src/scripts/settings.ts';
+		import { startInput, stopInput } from '/src/scripts/input/input.ts';
+		import { useArea, activateArea } from '/src/scripts/areas.ts';
 
 		const A = 0;
 		const DOWN = 13;
@@ -97,6 +99,25 @@
 				await frames();
 				assert(seen.join() === 'aDown,aCancel', `Unplugging the only gamepad reported ${seen.join()}`);
 			});
+			// Through the input manager, as the app wires it: the screen holding the press has to hear the cancel.
+			await test('switching the input off while A is held cancels the press for the screen that holds it', async () => {
+				manager.stop();
+				const heard = [];
+				const release = useArea('gamepad-fixture', { confirmDown: () => heard.push('down'), confirmUp: () => heard.push('up'), confirmCancel: () => heard.push('cancel') }, { x: 0, y: 0 });
+				activateArea('gamepad-fixture');
+				plugged = [first];
+				startInput();
+				try {
+					await frames();
+					first.buttons[A].pressed = true;
+					await frames();
+					assert(heard.join() === 'down', `Holding A reported ${heard.join()}`);
+				} finally {
+					stopInput();
+					release();
+				}
+				assert(heard.join() === 'down,cancel', `Switching the input off reported ${heard.join()}`);
+			});
 		} catch (error) {
 			results.push({ name: 'setup', passed: false, error: error.message });
 		} finally {
@@ -104,7 +125,7 @@
 			if (originalGamepads) Object.defineProperty(navigator, 'getGamepads', originalGamepads);
 			else delete navigator.getGamepads;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 5 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 6 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
