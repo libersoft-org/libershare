@@ -17,7 +17,7 @@ import { lishOwnershipUsers, withLISHOwnership } from '../../../src/lish/lish-ow
 import { LISHClient } from '../../../src/protocol/lish-protocol.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
-import { MockDataServer, MockLISHClient, priv } from './downloader-test-helpers.ts';
+import { MockDataServer, MockLISHClient, priv, settled } from './downloader-test-helpers.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { createTestDB } from '../helpers/fixtures.ts';
@@ -108,6 +108,8 @@ describe('the connected-peer loop', () => {
 		client.requestManifestError = new CodedError(ErrorCodes.PEER_INVALID_REQUEST, 'refused', { cause });
 		peers(dl).set('peer-signed-00001', client);
 		await dl.doWork();
+		// Reported only after a discovery round has asked around and found no other source.
+		await settled(dl);
 		expect(priv(dl)['state']).toBe('error');
 		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_PUBLISHER_MISMATCH);
 		await dl.destroy();
@@ -177,6 +179,7 @@ describe('the topic-peer probe', () => {
 		const ds = new MockDataServer();
 		const dl = awaitingManifest(ds, manifest({ files: [] }) as IStoredLISH, servingNetwork(await sign(manifest(), keyA)));
 		await (priv(dl) as Record<string, any>)['probeTopicPeers']();
+		await settled(dl);
 		expect(ds.addedLishs).toHaveLength(0);
 		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_PUBLISHER_MISMATCH);
 		await dl.destroy();
