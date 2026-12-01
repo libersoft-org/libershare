@@ -495,6 +495,20 @@ export class Downloader {
 	}
 
 	/**
+	 * Fetch the manifest a peer serves for this download. A stored item that failed a check was
+	 * added by the user exactly as it came, and a peer holding it serves it that way too: such a
+	 * peer is a source when it serves that very manifest, and is at fault for any other.
+	 */
+	private async requestPeerManifest(client: LISHClient): Promise<IStoredLISH> {
+		const named = this.lish ? this.dataServer.getNamedPublisher(this.lishID) : undefined;
+		if (named == null || this.dataServer.getPublisher(this.lishID) != null) return client.requestManifest(this.lishID, undefined, this.expectedPublisher());
+		const manifest = await client.requestManifest(this.lishID, undefined, named, true);
+		const stored = this.dataServer.get(this.lishID)!;
+		if (manifest.signature !== stored.signature || !Buffer.from(signedManifestBytes(manifest)).equals(signedManifestBytes(stored))) throw new CodedError(ErrorCodes.PEER_INVALID_REQUEST, `getLish ${this.lishID}: not the manifest stored under this ID`);
+		return manifest;
+	}
+
+	/**
 	 * Persist a verified peer manifest as the owner of this LISH ID. The wait for ownership ends
 	 * when this downloader is destroyed, so an import that owns the ID and is destroying us never
 	 * waits on us in turn. The database refuses a publisher different from the stored one.
@@ -689,7 +703,7 @@ export class Downloader {
 				for (const [peerID, client] of this.peerManager.entries()) {
 					let manifest: import('@shared').IStoredLISH | null = null;
 					try {
-						manifest = await client.requestManifest(this.lishID, undefined, this.expectedPublisher());
+						manifest = await this.requestPeerManifest(client);
 					} catch (error: any) {
 						if (this.destroyed) return;
 						this.noteManifestRefusal(error);
@@ -922,7 +936,7 @@ export class Downloader {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
 				let manifest: import('@shared').IStoredLISH | null = null;
 				try {
-					manifest = await withLISHClient(this.network, peerID, this.abortController.signal, client => client.requestManifest(this.lishID, undefined, this.expectedPublisher()));
+					manifest = await withLISHClient(this.network, peerID, this.abortController.signal, client => this.requestPeerManifest(client));
 				} catch (error: any) {
 					// Any manifest error (unreachable, malformed, over-limit) → drop this peer and let
 					// another serve it. Keep over-limit and publisher refusals pending while any

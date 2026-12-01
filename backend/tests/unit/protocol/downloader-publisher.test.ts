@@ -184,6 +184,31 @@ describe('the topic-peer probe', () => {
 		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_PUBLISHER_MISMATCH);
 		await dl.destroy();
 	});
+
+	it('keeps as a source a peer serving the very manifest an item that failed a check is stored with', async () => {
+		const forged = { ...(await sign(manifest(), keyA)), name: 'Changed' };
+		/** A running download of the item the user added although its signature does not hold. */
+		async function probing(served: ILISH): Promise<{ kept: boolean; dropped: boolean }> {
+			const db = createTestDB();
+			addLISH(db, { ...forged, directory: '/tmp/stored-item' }, { checks: await ManifestAdmission.check(forged) });
+			const ds = new DataServer(db);
+			const dl = new Downloader('/tmp/dl-publisher', servingNetwork(served) as never, ds as never, 'net-001');
+			const p = priv(dl) as Record<string, any>;
+			p['state'] = 'downloading';
+			p['lish'] = ds.get(ID as never);
+			p['lishID'] = ID;
+			try {
+				await p['probeTopicPeers']();
+				return { kept: p['peerManager'].has('peer-probe-0001'), dropped: p['peerManager'].isDropped('peer-probe-0001') };
+			} finally {
+				await dl.destroy();
+			}
+		}
+		// The peer holds what this node holds: the same manifest, signature that does not hold and all.
+		expect(await probing(forged)).toEqual({ kept: true, dropped: false });
+		// Anything else under this ID is not the item's data: another change, the original, an unsigned body.
+		for (const other of [{ ...forged, name: 'Changed again' }, await sign(manifest(), keyA), manifest({ name: 'Changed' })]) expect(await probing(other)).toEqual({ kept: false, dropped: true });
+	});
 });
 
 describe('a local .lish file', () => {
