@@ -110,8 +110,11 @@ export class Downloader {
 	private destroyed = false;
 	/** In-flight probes and HAVE attempts can still supply a manifest or another peer. */
 	private manifestDiscoveryInFlight = 0;
-	/** Last manifest refusal the user can act on; reported once no source of a manifest is left. */
-	private manifestRefusal: CodedError | null = null;
+	/** Last manifest refusal the user can act on, and the discovery round under way or last begun when it came. */
+	private manifestRefusal: { error: CodedError; round: number } | null = null;
+	/** Discovery rounds begun, and the last one that asked every peer it could find. */
+	private discoveryRoundsBegun = 0;
+	private lastFullDiscoveryRound = 0;
 	private lastExhaustedTime = 0;
 	private downloadActive = false; // true while downloadChunks is running inside workMutex
 	/** Async work that must settle before this downloader no longer owns runtime state. */
@@ -296,11 +299,29 @@ export class Downloader {
 		console.error(`[DL] Error ${this.lishID.slice(0, 8)}: ${code}${detail ? ` — ${detail}` : ''}`);
 	}
 
-	/** Report the refusal only when no connected or pending peer can supply a manifest. */
+	private noteManifestRefusal(error: unknown): void {
+		const refusal = reportableRefusal(error);
+		if (refusal) this.manifestRefusal = { error: refusal, round: this.discoveryRoundsBegun };
+	}
+
+	/**
+	 * Report the refusal only when no connected or pending peer can supply a manifest, and a
+	 * discovery round begun after the refusal has asked around and found none either. One peer
+	 * answering first, or the last honest one dropping out for a moment, must not end the download:
+	 * any peer can claim an over-limit chunk size under this ID.
+	 */
 	private reportManifestRefusal(): void {
 		if (this.destroyed || this.disabled || !this.needsManifest || !this.manifestRefusal) return;
-		if (this.peerManager.size() > 0 || this.manifestDiscoveryInFlight > 0) return;
-		this.setError(this.manifestRefusal.code, this.manifestRefusal.detail);
+		if (this.peerManager.size() > 0 || this.manifestDiscoveryInFlight > 0 || this.reconnectTimers.size > 0) return;
+		if (this.lastFullDiscoveryRound > this.manifestRefusal.round) {
+			this.setError(this.manifestRefusal.error.code, this.manifestRefusal.error.detail);
+			return;
+		}
+		// Not asked around since the refusal: do it now instead of waiting out the discovery timer.
+		// A round that ends early leaves this for the timer, so the two cannot chase each other.
+		if (this.state !== 'awaiting-manifest') return;
+		this.clearPeerDiscoveryTimer();
+		this.runPeerDiscoveryCycle().catch(e => trace(`[DL] discovery cycle error: ${e?.message ?? e}`));
 	}
 
 	private scheduleRetry(): void {
@@ -671,7 +692,7 @@ export class Downloader {
 						manifest = await client.requestManifest(this.lishID, undefined, this.expectedPublisher());
 					} catch (error: any) {
 						if (this.destroyed) return;
-						this.manifestRefusal = reportableRefusal(error) ?? this.manifestRefusal;
+						this.noteManifestRefusal(error);
 						if (error instanceof CodedError && error.code === ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE) {
 							// Any peer can claim an over-limit chunk size under this ID, so one answer
 							// must not end the download while another peer may serve the real manifest.
@@ -697,6 +718,7 @@ export class Downloader {
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
+						this.manifestRefusal = null;
 						console.log(`[DL] Got manifest: ${manifest.files.length} files, ${this.missingChunks.length} chunks`);
 						this.transitionTo('preparing', 'doWork() got manifest');
 						break;
@@ -907,7 +929,7 @@ export class Downloader {
 					// connected peer or discovery attempt remains (see reportManifestRefusal).
 					// Mid-download the probe is just a "do you have this LISH?" test, so it never fails
 					// the transfer there.
-					if (this.needsManifest) this.manifestRefusal = reportableRefusal(error) ?? this.manifestRefusal;
+					if (this.needsManifest) this.noteManifestRefusal(error);
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
 					this.peerManager.remove(peerID, 'drop');
 				}
@@ -926,6 +948,7 @@ export class Downloader {
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
+						this.manifestRefusal = null;
 						this.transitionTo('preparing', 'probeTopicPeers() got manifest');
 						console.log(`[DL] Got manifest from ${peerID.slice(0, 12)}: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 					});
@@ -1022,7 +1045,8 @@ export class Downloader {
 	}
 
 	private reconnectPeer(peerID: NodeID): Promise<void> {
-		return this.trackLifecycle(this.reconnectPeerInternal(peerID));
+		// A peer coming back can still supply the manifest, so a refusal waits for it as for any other attempt.
+		return this.trackManifestDiscovery(() => this.reconnectPeerInternal(peerID));
 	}
 
 	private async reconnectPeerInternal(peerID: NodeID): Promise<void> {
@@ -1103,6 +1127,7 @@ export class Downloader {
 			return;
 		}
 		const before = this.peerManager.size();
+		const round = ++this.discoveryRoundsBegun;
 		// NOTE: bannedPeers is NEVER cleared here — bans are persistent for the app session.
 		this.peerManager.maybeResetDroppedAfter5Min();
 		this.lastExhaustedTime = 0;
@@ -1110,6 +1135,7 @@ export class Downloader {
 		await this.callForPeers().catch((err: any) => trace(`[DL] cycle callForPeers failed (will retry): ${err?.message ?? err}`));
 		if (this.wantsNoPeers()) return;
 		await this.probeTopicPeers();
+		this.lastFullDiscoveryRound = round;
 		if (!this.downloadActive && !this.destroyed && this.peerManager.size() > before)
 			this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);

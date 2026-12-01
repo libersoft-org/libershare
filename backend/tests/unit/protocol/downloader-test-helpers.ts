@@ -166,3 +166,9 @@ export function makeMissingChunk(chunkID: ChunkID, fileIndex = 0, chunkIndex = 0
 export function priv(d: Downloader): Record<string, unknown> {
 	return d as unknown as Record<string, unknown>;
 }
+
+/** Wait for everything the downloader started on its own (discovery rounds, reconnects) to end. */
+export async function settled(d: Downloader): Promise<void> {
+	const active = priv(d)['activeLifecyclePromises'] as Set<Promise<unknown>>;
+	while (active.size > 0) await Promise.allSettled([...active]);
+}
