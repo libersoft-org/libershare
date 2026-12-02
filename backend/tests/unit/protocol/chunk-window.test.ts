@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir, totalmem } from 'os';
@@ -7,6 +7,7 @@ import { ByteBudget } from '../../../src/protocol/inflight-budget.ts';
 import { CHUNK_WINDOW_MAX_REQUESTS } from '../../../src/protocol/constants.ts';
 import { Settings, chunkInflightBudgetFor, defaultChunkInflightBudgetBytes, usableMemoryBytes, useMemorySource, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
 import { ErrorCodes } from '@shared';
+import { JSONStorage, StorageWriteError } from '../../../src/storage.ts';
 
 const MiB = 1024 * 1024;
 
@@ -219,6 +220,30 @@ describe('chunk window settings', () => {
 		saved.network.chunkInflightBudgetBytes = largest + MiB;
 		writeFileSync(file, JSON.stringify(saved));
 		expect((await Settings.create(dir)).get('network.chunkInflightBudgetBytes')).toBe(largest + MiB);
+	});
+
+	it('starts on the repaired budget even when the settings file cannot be rewritten', async () => {
+		const first = await create();
+		const largest: number = first.get('network.maxChunkSize');
+		const file = join(dir, 'settings.json');
+		const saved = JSON.parse(readFileSync(file, 'utf8'));
+		saved.network.chunkInflightBudgetBytes = 64 * MiB;
+		writeFileSync(file, JSON.stringify(saved));
+		// As with a settings file that is a link or sits on a read-only volume: reading works, saving does not.
+		const commit = spyOn(JSONStorage.prototype, 'commit').mockImplementation(async () => {
+			throw new StorageWriteError(new Error('EINVAL'), false);
+		});
+		const logged = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const settings = await Settings.create(dir);
+			expect(settings.get('network.chunkInflightBudgetBytes')).toBe(largest);
+			expect(commit).toHaveBeenCalledTimes(1);
+			expect(logged).toHaveBeenCalledTimes(1);
+			expect(JSON.parse(readFileSync(file, 'utf8')).network.chunkInflightBudgetBytes).toBe(64 * MiB);
+		} finally {
+			commit.mockRestore();
+			logged.mockRestore();
+		}
 	});
 
 	it('does not refuse an unrelated write', async () => {
