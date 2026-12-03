@@ -194,7 +194,10 @@ export class GamepadManager {
 		const delay = this.firstInputTime > 0 && now - this.firstInputTime > get(inputInitialDelay) ? get(inputRepeatDelay) : get(inputInitialDelay);
 		if (now - this.lastInputTime >= delay) {
 			// SELECT turns a direction into paging: up / down move by a page, left / right jump to the start / end.
-			for (const dir of uniqueDirections) this.emit(buttons[8] ? SELECT_DIRECTIONS[dir]! : dir);
+			// One direction at a time then: two at once (a diagonal on the D-pad, or the D-pad with the
+			// stick) would move by a page and jump to an end in the same step. The D-pad comes first.
+			if (buttons[8]) this.emit(SELECT_DIRECTIONS[uniqueDirections[0]!]!);
+			else for (const dir of uniqueDirections) this.emit(dir);
 			this.lastInputTime = now;
 			if (this.firstInputTime === 0) this.firstInputTime = now;
 		}

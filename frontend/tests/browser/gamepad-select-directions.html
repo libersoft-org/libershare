@@ -95,6 +95,19 @@
 				const reported = await hold([], [0.6, -0.9]);
 				assert(reported === 'up,right', `The stick at 0.6,-0.9 without SELECT reported ${reported}`);
 			});
+			await test('SELECT with two directions at once pages along one of them, the D-pad first', async () => {
+				for (const [buttons, axes, action] of [
+					[[DPAD.up, DPAD.left], [0, 0], 'pageUp'],
+					[[DPAD.down, DPAD.right], [0, 0], 'pageDown'],
+					[[DPAD.left], [0, -1], 'home'],
+					[[DPAD.down], [1, 0], 'pageDown'],
+				]) {
+					const reported = await hold([SELECT, ...buttons], axes);
+					assert(reported === action, `SELECT + D-pad ${buttons} with the stick at ${axes} reported ${reported}`);
+				}
+				const reported = await hold([DPAD.up, DPAD.left]);
+				assert(reported === 'up,left', `A diagonal on the D-pad without SELECT reported ${reported}`);
+			});
 			await test('SELECT with A, B, X and Y keeps paging as before', async () => {
 				for (const [button, action] of [
 					[0, 'pageDown'],
@@ -155,7 +168,7 @@
 			if (originalGamepads) Object.defineProperty(navigator, 'getGamepads', originalGamepads);
 			else delete navigator.getGamepads;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 8 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 9 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
