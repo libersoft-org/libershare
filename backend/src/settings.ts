@@ -363,16 +363,10 @@ export class Settings {
 
 	static async create(dataDir: string): Promise<Settings> {
 		const instance = new Settings();
-		// A file written before a rule existed is held to it as well.
-		let repaired = false;
-		instance.storage = await JSONStorage.create(dataDir, 'settings.json', DEFAULT_SETTINGS, loaded => {
-			const before = JSON.stringify(loaded);
-			Settings.repairDraft(loaded);
-			repaired = JSON.stringify(loaded) !== before;
-		});
-		// Saved, so the file and the settings screen show what applies. The node runs on the repaired
-		// values either way: a file that cannot be rewritten must not keep it from starting.
-		if (repaired) await instance.storage.commit(instance.storage.list()).catch(error => console.error(`[Settings] The repaired settings could not be saved: ${(error as Error).message}`));
+		// A file written before a rule existed is held to it as well. In memory only: a start must not
+		// depend on rewriting the file (a write that fails for good ends the process), and the next
+		// settings write saves the repaired values with it.
+		instance.storage = await JSONStorage.create(dataDir, 'settings.json', DEFAULT_SETTINGS, loaded => Settings.repairDraft(loaded));
 		return instance;
 	}
 
