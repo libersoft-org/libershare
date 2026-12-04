@@ -123,13 +123,10 @@ APPRUN_EOF
 	cp "$AI_APPDIR/usr/share/icons/hicolor/256x256/apps/${PRODUCT_NAME_LOWER}.png" "$AI_APPDIR/${PRODUCT_NAME_LOWER}.png"
 	ln -sf "${PRODUCT_NAME_LOWER}.png" "$AI_APPDIR/.DirIcon"
 
-	SQUASHFS_BCJ=""
-	case "$BUILD_ARCH" in
-	x86_64) SQUASHFS_BCJ="-Xbcj x86" ;;
-	esac
+	# zstd, not xz: the AppImage runtime opens only zlib and zstd images and refuses to start on xz.
 	mksquashfs "$AI_APPDIR" "$WORK/app.squashfs" \
 		-root-owned -noappend \
-		-comp xz $SQUASHFS_BCJ -Xdict-size 100% \
+		-comp zstd -Xcompression-level 19 \
 		-processors $(nproc)
 
 	AI_RUNTIME_CACHE="/tmp/appimage-runtime-${BUILD_ARCH}"
