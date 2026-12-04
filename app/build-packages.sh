@@ -129,11 +129,28 @@ APPRUN_EOF
 		-comp zstd -Xcompression-level 19 \
 		-processors $(nproc)
 
-	AI_RUNTIME_CACHE="/tmp/appimage-runtime-${BUILD_ARCH}"
+	# The runtime is the first code every AppImage runs, so it comes from a fixed release and
+	# must match the digest recorded here. Bump the release and both digests together.
+	AI_RUNTIME_RELEASE="20251108"
+	case "$BUILD_ARCH" in
+	x86_64) AI_RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d" ;;
+	aarch64) AI_RUNTIME_SHA256="00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444" ;;
+	*)
+		echo "No pinned AppImage runtime for $BUILD_ARCH" >&2
+		return 1
+		;;
+	esac
+	AI_RUNTIME_CACHE="/tmp/appimage-runtime-${AI_RUNTIME_RELEASE}-${BUILD_ARCH}"
 	if [ ! -f "$AI_RUNTIME_CACHE" ]; then
-		echo "Downloading AppImage runtime for $BUILD_ARCH..."
+		echo "Downloading AppImage runtime $AI_RUNTIME_RELEASE for $BUILD_ARCH..."
 		curl -fsSL -o "$AI_RUNTIME_CACHE" \
-			"https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${BUILD_ARCH}"
+			"https://github.com/AppImage/type2-runtime/releases/download/${AI_RUNTIME_RELEASE}/runtime-${BUILD_ARCH}"
+	fi
+	# Checked on every build: a cached file is trusted no more than a fresh download.
+	if ! echo "${AI_RUNTIME_SHA256}  ${AI_RUNTIME_CACHE}" | sha256sum -c - >/dev/null; then
+		echo "AppImage runtime $AI_RUNTIME_CACHE does not match its pinned SHA-256" >&2
+		rm -f "$AI_RUNTIME_CACHE"
+		return 1
 	fi
 
 	AI_OUTPUT="$FINAL_DIR/${PRODUCT_NAME}_${VERSION}_${OS_LABEL}_${ARCH}.AppImage"
