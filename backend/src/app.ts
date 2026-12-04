@@ -21,7 +21,7 @@ if (args[0] === '--access-probe') {
 	process.exit(status);
 }
 const ipc = args.includes('--ipc');
-if (ipc && args.some(arg => ['--healthcheck', '--host', '--port', '--secure', '--privkey', '--pubkey', '--token'].includes(arg))) {
+if (ipc && args.some(arg => ['--healthcheck', '--host', '--port', '--secure', '--privkey', '--pubkey', '--token', '--behind-proxy'].includes(arg))) {
 	console.error('[API] --ipc cannot be combined with HTTP/WebSocket options');
 	process.exit(78);
 }
@@ -36,6 +36,7 @@ let apiSecure = false;
 let apiKeyFile: string | undefined;
 let apiCertFile: string | undefined;
 let apiToken: string | undefined = process.env['LISH_TOKEN'];
+let apiBehindProxy = false;
 let logFile: string | undefined;
 
 for (let i = 0; i < args.length; i++) {
@@ -52,6 +53,7 @@ for (let i = 0; i < args.length; i++) {
 		apiPort = parseInt(args[i + 1]!, 10);
 		i++;
 	} else if (args[i] === '--secure') apiSecure = true;
+	else if (args[i] === '--behind-proxy') apiBehindProxy = true;
 	else if (args[i] === '--privkey' && i + 1 < args.length) {
 		apiKeyFile = args[i + 1];
 		i++;
@@ -139,6 +141,7 @@ const apiServer = new APIServer(dataDir, dataServer, networks, settings, {
 	keyFile: apiKeyFile,
 	certFile: apiCertFile,
 	apiToken,
+	behindProxy: apiBehindProxy,
 	ipc,
 	onIpcDisconnect: failed => {
 		ipcFailed ||= failed;

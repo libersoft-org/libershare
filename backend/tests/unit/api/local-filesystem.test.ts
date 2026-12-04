@@ -16,6 +16,8 @@ describe('local filesystem client detection', () => {
 
 	it('keeps remote clients away from the host filesystem', async () => {
 		expect(isLocalClientAddress('198.51.100.25', localAddresses)).toBe(false);
+		// Behind a proxy on this machine every client arrives from a local address.
+		for (const address of localAddresses) expect(isLocalClientAddress(address, localAddresses, true)).toBe(false);
 		const info = await initFsHandlers(async () => false, roots).info({}, { data: { isLocalClient: false } });
 		expect(info.localFilesystem).toBe(false);
 	});

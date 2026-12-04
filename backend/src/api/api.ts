@@ -44,6 +44,8 @@ export interface APIServerOptions {
 	keyFile: string | undefined;
 	certFile: string | undefined;
 	apiToken?: string | undefined;
+	/** A reverse proxy on this machine forwards to the API, so its connections are not local clients. */
+	behindProxy?: boolean;
 	ipc?: boolean;
 	onIpcDisconnect?: (failed: boolean) => void;
 }
@@ -127,9 +129,13 @@ export function networkStateForClient(state: NetworkStateInfo, apiTokenConfigure
 	return restrictNetworkCapabilities(state, canAdministerHostNetwork(apiTokenConfigured, isLocalClient));
 }
 
-/** Match Bun's peer address against loopback and every address owned by this host. */
-export function isLocalClientAddress(clientIP: string, localAddresses: ReadonlySet<string>): boolean {
-	return localAddresses.has(clientIP);
+/**
+ * Match Bun's peer address against loopback and every address owned by this host.
+ * Behind a reverse proxy on this machine that address is the proxy's own, whoever the
+ * client is, so with `behindProxy` no TCP client counts as local.
+ */
+export function isLocalClientAddress(clientIP: string, localAddresses: ReadonlySet<string>, behindProxy = false): boolean {
+	return !behindProxy && localAddresses.has(clientIP);
 }
 
 /** Byte length of the header-length prefix on a binary request frame. */
@@ -272,6 +278,7 @@ export class APIServer {
 	private server: ReturnType<typeof Bun.serve<ClientData>> | null = null;
 	private stdio: StdioTransport | null = null;
 	private readonly ipc: boolean;
+	private readonly behindProxy: boolean;
 	private readonly onIpcDisconnect: (failed: boolean) => void;
 	private readonly settings: Settings;
 	private readonly host: string;
@@ -329,6 +336,7 @@ export class APIServer {
 		this.certFile = options.certFile;
 		// Before anything else is built: an API without a usable token must not come up at all.
 		this.ipc = options.ipc === true;
+		this.behindProxy = options.behindProxy === true;
 		this.onIpcDisconnect = options.onIpcDisconnect ?? (() => {});
 		if (!this.ipc) assertUsableToken(options.apiToken);
 		this.apiToken = this.ipc ? '' : options.apiToken!;
@@ -628,7 +636,7 @@ export class APIServer {
 				if (!self.accepting) return new Response(SHUTTING_DOWN, { status: 503 });
 				const clientIP = server.requestIP(req)?.address ?? '';
 				const upgraded = server.upgrade(req, {
-					data: { subscribedEvents: new Set<string>(), isLocalClient: isLocalClientAddress(clientIP, getLocalAddresses()) },
+					data: { subscribedEvents: new Set<string>(), isLocalClient: isLocalClientAddress(clientIP, getLocalAddresses(), self.behindProxy) },
 				});
 				if (upgraded) return undefined;
 				return new Response('Expected WebSocket', { status: 400 });
