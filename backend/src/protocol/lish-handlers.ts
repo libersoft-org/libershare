@@ -71,6 +71,8 @@ export class LISHServingHandlers {
 	 * send nor write anything.
 	 */
 	private run = { abort: new AbortController(), replies: new Set<Promise<void>>() };
+	/** `peer:lish` keys of the `want` replies under way, so one asker holds one reply per LISH. */
+	private readonly wantsInFlight = new Set<string>();
 
 	constructor(deps: LISHHandlersDeps) {
 		this.deps = deps;
@@ -132,6 +134,23 @@ export class LISHServingHandlers {
 			return;
 		}
 		void networkID;
+		// The cooldown is written only once a reply has gone out, so on its own it stops nothing
+		// that arrives while the first reply is still dialing or waiting for its ACK: every such
+		// message would copy the chunk list and open a stream of its own.
+		if (this.wantsInFlight.has(key)) {
+			trace(`[NET] want ignored: ${fromPeerID.slice(0, 12)} already being answered for ${data.lishID.slice(0, 8)}`);
+			return;
+		}
+		this.wantsInFlight.add(key);
+		try {
+			await this.sendHave(data, fromPeerID, key, signal);
+		} finally {
+			this.wantsInFlight.delete(key);
+		}
+	}
+
+	/** Answer an admitted `want` with a unicast HAVE, and start its cooldown once that is sent. */
+	private async sendHave(data: WantMessage, fromPeerID: string, key: string, signal?: AbortSignal): Promise<void> {
 		const lish = this.deps.dataServer.get(data.lishID);
 		if (!lish) return;
 		// Verify data directory exists on disk — prevents false-positive "have"
