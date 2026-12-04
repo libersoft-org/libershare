@@ -222,7 +222,7 @@ build_linux_packages() {
 	[ "$MAKE_DEB" = "1" ] && run_pkg_job "DEB package (xz $XZ_FLAGS)" _build_deb deb
 	[ "$MAKE_RPM" = "1" ] && run_pkg_job "RPM package (xz, $RPM_PAYLOAD)" _build_rpm rpm
 	[ "$MAKE_PACMAN" = "1" ] && run_pkg_job "Pacman package (xz $XZ_FLAGS)" _build_pacman pacman
-	[ "$MAKE_APPIMAGE" = "1" ] && run_pkg_job "AppImage (xz, $(nproc) cores)" _build_appimage appimage
+	[ "$MAKE_APPIMAGE" = "1" ] && run_pkg_job "AppImage (zstd, $(nproc) cores)" _build_appimage appimage
 
 	for _job in $PKG_JOBS; do
 		_fmt="${_job%%:*}"
