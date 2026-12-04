@@ -76,6 +76,7 @@ describe('pubsub WANT replies and the reset drain', () => {
 		const dataServer = { get: () => ({ id: LISH, directory: tmpdir(), files: [] }), getHaveChunks: () => 'all' };
 		const network = new Network('/tmp/pubsub-reply-drain', dataServer as never, {} as never);
 		const internals = network as unknown as Record<string, any>;
+		internals['canServePubsubRequestTo'] = () => true;
 		internals['node'] = { peerId: { toString: () => 'self' }, getMultiaddrs: () => [] };
 		const streams: SilentPeerStream[] = [];
 		let dialSignal: AbortSignal | undefined;
@@ -123,7 +124,7 @@ describe('pubsub WANT replies and the reset drain', () => {
 			wantResponseCooldownMs: 60_000,
 			isDirectPeer: () => true,
 			isJoinedToLishnet: () => true,
-			canServePubsubRequestTo: () => true,
+			canServePubsubRequestTo: peerID => peerID !== 'peer-stranger',
 			dialByPeerId: async () => {
 				const stream = new SilentPeerStream();
 				streams.push(stream);
@@ -135,6 +136,8 @@ describe('pubsub WANT replies and the reset drain', () => {
 		// No reply has finished, so the cooldown holds nothing yet for any of these.
 		for (let i = 0; i < 5; i++) handlers.dispatchWant({ type: 'want', lishID: LISH }, 'net-a', 'peer-burst');
 		handlers.dispatchWant({ type: 'want', lishID: LISH }, 'net-a', 'peer-other');
+		// Delivered by pubsub like the others, but from a peer that shares no lishnet with us.
+		handlers.dispatchWant({ type: 'want', lishID: LISH }, 'net-a', 'peer-stranger');
 		for (let i = 0; i < 100 && streams.length < 2; i++) await Bun.sleep(5);
 		await Bun.sleep(20);
 		expect(streams).toHaveLength(2);

@@ -117,6 +117,14 @@ export class LISHServingHandlers {
 			trace(`[NET] want ignored: no verified sender peerID`);
 			return;
 		}
+		// The reply says which chunks we hold and where we can be dialed, so it is owed to the
+		// same peers the search reply is: gossipsub delivers a `want` because WE are subscribed,
+		// whoever published it. The chunk requests that follow a HAVE are gated more strictly
+		// still, so no transfer that would have worked is refused here.
+		if (!this.deps.canServePubsubRequestTo(fromPeerID)) {
+			trace(`[NET] want from ${fromPeerID.slice(0, 12)} refused: no shared joined lishnet`);
+			return;
+		}
 		if (!isUploadEnabled(data.lishID)) {
 			trace(`[NET] want ignored: upload disabled for ${data.lishID.slice(0, 8)}`);
 			return;
