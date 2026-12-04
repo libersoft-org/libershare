@@ -4,7 +4,7 @@ import { type Settings } from '../settings.ts';
 import { lishTopic, MAX_SEARCH_QUERY_LENGTH } from '../protocol/constants.ts';
 import { trace } from '../logger.ts';
 import { LISH_PROTOCOL, LISHClient, registerSearchResultHandler, unregisterSearchResultHandler, type SearchResultAnnouncement } from '../protocol/lish-protocol.ts';
-import { CodedError, ErrorCodes, type LishSearchResult } from '@shared';
+import { CodedError, ErrorCodes, MAX_MANIFEST_ID_BYTES, MAX_MANIFEST_NAME_BYTES, type LishSearchResult } from '@shared';
 
 /**
  * Concurrency cap for the unicast `getLishs` fallback. Each fan-out opens a
@@ -23,6 +23,12 @@ export const LISTING_REFUSAL_RETRY_MS = 1_500;
 /** Spread added to each retry delay so peers refused in the same moment do not retry in lockstep. */
 export const LISTING_REFUSAL_RETRY_JITTER_MS = 500;
 export const MAX_LISTING_REFUSAL_RETRIES = 3;
+/**
+ * Result rows one peer may hand to one search, over every channel and every message together.
+ * A peer can repeat `searchResult` for as long as the search runs, and each row with a fresh
+ * id is kept until it ends, so without a budget the memory held is the peer's choice.
+ */
+export const MAX_SEARCH_ROWS_PER_PEER = 10_000;
 /**
  * Already-queried peer set lives on the session so the initial snapshot
  * dispatch and the live `peer:connect` listener can deduplicate against
@@ -65,6 +71,8 @@ interface SearchSession {
 	 * a peer whose answer is already on screen — a late error overwriting a settled result.
 	 */
 	answered: Set<string>;
+	/** Rows each peer has handed in so far, counted against {@link MAX_SEARCH_ROWS_PER_PEER}. */
+	rowsFromPeer: Map<string, number>;
 	/**
 	 * Clients with a request on the wire for this search.
 	 *
@@ -189,14 +197,20 @@ export function initSearchManager(networks: Networks, settings: Settings, broadc
 		// the peer is a member of (so the FE can later open PeerDetail with that networkID).
 		const networkID = findNetworkForPeer(ann.peerID);
 		const updates: LishSearchResult[] = [];
+		// Every row is counted, valid or not and new or not, so a repeated or malformed batch
+		// spends the same budget as a fresh one and the loop below stays bounded per peer.
+		let rowsLeft = MAX_SEARCH_ROWS_PER_PEER - (session.rowsFromPeer.get(ann.peerID) ?? 0);
 		for (const lish of ann.lishs) {
-			if (typeof lish.id !== 'string' || lish.id.length === 0) continue;
+			if (rowsLeft <= 0) break;
+			rowsLeft--;
+			// Rows come off the wire untyped, and they are kept and sent on to the API clients.
+			if (!lish || typeof lish.id !== 'string' || lish.id.length === 0 || Buffer.byteLength(lish.id) > MAX_MANIFEST_ID_BYTES) continue;
 			let row = session.results.get(lish.id);
 			if (!row) {
 				row = {
 					id: lish.id,
-					...(lish.name !== undefined ? { name: lish.name } : {}),
-					...(lish.totalSize !== undefined ? { totalSize: lish.totalSize } : {}),
+					...(typeof lish.name === 'string' && Buffer.byteLength(lish.name) <= MAX_MANIFEST_NAME_BYTES ? { name: lish.name } : {}),
+					...(Number.isSafeInteger(lish.totalSize) && lish.totalSize! >= 0 ? { totalSize: lish.totalSize } : {}),
 					peers: [],
 				};
 				session.results.set(lish.id, row);
@@ -207,6 +221,7 @@ export function initSearchManager(networks: Networks, settings: Settings, broadc
 			}
 			updates.push(row);
 		}
+		session.rowsFromPeer.set(ann.peerID, MAX_SEARCH_ROWS_PER_PEER - rowsLeft);
 		if (updates.length > 0) broadcast('search:lishs:update', { searchID: ann.searchID, lishs: updates });
 	}
 
@@ -271,6 +286,7 @@ export function initSearchManager(networks: Networks, settings: Settings, broadc
 			refusals,
 			refusedListing: new Set<string>(),
 			answered: new Set<string>(),
+			rowsFromPeer: new Map<string, number>(),
 			inFlightClients: new Set<LISHClient>(),
 			abort: new AbortController(),
 		};
