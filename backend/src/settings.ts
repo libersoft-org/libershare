@@ -143,6 +143,8 @@ export interface SettingsData {
 		minifyJSON: boolean;
 		compress: boolean;
 		compressionAlgorithm: CompressionAlgorithm;
+		/** Whether the switch for signing a new LISH starts turned on. */
+		sign: boolean;
 	};
 	input: {
 		initialDelay: number;
@@ -243,6 +245,7 @@ const DEFAULT_SETTINGS: SettingsData = {
 		minifyJSON: false,
 		compress: false,
 		compressionAlgorithm: 'gzip' as CompressionAlgorithm,
+		sign: false,
 	},
 	input: {
 		initialDelay: 400,
@@ -450,9 +453,10 @@ let liveNetwork: (() => SettingsData['network']) | null = null;
 /**
  * Point {@link networkSetting} at the running Settings instance. Called once from
  * the entry point; every later settings write is picked up automatically because
- * the reader hits the live object rather than a copy.
+ * the reader hits the live object rather than a copy. A test that sets its own reader
+ * passes `null` when it is done, so the next test file starts from the defaults again.
  */
-export function useNetworkSettings(read: () => SettingsData['network']): void {
+export function useNetworkSettings(read: (() => SettingsData['network']) | null): void {
 	liveNetwork = read;
 }
 
