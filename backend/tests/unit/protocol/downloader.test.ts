@@ -883,6 +883,30 @@ describe('Downloader – manifest without files', () => {
 		expect(priv(placeholder)['needsManifest']).toBe(true);
 	});
 
+	it('does not take a stored LISH with chunks on record for a placeholder, even when it lists nothing', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'dl-chunks-on-record-'));
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-1' as ChunkID, 0, 1)];
+		ds.allChunkCount = 2;
+		const dl = new Downloader(join(root, 'data'), new MockNetwork() as never, ds as never, 'net-001');
+		try {
+			// A download with a stored chunk has its directory already.
+			mkdirSync(join(root, 'data'));
+			priv(dl)['fileAllocator'] = { findMissingFiles: async (): Promise<number[]> => [], hasMissingDirectories: async (): Promise<boolean> => false, allocateStructure: async (): Promise<void> => {} };
+			const { files: _files, ...withoutFiles } = makeLISH();
+			await dl.initFromManifest(withoutFiles);
+			priv(dl)['state'] = 'preparing';
+
+			await dl.doWork();
+
+			expect(priv(dl)['needsManifest']).toBe(false);
+			expect(priv(dl)['state']).not.toBe('awaiting-manifest');
+		} finally {
+			await dl.destroy();
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 10000);
+
 	it('drops a peer that holds only a placeholder instead of asking it again on every pass, and takes the manifest from the next one', async () => {
 		const ds = new MockDataServer();
 		const dl = new Downloader('/tmp/dl-no-files', new MockNetwork() as never, ds as never, 'net-001');

@@ -783,10 +783,10 @@ export class Downloader {
 					return;
 				}
 				if (this.destroyed) return;
-				// Empty-manifest recovery: a LISH that lists nothing is a placeholder, so we need a
-				// manifest re-fetch before we can do anything else. (Was the side-effect inside the
-				// former needsFileAllocation() — kept here to preserve control flow.)
-				if (isMetadataOnly(this.lish)) {
+				// Empty-manifest recovery: a LISH that lists nothing and has no chunk on record is a
+				// placeholder, so we need a manifest re-fetch before we can do anything else. (Was the
+				// side-effect inside the former needsFileAllocation() — kept here to preserve control flow.)
+				if (isMetadataOnly(this.lish) && this.dataServer.getAllChunkCount(this.lishID) === 0) {
 					console.warn(`[DL] ${this.lishID.slice(0, 8)}: nothing listed in the manifest, requesting manifest from peers`);
 					this.needsManifest = true;
 					this.transitionTo('awaiting-manifest', 'doWork phase 2: empty manifest, re-fetch');
