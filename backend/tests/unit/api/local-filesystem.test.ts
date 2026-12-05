@@ -16,6 +16,8 @@ describe('local filesystem client detection', () => {
 
 	it('keeps remote clients away from the host filesystem', async () => {
 		expect(isLocalClientAddress('198.51.100.25', localAddresses)).toBe(false);
+		// Behind a proxy on this machine every client arrives from a local address.
+		for (const address of localAddresses) expect(isLocalClientAddress(address, localAddresses, true)).toBe(false);
 		const info = await initFsHandlers(async () => false, roots).info({}, { data: { isLocalClient: false } });
 		expect(info.localFilesystem).toBe(false);
 	});
@@ -24,5 +26,15 @@ describe('local filesystem client detection', () => {
 		const client = { data: { isLocalClient: true } };
 		expect((await initFsHandlers(async () => true, roots).info({}, client)).localFilesystem).toBe(false);
 		expect((await initFsHandlers(async () => false, roots).info({}, client)).localFilesystem).toBe(true);
+	});
+
+	// The message is asserted, not only the code: without a display Linux refuses with the same
+	// code for its own reason, which would let this pass with the check removed.
+	it('opens a file only for a client on this machine', async () => {
+		const refusal = 'Opening local files requires a client on this machine';
+		const path = '/no-such-directory/no-such-file';
+		await expect(initFsHandlers(async () => false, roots).open({ path }, { data: { isLocalClient: false } })).rejects.toThrow(refusal);
+		await expect(initFsHandlers(async () => false, roots).open({ path })).rejects.toThrow(refusal);
+		await expect(initFsHandlers(async () => true, roots).open({ path }, { data: { isLocalClient: true } })).rejects.toThrow(refusal);
 	});
 });
