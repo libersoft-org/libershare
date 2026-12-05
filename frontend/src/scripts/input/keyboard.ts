@@ -95,6 +95,12 @@ class KeyboardManager {
 		};
 
 		this.keydownHandler = (e: KeyboardEvent) => {
+			// Alt+Enter toggles fullscreen from anywhere, a focused text field included, and is never a confirm.
+			if (e.key === 'Enter' && e.altKey) {
+				e.preventDefault();
+				if (!e.repeat) toggleFullscreen();
+				return;
+			}
 			if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 			if (e.repeat) return;
 			// Arrow keys (with repeat)

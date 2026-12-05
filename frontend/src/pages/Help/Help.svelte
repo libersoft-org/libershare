@@ -31,6 +31,7 @@
 		{ keys: 'Home / End', action: $t('help.actions.homeEnd') },
 		{ keys: '+ / -', action: $t('help.actions.volume') },
 		{ keys: 'F2', action: $t('help.actions.reload') },
+		{ keys: 'Alt + Enter', action: $t('help.actions.fullscreen') },
 		{ keys: 'A – Z, 0 – 9', action: $t('help.actions.typeAhead') },
 	]);
 

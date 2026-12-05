@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Fullscreen shortcut</title>
+	<pre id="results">Running...</pre>
+	<input id="field" />
+	<script type="module">
+		import { getKeyboardManager } from '/src/scripts/input/keyboard.ts';
+
+		const results = [];
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		async function test(name, body) {
+			try {
+				await body();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: String(error?.message ?? error) });
+			}
+		}
+		// A synthetic key press carries no user activation, so the browser call is replaced by a counter.
+		let fullscreenRequests = 0;
+		document.documentElement.requestFullscreen = () => {
+			fullscreenRequests++;
+			return Promise.resolve();
+		};
+		let confirms = 0;
+		const keyboard = getKeyboardManager();
+		keyboard.on('confirmDown', () => confirms++);
+		keyboard.start();
+		function press(target, init) {
+			const down = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+			target.dispatchEvent(down);
+			target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true, ...init }));
+			return down;
+		}
+		try {
+			await test('Alt+Enter asks for fullscreen and confirms nothing', () => {
+				const down = press(window, { altKey: true });
+				assert(fullscreenRequests === 1, `Fullscreen was requested ${fullscreenRequests} times`);
+				assert(confirms === 0, `Alt+Enter confirmed ${confirms} times`);
+				assert(down.defaultPrevented, 'The key press was left to the browser');
+			});
+			await test('Enter alone still confirms and leaves fullscreen alone', () => {
+				press(window, {});
+				assert(confirms === 1, `Enter confirmed ${confirms} times`);
+				assert(fullscreenRequests === 1, `Enter requested fullscreen (${fullscreenRequests})`);
+			});
+			await test('Alt+Enter works while a text field has focus', () => {
+				const field = document.querySelector('#field');
+				field.focus();
+				press(field, { altKey: true });
+				assert(fullscreenRequests === 2, `Fullscreen was requested ${fullscreenRequests} times`);
+				field.blur();
+			});
+			await test('holding Alt+Enter toggles once', () => {
+				window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, repeat: true, bubbles: true, cancelable: true }));
+				assert(fullscreenRequests === 2, `A repeated key press requested fullscreen (${fullscreenRequests})`);
+				assert(confirms === 1, `A repeated key press confirmed (${confirms})`);
+			});
+			await test('in the desktop app Alt+Enter asks the window instead of the browser', () => {
+				const invoked = [];
+				window.__TAURI_INTERNALS__ = { invoke: command => invoked.push(command) };
+				try {
+					press(window, { altKey: true });
+				} finally {
+					delete window.__TAURI_INTERNALS__;
+				}
+				assert(invoked.length === 1 && invoked[0] === 'app_fullscreen', `Invoked ${JSON.stringify(invoked)}`);
+				assert(fullscreenRequests === 2, `The browser API was used too (${fullscreenRequests})`);
+			});
+		} finally {
+			keyboard.stop();
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 5 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>
