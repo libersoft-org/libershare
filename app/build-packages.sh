@@ -146,15 +146,18 @@ APPRUN_EOF
 		curl -fsSL -o "$AI_RUNTIME_CACHE" \
 			"https://github.com/AppImage/type2-runtime/releases/download/${AI_RUNTIME_RELEASE}/runtime-${BUILD_ARCH}"
 	fi
-	# Checked on every build: a cached file is trusted no more than a fresh download.
-	if ! echo "${AI_RUNTIME_SHA256}  ${AI_RUNTIME_CACHE}" | sha256sum -c - >/dev/null; then
+	# Checked on every build: a cached file is trusted no more than a fresh download. What is
+	# checked and then used is a copy private to this build, because a file in /tmp that
+	# another account can write could be swapped between the check and the build.
+	AI_RUNTIME="$WORK/appimage-runtime"
+	if ! cp "$AI_RUNTIME_CACHE" "$AI_RUNTIME" || ! echo "${AI_RUNTIME_SHA256}  ${AI_RUNTIME}" | sha256sum -c - >/dev/null; then
 		echo "AppImage runtime $AI_RUNTIME_CACHE does not match its pinned SHA-256" >&2
 		rm -f "$AI_RUNTIME_CACHE"
 		return 1
 	fi
 
 	AI_OUTPUT="$FINAL_DIR/${PRODUCT_NAME}_${VERSION}_${OS_LABEL}_${ARCH}.AppImage"
-	cat "$AI_RUNTIME_CACHE" "$WORK/app.squashfs" >"$AI_OUTPUT"
+	cat "$AI_RUNTIME" "$WORK/app.squashfs" >"$AI_OUTPUT"
 	chmod +x "$AI_OUTPUT"
 }
 
