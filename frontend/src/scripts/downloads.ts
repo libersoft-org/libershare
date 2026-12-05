@@ -1,5 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
-import { type ILISHDetail } from '@shared';
+import { eachProgress, type ILISHDetail } from '@shared';
 import { api } from './api.ts';
 import { formatSize } from './utils.ts';
 import { navigateBack } from './navigation.ts';
@@ -299,7 +299,7 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// lishs:verify — verification progress (broadcast from backend)
-		api.on('lishs:verify', (data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
+		api.on('lishs:verify', eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
 			// console.log('[downloads] lishs:verify received:', data.filePath, 'verified:', data.verifiedChunks, 'done:', data.done);
 			if (data.reset) return;
 			if (data.queued) {
@@ -368,7 +368,7 @@ export async function initDownloads(): Promise<void> {
 					return { ...d, verifiedChunks: overallVerified, status, progress, files, downloadedSize };
 				})
 			);
-		});
+		}));
 
 		// Cleanup failure does not invalidate the committed destination.
 		api.on('lishs:move:cleanup', (data: { lishID: string; warnings?: { retainedPath?: string }[] }) => {
@@ -401,7 +401,7 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// lishs:move:progress — update move progress percentage (byte-weighted) + per-file progress
-		api.on('lishs:move:progress', (data: { lishID: string; type: string; totalBytes: number; completedBytes: number; path?: string; fileBytes?: number; fileSize?: number }) => {
+		api.on('lishs:move:progress', eachProgress((data: { lishID: string; type: string; totalBytes: number; completedBytes: number; path?: string; fileBytes?: number; fileSize?: number }) => {
 			if (data.type !== 'file-list' && data.type !== 'file' && data.type !== 'chunk') return;
 			const progress = data.totalBytes > 0 ? Math.round((data.completedBytes / data.totalBytes) * 10000) / 100 : 0;
 			downloads.update(list =>
@@ -416,7 +416,7 @@ export async function initDownloads(): Promise<void> {
 					return { ...d, progress, files };
 				})
 			);
-		});
+		}));
 
 		// Track which LISHs are uploading (set by upload:progress, cleared by timeout)
 		const activeUploadLishs = new Set<string>();

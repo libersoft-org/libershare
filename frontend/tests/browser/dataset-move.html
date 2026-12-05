@@ -122,6 +122,23 @@
 				assert(text.includes(lang === 'cs' ? 'Zachovaná data najdete zde:' : 'Preserved data can be found at:'), 'The recovery explanation was not translated');
 				assert(!container.querySelector('photos'), 'A filename was interpreted as markup');
 			});
+			await test('progress events that arrive in one message are applied one after another', async () => {
+				const item = () => get(downloads).find(download => download.id === detail.id);
+				const file = item().files[0].name;
+				// The backend sends events that come close together as an array.
+				callbacks.get('lishs:move:progress')([
+					{ lishID: detail.id, type: 'file-list', totalBytes: 4, completedBytes: 0 },
+					{ lishID: detail.id, type: 'chunk', path: file, totalBytes: 4, completedBytes: 2, fileBytes: 2, fileSize: 4 },
+				]);
+				assert(item().progress === 50 && item().files[0].progress === 50, `Move progress is ${item().progress} / ${item().files[0].progress}`);
+				callbacks.get('lishs:move:progress')({ lishID: detail.id, type: 'file', path: file, totalBytes: 4, completedBytes: 4 });
+				assert(item().progress === 100 && item().files[0].progress === 100, 'A single event is no longer applied');
+				callbacks.get('lishs:verify')([
+					{ lishID: detail.id, filePath: file, verifiedChunks: 0 },
+					{ lishID: detail.id, filePath: file, verifiedChunks: 1 },
+				]);
+				assert(item().verifiedChunks === 1 && item().files[0].verifiedChunks === 1, `Verified chunks are ${item().verifiedChunks}`);
+			});
 		} catch (error) {
 			results.push({ name: 'fixture setup', passed: false, error: error.message });
 		} finally {
@@ -131,7 +148,7 @@
 			api.lishs.get = originals.get;
 			document.querySelector('#results').textContent = JSON.stringify({ lang, results }, null, 2);
 			window.datasetMoveTestResults = { lang, results };
-			document.documentElement.dataset.testStatus = results.length === 5 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 6 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

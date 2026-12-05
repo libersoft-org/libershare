@@ -1,4 +1,4 @@
-import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, formatBytes, parseBytes, API } from '@shared';
+import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, formatBytes, parseBytes, eachProgress, API } from '@shared';
 import { APIClient, displayURL } from './api-client.ts';
 interface IArgs {
 	input?: string;
@@ -208,7 +208,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 	};
 
 	// Subscribe to progress events
-	client.on('lishs.create:progress', handleProgress);
+	client.on('lishs.create:progress', eachProgress(handleProgress));
 	await api.subscribe('lishs.create:progress');
 
 	try {
