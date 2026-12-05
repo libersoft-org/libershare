@@ -23,6 +23,32 @@ export function setFullscreenLocked(locked: boolean): void {
 	fullscreenLocked = locked;
 }
 
+/** Switch fullscreen on or off: the desktop app asks its window, a browser uses the Fullscreen API. */
+export function toggleFullscreen(): void {
+	const tauri = (window as any).__TAURI_INTERNALS__;
+	if (tauri) {
+		tauri.invoke('app_fullscreen');
+		return;
+	}
+	const kb = (navigator as any).keyboard;
+	if (!document.fullscreenElement) {
+		setFullscreenLocked(true);
+		document.documentElement
+			.requestFullscreen()
+			.then(() => {
+				// Chrome/Edge/Opera: lock Escape key so it doesn't exit fullscreen
+				kb?.lock?.(['Escape']).catch(() => {});
+			})
+			.catch(() => {
+				setFullscreenLocked(false);
+			});
+	} else {
+		kb?.unlock?.();
+		setFullscreenLocked(false);
+		document.exitFullscreen().catch(() => {});
+	}
+}
+
 // Detect when browser exits fullscreen (Firefox Escape bypass) to suppress back navigation
 let fullscreenJustExited = false;
 document.addEventListener('fullscreenchange', () => {
@@ -69,6 +95,12 @@ class KeyboardManager {
 		};
 
 		this.keydownHandler = (e: KeyboardEvent) => {
+			// Alt+Enter toggles fullscreen from anywhere, a focused text field included, and is never a confirm.
+			if (e.key === 'Enter' && e.altKey) {
+				e.preventDefault();
+				if (!e.repeat) toggleFullscreen();
+				return;
+			}
 			if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 			if (e.repeat) return;
 			// Arrow keys (with repeat)
