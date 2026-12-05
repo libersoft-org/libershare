@@ -462,6 +462,24 @@ export function getActiveUploads(): Map<string, { chunks: number; startTime: num
 	return activeUploads;
 }
 
+/**
+ * Gives back one upload slot of a LISH. With the last slot the upload is over, wherever
+ * the slot was given back, so its progress entry goes and the UI is told.
+ */
+function releaseUploadSlot(lishID: string): void {
+	const count = (activeStreamCount.get(lishID) ?? 1) - 1;
+	if (count > 0) {
+		activeStreamCount.set(lishID, count);
+		const info = activeUploads.get(lishID);
+		if (info) info.peers = count;
+		return;
+	}
+	activeStreamCount.delete(lishID);
+	// Only an upload that reported progress has anything to stop: a peer that asks for chunks we
+	// do not have must not be able to make the backend broadcast.
+	if (activeUploads.delete(lishID)) broadcastFn?.('transfer.upload:stopped', { lishID });
+}
+
 /** Reset all module-level upload state. For use in tests only. */
 export function resetUploadState(): void {
 	activeUploads.clear();
@@ -730,9 +748,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 				// asks for what we do not have must not count as an upload.
 				if (slotTakenNow && typeof chunkResult === 'string') {
 					servedLishIDs.delete(chunkReq.lishID);
-					const count = (activeStreamCount.get(chunkReq.lishID) ?? 1) - 1;
-					if (count <= 0) activeStreamCount.delete(chunkReq.lishID);
-					else activeStreamCount.set(chunkReq.lishID, count);
+					releaseUploadSlot(chunkReq.lishID);
 				}
 				if (chunkResult === 'lish_not_found') {
 					// Same privacy rationale as getLish: don't leak whether we have it.
@@ -865,16 +881,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 		// Unregister upload peer + decrement stream count per LISH
 		for (const lishID of servedLishIDs) {
 			unregisterUploadPeer(lishID, fullRemotePeer);
-			const count = (activeStreamCount.get(lishID) ?? 1) - 1;
-			if (count <= 0) {
-				activeStreamCount.delete(lishID);
-				activeUploads.delete(lishID);
-				broadcastFn?.('transfer.upload:stopped', { lishID });
-			} else {
-				activeStreamCount.set(lishID, count);
-				const info = activeUploads.get(lishID);
-				if (info) info.peers = count;
-			}
+			releaseUploadSlot(lishID);
 		}
 	}
 }

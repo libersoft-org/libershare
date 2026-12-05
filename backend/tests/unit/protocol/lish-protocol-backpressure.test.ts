@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { AbstractStream, type SendResult } from '@libp2p/utils';
 import { encode as lpEncode } from 'it-length-prefixed';
 import { encode as codecEncode } from '../../../src/protocol/codec.ts';
-import { enableUpload, handleLISHProtocol, resetUploadState } from '../../../src/protocol/lish-protocol.ts';
+import { enableUpload, getActiveUploads, handleLISHProtocol, resetUploadState, setUploadBroadcast } from '../../../src/protocol/lish-protocol.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
 import type { DataServer } from '../../../src/lish/data-server.ts';
 
@@ -179,12 +179,16 @@ describe('LISH upload slots', () => {
 	it('frees the slot of a stream whose first request found no chunk', async () => {
 		const answers: Array<Uint8Array | string> = ['chunk_not_found', CHUNK];
 		const { server, chunks } = dataServer(() => answers.shift() ?? CHUNK);
+		const events: string[] = [];
+		setUploadBroadcast(event => events.push(event));
 		const first = new WindowedStream();
 		const firstHandler = handleLISHProtocol(first, server);
 		first.open(64 * 1024 * 1024);
 		first.receive({ type: 'getChunk', lishID: LISH, chunkID: 'missing' });
 		await until(() => chunks() === 1);
 		await Bun.sleep(20);
+		// Nothing was uploaded, so there is no upload to report as stopped.
+		expect(events).toEqual([]);
 
 		// The first stream is still open and holds nothing, so the only slot is free for another.
 		const second = new WindowedStream();
@@ -197,5 +201,45 @@ describe('LISH upload slots', () => {
 		first.abort(new Error('test done'));
 		second.abort(new Error('test done'));
 		await Promise.all([firstHandler, secondHandler]);
+	});
+
+	it('ends the upload when the last slot comes back from a request that found no chunk', async () => {
+		limits(2);
+		const events: string[] = [];
+		setUploadBroadcast(event => events.push(event));
+		let reads = 0;
+		let finishRead: () => void = () => {};
+		const reading = new Promise<void>(resolve => (finishRead = resolve));
+		const server = {
+			getChunk: async () => {
+				if (++reads === 1) return CHUNK;
+				await reading;
+				return 'chunk_not_found';
+			},
+			findChunkFile: () => undefined,
+			incrementUploadedBytes: () => {},
+		} as unknown as DataServer;
+		const uploading = new WindowedStream();
+		const uploadingHandler = handleLISHProtocol(uploading, server);
+		uploading.open(64 * 1024 * 1024);
+		uploading.receive({ type: 'getChunk', lishID: LISH, chunkID: 'c1' });
+		await until(() => getActiveUploads().has(LISH));
+
+		const asking = new WindowedStream();
+		const askingHandler = handleLISHProtocol(asking, server);
+		asking.open(64 * 1024 * 1024);
+		asking.receive({ type: 'getChunk', lishID: LISH, chunkID: 'missing' });
+		await until(() => reads === 2);
+		// The uploading stream ends while the other one still holds a slot for its pending read.
+		uploading.abort(new Error('peer left'));
+		await uploadingHandler;
+		expect(getActiveUploads().has(LISH)).toBe(true);
+
+		finishRead();
+		await until(() => !getActiveUploads().has(LISH));
+		expect(getActiveUploads().has(LISH)).toBe(false);
+		asking.abort(new Error('test done'));
+		await askingHandler;
+		expect(events.filter(event => event === 'transfer.upload:stopped')).toHaveLength(1);
 	});
 });
