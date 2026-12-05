@@ -17,7 +17,7 @@ import { lishOwnershipUsers, withLISHOwnership } from '../../../src/lish/lish-ow
 import { LISHClient } from '../../../src/protocol/lish-protocol.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
-import { MockDataServer, MockLISHClient, priv, settled } from './downloader-test-helpers.ts';
+import { MockDataServer, MockLISHClient, priv, settled, shortHaveGrace } from './downloader-test-helpers.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { createTestDB } from '../helpers/fixtures.ts';
@@ -25,6 +25,7 @@ import { addLISH } from '../../../src/db/lishs.ts';
 import { VERIFIED, fixedIDOf, signFixed as sign, signKeepingID } from '../helpers/signing.ts';
 
 useNetworkSettings(() => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH: 30, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as SettingsData['network']);
+shortHaveGrace();
 
 const keyA = await generateKeyPairFromSeed(
 	'Ed25519',
