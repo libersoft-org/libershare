@@ -142,3 +142,60 @@ describe('LISH responder backpressure', () => {
 		});
 	}
 });
+
+describe('LISH upload slots', () => {
+	const limits = (maxUploadPeersPerLISH: number): void => useNetworkSettings(() => ({ maxUploadPeersPerLISH, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as unknown as SettingsData['network']);
+	beforeEach(() => limits(1));
+	afterEach(() => limits(0));
+
+	it('gives the last slot to one of two streams that ask before either chunk is read', async () => {
+		let reads = 0;
+		let finishRead: () => void = () => {};
+		const reading = new Promise<void>(resolve => (finishRead = resolve));
+		const server = {
+			getChunk: async () => {
+				reads++;
+				await reading;
+				return CHUNK;
+			},
+			findChunkFile: () => undefined,
+			incrementUploadedBytes: () => {},
+		} as unknown as DataServer;
+		const streams = [new WindowedStream(), new WindowedStream()];
+		const handlers = streams.map(stream => handleLISHProtocol(stream, server));
+		for (const stream of streams) {
+			stream.open(64 * 1024 * 1024);
+			stream.receive({ type: 'getChunk', lishID: LISH, chunkID: 'c1' });
+		}
+		await until(() => reads > 0);
+		await Bun.sleep(50);
+		// The second stream was told PEER_BUSY before any disk read was started for it.
+		expect(reads).toBe(1);
+		finishRead();
+		for (const stream of streams) stream.abort(new Error('test done'));
+		await Promise.all(handlers);
+	});
+
+	it('frees the slot of a stream whose first request found no chunk', async () => {
+		const answers: Array<Uint8Array | string> = ['chunk_not_found', CHUNK];
+		const { server, chunks } = dataServer(() => answers.shift() ?? CHUNK);
+		const first = new WindowedStream();
+		const firstHandler = handleLISHProtocol(first, server);
+		first.open(64 * 1024 * 1024);
+		first.receive({ type: 'getChunk', lishID: LISH, chunkID: 'missing' });
+		await until(() => chunks() === 1);
+		await Bun.sleep(20);
+
+		// The first stream is still open and holds nothing, so the only slot is free for another.
+		const second = new WindowedStream();
+		const secondHandler = handleLISHProtocol(second, server);
+		second.open(64 * 1024 * 1024);
+		second.receive({ type: 'getChunk', lishID: LISH, chunkID: 'c1' });
+		await until(() => chunks() === 2);
+		expect(chunks()).toBe(2);
+
+		first.abort(new Error('test done'));
+		second.abort(new Error('test done'));
+		await Promise.all([firstHandler, secondHandler]);
+	});
+});
