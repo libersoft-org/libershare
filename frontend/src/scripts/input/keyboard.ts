@@ -15,7 +15,7 @@ const VOLUME_KEYS: Record<string, () => void> = {
 const CONFIRM_KEYS = ['Enter', ' '];
 
 // Fullscreen lock: prevents Escape from triggering back navigation while in fullscreen.
-// Chrome/Edge/Opera use Keyboard.lock(['Escape']) to fully block Escape (set in Header.svelte).
+// Chrome/Edge/Opera use Keyboard.lock(['Escape']) to fully block Escape (set in toggleFullscreen).
 // Firefox/Safari fallback: Escape exits fullscreen but doesn't navigate back.
 let fullscreenLocked = false;
 
@@ -64,6 +64,7 @@ document.addEventListener('fullscreenchange', () => {
 class KeyboardManager {
 	private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
 	private keyupHandler: ((e: KeyboardEvent) => void) | null = null;
+	private fullscreenHandler: ((e: KeyboardEvent) => void) | null = null;
 	private callbacks: Map<string, KeyboardCallback> = new Map();
 	private typedCharCallback: ((char: string) => void) | null = null;
 	private heldKey: string | null = null;
@@ -95,12 +96,6 @@ class KeyboardManager {
 		};
 
 		this.keydownHandler = (e: KeyboardEvent) => {
-			// Alt+Enter toggles fullscreen from anywhere, a focused text field included, and is never a confirm.
-			if (e.key === 'Enter' && e.altKey) {
-				e.preventDefault();
-				if (!e.repeat) toggleFullscreen();
-				return;
-			}
 			if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 			if (e.repeat) return;
 			// Arrow keys (with repeat)
@@ -174,11 +169,25 @@ class KeyboardManager {
 				this.emit('confirmUp');
 			}
 		};
+		// Alt+Enter toggles fullscreen from anywhere and is never a confirm. Fields, switches and tabs
+		// handle Enter themselves before a key press reaches the window, so this one is taken on its
+		// way down and goes no further.
+		this.fullscreenHandler = (e: KeyboardEvent) => {
+			if (e.key !== 'Enter' || !e.altKey) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (!e.repeat) toggleFullscreen();
+		};
+		window.addEventListener('keydown', this.fullscreenHandler, true);
 		window.addEventListener('keydown', this.keydownHandler);
 		window.addEventListener('keyup', this.keyupHandler);
 	}
 
 	stop(): void {
+		if (this.fullscreenHandler) {
+			window.removeEventListener('keydown', this.fullscreenHandler, true);
+			this.fullscreenHandler = null;
+		}
 		if (this.keydownHandler) {
 			window.removeEventListener('keydown', this.keydownHandler);
 			this.keydownHandler = null;

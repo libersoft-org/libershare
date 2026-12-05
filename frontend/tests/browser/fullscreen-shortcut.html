@@ -5,6 +5,8 @@
 	<pre id="results">Running...</pre>
 	<input id="field" />
 	<script type="module">
+		import { mount, unmount, tick } from 'svelte';
+		import Input from '/src/components/Input/Input.svelte';
 		import { getKeyboardManager } from '/src/scripts/input/keyboard.ts';
 
 		const results = [];
@@ -54,9 +56,28 @@
 				assert(fullscreenRequests === 2, `Fullscreen was requested ${fullscreenRequests} times`);
 				field.blur();
 			});
+			await test('Alt+Enter leaves a field of the app in editing', async () => {
+				// The app's own field ends editing on Enter, and it sees a key press before the window does.
+				const host = document.body.appendChild(document.createElement('div'));
+				const component = mount(Input, { target: host, props: { value: 'text' } });
+				try {
+					await tick();
+					const field = host.querySelector('input');
+					field.focus();
+					const before = fullscreenRequests;
+					press(field, { altKey: true });
+					assert(fullscreenRequests === before + 1, `Fullscreen was requested ${fullscreenRequests - before} times`);
+					assert(document.activeElement === field, 'Alt+Enter ended the editing like Enter does');
+					press(field, {});
+					assert(document.activeElement !== field, 'Enter alone no longer ends the editing');
+				} finally {
+					await unmount(component);
+					host.remove();
+				}
+			});
 			await test('holding Alt+Enter toggles once', () => {
 				window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, repeat: true, bubbles: true, cancelable: true }));
-				assert(fullscreenRequests === 2, `A repeated key press requested fullscreen (${fullscreenRequests})`);
+				assert(fullscreenRequests === 3, `A repeated key press requested fullscreen (${fullscreenRequests})`);
 				assert(confirms === 1, `A repeated key press confirmed (${confirms})`);
 			});
 			await test('in the desktop app Alt+Enter asks the window instead of the browser', () => {
@@ -68,12 +89,12 @@
 					delete window.__TAURI_INTERNALS__;
 				}
 				assert(invoked.length === 1 && invoked[0] === 'app_fullscreen', `Invoked ${JSON.stringify(invoked)}`);
-				assert(fullscreenRequests === 2, `The browser API was used too (${fullscreenRequests})`);
+				assert(fullscreenRequests === 3, `The browser API was used too (${fullscreenRequests})`);
 			});
 		} finally {
 			keyboard.stop();
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 5 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 6 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
