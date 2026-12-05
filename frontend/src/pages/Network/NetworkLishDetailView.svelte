@@ -1,15 +1,16 @@
 <script lang="ts" module>
-	import { type IPeerLishDetail, isISODate } from '@shared';
+	import { type IPeerLishDetail, isISODate, isVerifiedLISH } from '@shared';
+	import { checkRows, verificationKey } from '../../scripts/lishVerification.ts';
 	import { formatSize, formatDateTime } from '../../scripts/utils.ts';
 
 	interface TreeNode {
 		name: string;
 		children: TreeNode[];
-		type: 'dir' | 'file' | 'link';
+		type: 'dir' | 'file';
 		size: number;
 		path: string;
 		/** What the manifest says about the entry; absent for a folder only implied by the paths in it. */
-		entry?: { permissions?: string | undefined; modified?: string | undefined; created?: string | undefined; target?: string; hardlink?: boolean | undefined; invalidFields?: string[] | undefined } | undefined;
+		entry?: { permissions?: string | undefined; modified?: string | undefined; created?: string | undefined; invalidFields?: string[] | undefined } | undefined;
 	}
 	interface FlatRow {
 		node: TreeNode;
@@ -37,11 +38,6 @@
 			const parts = file.path.split('/');
 			const parentPath = parts.slice(0, -1).join('/');
 			ensureDir(parentPath).children.push({ name: parts[parts.length - 1] ?? '', children: [], type: 'file', size: file.size, path: file.path, entry: file });
-		}
-		for (const link of d.links) {
-			const parts = link.path.split('/');
-			const parentPath = parts.slice(0, -1).join('/');
-			ensureDir(parentPath).children.push({ name: (parts[parts.length - 1] ?? '') + ' → ' + link.target, children: [], type: 'link', size: 0, path: link.path, entry: link });
 		}
 
 		function sortTree(node: TreeNode): void {
@@ -73,16 +69,29 @@
 		return isISODate(value) ? formatDateTime(value) : undefined;
 	}
 
-	/** One row of the summary box; `value` undefined marks a field that does not hold what it should. */
+	/**
+	 * One row of the summary box; `value` undefined marks a field that does not hold what it should.
+	 * A `check` row shows a mark instead of a value, `passed` says which.
+	 */
 	interface InfoRow {
 		labelKey: string;
 		value: string | number | undefined;
-		kind: 'text' | 'mono' | 'description';
+		kind: 'text' | 'mono' | 'description' | 'check';
+		/** Translation key shown as the value. */
+		valueKey?: string;
+		/** A check that passed, or a state that is in order; `false` is drawn as a failure. */
+		passed?: boolean;
 	}
 
 	function infoRows(d: IPeerLishDetail): InfoRow[] {
 		const rows: InfoRow[] = [{ labelKey: 'network.lishID', value: d.id, kind: 'mono' }];
 		if (d.name) rows.push({ labelKey: 'common.name', value: d.name, kind: 'text' });
+		// One word first: verified only when every check below it passed.
+		rows.push({ labelKey: 'lish.checks.verification', value: undefined, valueKey: verificationKey(d.checks), kind: 'text', passed: isVerifiedLISH(d.checks) });
+		for (const check of checkRows(d.checks)) rows.push({ labelKey: check.labelKey, value: undefined, kind: 'check', passed: check.passed });
+		// "Signed by" is earned by a verified signature; any other publisher is only what the manifest says.
+		if (d.publisher) rows.push({ labelKey: 'lish.signedBy', value: d.publisher, kind: 'mono' });
+		else if (d.namedPublisher) rows.push({ labelKey: 'lish.reportedPublisher', value: d.namedPublisher, kind: 'mono' });
 		if (d.description) rows.push({ labelKey: 'common.description', value: d.description, kind: 'description' });
 		rows.push({ labelKey: 'network.created', value: fieldText(d.created, 'date'), kind: 'text' });
 		rows.push({ labelKey: 'network.totalSize', value: formatSize(d.totalSize), kind: 'text' });
@@ -108,6 +117,7 @@
 
 <script lang="ts">
 	import { t } from '../../scripts/language.ts';
+	import Icon from '../../components/Icon/Icon.svelte';
 	import Table from '../../components/Table/Table.svelte';
 	import TableRow from '../../components/Table/TableRow.svelte';
 	import TableCell from '../../components/Table/TableCell.svelte';
@@ -137,14 +147,6 @@
 	function toggleDetails(node: TreeNode): void {
 		const key = nodeKey(node);
 		expanded = expanded === key ? null : key;
-	}
-
-	/** Undefined for a link whose `hardlink` flag was invalid. */
-	function typeLabel(node: TreeNode): string | undefined {
-		if (node.type === 'dir') return $t('lish.entryDirectory');
-		if (node.type === 'file') return $t('lish.entryFile');
-		if (isInvalid(node, 'hardlink')) return undefined;
-		return node.entry?.hardlink === true ? $t('lish.entryHardLink') : $t('lish.entrySymbolicLink');
 	}
 
 	function isInvalid(node: TreeNode, field: string): boolean {
@@ -177,6 +179,11 @@
 
 	.info-section .value.description {
 		white-space: pre-wrap;
+	}
+
+	/* The icon centres itself in whatever it is given, so give it only its own width. */
+	.info-section .value.mark {
+		display: inline-flex;
 	}
 
 	.entry-details {
@@ -227,11 +234,8 @@
 
 {#snippet entryDetailsView(node: TreeNode)}
 	<div class="entry-details">
-		<div class="entry-row"><span class="label">{$t('lish.entryType')}:</span> <span class="value" class:invalid={typeLabel(node) === undefined}>{typeLabel(node) ?? $t('lish.entryInvalidValue')}</span></div>
+		<div class="entry-row"><span class="label">{$t('lish.entryType')}:</span> <span class="value">{node.type === 'dir' ? $t('lish.entryDirectory') : $t('lish.entryFile')}</span></div>
 		<div class="entry-row"><span class="label">{$t('lish.entryPath')}:</span> <span class="value mono">{node.path}</span></div>
-		{#if node.entry?.target !== undefined}
-			<div class="entry-row"><span class="label">{$t('lish.entryTarget')}:</span> <span class="value mono">{node.entry.target}</span></div>
-		{/if}
 		{@render metaRow($t('lish.entryPermissions'), node.entry?.permissions, isInvalid(node, 'permissions'), 'text')}
 		{@render metaRow($t('network.created'), node.entry?.created, isInvalid(node, 'created'), 'date')}
 		{@render metaRow($t('localStorage.modified'), node.entry?.modified, isInvalid(node, 'modified'), 'date')}
@@ -248,7 +252,13 @@
 			{#each summary as row, i (row.labelKey)}
 				<TableRow position={[0, baseY + i]}>
 					<TableCell align="right" wrap><span class="label">{$t(row.labelKey)}:</span></TableCell>
-					<TableCell wrap><span class="value" class:mono={row.kind === 'mono'} class:description={row.kind === 'description'} class:invalid={row.value === undefined}>{row.value ?? $t('lish.entryInvalidValue')}</span></TableCell>
+					{#if row.kind === 'check'}
+						<TableCell><span class="value mark"><Icon img={row.passed ? '/img/check.svg' : '/img/cross.svg'} alt={$t(row.passed ? 'common.yes' : 'common.no')} size="2vh" padding="0" colorVariable={row.passed ? '--color-success' : '--color-error'} /></span></TableCell>
+					{:else if row.valueKey}
+						<TableCell wrap><span class="value" class:invalid={row.passed === false}>{$t(row.valueKey)}</span></TableCell>
+					{:else}
+						<TableCell wrap><span class="value" class:mono={row.kind === 'mono'} class:description={row.kind === 'description'} class:invalid={row.value === undefined}>{row.value ?? $t('lish.entryInvalidValue')}</span></TableCell>
+					{/if}
 				</TableRow>
 			{/each}
 		</Table>
