@@ -73,7 +73,7 @@ interface FsHandlers {
 	readCompressed: (p: { path: string; algorithm?: CompressionAlgorithm; prettyJSON?: boolean }) => Promise<{ content: string }>;
 	delete: (p: { path: string }) => Promise<void>;
 	mkdir: (p: { path: string }) => Promise<void>;
-	open: (p: { path: string }) => Promise<void>;
+	open: (p: { path: string }, client?: any) => Promise<void>;
 	rename: (p: { path: string; newName: string }) => Promise<void>;
 	exists: (p: { path: string }) => Promise<IPathExistsResult>;
 	writeText: (p: { path: string; content: string }) => Promise<SuccessResponse>;
@@ -183,8 +183,11 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 		return fsCall(p.path, () => fsMkdirNode(p.path, { recursive: true }).then(() => undefined));
 	}
 
-	async function open(p: { path: string }): Promise<void> {
+	async function open(p: { path: string }, client?: any): Promise<void> {
 		assert(p, ['path']);
+		// The file is handed to this machine's own file handler, which runs what it is given. A
+		// client elsewhere can already write files here, so letting it open them would let it run them.
+		if (!localFilesystemAvailable(client?.data?.isLocalClient ?? false, await containerCheck())) throw new CodedError(ErrorCodes.FS_NOT_SUPPORTED, 'Opening local files requires a client on this machine');
 		return fsCall(p.path, async () => {
 			// The native API receives a file path without shell parsing.
 			const target = resolve(p.path);
