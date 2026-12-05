@@ -797,6 +797,14 @@ export class Downloader {
 					for (const index of missingBeforeAlloc) this.dataServer.resetFileChunks(this.lishID, index);
 					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 				}
+				// A chunk no in-flight budget can hold would be refused at its first request anyway.
+				// Checked here so that its files do not take up the disk first, and after the reset
+				// above, which can make a stored chunk missing again.
+				const oversized = this.chunkDownloader?.oversizedChunk();
+				if (oversized) {
+					this.setError(oversized.code, oversized.detail);
+					return;
+				}
 				const totalChunksForProgress = this.dataServer.getAllChunkCount(this.lishID) || this.missingChunks.length;
 				const downloadedForProgress = totalChunksForProgress - this.missingChunks.length;
 				console.debug(`[DL] preparing ${this.lishID.slice(0, 8)}: ${downloadedForProgress}/${totalChunksForProgress}, missing=${this.missingChunks.length}`);
