@@ -803,6 +803,7 @@
 			"volumeUp": "Increase volume",
 			"volumeDown": "Decrease volume",
 			"reload": "Reload page",
+			"fullscreen": "Turn fullscreen on / off",
 			"typeAhead": "Type-ahead search in lists"
 		},
 		"footerWidgets": {
