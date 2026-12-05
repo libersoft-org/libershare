@@ -5,7 +5,9 @@ import type { IStoredLISH, LISHid, ChunkID } from '@shared';
 import { CodedError, ErrorCodes } from '@shared';
 import type { MissingChunk } from '../../../src/lish/data-server.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
-import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv, settled } from './downloader-test-helpers.ts';
+import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv, settled, shortHaveGrace } from './downloader-test-helpers.ts';
+
+shortHaveGrace();
 describe('Downloader – static speed limit', () => {
 	afterEach(() => {
 		// Reset static limit between tests

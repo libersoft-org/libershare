@@ -13,6 +13,7 @@ import { Downloader } from '../../../src/protocol/downloader.ts';
 import { encode as codecEncode } from '../../../src/protocol/codec.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
 import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
+import { roundsEnded, settled, shortHaveGrace } from './downloader-test-helpers.ts';
 
 const CHUNK_LIMIT = 1024 * 1024;
 /** The chunk limit is read live from settings, so a test sets it by moving this. */
@@ -29,11 +30,7 @@ useNetworkSettings(
 		}) as SettingsData['network']
 );
 const priv = (o: unknown): Record<string, any> => o as unknown as Record<string, any>;
-/** Wait for everything the downloader started on its own (discovery rounds, reconnects) to end. */
-async function settled(dl: unknown): Promise<void> {
-	const active = priv(dl)['activeLifecyclePromises'] as Set<Promise<unknown>>;
-	while (active.size > 0) await Promise.allSettled([...active]);
-}
+shortHaveGrace();
 
 /** Manifest declaring a chunk size well past the limit set below. */
 function oversizedManifest(): IStoredLISH {
@@ -78,6 +75,9 @@ class ProbeNetwork {
 	}
 	isRunning(): boolean {
 		return true;
+	}
+	isDialSuppressed(): boolean {
+		return false;
 	}
 }
 
@@ -190,6 +190,35 @@ test('a peer answering first with an over-limit size does not end the download w
 	});
 	try {
 		await dl.doWork();
+		await settled(dl);
+		expect(priv(dl)['errorCode']).not.toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
+		expect(added.map(lish => lish.chunkSize)).toEqual([1024]);
+	} finally {
+		await dl.destroy();
+	}
+});
+
+test('a peer answering first with an over-limit size does not end the download when the honest seeder only answers with a HAVE', async () => {
+	chunkLimit = CHUNK_LIMIT;
+	const added: IStoredLISH[] = [];
+	// No gossip neighbour holds the LISH, so probing finds nobody: the honest seeder has to dial in.
+	const dl = makeDownloader(new Map(), added);
+	priv(dl)['network'].dialProtocol = async () => ({ stream: cannedStream(validManifest()), connectionType: 'direct' });
+	priv(dl)['state'] = 'awaiting-manifest';
+	priv(dl)['needsManifest'] = true;
+	priv(dl)['lish'] = null;
+	priv(dl)['peerManager'].peers.set('peer-connected-01', {
+		async requestManifest(): Promise<IStoredLISH> {
+			throw new CodedError(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE, '8.00 MB > 1.00 MB');
+		},
+		async close(): Promise<void> {},
+	});
+	try {
+		await dl.doWork();
+		await roundsEnded(dl);
+		// The round has asked around and found nobody, yet the answer to its WANT is still on the way.
+		expect(dl.getError()).toBeNull();
+		await priv(dl)['onHaveAnnouncement']({ lishID: 'test-probe-lish', peerID: 'peer-have-0001', multiaddrs: ['/ip4/192.0.2.1/tcp/4001'], chunks: 'all' });
 		await settled(dl);
 		expect(priv(dl)['errorCode']).not.toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
 		expect(added.map(lish => lish.chunkSize)).toEqual([1024]);
