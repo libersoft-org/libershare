@@ -115,6 +115,11 @@ export class Downloader {
 	/** Discovery rounds begun, and the last one that asked every peer it could find. */
 	private discoveryRoundsBegun = 0;
 	private lastFullDiscoveryRound = 0;
+	private lastFullDiscoveryRoundAt = 0;
+	/** Calls reportManifestRefusal() again once the HAVE answers to the last round have had their time. */
+	private refusalGraceTimer: ReturnType<typeof setTimeout> | undefined;
+	// A seeder that is no gossip neighbour answers a WANT with a HAVE and has to dial in first; dials are cut off at 10 s.
+	private static readonly HAVE_GRACE_MS = 10_000;
 	private lastExhaustedTime = 0;
 	private downloadActive = false; // true while downloadChunks is running inside workMutex
 	/** Async work that must settle before this downloader no longer owns runtime state. */
@@ -310,7 +315,9 @@ export class Downloader {
 
 	/**
 	 * Report the refusal only when no connected or pending peer can supply a manifest, and a
-	 * discovery round begun after the refusal has asked around and found none either. One peer
+	 * discovery round begun after the refusal has asked around and found none either. The
+	 * answers to that round get HAVE_GRACE_MS to arrive: a round ends with its probes of gossip
+	 * neighbours, while any other seeder only starts to dial in once it has heard the WANT. One peer
 	 * answering first, or the last honest one dropping out for a moment, must not end the download:
 	 * any peer can claim an over-limit chunk size under this ID.
 	 */
@@ -318,6 +325,14 @@ export class Downloader {
 		if (this.destroyed || this.disabled || !this.needsManifest || !this.manifestRefusal) return;
 		if (this.peerManager.size() > 0 || this.manifestDiscoveryInFlight > 0 || this.reconnectTimers.size > 0) return;
 		if (this.lastFullDiscoveryRound > this.manifestRefusal.round) {
+			const wait = this.lastFullDiscoveryRoundAt + Downloader.HAVE_GRACE_MS - Date.now();
+			if (wait > 0) {
+				this.refusalGraceTimer ??= setTimeout(() => {
+					this.refusalGraceTimer = undefined;
+					this.reportManifestRefusal();
+				}, wait);
+				return;
+			}
 			this.setError(this.manifestRefusal.error.code, this.manifestRefusal.error.detail);
 			return;
 		}
@@ -1019,6 +1034,11 @@ export class Downloader {
 			clearTimeout(this.peerDiscoveryTimer);
 			this.peerDiscoveryTimer = undefined;
 		}
+		// The wait for HAVE answers belongs to a round: whoever stops or restarts discovery ends it, and the next round sets it again.
+		if (this.refusalGraceTimer) {
+			clearTimeout(this.refusalGraceTimer);
+			this.refusalGraceTimer = undefined;
+		}
 	}
 
 	private clearReconnectTimers(): void {
@@ -1154,6 +1174,7 @@ export class Downloader {
 		if (this.wantsNoPeers()) return;
 		await this.probeTopicPeers();
 		this.lastFullDiscoveryRound = round;
+		this.lastFullDiscoveryRoundAt = Date.now();
 		if (!this.downloadActive && !this.destroyed && this.peerManager.size() > before)
 			this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
