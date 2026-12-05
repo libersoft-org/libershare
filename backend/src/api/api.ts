@@ -138,6 +138,9 @@ export function isLocalClientAddress(clientIP: string, localAddresses: ReadonlyS
 	return !behindProxy && localAddresses.has(clientIP);
 }
 
+/** Headers a reverse proxy writes for the client it forwards; a client connecting on its own sends none of them. */
+const FORWARDING_HEADERS = ['forwarded', 'x-forwarded-for', 'x-real-ip'];
+
 /** Byte length of the header-length prefix on a binary request frame. */
 const BINARY_HEADER_PREFIX = 4;
 
@@ -279,6 +282,7 @@ export class APIServer {
 	private stdio: StdioTransport | null = null;
 	private readonly ipc: boolean;
 	private readonly behindProxy: boolean;
+	private warnedUndeclaredProxy = false;
 	private readonly onIpcDisconnect: (failed: boolean) => void;
 	private readonly settings: Settings;
 	private readonly host: string;
@@ -635,8 +639,15 @@ export class APIServer {
 				if (!self.isAuthorized(url)) return self.unauthorizedResponse();
 				if (!self.accepting) return new Response(SHUTTING_DOWN, { status: 503 });
 				const clientIP = server.requestIP(req)?.address ?? '';
+				const isLocalClient = isLocalClientAddress(clientIP, getLocalAddresses(), self.behindProxy);
+				// A local request that names a forwarded client came through a proxy nobody declared.
+				// It is still served as local, since a setup that relies on that must keep working, but once in the log.
+				if (isLocalClient && !self.warnedUndeclaredProxy && FORWARDING_HEADERS.some(name => req.headers.has(name))) {
+					self.warnedUndeclaredProxy = true;
+					console.warn('[API] A request from this machine carries a proxy forwarding header. Start the backend with --behind-proxy, or every client behind that proxy is treated as sitting at this machine');
+				}
 				const upgraded = server.upgrade(req, {
-					data: { subscribedEvents: new Set<string>(), isLocalClient: isLocalClientAddress(clientIP, getLocalAddresses(), self.behindProxy) },
+					data: { subscribedEvents: new Set<string>(), isLocalClient },
 				});
 				if (upgraded) return undefined;
 				return new Response('Expected WebSocket', { status: 400 });
