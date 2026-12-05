@@ -38,18 +38,18 @@ test('creating and verifying a many-chunk file sends a few progress events, endi
 		const createChunks = created.filter(event => event.type === 'chunk');
 		expect(createChunks.length).toBeGreaterThan(0);
 		expect(createChunks.length).toBeLessThan(CHUNKS / 4);
-		expect(createChunks.at(-1)).toMatchObject({ path: 'big.bin', current: CHUNKS, total: CHUNKS });
+		expect(createChunks[createChunks.length - 1]).toMatchObject({ path: 'big.bin', current: CHUNKS, total: CHUNKS });
 		// The events that are not progress values all arrive, and the file ends after its last value.
 		expect(created.filter(event => event.type === 'file-list')).toHaveLength(1);
-		expect(created.at(-1)).toMatchObject({ type: 'file', path: 'big.bin' });
+		expect(created[created.length - 1]).toMatchObject({ type: 'file', path: 'big.bin' });
 
 		const deadline = Date.now() + 20_000;
 		while (!verified.some(event => event.done) && Date.now() < deadline) await Bun.sleep(10);
 		const verifyChunks = verified.filter(event => event.filePath === 'big.bin');
 		expect(verifyChunks.length).toBeGreaterThan(0);
 		expect(verifyChunks.length).toBeLessThan(CHUNKS / 4);
-		expect(verifyChunks.at(-1).verifiedChunks).toBe(CHUNKS);
-		expect(verified.at(-1)).toMatchObject({ done: true });
+		expect(verifyChunks[verifyChunks.length - 1].verifiedChunks).toBe(CHUNKS);
+		expect(verified[verified.length - 1]).toMatchObject({ done: true });
 	} finally {
 		await handlers.stopVerifyAll();
 		db.close();
