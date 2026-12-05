@@ -1,5 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
-import { type ILISHDetail, type LISHChecks } from '@shared';
+import { eachProgress, type ILISHDetail, type LISHChecks } from '@shared';
 import { api } from './api.ts';
 import { formatSize } from './utils.ts';
 import { navigateBack } from './navigation.ts';
@@ -303,76 +303,79 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// lishs:verify — verification progress (broadcast from backend)
-		api.on('lishs:verify', (data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
-			// console.log('[downloads] lishs:verify received:', data.filePath, 'verified:', data.verifiedChunks, 'done:', data.done);
-			if (data.reset) return;
-			if (data.queued) {
-				downloads.update(list =>
-					list.map(d => {
-						if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-						return { ...d, status: 'pending-verification' as DownloadStatus };
-					})
-				);
-				return;
-			}
-			if (data.started) {
-				downloads.update(list =>
-					list.map(d => {
-						if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-						return { ...d, status: 'verifying' as DownloadStatus };
-					})
-				);
-				return;
-			}
-			if (data.done) {
-				const lish = get(downloads).find(d => d.id === data.lishID);
-				if (lish && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
-				// Refresh from backend to restore correct per-file progress after verify.
-				// Always apply fresh per-file state — a new downloader may have already started
-				// (restartDownloadIfEnabled runs after verify done) and set status=downloading,
-				// but only updates the currently-downloading file. Other files would otherwise
-				// keep stale progress=100 from the prior transfer.download:complete event.
-				api.lishs.get(data.lishID).then(detail => {
-					if (!detail) return;
-					const fresh = detailToDownload(detail);
+		api.on(
+			'lishs:verify',
+			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
+				// console.log('[downloads] lishs:verify received:', data.filePath, 'verified:', data.verifiedChunks, 'done:', data.done);
+				if (data.reset) return;
+				if (data.queued) {
 					downloads.update(list =>
 						list.map(d => {
-							if (d.id !== data.lishID) return d;
-							if (d.status === 'moving') return d;
-							// Preserve live transfer status + live fields; overwrite per-file state + totals
-							return {
-								...d,
-								files: fresh.files,
-								progress: fresh.progress,
-								...(fresh.downloadedSize !== undefined ? { downloadedSize: fresh.downloadedSize } : {}),
-								verifiedChunks: fresh.verifiedChunks,
-								totalChunks: fresh.totalChunks,
-								status: d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating' ? d.status : ('idling' as DownloadStatus),
-							};
+							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
+							return { ...d, status: 'pending-verification' as DownloadStatus };
 						})
 					);
-				});
-				return;
-			}
-			downloads.update(list =>
-				list.map(d => {
-					if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-					let overallVerified = 0;
-					const files = d.files.map(f => {
-						const fVerified = f.name === data.filePath ? data.verifiedChunks : f.verifiedChunks;
-						overallVerified += fVerified;
-						if (f.name !== data.filePath) return f;
-						const fileProgress = f.totalChunks > 0 ? Math.round((fVerified / f.totalChunks) * 10000) / 100 : 0;
-						const downloadedSize = f.totalChunks > 0 ? formatSize(Math.round((f.rawSize * fVerified) / f.totalChunks)) : '0 B';
-						return { ...f, verifiedChunks: fVerified, progress: fileProgress, downloadedSize };
+					return;
+				}
+				if (data.started) {
+					downloads.update(list =>
+						list.map(d => {
+							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
+							return { ...d, status: 'verifying' as DownloadStatus };
+						})
+					);
+					return;
+				}
+				if (data.done) {
+					const lish = get(downloads).find(d => d.id === data.lishID);
+					if (lish && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
+					// Refresh from backend to restore correct per-file progress after verify.
+					// Always apply fresh per-file state — a new downloader may have already started
+					// (restartDownloadIfEnabled runs after verify done) and set status=downloading,
+					// but only updates the currently-downloading file. Other files would otherwise
+					// keep stale progress=100 from the prior transfer.download:complete event.
+					api.lishs.get(data.lishID).then(detail => {
+						if (!detail) return;
+						const fresh = detailToDownload(detail);
+						downloads.update(list =>
+							list.map(d => {
+								if (d.id !== data.lishID) return d;
+								if (d.status === 'moving') return d;
+								// Preserve live transfer status + live fields; overwrite per-file state + totals
+								return {
+									...d,
+									files: fresh.files,
+									progress: fresh.progress,
+									...(fresh.downloadedSize !== undefined ? { downloadedSize: fresh.downloadedSize } : {}),
+									verifiedChunks: fresh.verifiedChunks,
+									totalChunks: fresh.totalChunks,
+									status: d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating' ? d.status : ('idling' as DownloadStatus),
+								};
+							})
+						);
 					});
-					const status: DownloadStatus = overallVerified === d.totalChunks ? 'idling' : 'verifying';
-					const progress = d.totalChunks > 0 ? Math.round((overallVerified / d.totalChunks) * 10000) / 100 : 0;
-					const downloadedSize = d.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * overallVerified) / d.totalChunks)) : '0 B';
-					return { ...d, verifiedChunks: overallVerified, status, progress, files, downloadedSize };
-				})
-			);
-		});
+					return;
+				}
+				downloads.update(list =>
+					list.map(d => {
+						if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
+						let overallVerified = 0;
+						const files = d.files.map(f => {
+							const fVerified = f.name === data.filePath ? data.verifiedChunks : f.verifiedChunks;
+							overallVerified += fVerified;
+							if (f.name !== data.filePath) return f;
+							const fileProgress = f.totalChunks > 0 ? Math.round((fVerified / f.totalChunks) * 10000) / 100 : 0;
+							const downloadedSize = f.totalChunks > 0 ? formatSize(Math.round((f.rawSize * fVerified) / f.totalChunks)) : '0 B';
+							return { ...f, verifiedChunks: fVerified, progress: fileProgress, downloadedSize };
+						});
+						const status: DownloadStatus = overallVerified === d.totalChunks ? 'idling' : 'verifying';
+						const progress = d.totalChunks > 0 ? Math.round((overallVerified / d.totalChunks) * 10000) / 100 : 0;
+						const downloadedSize = d.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * overallVerified) / d.totalChunks)) : '0 B';
+						return { ...d, verifiedChunks: overallVerified, status, progress, files, downloadedSize };
+					})
+				);
+			})
+		);
 
 		// Cleanup failure does not invalidate the committed destination.
 		api.on('lishs:move:cleanup', (data: { lishID: string; warnings?: { retainedPath?: string }[] }) => {
@@ -405,22 +408,25 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// lishs:move:progress — update move progress percentage (byte-weighted) + per-file progress
-		api.on('lishs:move:progress', (data: { lishID: string; type: string; totalBytes: number; completedBytes: number; path?: string; fileBytes?: number; fileSize?: number }) => {
-			if (data.type !== 'file-list' && data.type !== 'file' && data.type !== 'chunk') return;
-			const progress = data.totalBytes > 0 ? Math.round((data.completedBytes / data.totalBytes) * 10000) / 100 : 0;
-			downloads.update(list =>
-				list.map(d => {
-					if (d.id !== data.lishID) return d;
-					let files = d.files;
-					if (data.type === 'file-list') files = d.files.map(f => ({ ...f, progress: 0 }));
-					else if (data.type === 'chunk' && data.path) {
-						const fp = data.fileSize && data.fileSize > 0 ? Math.round(((data.fileBytes ?? 0) / data.fileSize) * 10000) / 100 : 0;
-						files = d.files.map(f => (f.name === data.path ? { ...f, progress: fp } : f));
-					} else if (data.type === 'file' && data.path) files = d.files.map(f => (f.name === data.path ? { ...f, progress: 100 } : f));
-					return { ...d, progress, files };
-				})
-			);
-		});
+		api.on(
+			'lishs:move:progress',
+			eachProgress((data: { lishID: string; type: string; totalBytes: number; completedBytes: number; path?: string; fileBytes?: number; fileSize?: number }) => {
+				if (data.type !== 'file-list' && data.type !== 'file' && data.type !== 'chunk') return;
+				const progress = data.totalBytes > 0 ? Math.round((data.completedBytes / data.totalBytes) * 10000) / 100 : 0;
+				downloads.update(list =>
+					list.map(d => {
+						if (d.id !== data.lishID) return d;
+						let files = d.files;
+						if (data.type === 'file-list') files = d.files.map(f => ({ ...f, progress: 0 }));
+						else if (data.type === 'chunk' && data.path) {
+							const fp = data.fileSize && data.fileSize > 0 ? Math.round(((data.fileBytes ?? 0) / data.fileSize) * 10000) / 100 : 0;
+							files = d.files.map(f => (f.name === data.path ? { ...f, progress: fp } : f));
+						} else if (data.type === 'file' && data.path) files = d.files.map(f => (f.name === data.path ? { ...f, progress: 100 } : f));
+						return { ...d, progress, files };
+					})
+				);
+			})
+		);
 
 		// Track which LISHs are uploading (set by upload:progress, cleared by timeout)
 		const activeUploadLishs = new Set<string>();

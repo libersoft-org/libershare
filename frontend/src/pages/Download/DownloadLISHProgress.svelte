@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { eachProgress } from '@shared';
 	import { onDestroy } from 'svelte';
 	import { t, translateError } from '../../scripts/language.ts';
 	import { type Position } from '../../scripts/navigationLayout.ts';
@@ -94,7 +95,7 @@
 		allFiles = [];
 
 		// Subscribe to progress events (both local listener and server subscription)
-		unsubProgress = api.on('lishs.create:progress', handleProgressEvent) || null;
+		unsubProgress = api.on('lishs.create:progress', eachProgress(handleProgressEvent)) || null;
 		await api.subscribe('lishs.create:progress');
 
 		try {
