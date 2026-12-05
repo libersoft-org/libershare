@@ -1,40 +1,60 @@
-/** Longest a progress value of one item is held back before it is passed on. */
+/** Longest a progress event is held back before it is passed on. */
 export const PROGRESS_EVENT_INTERVAL_MS = 100;
+/** Most events one message carries, so a message stays small whatever paths are in it. */
+export const PROGRESS_BATCH_MAX = 500;
+
+/** Takes progress events. `flush` passes on what is still held back; call it when the work ends. */
+export type ProgressSink<T> = ((event: T) => void) & { flush(): void };
 
 /**
- * Pass on at most one progress value per item in `intervalMs`.
+ * Pass on progress events at most once per `intervalMs`, several in one message when needed.
  *
- * Hashing and copying report once per chunk, which for a large file is thousands of events a
- * second. Each one is a message a subscribed client has to take in order, and over the desktop
- * app's pipe the reply to an unrelated request waits behind all of them. A progress value
- * replaces the one before it, so the values in between are not needed. The newest value held
- * back is sent before any other event goes out, so every item still ends on its real last value.
+ * Hashing and copying report once per chunk and a few times per file: thousands of events a
+ * second for a large file, and as many for a folder of small ones. Each message is one a
+ * subscribed client has to take in order, and over the desktop app's pipe the reply to an
+ * unrelated request waits behind all of them. So events that come inside one interval leave
+ * together, as an array, and the number of messages no longer follows the number of files.
  *
- * `itemOf` names the item a value reports on. It returns undefined for an event that is not
- * such a value (a list, a start, an end); those are never held back.
+ * `itemOf` names the item a progress value reports on. A newer value of the same item replaces
+ * the one held back: the values in between are not needed. `waits` tells which other events may
+ * wait with them (a file started, a file done). Any other event (a list, an end) goes out at
+ * once, after everything held back, so events always arrive in the order they were made.
  */
-export function coalesceProgress<T>(send: (event: T) => void, itemOf: (event: T) => string | undefined, intervalMs: number = PROGRESS_EVENT_INTERVAL_MS): (event: T) => void {
-	let held: T | undefined;
-	let heldItem: string | undefined;
-	let lastItem: string | undefined;
+export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (event: T) => string | undefined, waits: (event: T) => boolean = () => false, intervalMs: number = PROGRESS_EVENT_INTERVAL_MS): ProgressSink<T> {
+	let held: T[] = [];
+	const slots = new Map<string, number>();
 	let lastSent = 0;
-	return event => {
+	const flush = (): void => {
+		if (held.length === 0) return;
+		const events = held;
+		held = [];
+		slots.clear();
+		lastSent = Date.now();
+		send(events.length === 1 ? events[0]! : events);
+	};
+	const push = (event: T): void => {
 		const item = itemOf(event);
-		if (held !== undefined && item !== heldItem) {
-			send(held);
-			held = undefined;
-		}
-		const now = Date.now();
-		if (item !== undefined && item === lastItem && now - lastSent < intervalMs) {
-			held = event;
-			heldItem = item;
+		if (item === undefined && !waits(event)) {
+			flush();
+			send(event);
 			return;
 		}
-		held = undefined;
-		if (item !== undefined) {
-			lastItem = item;
-			lastSent = now;
+		const slot = item === undefined ? undefined : slots.get(item);
+		if (slot !== undefined) held[slot] = event;
+		else {
+			if (item !== undefined) slots.set(item, held.length);
+			held.push(event);
 		}
-		send(event);
+		if (held.length >= PROGRESS_BATCH_MAX || Date.now() - lastSent >= intervalMs) flush();
 	};
+	return Object.assign(push, { flush });
+}
+
+/** Run `work` with a progress sink and pass on what the sink still holds once the work has ended. */
+export async function withProgress<T, R>(sink: ProgressSink<T>, work: (progress: (event: T) => void) => Promise<R>): Promise<R> {
+	try {
+		return await work(sink);
+	} finally {
+		sink.flush();
+	}
 }

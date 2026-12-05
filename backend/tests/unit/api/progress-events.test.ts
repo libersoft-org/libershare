@@ -1,56 +1,115 @@
 import { afterEach, describe, expect, it, setSystemTime } from 'bun:test';
-import { coalesceProgress, PROGRESS_EVENT_INTERVAL_MS } from '../../../src/api/progress-events.ts';
+import { coalesceProgress, withProgress, PROGRESS_BATCH_MAX, PROGRESS_EVENT_INTERVAL_MS } from '../../../src/api/progress-events.ts';
 
-type Event = { type: 'list' } | { type: 'chunk'; path: string; current: number } | { type: 'file'; path: string };
+type Event = { type: 'list' } | { type: 'start'; path: string } | { type: 'chunk'; path: string; current: number } | { type: 'file'; path: string };
 
-/** A sender that coalesces chunk values per file, as the LISH handlers do. */
+/** A sink set up as the LISH handlers set theirs: chunk values per file, file marks that may wait. */
 function recorder() {
-	const sent: Event[] = [];
-	const send = coalesceProgress<Event>(
-		event => sent.push(event),
-		event => (event.type === 'chunk' ? event.path : undefined)
+	const sent: Array<Event | Event[]> = [];
+	const sink = coalesceProgress<Event>(
+		events => sent.push(events),
+		event => (event.type === 'chunk' ? event.path : undefined),
+		event => event.type === 'start' || event.type === 'file'
 	);
-	return { sent, send };
+	return { sent, sink };
 }
 
 describe('coalesced progress events', () => {
 	const START = new Date('2026-01-01T00:00:00Z').getTime();
 	afterEach(() => setSystemTime());
 
-	it('send the first and the last value of a file hashed inside one interval, and nothing between', () => {
+	it('send the first value of a file at once and its last value with the end of the file, and nothing between', () => {
 		setSystemTime(new Date(START));
-		const { sent, send } = recorder();
-		send({ type: 'list' });
-		for (let current = 1; current <= 3000; current++) send({ type: 'chunk', path: 'big.bin', current });
-		send({ type: 'file', path: 'big.bin' });
-		expect(sent).toEqual([{ type: 'list' }, { type: 'chunk', path: 'big.bin', current: 1 }, { type: 'chunk', path: 'big.bin', current: 3000 }, { type: 'file', path: 'big.bin' }]);
+		const { sent, sink } = recorder();
+		sink({ type: 'list' });
+		for (let current = 1; current <= 3000; current++) sink({ type: 'chunk', path: 'big.bin', current });
+		sink({ type: 'file', path: 'big.bin' });
+		sink.flush();
+		expect(sent).toEqual([
+			{ type: 'list' },
+			{ type: 'chunk', path: 'big.bin', current: 1 },
+			[
+				{ type: 'chunk', path: 'big.bin', current: 3000 },
+				{ type: 'file', path: 'big.bin' },
+			],
+		]);
 	});
 
 	it('let a value through again once the interval has passed', () => {
 		setSystemTime(new Date(START));
-		const { sent, send } = recorder();
-		send({ type: 'chunk', path: 'a', current: 1 });
-		send({ type: 'chunk', path: 'a', current: 2 });
+		const { sent, sink } = recorder();
+		sink({ type: 'chunk', path: 'a', current: 1 });
+		sink({ type: 'chunk', path: 'a', current: 2 });
 		setSystemTime(new Date(START + PROGRESS_EVENT_INTERVAL_MS));
-		send({ type: 'chunk', path: 'a', current: 3 });
-		expect(sent.map(event => (event as { current: number }).current)).toEqual([1, 3]);
+		sink({ type: 'chunk', path: 'a', current: 3 });
 		// The value overtaken by a newer one is gone for good: it must not come out later.
-		send({ type: 'file', path: 'a' });
+		sink.flush();
+		expect(sent).toEqual([
+			{ type: 'chunk', path: 'a', current: 1 },
+			{ type: 'chunk', path: 'a', current: 3 },
+		]);
+	});
+
+	it('send the events of many small files as one message, each file with its last value and its end, in order', () => {
+		setSystemTime(new Date(START));
+		const { sent, sink } = recorder();
+		sink({ type: 'list' });
+		const paths = Array.from({ length: 100 }, (_, index) => `f${index}`);
+		for (const path of paths) {
+			sink({ type: 'start', path });
+			sink({ type: 'chunk', path, current: 1 });
+			sink({ type: 'chunk', path, current: 2 });
+			sink({ type: 'file', path });
+		}
+		sink.flush();
+		// The list, the first event (nothing had been sent yet) and one message for all the rest.
 		expect(sent).toHaveLength(3);
+		const events = sent.flat();
+		expect(events.filter(event => event.type === 'file').map(event => event.path)).toEqual(paths);
+		expect(events.filter(event => event.type === 'chunk').map(event => event.current)).toEqual(paths.map(() => 2));
+		for (const path of paths) {
+			const own = events.filter(event => event.type !== 'list' && event.path === path).map(event => event.type);
+			expect(own).toEqual(['start', 'chunk', 'file']);
+		}
 	});
 
-	it('end every file on its last value when the next file starts', () => {
+	it('send what was held back before an event that cannot wait', () => {
 		setSystemTime(new Date(START));
-		const { sent, send } = recorder();
-		for (const path of ['a', 'b']) for (let current = 1; current <= 5; current++) send({ type: 'chunk', path, current });
-		send({ type: 'list' });
-		expect(sent).toEqual([{ type: 'chunk', path: 'a', current: 1 }, { type: 'chunk', path: 'a', current: 5 }, { type: 'chunk', path: 'b', current: 1 }, { type: 'chunk', path: 'b', current: 5 }, { type: 'list' }]);
+		const { sent, sink } = recorder();
+		for (const path of ['a', 'b']) for (let current = 1; current <= 5; current++) sink({ type: 'chunk', path, current });
+		sink({ type: 'list' });
+		expect(sent).toEqual([
+			{ type: 'chunk', path: 'a', current: 1 },
+			[
+				{ type: 'chunk', path: 'a', current: 5 },
+				{ type: 'chunk', path: 'b', current: 5 },
+			],
+			{ type: 'list' },
+		]);
 	});
 
-	it('never hold back an event that is not a progress value', () => {
+	it('keep one message within the batch limit', () => {
 		setSystemTime(new Date(START));
-		const { sent, send } = recorder();
-		for (let i = 0; i < 4; i++) send({ type: 'file', path: `f${i}` });
-		expect(sent).toHaveLength(4);
+		const { sent, sink } = recorder();
+		for (let index = 0; index <= PROGRESS_BATCH_MAX * 2; index++) sink({ type: 'file', path: `f${index}` });
+		expect(sent.map(events => (Array.isArray(events) ? events.length : 1))).toEqual([1, PROGRESS_BATCH_MAX, PROGRESS_BATCH_MAX]);
+	});
+
+	it('pass on what is still held back when the work ends, also when it fails', async () => {
+		setSystemTime(new Date(START));
+		for (const fails of [false, true]) {
+			const { sent, sink } = recorder();
+			const work = withProgress(sink, async progress => {
+				progress({ type: 'file', path: 'a' });
+				progress({ type: 'file', path: 'b' });
+				if (fails) throw new Error('stopped');
+			});
+			if (fails) await expect(work).rejects.toThrow('stopped');
+			else await work;
+			expect(sent).toEqual([
+				{ type: 'file', path: 'a' },
+				{ type: 'file', path: 'b' },
+			]);
+		}
 	});
 });
