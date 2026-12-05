@@ -1,7 +1,7 @@
 import { type DataServer } from '../lish/data-server.ts';
 import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, formatSizeOverLimit, CodedError, ErrorCodes, productName } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
-import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH } from '../lish/lish.ts';
+import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE } from '@shared';
 import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
@@ -12,7 +12,8 @@ import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import type { DatasetLinkBinding } from '../db/lishs-link-bindings.ts';
-import { deleteDatasetData, moveDatasetData, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
+import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
+import { coalesceProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -149,6 +150,23 @@ export class LISHMutationGate {
 }
 
 export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcast: BroadcastFn, settings: Settings): LISHsHandlers {
+	// Per-chunk progress of one file is coalesced; what marks a list, a file or an end goes out as it comes.
+	const createProgress = (client: any) =>
+		coalesceProgress(
+			(info: Parameters<NonNullable<Parameters<typeof createLISH>[6]>>[0]) => emit(client, 'lishs.create:progress', info),
+			info => (info.type === 'chunk' ? info.path : undefined)
+		);
+	const verifyProgress = () =>
+		coalesceProgress(
+			(progress: VerifyFileProgress) => broadcast('lishs:verify', progress),
+			progress => (progress.done || progress.reset || !progress.filePath ? undefined : progress.filePath)
+		);
+	const moveProgress = (lishID: string) =>
+		coalesceProgress(
+			(progress: DatasetMoveProgress) => broadcast('lishs:move:progress', { lishID, ...progress }),
+			progress => (progress.type === 'chunk' ? progress.path : undefined)
+		);
+
 	/**
 	 * Every creation admitted and not yet finished.
 	 *
@@ -279,7 +297,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 		console.log(`Creating LISH from: ${dataPath}, lishFile=${p.lishFile}, addToSharing=${addToSharing}, name=${p.name}, description=${p.description}`);
 		// 1. Create the LISH structure
-		const lish: IStoredLISH = await createLISH(dataPath, p.name, chunkSize, algorithm as any, threads, p.description, info => emit(client, 'lishs.create:progress', info), undefined, ac.signal);
+		const lish: IStoredLISH = await createLISH(dataPath, p.name, chunkSize, algorithm as any, threads, p.description, createProgress(client), undefined, ac.signal);
 		// 2. Export to .lish(.gz) file if requested
 		let resultLISHFile: string | undefined;
 		if (p.lishFile) {
@@ -576,7 +594,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, started: true });
 		let unsafe = false;
 		let failed = false;
-		run.promise = runVerification(dataServer, lishID, progress => broadcast('lishs:verify', progress), ac.signal)
+		run.promise = runVerification(dataServer, lishID, verifyProgress(), ac.signal)
 			.catch(async error => {
 				if (currentVerification !== run || ac.signal.aborted) return;
 				console.error(`[Verify] ${lishID.slice(0, 8)} failed:`, error);
@@ -802,7 +820,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => moveDatasetData(lish, storedRoot(lish), root, commit, progress => broadcast('lishs:move:progress', { lishID: p.lishID, ...progress }), 'source', dataServer.getDatasetLinkBindings(p.lishID)));
+				const result = await withChunkFilesClosed(p.lishID, () => moveDatasetData(lish, storedRoot(lish), root, commit, moveProgress(p.lishID), 'source', dataServer.getDatasetLinkBindings(p.lishID)));
 				reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -864,7 +882,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					bindings => {
 						dataServer.relocateDataset(lishID, targetRoot, true, bindings);
 					},
-					progress => broadcast('lishs:move:progress', { lishID, ...progress }),
+					moveProgress(lishID),
 					'manifest',
 					dataServer.getDatasetLinkBindings(lishID)
 				)
