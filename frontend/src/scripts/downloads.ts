@@ -41,6 +41,8 @@ export interface DownloadData {
 	id: string;
 	name: string;
 	description?: string | undefined;
+	/** Manifest format version; absent until the backend has sent the item itself. */
+	version?: number | undefined;
 	/** Peer ID whose manifest signature the backend verified; absent for an unsigned item. */
 	publisher?: string | undefined;
 	/** What checking the manifest signature found; absent until the backend has sent the item itself. */
@@ -111,6 +113,7 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 		description: detail.description,
 		publisher: detail.publisher,
 		checks: detail.checks,
+		version: detail.version,
 		directory: detail.directory,
 		progress,
 		size: formatSize(detail.totalSize),

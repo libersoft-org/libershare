@@ -151,12 +151,13 @@
 				await press('back');
 				assert(selectedLabel() === label('common.delete'), `Selected after cancelling: ${selectedLabel()}`);
 			});
-			await test('the info table lines the check marks up with the other values', async () => {
-				downloads.set([{ ...download, checks: { signed: true, signatureValid: true, idMatchesPublisher: false } }]);
+			await test('the info table lines the check marks up with the other values and names the format version', async () => {
+				downloads.set([{ ...download, version: 1, checks: { signed: true, signatureValid: true, idMatchesPublisher: false } }]);
 				await settle();
 				const rows = [...root.querySelectorAll('.info .row')];
 				const value = row => row.querySelectorAll('.cell')[1];
 				const rowOf = key => rows.find(row => row.querySelector('.cell').textContent.trim() === `${label(key)}:`);
+				assert(value(rowOf('lish.formatVersion'))?.textContent.trim() === '1', 'The format version is not shown');
 				// Where the text of a right-aligned value ends: the marks have to end there too.
 				const range = document.createRange();
 				range.selectNodeContents(value(rowOf('downloads.id')));
