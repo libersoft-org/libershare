@@ -49,6 +49,7 @@ describe('lishnets.getPeerLish detail shape', () => {
 		const detail = await handlersServing(MANIFEST).getPeerLish({ lishID: MANIFEST.id, peerID: 'peer-1', networkID: 'net-1' });
 		expect(detail).toEqual({
 			id: MANIFEST.id,
+			version: 1,
 			name: 'Shape',
 			description: 'From a peer',
 			created: MANIFEST.created,

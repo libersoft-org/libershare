@@ -259,6 +259,8 @@ export interface ILISHDetailFile {
 }
 export interface ILISHDetail {
 	id: string;
+	/** Manifest format version; a manifest stored without one follows the first version. */
+	version: number;
 	name?: string | undefined;
 	description?: string | undefined;
 	created: string;

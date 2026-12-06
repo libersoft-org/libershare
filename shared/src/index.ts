@@ -176,6 +176,8 @@ export interface ManifestProgressEvent {
 // LISH detail for peer preview (no checksums, no chunks)
 export interface IPeerLishDetail {
 	id: string;
+	/** Manifest format version; a manifest without one follows the first version. */
+	version: number;
 	name?: string | undefined;
 	description?: string | undefined;
 	created: string;
