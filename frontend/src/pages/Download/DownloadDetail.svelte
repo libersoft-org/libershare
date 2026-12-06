@@ -423,6 +423,12 @@
 		display: inline-block;
 	}
 
+	/* The icon centres itself in whatever it is given, so give it only its own width. */
+	.info .mark {
+		display: inline-flex;
+		vertical-align: middle;
+	}
+
 	.container {
 		flex: 1;
 		border: 0.4vh solid var(--secondary-softer-background);
@@ -615,7 +621,7 @@
 									{:else if row.kind === 'allowed'}
 										<Cell align="right"><AllowedBadge mode={enabledMode} size="3vh" downloadColorVariable={rowSelected ? '--primary-background' : '--mode-download-fg'} uploadColorVariable={rowSelected ? '--primary-background' : '--mode-upload-fg'} disabledColorVariable={rowSelected ? '--primary-background' : '--mode-disabled-fg'} /></Cell>
 									{:else if row.kind === 'check'}
-										<Cell align="right"><Icon img={row.value ? '/img/check.svg' : '/img/cross.svg'} alt={$t(row.value ? 'common.yes' : 'common.no')} size="2.4vh" padding="0" colorVariable={rowSelected ? '--primary-background' : row.value ? '--color-success' : '--color-error'} /></Cell>
+										<Cell align="right"><span class="mark"><Icon img={row.value ? '/img/check.svg' : '/img/cross.svg'} alt={$t(row.value ? 'common.yes' : 'common.no')} size="2.4vh" padding="0" colorVariable={rowSelected ? '--primary-background' : row.value ? '--color-success' : '--color-error'} /></span></Cell>
 									{:else}
 										<Cell align="right">{row.value}</Cell>
 									{/if}
