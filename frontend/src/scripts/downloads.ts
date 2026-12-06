@@ -291,7 +291,7 @@ export async function initDownloads(): Promise<void> {
 				}
 				// New entry — if active download, set status
 				if (isActive) entry.status = 'downloading';
-				addNotification(tt('downloads.lishAdded', { name: detail.name ?? detail.id }), 'info');
+				addNotification(tt('downloads.lishAdded', { name: detail.name ?? detail.id }), 'success');
 				return [entry, ...list];
 			});
 		});
