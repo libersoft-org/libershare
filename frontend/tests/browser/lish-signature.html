@@ -140,16 +140,15 @@
 			for (const lishs of updates) listeners.get('search:lishs:update')({ searchID: 's1', lishs: structuredClone(lishs) });
 			await settle();
 		}
-		/** From the search table: open the row with this publisher text, then the given peer. */
-		async function openPeerFromRow(publisherText, peerID) {
-			const rows = [...target.querySelectorAll('[role="row"]')].filter(row => row.textContent.includes(X));
-			const row = rows.find(r => (publisherText ? r.textContent.includes(publisherText) : !r.querySelector('.lish-publisher')));
-			confirmRow(row);
+		/** The search table rows of the item under test. */
+		const searchRows = () => [...target.querySelectorAll('[role="row"]')].filter(row => row.textContent.includes(X));
+		/** From the search table: open the only row of the item, then the given peer. */
+		async function openPeerFromRow(peerID) {
+			confirmRow(searchRows()[0]);
 			await settle();
 			confirmRow([...target.querySelectorAll('.peer-id')].find(el => el.textContent === peerID));
 			await settle();
 		}
-		const short = id => `${id.slice(0, 14)}…${id.slice(-6)}`;
 
 		try {
 			for (const lang of ['en', 'cs']) {
@@ -196,8 +195,17 @@
 							},
 						],
 					]);
-					assert(target.querySelectorAll('.lish-publisher').length === 2, `Rows with different publishers merged: ${target.querySelectorAll('.lish-publisher').length}`);
+					assert(searchRows().length === 2, `Rows with different publishers merged: ${searchRows().length}`);
 					assert(text().includes(label('lish.publishersDiffer')), 'Different publishers are not flagged');
+					// The row stays one line: who the publisher is shows on the next screen, with the peers.
+					assert(!text().includes(label('lish.reportedPublisher')), 'A search row names the publisher');
+					for (const [index, publisher] of [A, Q].entries()) {
+						confirmRow(searchRows()[index]);
+						await settle();
+						assert(text().includes(label('lish.reportedPublisher')) && text().includes(publisher), `Row ${index} did not open its own publisher`);
+						button('common.back').click();
+						await settle();
+					}
 					assert(!text().includes(label('lish.signedBy')), 'A search result claims a verified signer');
 				});
 
@@ -210,7 +218,7 @@
 						await searchNetwork([[{ id: X, name: 'Item', ...(rowPublisher ? { publisher: rowPublisher } : {}), peers: [{ peerID: 'peer-1', networkID: 'n' }] }]]);
 						peerListing = [{ id: X, name: 'Item', totalSize: 4, ...(offered ? { publisher: offered } : {}) }];
 						calls.length = 0;
-						await openPeerFromRow(rowPublisher ? short(rowPublisher) : undefined, 'peer-1');
+						await openPeerFromRow('peer-1');
 						assert(text().includes(label('lish.otherPublisherOnPeer')), 'The peer offering another publisher is not flagged');
 						assert(!target.querySelector('.wrap.highlight'), 'A different publisher is highlighted as the target');
 						button('network.addToDownloads').click();
