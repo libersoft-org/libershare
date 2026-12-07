@@ -25,11 +25,15 @@
 
 	createNavArea(() => ({ areaID: 'player', position: LAYOUT.content, activate: true, trap: true, onBack: () => void closePlayer(), initialPosition: [state.session.temporary ? 1 : 0, 0] }));
 
-	// A format the element cannot decode and a source it does not support mean this browser does
-	// not play the file. A network error means the bytes stopped coming (the backend went away, the
-	// session was cut off); the file itself may be fine.
+	// Set once the element has read the file's header: from then on it can play this format.
+	let loaded = false;
+
+	// A format the element cannot decode means this browser does not play the file. Any error after
+	// the header was read, or a network error, means the bytes stopped coming (the backend went
+	// away, the session was cut off): a session gone after a restart answers 404, which the element
+	// reports as an unsupported source, so the error code alone does not tell the two apart.
 	function handleError(event: Event): void {
-		const interrupted = (event.currentTarget as HTMLVideoElement).error?.code === MediaError.MEDIA_ERR_NETWORK;
+		const interrupted = loaded || (event.currentTarget as HTMLVideoElement).error?.code === MediaError.MEDIA_ERR_NETWORK;
 		addNotification($t(interrupted ? 'player.interrupted' : 'player.cannotPlay', { name: state.title }), 'error');
 		void closePlayer();
 	}
@@ -78,7 +82,7 @@
 
 <div class="player">
 	<!-- svelte-ignore a11y_media_has_caption -->
-	<video src={state.url} controls autoplay onerror={handleError}></video>
+	<video src={state.url} controls autoplay onloadedmetadata={() => (loaded = true)} onerror={handleError}></video>
 	<div class="bar">
 		<div class="title">{state.title}</div>
 		{#if $playerStalled}
