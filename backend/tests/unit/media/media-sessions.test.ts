@@ -243,3 +243,18 @@ describe('MediaSessions on a stopped download', () => {
 		}
 	});
 });
+
+describe('MediaSessions limit', () => {
+	// Opens of different LISHs run side by side; each used to see the same free slot and all got in.
+	it('counts opens still on their way, so parallel opens of different LISHs cannot pass the limit together', async () => {
+		const t = await setup({ maxSessions: 1 });
+		const other = 'media-session-other' as LISHid;
+		const dir = await mkdtemp(join(tmpdir(), 'lish-media-other-'));
+		cleanups.push(() => rm(dir, { recursive: true, force: true }));
+		await writeFile(join(dir, 'song.flac'), 'aaaa');
+		t.data.addDataset({ id: other, name: 'song', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'song.flac', size: 4, checksums: [hash('aaaa')] }] }, { kind: 'explicit', path: dir });
+		t.data.markChunkDownloaded(other, hash('aaaa'));
+		const results = await Promise.all([code(t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' })), code(t.sessions.open({ lishID: other, fileIndex: 0, mode: 'save' }))]);
+		expect(results.sort()).toEqual([ErrorCodes.MEDIA_TOO_MANY_SESSIONS, 'resolved']);
+	});
+});

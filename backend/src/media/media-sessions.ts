@@ -109,6 +109,8 @@ export class MediaSessions {
 	private readonly deps: MediaSessionsDeps;
 	private readonly limits: MediaLimits;
 	private readonly sessions = new Map<string, Session>();
+	/** Opens past the limit check and not yet recorded; they count against the limit. */
+	private opening = 0;
 	/** Ends of sessions still closing their files; shutdown waits for them. */
 	private readonly settling = new Set<Promise<void>>();
 	/** Removals of temporary data waiting for their time, by LISH. */
@@ -130,7 +132,8 @@ export class MediaSessions {
 		if (!Number.isSafeInteger(fileIndex) || fileIndex < 0) throw new CodedError(ErrorCodes.INVALID_FILE_INDEX, String(fileIndex));
 		// Owning the LISH for the start: an import or delete of it is either over or waits.
 		return withLISHOwnership(lishID, async () => {
-			if (this.sessions.size >= this.limits.maxSessions) throw new CodedError(ErrorCodes.MEDIA_TOO_MANY_SESSIONS, String(this.limits.maxSessions));
+			// Opens of other LISHs run alongside this one, so those still on their way count too.
+			if (this.sessions.size + this.opening >= this.limits.maxSessions) throw new CodedError(ErrorCodes.MEDIA_TOO_MANY_SESSIONS, String(this.limits.maxSessions));
 			const lish = this.deps.dataServer.get(lishID);
 			if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 			const file = lish.files?.[fileIndex];
@@ -138,6 +141,7 @@ export class MediaSessions {
 			if (this.deps.dataServer.getMediaState(lishID as LISHid) === 'deleting') throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
 			const use = useDataset(lishID);
 			if (!use) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
+			this.opening++;
 			try {
 				this.cancelCleanup(lishID as LISHid);
 				await this.markTemporary(lish, mode);
@@ -182,6 +186,8 @@ export class MediaSessions {
 					this.scheduleCleanup(lishID as LISHid);
 				}
 				throw error;
+			} finally {
+				this.opening--;
 			}
 		});
 	}
