@@ -4013,9 +4013,7 @@ export class Network {
 	 * identity swap cannot sign with one key and report another. The private key never leaves.
 	 */
 	async signAsNode(bytesFor: (author: string) => Uint8Array): Promise<{ author: string; signature: Uint8Array }> {
-		const key = this.isRunning() && this.node ? this.currentPrivateKey : null;
-		if (!key) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
-		if (key.type !== 'Ed25519') throw new CodedError(ErrorCodes.LISH_SIGNING_UNSUPPORTED_KEY, key.type);
+		const key = this.signingKey();
 		const author = peerIdFromPrivateKey(key).toString();
 		return { author, signature: await key.sign(bytesFor(author)) };
 	}
@@ -4026,9 +4024,7 @@ export class Network {
 	 * the box was not sealed for this node.
 	 */
 	async unsealAsNode(sealed: Uint8Array): Promise<Uint8Array> {
-		const key = this.isRunning() && this.node ? this.currentPrivateKey : null;
-		if (!key) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
-		if (key.type !== 'Ed25519') throw new CodedError(ErrorCodes.LISH_SIGNING_UNSUPPORTED_KEY, key.type);
+		const key = this.signingKey();
 		await sodium.ready;
 		const secret = sodium.crypto_sign_ed25519_sk_to_curve25519(key.raw);
 		try {
