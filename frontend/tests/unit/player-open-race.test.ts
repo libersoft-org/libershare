@@ -1,0 +1,52 @@
+/**
+ * Two play requests in quick succession (a double click, two confirms) both open a media session.
+ * Only the newer one is shown, so the older one has to be closed — before this test a keepalive
+ * timer kept it alive until the page was reloaded, holding one of the backend's few session slots.
+ *
+ * `api.media` is replaced on the shared object for the test and put back after it; no module mock,
+ * so other test files see the real client. Another file may have mocked the whole api module
+ * already (mock.module has no per-file scope), so nothing here relies on `api.media` existing.
+ */
+import { afterEach, expect, test } from 'bun:test';
+import { get } from 'svelte/store';
+import type { MediaSessionInfo } from '@shared';
+import { api } from '../../src/scripts/api.ts';
+import { closePlayer, player, playFile } from '../../src/scripts/player.ts';
+
+const shared = api as unknown as { media?: unknown };
+const original = shared.media;
+
+afterEach(() => {
+	shared.media = original;
+});
+
+const session = (sessionID: string): MediaSessionInfo => ({ sessionID, lishID: 'lish-a', fileIndex: 0, mode: 'stream', path: 'film.mkv', size: 10, temporary: true, leaseMs: 3000 });
+
+test('a play request that was overtaken closes its own session and keeps nothing alive', async () => {
+	const opens: Array<(info: MediaSessionInfo) => void> = [];
+	const closed: string[] = [];
+	const keptAlive: string[] = [];
+	shared.media = {
+		open: () => new Promise<MediaSessionInfo>(resolve => opens.push(resolve)),
+		close: async (sessionID: string) => void closed.push(sessionID),
+		keepalive: async (sessionID: string) => void keptAlive.push(sessionID),
+	};
+
+	const first = playFile('lish-a', 0, 'stream');
+	const second = playFile('lish-a', 0, 'stream');
+	for (let waited = 0; opens.length < 2 && waited < 1000; waited++) await Bun.sleep(1);
+	expect(opens).toHaveLength(2);
+	opens[1]!(session('newer'));
+	await second;
+	opens[0]!(session('older'));
+	await first;
+
+	expect(get(player)?.session.sessionID).toBe('newer');
+	expect(closed).toEqual(['older']);
+
+	await closePlayer();
+	keptAlive.length = 0;
+	// One keepalive period (leaseMs / 3, at least a second): a leaked timer would have fired.
+	await Bun.sleep(1100);
+	expect(keptAlive).toEqual([]);
+});

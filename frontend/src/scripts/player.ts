@@ -31,6 +31,8 @@ export function canPlay(path: string): boolean {
 
 let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
 let listening = false;
+/** Counts play requests; only the latest one may show its session. */
+let latestRequest = 0;
 
 function listen(): void {
 	if (listening) return;
@@ -58,6 +60,7 @@ function forget(): void {
  * for that long instead of failing at once.
  */
 export async function playFile(lishID: string, fileIndex: number, mode: MediaMode, title?: string, waitBusyMs: number = 0): Promise<void> {
+	const request = ++latestRequest;
 	await closePlayer();
 	listen();
 	const deadline = Date.now() + waitBusyMs;
@@ -68,15 +71,20 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 				session = await api.media.open(lishID, fileIndex, mode);
 				break;
 			} catch (error) {
-				if ((error as { code?: string }).code !== 'DATASET_BUSY' || Date.now() >= deadline) throw error;
+				if ((error as { code?: string }).code !== 'DATASET_BUSY' || Date.now() >= deadline || request !== latestRequest) throw error;
 				await new Promise(resolve => setTimeout(resolve, 500));
 			}
+		}
+		// A newer request (a second click) took over while this one was opening.
+		if (request !== latestRequest) {
+			await api.media.close(session.sessionID).catch(() => {});
+			return;
 		}
 		// Well inside the lease, so one lost call does not end the session.
 		keepaliveTimer = setInterval(() => void api.media.keepalive(session.sessionID).catch(() => {}), Math.max(1000, Math.floor(session.leaseMs / 3)));
 		player.set({ session, url: getMediaURL(session.sessionID), title: title ?? session.path });
 	} catch (error) {
-		addNotification(translateError(error), 'error');
+		if (request === latestRequest) addNotification(translateError(error), 'error');
 	}
 }
 
