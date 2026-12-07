@@ -4,8 +4,9 @@ import { type Settings } from '../settings.ts';
 import { lishTopic, MAX_SEARCH_QUERY_LENGTH } from '../protocol/constants.ts';
 import { trace } from '../logger.ts';
 import { LISH_PROTOCOL, LISHClient, registerSearchResultHandler, unregisterSearchResultHandler, type SearchResultAnnouncement } from '../protocol/lish-protocol.ts';
-import { CodedError, ErrorCodes, isPublisherShape, type LishSearchResult } from '@shared';
+import { CodedError, ErrorCodes, type LishSearchResult } from '@shared';
 import { type Network } from '../protocol/network.ts';
+import { listEntryHolds } from '../protocol/lish-list-pages.ts';
 
 /**
  * Concurrency cap for the unicast `getLishs` fallback. Each fan-out opens a
@@ -239,7 +240,8 @@ export function initSearchManager(networks: Networks, settings: Settings, broadc
 		const updates: LishSearchResult[] = [];
 		for (const lish of ann.lishs) {
 			if (typeof lish.id !== 'string' || lish.id.length === 0) continue;
-			if (lish.publisher !== undefined && !isPublisherShape(lish.publisher)) continue;
+			// A row naming a publisher that cannot own the ID is not an offer of anything that publisher signed.
+			if (!listEntryHolds(lish)) continue;
 			// One row per (id, publisher): a peer reporting another publisher under the same ID
 			// must stay visible as a separate offer, not merge into the original publisher's row.
 			const key = `${lish.id}\u0000${lish.publisher ?? ''}`;

@@ -1,31 +1,16 @@
-<script lang="ts">
-	import { t } from '../../scripts/language.ts';
-	import { type IPeerLishDetail } from '@shared';
+<script lang="ts" module>
+	import { type IPeerLishDetail, isISODate, isVerifiedLISH } from '@shared';
+	import { checkRows, verificationKey } from '../../scripts/lishVerification.ts';
 	import { formatSize, formatDateTime } from '../../scripts/utils.ts';
-	import Icon from '../../components/Icon/Icon.svelte';
-	import Table from '../../components/Table/Table.svelte';
-	import PeerDetailLishFileRow from './NetworkPeersPeerDetailLishFileRow.svelte';
-
-	interface Props {
-		detail: IPeerLishDetail;
-		/**
-		 * When set, file rows register into the surrounding navArea starting at
-		 * this y so a keyboard user can scroll through them (peer detail). Leave
-		 * unset where the rows would collide with another nav list on the page
-		 * (LISH search peer list) — the tree renders display-only there.
-		 */
-		fileRowsBaseY?: number | undefined;
-		/** Set when the manifest carries a signature that did not verify: it is then neither signed nor unsigned. */
-		invalidSignature?: boolean | undefined;
-	}
-	let { detail, fileRowsBaseY = undefined, invalidSignature = false }: Props = $props();
 
 	interface TreeNode {
 		name: string;
 		children: TreeNode[];
-		type: 'dir' | 'file' | 'link';
+		type: 'dir' | 'file';
 		size: number;
 		path: string;
+		/** What the manifest says about the entry; absent for a folder only implied by the paths in it. */
+		entry?: { permissions?: string | undefined; modified?: string | undefined; created?: string | undefined; invalidFields?: string[] | undefined } | undefined;
 	}
 	interface FlatRow {
 		node: TreeNode;
@@ -48,16 +33,11 @@
 			return node;
 		}
 
-		for (const dir of d.directories) ensureDir(dir.path);
+		for (const dir of d.directories) ensureDir(dir.path).entry = dir;
 		for (const file of d.files) {
 			const parts = file.path.split('/');
 			const parentPath = parts.slice(0, -1).join('/');
-			ensureDir(parentPath).children.push({ name: parts[parts.length - 1] ?? '', children: [], type: 'file', size: file.size, path: file.path });
-		}
-		for (const link of d.links) {
-			const parts = link.path.split('/');
-			const parentPath = parts.slice(0, -1).join('/');
-			ensureDir(parentPath).children.push({ name: (parts[parts.length - 1] ?? '') + ' → ' + link.target, children: [], type: 'link', size: 0, path: link.path });
+			ensureDir(parentPath).children.push({ name: parts[parts.length - 1] ?? '', children: [], type: 'file', size: file.size, path: file.path, entry: file });
 		}
 
 		function sortTree(node: TreeNode): void {
@@ -79,14 +59,98 @@
 		}
 	}
 
-	let fileRows = $derived.by((): FlatRow[] => {
-		const rows: FlatRow[] = [];
-		flattenTree(buildFileTree(detail), 0, rows);
-		return rows;
-	});
+	/**
+	 * A manifest field as text, or undefined when it does not hold what the field should. The values
+	 * come from a file anyone can write, so nothing else reaches the date formatter.
+	 */
+	function fieldText(value: unknown, kind: 'text' | 'date'): string | undefined {
+		if (typeof value !== 'string') return undefined;
+		if (kind === 'text') return value;
+		return isISODate(value) ? formatDateTime(value) : undefined;
+	}
 
-	function typeIcon(type: TreeNode['type']): string {
-		return type === 'dir' ? '/img/directory.svg' : type === 'link' ? '/img/link.svg' : '/img/file.svg';
+	/**
+	 * One row of the summary box; `value` undefined marks a field that does not hold what it should.
+	 * A `check` row shows a mark instead of a value, `passed` says which.
+	 */
+	interface InfoRow {
+		labelKey: string;
+		value: string | number | undefined;
+		kind: 'text' | 'mono' | 'description' | 'check';
+		/** Translation key shown as the value. */
+		valueKey?: string;
+		/** A check that passed, or a state that is in order; `false` is drawn as a failure. */
+		passed?: boolean;
+	}
+
+	function infoRows(d: IPeerLishDetail): InfoRow[] {
+		const rows: InfoRow[] = [{ labelKey: 'network.lishID', value: d.id, kind: 'mono' }];
+		if (d.name) rows.push({ labelKey: 'common.name', value: d.name, kind: 'text' });
+		// One word first: verified only when every check below it passed.
+		rows.push({ labelKey: 'lish.checks.verification', value: undefined, valueKey: verificationKey(d.checks), kind: 'text', passed: isVerifiedLISH(d.checks) });
+		for (const check of checkRows(d.checks)) rows.push({ labelKey: check.labelKey, value: undefined, kind: 'check', passed: check.passed });
+		// "Signed by" is earned by a verified signature; any other publisher is only what the manifest says.
+		if (d.publisher) rows.push({ labelKey: 'lish.signedBy', value: d.publisher, kind: 'mono' });
+		else if (d.namedPublisher) rows.push({ labelKey: 'lish.reportedPublisher', value: d.namedPublisher, kind: 'mono' });
+		if (d.description) rows.push({ labelKey: 'common.description', value: d.description, kind: 'description' });
+		rows.push({ labelKey: 'network.created', value: fieldText(d.created, 'date'), kind: 'text' });
+		rows.push({ labelKey: 'network.totalSize', value: formatSize(d.totalSize), kind: 'text' });
+		rows.push({ labelKey: 'network.chunkSize', value: formatSize(d.chunkSize), kind: 'text' });
+		rows.push({ labelKey: 'downloads.chunks', value: d.totalChunks, kind: 'text' });
+		rows.push({ labelKey: 'network.checksumAlgo', value: d.checksumAlgo, kind: 'text' });
+		rows.push({ labelKey: 'common.files', value: d.fileCount, kind: 'text' });
+		rows.push({ labelKey: 'network.directories', value: d.directoryCount, kind: 'text' });
+		return rows;
+	}
+
+	function fileTreeRows(d: IPeerLishDetail): FlatRow[] {
+		const rows: FlatRow[] = [];
+		flattenTree(buildFileTree(d), 0, rows);
+		return rows;
+	}
+
+	/** How many navArea rows the view takes from its `baseY`, so a page can place its next list below them. */
+	export function lishDetailRowCount(d: IPeerLishDetail): number {
+		return infoRows(d).length + fileTreeRows(d).length;
+	}
+</script>
+
+<script lang="ts">
+	import { t } from '../../scripts/language.ts';
+	import Icon from '../../components/Icon/Icon.svelte';
+	import Table from '../../components/Table/Table.svelte';
+	import TableRow from '../../components/Table/TableRow.svelte';
+	import TableCell from '../../components/Table/TableCell.svelte';
+	import PeerDetailLishFileRow from './NetworkPeersPeerDetailLishFileRow.svelte';
+
+	interface Props {
+		detail: IPeerLishDetail;
+		/**
+		 * The rows register into the surrounding navArea from this y, one each: first the info
+		 * rows top to bottom, then the file rows ({@link lishDetailRowCount} in total).
+		 */
+		baseY: number;
+	}
+	let { detail, baseY }: Props = $props();
+
+	let summary = $derived(infoRows(detail));
+	let fileRows = $derived(fileTreeRows(detail));
+	let fileRowsBaseY = $derived(baseY + summary.length);
+
+	// One entry at a time shows its details.
+	let expanded = $state<string | null>(null);
+
+	function nodeKey(node: TreeNode): string {
+		return node.type + ':' + node.path;
+	}
+
+	function toggleDetails(node: TreeNode): void {
+		const key = nodeKey(node);
+		expanded = expanded === key ? null : key;
+	}
+
+	function isInvalid(node: TreeNode, field: string): boolean {
+		return node.entry?.invalidFields?.includes(field) ?? false;
 	}
 </script>
 
@@ -99,142 +163,114 @@
 	}
 
 	.info-section {
-		display: flex;
-		flex-direction: column;
-		gap: 1vh;
-		padding: 2vh;
 		background-color: var(--secondary-hard-background);
 		border: 0.4vh solid var(--secondary-softer-background);
 		border-radius: 2vh;
-		color: var(--secondary-foreground);
-		box-sizing: border-box;
+		overflow: hidden;
 	}
 
-	.info-row {
-		display: flex;
-		gap: 1vh;
-		flex-wrap: wrap;
-	}
-
-	.info-row .label {
-		color: var(--disabled-foreground);
+	/* Wrap by words, breaking only a word wider than the cell, instead of the cell's break-all. */
+	.info-section .label,
+	.info-section .value {
 		font-size: 1.8vh;
-		min-width: 16vh;
+		word-break: normal;
+		overflow-wrap: anywhere;
 	}
 
-	.info-row .value {
-		color: var(--secondary-foreground);
-		font-size: 1.8vh;
-		word-break: break-all;
-	}
-
-	.info-row .value.mono {
-		font-family: var(--font-mono);
-	}
-
-	.info-row .value.description {
+	.info-section .value.description {
 		white-space: pre-wrap;
 	}
 
-	.info-row .value.invalid {
-		color: var(--color-error);
+	/* The icon centres itself in whatever it is given, so give it only its own width. */
+	.info-section .value.mark {
+		display: inline-flex;
 	}
 
-	/* Mirrors the Table component frame so both render modes look the same. */
-	.file-tree {
+	.entry-details {
 		display: flex;
 		flex-direction: column;
-		border: 0.2vh solid var(--secondary-softer-background);
-		border-radius: 1vh;
-		overflow: hidden;
-		width: 100%;
-		box-sizing: border-box;
-		color: var(--secondary-foreground);
-	}
-
-	/* Mirrors TableRow metrics so the display-only tree looks identical to the nav-registered one. */
-	.file-tree-row {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 2vh;
-		padding: 1.5vh 2vh;
-		border-bottom: 0.2vh solid var(--secondary-softer-background);
-	}
-
-	.file-tree-row:last-child {
-		border-bottom: none;
-	}
-
-	.fname {
-		font-size: 1.8vh;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		display: flex;
-		align-items: center;
 		gap: 0.5vh;
+		padding: 1vh 0 0 2.5vh;
+		font-size: 1.6vh;
+	}
+
+	.entry-row {
+		display: flex;
+		gap: 1vh;
 		min-width: 0;
 	}
 
-	.indent {
-		display: inline-block;
+	.entry-row .label {
+		opacity: 0.7;
+		min-width: 16vh;
 		flex-shrink: 0;
 	}
 
-	.fsize {
-		font-size: 1.8vh;
-		white-space: nowrap;
+	.entry-row .value {
+		word-break: break-all;
+		white-space: normal;
+	}
+
+	.mono {
+		font-family: var(--font-mono);
+	}
+
+	.invalid {
+		color: var(--color-error);
+	}
+
+	.hint {
+		font-size: 1.6vh;
 		color: var(--disabled-foreground);
 	}
 </style>
 
+{#snippet metaRow(label: string, value: unknown, invalid: boolean, kind: 'text' | 'date')}
+	{#if (value !== undefined && value !== '') || invalid}
+		{@const text = fieldText(value, kind)}
+		<div class="entry-row"><span class="label">{label}:</span> <span class="value" class:mono={kind === 'text'} class:invalid={text === undefined}>{text ?? $t('lish.entryInvalidValue')}</span></div>
+	{/if}
+{/snippet}
+
+{#snippet entryDetailsView(node: TreeNode)}
+	<div class="entry-details">
+		<div class="entry-row"><span class="label">{$t('lish.entryType')}:</span> <span class="value">{node.type === 'dir' ? $t('lish.entryDirectory') : $t('lish.entryFile')}</span></div>
+		<div class="entry-row"><span class="label">{$t('lish.entryPath')}:</span> <span class="value mono">{node.path}</span></div>
+		{@render metaRow($t('lish.entryPermissions'), node.entry?.permissions, isInvalid(node, 'permissions'), 'text')}
+		{@render metaRow($t('network.created'), node.entry?.created, isInvalid(node, 'created'), 'date')}
+		{@render metaRow($t('localStorage.modified'), node.entry?.modified, isInvalid(node, 'modified'), 'date')}
+		{#if node.type === 'file'}
+			<div class="entry-row"><span class="label">{$t('downloads.chunks')}:</span> <span class="value">{node.size === 0 ? 0 : Math.ceil(node.size / detail.chunkSize)}</span></div>
+		{/if}
+	</div>
+{/snippet}
+
 <div class="detail">
 	<div class="info-section">
-		{#if detail.name}
-			<div class="info-row"><span class="label">{$t('common.name')}:</span> <span class="value">{detail.name}</span></div>
-		{/if}
-		<div class="info-row"><span class="label">{$t('network.lishID')}:</span> <span class="value mono">{detail.id}</span></div>
-		<!-- The backend verified this signature over the whole manifest, so "signed by" is earned here. -->
-		<div class="info-row">
-			{#if invalidSignature}
-				<span class="label">{$t('lish.signature')}:</span> <span class="value invalid">{$t('lish.signatureInvalid')}</span>
-			{:else if detail.publisher}
-				<span class="label">{$t('lish.signedBy')}:</span> <span class="value mono">{detail.publisher}</span>
-			{:else}
-				<span class="label">{$t('lish.signature')}:</span> <span class="value">{$t('lish.unsigned')}</span>
-			{/if}
-		</div>
-		{#if detail.description}
-			<div class="info-row"><span class="label">{$t('common.description')}:</span> <span class="value description">{detail.description}</span></div>
-		{/if}
-		<div class="info-row"><span class="label">{$t('network.created')}:</span> <span class="value">{formatDateTime(detail.created)}</span></div>
-		<div class="info-row"><span class="label">{$t('network.totalSize')}:</span> <span class="value">{formatSize(detail.totalSize)}</span></div>
-		<div class="info-row"><span class="label">{$t('network.chunkSize')}:</span> <span class="value">{formatSize(detail.chunkSize)}</span></div>
-		<div class="info-row"><span class="label">{$t('network.checksumAlgo')}:</span> <span class="value">{detail.checksumAlgo}</span></div>
-		<div class="info-row"><span class="label">{$t('common.files')}:</span> <span class="value">{detail.fileCount}</span></div>
-		<div class="info-row"><span class="label">{$t('network.directories')}:</span> <span class="value">{detail.directoryCount}</span></div>
+		<!-- Each row is its own grid, so the label column has a set width rather than the widest label; it shrinks on a narrow screen and the labels wrap. -->
+		<Table columns="minmax(0, min(32vh, 40%)) minmax(0, 1fr)" columnsMobile="minmax(0, min(32vh, 40%)) minmax(0, 1fr)" noBorder compact>
+			{#each summary as row, i (row.labelKey)}
+				<TableRow position={[0, baseY + i]}>
+					<TableCell align="right" wrap><span class="label">{$t(row.labelKey)}:</span></TableCell>
+					{#if row.kind === 'check'}
+						<TableCell><span class="value mark"><Icon img={row.passed ? '/img/check.svg' : '/img/cross.svg'} alt={$t(row.passed ? 'common.yes' : 'common.no')} size="2vh" padding="0" colorVariable={row.passed ? '--color-success' : '--color-error'} /></span></TableCell>
+					{:else if row.valueKey}
+						<TableCell wrap><span class="value" class:invalid={row.passed === false}>{$t(row.valueKey)}</span></TableCell>
+					{:else}
+						<TableCell wrap><span class="value" class:mono={row.kind === 'mono'} class:description={row.kind === 'description'} class:invalid={row.value === undefined}>{row.value ?? $t('lish.entryInvalidValue')}</span></TableCell>
+					{/if}
+				</TableRow>
+			{/each}
+		</Table>
 	</div>
 	{#if fileRows.length > 0}
-		{#if fileRowsBaseY !== undefined}
-			<Table columns="1fr auto" columnsMobile="1fr auto">
-				{#each fileRows as row, i (row.node.path + ':' + i)}
-					<PeerDetailLishFileRow name={row.node.name} type={row.node.type} size={row.node.size} depth={row.depth} rowY={fileRowsBaseY + i} />
-				{/each}
-			</Table>
-		{:else}
-			<div class="file-tree">
-				{#each fileRows as row, i (row.node.path + ':' + i)}
-					<div class="file-tree-row">
-						<span class="fname">
-							<span class="indent" style="width: {row.depth * 2.5}vh"></span>
-							<Icon img={typeIcon(row.node.type)} size="1.8vh" padding="0" colorVariable="--secondary-foreground" />
-							{row.node.name}
-						</span>
-						<span class="fsize">{row.node.type === 'file' ? formatSize(row.node.size) : ''}</span>
-					</div>
-				{/each}
-			</div>
-		{/if}
+		<div class="hint">{$t('lish.entryDetailsHint')}</div>
+		<Table columns="1fr auto" columnsMobile="1fr auto">
+			{#each fileRows as row, i (row.node.path + ':' + i)}
+				<PeerDetailLishFileRow name={row.node.name} type={row.node.type} size={row.node.size} depth={row.depth} rowY={fileRowsBaseY + i} onConfirm={() => toggleDetails(row.node)} expanded={expanded === nodeKey(row.node)}>
+					{@render entryDetailsView(row.node)}
+				</PeerDetailLishFileRow>
+			{/each}
+		</Table>
 	{/if}
 </div>

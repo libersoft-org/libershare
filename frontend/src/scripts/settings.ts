@@ -69,6 +69,7 @@ export const defaultCompressionAlgorithm = writable<CompressionAlgorithm>('gzip'
 /** History cap of each library on this node: stored events and their bytes. */
 export const catalogMaxEvents = writable(0);
 export const catalogMaxBytes = writable(0);
+export const defaultSign = writable(false);
 
 /**
  * Master switch for mouse support. When false, MouseManager skips listener
@@ -171,6 +172,7 @@ export async function loadSettings(options: { throwOnError?: boolean } = {}): Pr
 		defaultMinifyJSON.set(settings.export.minifyJSON);
 		defaultCompress.set(settings.export.compress);
 		defaultCompressionAlgorithm.set(settings.export.compressionAlgorithm);
+		defaultSign.set(settings.export.sign === true);
 
 		// Input
 		inputInitialDelay.set(settings.input.initialDelay);
@@ -272,6 +274,8 @@ export function setMaxChunkSize(value: number): void {
 	// enforces the same floor — doing it here too spares the UI a round-trip.
 	const floor = minMessageSizeFor(clampedValue);
 	if (get(maxMessageSize) < floor) updateSetting(maxMessageSize, 'network.maxMessageSize', floor);
+	// The memory for data being downloaded has to hold one chunk of that size; the backend raises it too.
+	if (get(chunkInflightBudgetBytes) < clampedValue) updateSetting(chunkInflightBudgetBytes, 'network.chunkInflightBudgetBytes', clampedValue);
 }
 
 export function setMaxMessageSize(value: number): void {
@@ -303,6 +307,8 @@ export async function setChunkWindowLimits(windowBytes: number, budgetBytes: num
 		addNotification(tt(error), 'error');
 		return;
 	}
+	// Never below the largest chunk this node takes: the backend brings it up to that anyway.
+	budgetBytes = Math.max(budgetBytes, get(maxChunkSize));
 	// Write in the order that never leaves the saved window above the saved budget: the backend
 	// refuses each write on its own.
 	if (windowBytes > get(chunkInflightBudgetBytes)) {
@@ -406,6 +412,10 @@ export function setDefaultCompress(enabled: boolean): void {
 
 export function setDefaultCompressionAlgorithm(algorithm: CompressionAlgorithm): void {
 	updateSetting(defaultCompressionAlgorithm, 'export.compressionAlgorithm', algorithm);
+}
+
+export function setDefaultSign(enabled: boolean): void {
+	updateSetting(defaultSign, 'export.sign', enabled);
 }
 
 // Volume helpers. The +/- controls update the local store immediately (drives

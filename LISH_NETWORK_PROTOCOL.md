@@ -155,7 +155,8 @@ Requests the list of LISHs the peer currently shares.
 		id: string,         // LISH identifier
 		name?: string,      // LISH name, if set
 		totalSize?: number, // Total size of all files in bytes
-		publisher?: string  // Publisher Peer ID of a signed LISH (reported, not yet verified)
+		publisher?: string, // Publisher Peer ID of a signed LISH (reported, not yet verified)
+		nonce?: string      // Nonce of a signed LISH, sent with `publisher`
 	}>,
 	page?: true,        // Present on a paginated response
 	offset?: number,    // Start position in the stream's snapshot
@@ -175,7 +176,7 @@ Requests the list of LISHs the peer currently shares.
 - Entries that stop being advertised are omitted from later pages. Offsets may therefore have gaps. Entries added during the operation appear only in a new snapshot. A page with a continuation must make progress and contain at least one entry
 - New requesters also accept a complete legacy response from an older peer. They reject malformed pages, repeated entries, stale offsets and cursor loops. The reference client applies one 15-second deadline to the whole listing and bounds the sum of encoded response bytes by the existing configured maximum message size. Exceeding that byte budget returns `PEER_LIST_TOO_LARGE`, without partial results; it is not an entry-count limit
 - If one entry cannot fit in a page, the responder returns `PEER_LIST_TOO_LARGE`. Cancellation or a failed multi-page read aborts the stream so late replies cannot answer another request
-- `publisher` is only what the responder reports: nobody has checked a signature at this point. A requester drops an entry whose `publisher` is not a base58btc string and keeps the rest of the page. Clients show it as a reported publisher and verify it only with the manifest (`getLish`)
+- `publisher` is only what the responder reports: nobody has checked a signature at this point. A responder reports the publisher its stored manifest names, also for a LISH its user added without it being verified, since it serves that manifest as it was received. A requester drops an entry whose `publisher` is not a base58btc string, or whose `id` is not the one `publisher` and `nonce` derive (see ID of a signed LISH in `LISH_DATA_FORMAT.md`), and keeps the rest of the page: that publisher cannot have signed anything under that ID. Clients show a kept `publisher` as a reported one and verify it only with the manifest (`getLish`)
 
 ### getLish — fetch manifest
 
@@ -199,10 +200,11 @@ Requests the full manifest (LISH data format structure) of a single LISH.
 - The manifest contains the complete LISH data format structure — directory tree, file list, chunk checksums — and MUST NOT include responder-local state (local paths, per-chunk possession)
 - A LISH that is not shared is answered with `PEER_LISH_NOT_SHARED`; a LISH the peer does not have at all is answered with the same code, so possession is not revealed
 - A temporarily busy LISH (verification, data move, or deletion in progress) is likewise answered with `PEER_LISH_NOT_SHARED` — `PEER_BUSY` is only used for chunk requests
+- A manifest whose encoded reply would exceed the responder's own maximum message size is answered with `PEER_MANIFEST_TOO_LARGE` instead of a reply the stream cannot carry. The requester drops that peer for this transfer and tries another. An older requester does not know the code and reads it as `PEER_INVALID_REQUEST`
 - The requester MUST check that the returned manifest's `id` equals the requested `lishID` — otherwise a peer could substitute an unrelated LISH for the one requested
-- Every received manifest MUST have an `id` equal to the requested `lishID` and pass structural validation before it is persisted or allocated. The reference implementation validates the manifest object, the array shape of `files`, `directories`, and `links`, file path / size / checksum types, and the following invariants: supported checksum algorithms, non-negative integer file sizes whose sum stays a safe integer, a positive integer `chunkSize` no larger than the configured limit (100 MiB by default), the exact checksum count `ceil(size / chunkSize)`, and consistent expected lengths for duplicate checksums. Text fields have byte limits: `id` 1–256, `name` 1,024, `description` 65,536, every entry path and link target 4,096 bytes of UTF-8; each checksum is 1–128 printable ASCII characters. The entries must form one tree: no two entries at one path, no file or link where a directory (explicit or an implicit parent) is needed, and no empty, `.` or NUL path component
+- Every received manifest MUST have an `id` equal to the requested `lishID` and pass structural validation before it is persisted or allocated. The reference implementation validates the manifest object, the array shape of `files` and `directories`, file path / size / checksum types, and the following invariants: supported checksum algorithms, non-negative integer file sizes whose sum stays a safe integer, a positive integer `chunkSize` no larger than the configured limit (100 MiB by default), the exact checksum count `ceil(size / chunkSize)`, and consistent expected lengths for duplicate checksums. Text fields have byte limits: `id` 1–256, `name` 1,024, `description` 65,536, every entry path 4,096 bytes of UTF-8; each checksum is 1–128 printable ASCII characters. The entries must form one tree: no two entries at one path, no file where a directory (explicit or an implicit parent) is needed, and no empty, `.` or NUL path component
 - The requester strips responder-local paths and per-chunk possession state at the trust boundary. These fields are never authoritative on the wire
-- A manifest carrying `publisher` and `signature` MUST verify (see Publisher signature in `LISH_DATA_FORMAT.md`). The requester may also expect a publisher: the one already stored for this ID, the one of the search result the user picked, or explicitly none for an unsigned item. A bad signature, a stripped signature or a different publisher than expected is the responding peer's fault (`PEER_INVALID_REQUEST`); the requester moves on to the next peer. Any peer can relay a signed manifest unchanged, so the publisher and the peer the data came from are independent
+- A manifest carrying `publisher` and `signature` is checked as `LISH_DATA_FORMAT.md` describes (Publisher signature, Verification). The requester may also expect a publisher: the one already stored for this ID, the one of the search result the user picked, or explicitly none for an unsigned item. A stripped signature or a different publisher than expected is the responding peer's fault (`PEER_INVALID_REQUEST`); the requester moves on to the next peer. So is a signed manifest that fails a check when the requester fetches it on its own, with nobody to ask. When a user is adding the LISH, such a manifest is kept and the user decides; a client asks the other peers first, since the failure may be one peer's doing. Any peer can relay a signed manifest unchanged, so the publisher and the peer the data came from are independent
 
 ### getChunk — fetch chunk data
 
@@ -269,7 +271,8 @@ Sent by a peer in reply to a pubsub `searchLishs`, over a fresh stream to the se
 		id: string,
 		name?: string,
 		totalSize?: number,
-		publisher?: string // Reported publisher of a signed LISH, as in getLishs
+		publisher?: string, // Reported publisher of a signed LISH, as in getLishs
+		nonce?: string      // Its nonce, as in getLishs
 	}>
 }
 
@@ -282,21 +285,22 @@ Sent by a peer in reply to a pubsub `searchLishs`, over a fresh stream to the se
 **Behavior**:
 
 - An empty `lishs` array is accepted by receivers as an explicit "no match" signal; the reference implementation sends no response at all instead of an empty result
-- The searcher groups results by the pair (`id`, `publisher`). Peers reporting different publishers under one ID give separate results, so a forged offer never merges into the original publisher's row; an entry with a malformed `publisher` is ignored
+- The searcher groups results by the pair (`id`, `publisher`). Peers reporting different publishers under one ID give separate results, so an offer under another publisher never merges into the original publisher's row; an entry with a malformed `publisher`, or with an `id` that `publisher` and `nonce` do not derive, is ignored. A peer whose manifest names the original publisher but fails the signature check is told apart only when its manifest is fetched
 
 ### Error codes
 
 Wire error codes returned in the `error` field:
 
-| Code                   | Meaning                                                                                                                                                            |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PEER_INVALID_REQUEST` | Undecodable MessagePack, `null`, primitive payloads, or an unknown explicit request type; an object-like payload without `type` follows the legacy `getChunk` path |
-| `PEER_LISH_NOT_SHARED` | The LISH is not shared by this peer (also returned when the peer does not have it — deliberately indistinguishable)                                                |
-| `PEER_CHUNK_NOT_FOUND` | The peer does not have the requested chunk (partial seeder or missing backing file)                                                                                |
-| `PEER_BUSY`            | Transient rejection, returned for chunk requests only — verification, data move, deletion, or upload peer capacity reached; retry later                            |
-| `PEER_IO_ERROR`        | The peer hit another I/O failure while reading a known chunk from disk                                                                                             |
+| Code                      | Meaning                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PEER_INVALID_REQUEST`    | Undecodable MessagePack, `null`, primitive payloads, or an unknown explicit request type; an object-like payload without `type` follows the legacy `getChunk` path |
+| `PEER_LISH_NOT_SHARED`    | The LISH is not shared by this peer (also returned when the peer does not have it — deliberately indistinguishable)                                                |
+| `PEER_MANIFEST_TOO_LARGE` | The manifest's encoded reply to `getLish` would exceed this peer's maximum message size; ask another peer                                                          |
+| `PEER_CHUNK_NOT_FOUND`    | The peer does not have the requested chunk (partial seeder or missing backing file)                                                                                |
+| `PEER_BUSY`               | Transient rejection, returned for chunk requests only — verification, data move, deletion, or upload peer capacity reached; retry later                            |
+| `PEER_IO_ERROR`           | The peer hit another I/O failure while reading a known chunk from disk                                                                                             |
 
-A requester accepts an error reply only as a plain object whose own `error` is one of the codes the operation can really produce — `getChunk`: `PEER_INVALID_REQUEST`, `PEER_LISH_NOT_SHARED`, `PEER_BUSY`, `PEER_CHUNK_NOT_FOUND`, `PEER_IO_ERROR`; `getLish`: `PEER_INVALID_REQUEST`, `PEER_LISH_NOT_SHARED`; `getLishs`: `PEER_INVALID_REQUEST`, `PEER_LISTING_NOT_AUTHORIZED`, `PEER_LIST_TOO_LARGE`; `announceHave` and `searchResult`: `PEER_INVALID_REQUEST` — and that carries no result field (`manifest`, `data`, `lishs`, `ok`) next to it. Anything else, including a local code such as `LISH_CHUNK_SIZE_TOO_LARGE` sent over the wire, is treated as `PEER_INVALID_REQUEST`, and nothing of the peer's reply is copied into the local error detail.
+A requester accepts an error reply only as a plain object whose own `error` is one of the codes the operation can really produce — `getChunk`: `PEER_INVALID_REQUEST`, `PEER_LISH_NOT_SHARED`, `PEER_BUSY`, `PEER_CHUNK_NOT_FOUND`, `PEER_IO_ERROR`; `getLish`: `PEER_INVALID_REQUEST`, `PEER_LISH_NOT_SHARED`, `PEER_MANIFEST_TOO_LARGE`; `getLishs`: `PEER_INVALID_REQUEST`, `PEER_LISTING_NOT_AUTHORIZED`, `PEER_LIST_TOO_LARGE`; `announceHave` and `searchResult`: `PEER_INVALID_REQUEST` — and that carries no result field (`manifest`, `data`, `lishs`, `ok`) next to it. Anything else, including a local code such as `LISH_CHUNK_SIZE_TOO_LARGE` sent over the wire, is treated as `PEER_INVALID_REQUEST`, and nothing of the peer's reply is copied into the local error detail.
 
 ## Transfer flow
 
@@ -304,7 +308,7 @@ A requester accepts an error reply only as a plain object whose own `error` is o
 2. **Want** — broadcast `want` with the LISH ID; while seeders are missing, the `want` may be re-broadcast periodically (receivers rate-limit their responses, see above)
 3. **Have** — seeders reply with unicast `announceHave` (chunk availability + dial addresses)
 4. **Manifest** — the downloader dials a seeder and fetches the manifest via `getLish` (skipped when it already has the structure, e.g. from an imported `.lish` file)
-5. **Chunks** — the downloader requests chunks from multiple seeders in parallel via `getChunk`, pipelining several requests on each seeder's stream (up to `network.chunkWindowBytes` per seeder and `network.chunkInflightBudgetBytes` across all downloads), and verifies every chunk against its manifest checksum
+5. **Chunks** — the downloader requests chunks from multiple seeders in parallel via `getChunk`, pipelining several requests on each seeder's stream (up to `network.chunkWindowBytes` per seeder and `network.chunkInflightBudgetBytes` across all downloads; each request carries one chunk and is sent only when that chunk's length fits beside the chunks already requested and not yet written, so no request takes the total over the budget, and a chunk longer than the whole budget is not requested at all; when the budget is lowered during a download, the chunks already requested may stay above it until they are written and no further request is sent until they fit), and verifies every chunk against its manifest checksum
 6. **Resume** — verified chunks are persisted; a restarted download requests only the missing chunks
 7. **Seed** — a peer can serve every chunk it has verified, even before its own download completes (partial seeding)
 
@@ -319,7 +323,7 @@ A requester accepts an error reply only as a plain object whose own `error` is o
 ## Security properties and current limitations
 
 - Strictly signed gossipsub envelopes authenticate the sender of control messages. Noise authenticates the remote endpoint of a data-plane stream. Neither property signs the LISH manifest itself; a publisher may sign it optionally (see `LISH_DATA_FORMAT.md`)
-- The reference implementation normally generates a LISH ID as a random UUID. Imported IDs must be non-empty strings. For network-received manifests, the implementation requires the returned ID to equal the requested `lishID` and to be a string of 1–256 bytes, but does not require UUID syntax. The ID is not a content hash. Matching the requested ID, validating manifest structure, and hashing chunks proves internal consistency with the received manifest; it does not prove publisher authenticity on its own. A signed manifest proves its publisher; an unsigned one does not. For a network-only download, version 0.0.1 uses the first accepted manifest for that identifier as its trust root (and from then on its publisher, or its lack of one); an imported `.lish` structure serves that role when present
+- The reference implementation generates the ID of an unsigned LISH as a random UUID and derives the ID of a signed one from its publisher. Imported IDs must be non-empty strings. For network-received manifests, the implementation requires the returned ID to equal the requested `lishID` and to be a string of 1–256 bytes, but does not require UUID syntax. The ID is not a content hash. Matching the requested ID, validating manifest structure, and hashing chunks proves internal consistency with the received manifest; it does not prove publisher authenticity on its own. A signed manifest proves its publisher; an unsigned one does not. For a network-only download, version 0.0.1 uses the first accepted manifest for that identifier as its trust root (and from then on its publisher, or its lack of one); an imported `.lish` structure serves that role when present
 - Inbound frames share the 32 MiB cap described above, applied before the per-request serving gate. Version 0.0.1 has no small separate request-frame cap, because the kind of a message is inside its body
 - Structural manifest validation does not cap total file count or checksum count; the manifest's frame size bounds them. The declared logical size is compared with the free space under the download directory before any file is allocated, and a dataset that does not fit fails with `DISK_FULL`
 - Upload enablement is global across joined lishnets, as described above, by design: a node that must not offer a LISH to some group has to leave that group's lishnet or run as a separate node
@@ -362,7 +366,7 @@ interface ICatalogEvent {
 
 - **Hash** of an event: `"sha256:" + hex(SHA-256("libershare/catalog-event/v1\n" + canonicalJSON(event)))`; it is the event's identity.
 - **Signature**: Ed25519 by `author` over the same bytes, base64url without padding. The wire form of an event is the MessagePack map `{ event, sig }`, at most 64 KiB.
-- **Manifest hash** in `put`: `"sha256:" + hex(SHA-256("libershare/catalog-manifest/v1\n" + canonicalJSON(signedManifestPayload(lish))))` — the exact manifest version a download from the library accepts.
+- **Manifest hash** in `put`: `"sha256:" + hex(SHA-256("libershare/catalog-manifest/v1\n" + canonicalJSON(signedManifestPayload(lish))))` — the exact manifest version a download from the library accepts. The payload is the one a publisher signs (see `LISH_DATA_FORMAT.md`), `version` and `id` included; `nonce` counts only in a manifest that names a publisher. A signed manifest is added to a library only when it is verified.
 - A custom category `id` is 32 lowercase hex digits (16 random bytes chosen by its creator); a category `name` has 1–128 bytes. `category` in `put` names such an `id`. A `category` body has exactly one of `name` and `deleted`.
 - The schema is closed: unknown kinds or fields, `null`, floats, binary values, lone surrogates and texts over their limits are refused before the signature is checked.
 

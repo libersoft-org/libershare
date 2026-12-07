@@ -3,15 +3,18 @@ import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalJSON, decodeSignature, encodeSignature, ErrorCodes, signedManifestBytes, signedManifestPayload, validateLISHStructure, validateSignedLISHShape, validateStableLISHShape, type ILISH } from '@shared';
-import { createLISH, getPermissions } from '../../../src/lish/lish.ts';
+import { createLISH, entryTimes, getPermissions } from '../../../src/lish/lish.ts';
 
 const PUBLISHER = '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo';
 const SIGNATURE = 'A'.repeat(86);
+const NONCE = 'A'.repeat(22);
 
 function signed(overrides: Record<string, unknown> = {}): ILISH {
 	return {
+		version: 1,
 		id: '5f0c6d2e-0000-4000-8000-000000000001',
 		publisher: PUBLISHER,
+		nonce: NONCE,
 		signature: SIGNATURE,
 		name: 'Demo',
 		created: '2026-10-08T10:00:00.000Z',
@@ -19,7 +22,6 @@ function signed(overrides: Record<string, unknown> = {}): ILISH {
 		checksumAlgo: 'sha256',
 		directories: [{ path: 'docs', permissions: '755' }],
 		files: [{ path: 'docs/a.txt', size: 5, permissions: '644', modified: '2026-10-08T09:00:00Z', checksums: ['aa', 'bb'] }],
-		links: [{ path: 'docs/l', target: 'docs/a.txt' }],
 		...overrides,
 	} as ILISH;
 }
@@ -27,8 +29,8 @@ function signed(overrides: Record<string, unknown> = {}): ILISH {
 describe('signed manifest bytes', () => {
 	it('match a fixed vector', () => {
 		const text = new TextDecoder().decode(signedManifestBytes(signed()));
-		// The domain prefix is spelled out: a changed constant must break the vector too.
-		expect(text).toBe('libershare/lish-manifest/v1\n{"checksumAlgo":"sha256","chunkSize":4,"created":"2026-10-08T10:00:00.000Z","directories":[{"path":"docs","permissions":"755"}],"files":[{"checksums":["aa","bb"],"modified":"2026-10-08T09:00:00Z","path":"docs/a.txt","permissions":"644","size":5}],"id":"5f0c6d2e-0000-4000-8000-000000000001","links":[{"hardlink":false,"path":"docs/l","target":"docs/a.txt"}],"name":"Demo","publisher":"12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo"}');
+		// Nothing precedes the JSON; the format version is the `version` field inside it.
+		expect(text).toBe('{"checksumAlgo":"sha256","chunkSize":4,"created":"2026-10-08T10:00:00.000Z","directories":[{"path":"docs","permissions":"755"}],"files":[{"checksums":["aa","bb"],"modified":"2026-10-08T09:00:00Z","path":"docs/a.txt","permissions":"644","size":5}],"id":"5f0c6d2e-0000-4000-8000-000000000001","name":"Demo","nonce":"AAAAAAAAAAAAAAAAAAAAAA","publisher":"12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo","version":1}');
 	});
 
 	it('ignore key order, the signature itself and node-local fields', () => {
@@ -40,16 +42,14 @@ describe('signed manifest bytes', () => {
 	});
 
 	it('normalize what the database rebuilds differently', () => {
-		const stored = signed({ directories: undefined, links: undefined, files: [{ path: 'docs/a.txt', size: 5, permissions: '644', modified: '2026-10-08T09:00:00Z', checksums: ['aa', 'bb'] }], description: undefined });
-		const explicit = signed({ directories: [], links: [], description: '' });
+		const stored = signed({ directories: undefined, files: [{ path: 'docs/a.txt', size: 5, permissions: '644', modified: '2026-10-08T09:00:00Z', checksums: ['aa', 'bb'] }], description: undefined });
+		const explicit = signed({ directories: [], description: '' });
 		expect(signedManifestBytes(stored)).toEqual(signedManifestBytes(explicit));
-		const hardlinkFalse = signed({ links: [{ path: 'docs/l', target: 'docs/a.txt', hardlink: false }] });
-		expect(signedManifestBytes(hardlinkFalse)).toEqual(signedManifestBytes(signed()));
 	});
 
 	it('change with any signed content', () => {
 		const base = signedManifestBytes(signed());
-		for (const change of [{ name: 'Other' }, { created: '2026-10-08T10:00:01.000Z' }, { publisher: '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xp' }, { files: [{ path: 'docs/a.txt', size: 5, checksums: ['aa', 'bc'] }] }]) {
+		for (const change of [{ name: 'Other' }, { created: '2026-10-08T10:00:01.000Z' }, { publisher: '12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xp' }, { nonce: 'B'.repeat(22) }, { files: [{ path: 'docs/a.txt', size: 5, checksums: ['aa', 'bc'] }] }]) {
 			expect(signedManifestBytes(signed(change))).not.toEqual(base);
 		}
 	});
@@ -61,7 +61,6 @@ describe('signed manifest bytes', () => {
 				{ path: 'a', size: 1, checksums: ['bb'] },
 			],
 			directories: [],
-			links: [],
 		});
 		const swapped = signed({
 			files: [
@@ -69,7 +68,6 @@ describe('signed manifest bytes', () => {
 				{ path: 'b', size: 1, checksums: ['aa'] },
 			],
 			directories: [],
-			links: [],
 		});
 		expect(signedManifestPayload(two)['files']).not.toEqual(signedManifestPayload(swapped)['files']);
 	});
@@ -95,11 +93,12 @@ describe('signed manifest shape', () => {
 
 	it('rejects fields the database would drop', () => {
 		reject({ ...signed(), extra: 'x' });
+		// A LISH lists no links, so the field is one more that nobody defined.
+		reject({ ...signed(), links: [] });
 		reject(signed({ files: [{ path: 'docs/a.txt', size: 5, checksums: ['aa', 'bb'], extra: 1 } as never] }));
 	});
 
 	it('rejects values that do not survive storage', () => {
-		reject(signed({ links: [{ path: 'docs/l', target: 'docs/a.txt', hardlink: 1 as never }] }));
 		reject(signed({ files: [{ path: 'docs/a.txt', size: 5, modified: '123', checksums: ['aa', 'bb'] }] }));
 		reject({ ...signed(), name: null });
 		reject({ ...signed(), created: new Date() });
@@ -111,11 +110,41 @@ describe('signed manifest shape', () => {
 		for (const extra of [{ name: false }, { description: 0 }]) expect(() => validateSignedLISHShape({ ...signed(), ...extra } as never)).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_INVALID_MANIFEST }));
 	});
 
-	it('requires both signature fields in their wire form', () => {
+	it('requires the publisher, nonce and signature in their wire form', () => {
 		reject({ ...signed(), signature: undefined });
 		reject({ ...signed(), publisher: undefined });
+		reject({ ...signed(), nonce: undefined });
+		reject(signed({ nonce: 'A'.repeat(21) }));
+		reject(signed({ nonce: 'A'.repeat(21) + '+' }));
 		reject(signed({ publisher: 'not a peer id!' }));
 		reject(signed({ signature: 'short' }));
+	});
+
+	it('accepts one spelling only of a signature and of a nonce', () => {
+		// The last character holds two bits of data; with its four spare bits set the text would
+		// decode to the same bytes, so a relay could respell a manifest under a signature that holds.
+		for (const last of ['B', 'S', 'x', '_']) {
+			reject(signed({ signature: 'A'.repeat(85) + last }));
+			reject(signed({ nonce: 'A'.repeat(21) + last }));
+			expect(() => decodeSignature('A'.repeat(85) + last)).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_INVALID_MANIFEST }));
+		}
+		for (const last of ['A', 'Q', 'g', 'w']) expect(() => validateSignedLISHShape(signed({ signature: 'A'.repeat(85) + last, nonce: 'A'.repeat(21) + last }))).not.toThrow();
+	});
+
+	it('requires the current format version when signed', () => {
+		reject({ ...signed(), version: undefined });
+		reject(signed({ version: 2 }));
+		reject(signed({ version: '1' }));
+	});
+
+	it('refuses an unknown format version even unsigned, and reads a missing one as the first', () => {
+		const unsigned = (version: unknown): ILISH => ({ ...signed(), publisher: undefined, signature: undefined, version }) as unknown as ILISH;
+		for (const version of [2, 0, 1.5, '1']) expect(() => validateLISHStructure(unsigned(version), 1 << 30)).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_INVALID_MANIFEST }));
+		for (const version of [1, undefined]) expect(() => validateLISHStructure(unsigned(version), 1 << 30)).not.toThrow();
+	});
+
+	it('changes the signed bytes with the version', () => {
+		expect(signedManifestBytes(signed({ version: 2 }))).not.toEqual(signedManifestBytes(signed()));
 	});
 
 	it('accepts permissions the creator writes without leading zeros', () => {
@@ -142,10 +171,22 @@ describe('signed manifest shape', () => {
 			await writeFile(join(dir, 'a.txt'), 'hello');
 			await chmod(join(dir, 'a.txt'), 0o400);
 			const lish = await createLISH(dir, 'x', 4, 'sha256', 1);
-			expect(() => validateLISHStructure({ ...lish, publisher: PUBLISHER, signature: SIGNATURE }, 1 << 30)).not.toThrow();
+			expect(() => validateLISHStructure({ ...lish, publisher: PUBLISHER, nonce: NONCE, signature: SIGNATURE }, 1 << 30)).not.toThrow();
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	it('leaves out of a new manifest a file time the format cannot write', () => {
+		const fine = new Date('2026-10-08T09:00:00.000Z');
+		// A year of five digits or below zero has no four-digit form, and a signed manifest refuses any other.
+		for (const odd of [new Date('+010000-01-01T00:00:00.000Z'), new Date('-000001-12-31T00:00:00.000Z'), new Date(Number.NaN)]) {
+			expect(entryTimes({ mtime: odd, birthtime: fine })).toEqual({ created: fine.toISOString() });
+			expect(entryTimes({ mtime: fine, birthtime: odd })).toEqual({ modified: fine.toISOString() });
+		}
+		const times = entryTimes({ mtime: new Date('9999-12-31T23:59:59.999Z'), birthtime: new Date('0000-01-01T00:00:00.000Z') });
+		expect(times).toEqual({ modified: '9999-12-31T23:59:59.999Z', created: '0000-01-01T00:00:00.000Z' });
+		expect(() => validateSignedLISHShape(signed({ files: [{ path: 'docs/a.txt', size: 5, checksums: ['aa', 'bb'], ...times }] }))).not.toThrow();
 	});
 });
 

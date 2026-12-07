@@ -21,6 +21,8 @@ const errorCodes = [
 	'LISH_CHUNK_SIZE_TOO_LARGE',
 	'LISH_INVALID_MANIFEST',
 	'LISH_UNSAFE_PATH',
+	// The .lish file shown in a preview was rewritten before a part of it was read on request.
+	'LISH_FILE_CHANGED',
 	'LISH_UNSUPPORTED_CHECKSUM',
 	'LISH_UNEXPECTED_ARRAY',
 	'LISH_CREATE_CANCELLED',
@@ -31,7 +33,11 @@ const errorCodes = [
 	'LISH_ID_CONFLICT',
 	// A LISH with this ID is stored on this node with other content; one ID holds one LISH.
 	'LISH_ID_STORED_CONFLICT',
+	'LISH_ID_MISMATCH',
+	'LISH_UNSIGNED',
+	'LISH_CONFIRMATION_EXPIRED',
 	'LISH_SIGNING_UNSUPPORTED_KEY',
+	'LISH_SIGNING_UNSUPPORTED_SERVER',
 	'PATH_ACCESS_DENIED',
 	'INVALID_FILE_INDEX',
 	// Longer than every responder will accept, so it is refused where the user can be told
@@ -80,6 +86,7 @@ const errorCodes = [
 	// both sides are still converging on, so the caller may ask again.
 	'PEER_LISTING_NOT_AUTHORIZED',
 	'PEER_LIST_TOO_LARGE',
+	'PEER_MANIFEST_TOO_LARGE',
 
 	// Catalog (shared network library)
 	'CATALOG_INVALID_EVENT',
@@ -175,6 +182,8 @@ const errorCodes = [
 
 	// Download events
 	'DOWNLOAD_ERROR',
+	// A chunk is larger than the whole in-flight budget, so it can never be requested.
+	'DOWNLOAD_CHUNK_EXCEEDS_BUDGET',
 
 	// Internal (catch-all for uncoded errors)
 	'INTERNAL_ERROR',

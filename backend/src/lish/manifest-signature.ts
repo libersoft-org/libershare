@@ -1,13 +1,7 @@
-import type { PublicKey } from '@libp2p/interface';
-import { peerIdFromString } from '@libp2p/peer-id';
-import { CodedError, ErrorCodes, decodeSignature, isSignedLISH, signedManifestBytes, validateSignedLISHShape, type ILISH } from '@shared';
-
-/** Outcome of checking a manifest's optional publisher signature. */
-export type ManifestSignatureState = { readonly signed: false } | { readonly signed: true; readonly publisher: string };
-
-function invalid(detail: string): never {
-	throw new CodedError(ErrorCodes.LISH_INVALID_SIGNATURE, detail);
-}
+import type { PrivateKey, PublicKey } from '@libp2p/interface';
+import { peerIdFromPrivateKey, peerIdFromString } from '@libp2p/peer-id';
+import { LISH_FORMAT_VERSION, encodeSignature, signedManifestBytes, type ILISH } from '@shared';
+import { deriveLISHID, newLISHNonce } from './lish-id.ts';
 
 /**
  * Public key of a canonical Ed25519 Peer ID. The Peer ID string is part of signed bytes wherever
@@ -26,28 +20,12 @@ export function ed25519KeyOfPeerID(text: string, fail: (detail: string) => never
 }
 
 /**
- * Verify the optional Ed25519 signature of a manifest against the public key embedded in its
- * `publisher` Peer ID. An unsigned manifest is valid and reported as such; a manifest that claims
- * a signature must carry a canonical Ed25519 Peer ID and a signature over the exact signed bytes.
+ * Sign a manifest as its publisher. Signing gives the manifest the ID derived from the key and
+ * the nonce, so the ID it had before is gone; the result is in the current format.
  */
-export async function verifyManifestSignature(lish: ILISH): Promise<ManifestSignatureState> {
-	if (!isSignedLISH(lish)) return { signed: false };
-	validateSignedLISHShape(lish);
-	const publicKey = ed25519KeyOfPeerID(lish.publisher!, detail => invalid(`publisher ${detail}`));
-	const ok = await publicKey.verify(signedManifestBytes(lish), decodeSignature(lish.signature!));
-	if (!ok) invalid('signature does not match the manifest');
-	return { signed: true, publisher: lish.publisher! };
-}
-
-/**
- * Publisher a manifest must carry: `string` for a known publisher, `null` for an explicitly
- * unsigned one, `undefined` when nothing is known yet.
- */
-export type ExpectedPublisher = string | null | undefined;
-
-/** Throw `LISH_PUBLISHER_MISMATCH` when the verified state does not match the expectation. */
-export function assertExpectedPublisher(state: ManifestSignatureState, expected: ExpectedPublisher): void {
-	if (expected === undefined) return;
-	const actual = state.signed ? state.publisher : null;
-	if (actual !== expected) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `expected ${expected ?? 'unsigned'}, got ${actual ?? 'unsigned'}`);
+export async function signManifestAs(key: PrivateKey, lish: ILISH, nonce: string = newLISHNonce()): Promise<ILISH> {
+	const { signature: _old, ...unsigned } = lish;
+	const publisher = peerIdFromPrivateKey(key).toString();
+	const signed: ILISH = { ...unsigned, version: LISH_FORMAT_VERSION, id: deriveLISHID(publisher, nonce), publisher, nonce };
+	return { ...signed, signature: encodeSignature(await key.sign(signedManifestBytes(signed))) };
 }

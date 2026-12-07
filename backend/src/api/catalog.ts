@@ -6,7 +6,7 @@ import { suggestContentType } from '../catalog/catalog-content-type.ts';
 import { type CatalogService } from '../catalog/catalog-service.ts';
 import { extendCatalogImageReservations, getCatalogEntry, getCatalogImage, listCatalogCategories, listCatalogRoles, releaseCatalogImageReservations, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
 import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
-import { verifyManifestSignature } from '../lish/manifest-signature.ts';
+import { ManifestAdmission } from '../lish/manifest-admission.ts';
 import { type Database } from 'bun:sqlite';
 import { Utils } from '../utils.ts';
 import { MAX_SEARCH_QUERY_LENGTH } from '../protocol/constants.ts';
@@ -236,7 +236,8 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			const lish = deps.getLISH(lishID);
 			if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 			validateStableLISHShape(lish);
-			const signature = await verifyManifestSignature(lish);
+			// A stored manifest that failed a check names a publisher nobody verified: the library pins none of those.
+			const publisher = await ManifestAdmission.requireUnattended(lish);
 			const manifestHash = catalogManifestHash(lish);
 			const existing = getCatalogEntry(db, key, lishID);
 			// An ID is bound to one manifest for good; a live item is not added twice.
@@ -244,7 +245,7 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			if (existing && !existing.deleted) throw new CodedError(ErrorCodes.CATALOG_ITEM_EXISTS, lishID);
 			const body: ICatalogPutBody = {
 				lishID,
-				manifest: signature.signed ? { hash: manifestHash, publisher: signature.publisher } : { hash: manifestHash },
+				manifest: publisher !== null ? { hash: manifestHash, publisher } : { hash: manifestHash },
 				name: metadata.name ?? lish.name ?? lishID,
 				totalSize: (lish.files ?? []).reduce((sum, file) => sum + file.size, 0),
 				fileCount: (lish.files ?? []).length,

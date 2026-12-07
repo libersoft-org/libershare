@@ -1,10 +1,10 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
-import { encodeSignature, ErrorCodes, signedManifestBytes, type ILISH } from '@shared';
+import { ErrorCodes, type ILISH } from '@shared';
 import { initDownloadState, initTransferHandlers, setActiveDownloadersRef } from '../../../src/api/transfer.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
@@ -16,28 +16,20 @@ import { Settings } from '../../../src/settings.ts';
 import * as files from '../../../src/lish/safe-dataset-files.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import type { Networks } from '../../../src/lishnet/lishnets.ts';
+import { fixedIDOf, signFixed as sign } from '../helpers/signing.ts';
 
 /**
  * A local `.lish` download must not take the active slot while an import of the same ID owns it.
- * The file of publisher Q has been read and passed its first comparison (nothing stored yet); a
- * real import of A then writes A and still holds the ID. The download waits, reads A on its second
- * comparison and is refused without ever activating.
+ * An unsigned file under the ID has been read and passed its first comparison (nothing stored
+ * yet); a real import of A then writes A and still holds the ID. The download waits, reads A on
+ * its second comparison and is refused without ever activating.
  */
 
-const ID = 'a2000000-0000-4000-8000-000000000008';
 const keyA = await generateKeyPairFromSeed(
 	'Ed25519',
 	Uint8Array.from({ length: 32 }, (_, i) => i + 1)
 );
-const keyQ = await generateKeyPairFromSeed(
-	'Ed25519',
-	Uint8Array.from({ length: 32 }, (_, i) => 100 + i)
-);
-
-async function sign(lish: ILISH, key: typeof keyA): Promise<ILISH> {
-	const withPublisher = { ...lish, publisher: peerIdFromPrivateKey(key).toString() };
-	return { ...withPublisher, signature: encodeSignature(await key.sign(signedManifestBytes(withPublisher))) };
-}
+const ID = fixedIDOf(keyA);
 
 const manifest = { id: ID, name: 'Item', created: '2026-10-08T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['d'.repeat(64)] }] } as ILISH;
 const dirs: string[] = [];
@@ -70,7 +62,7 @@ test('a local download waits for a real import owning the ID and is refused by t
 		settings
 	);
 	const lishPath = join(await tempDir('lish-local-file-'), 'item.lish');
-	await writeFile(lishPath, JSON.stringify(await sign(manifest, keyQ)));
+	await writeFile(lishPath, JSON.stringify(manifest));
 	const networks = { getRunningNetwork: () => new MockNetwork(), set onNetworkLeft(_c: unknown) {}, set onNetworkJoined(_c: unknown) {} } as unknown as Networks;
 	const handlers = initTransferHandlers(
 		networks,
@@ -86,13 +78,13 @@ test('a local download waits for a real import owning the ID and is refused by t
 	let releaseInit!: () => void;
 	const initHeld = new Promise<void>(resolve => (releaseInit = resolve));
 	let initDone = false;
-	const init = spyOn(Downloader.prototype, 'init').mockImplementation(async function (this: Downloader, path: string) {
-		await realInit.call(this, path);
+	const init = spyOn(Downloader.prototype, 'init').mockImplementation(async function (this: Downloader, path: string, acceptUnverified?: boolean) {
+		await realInit.call(this, path, acceptUnverified);
 		initDone = true;
 		await initHeld;
 	});
 	try {
-		const downloading = handlers.download({ networkID: 'net-a', lishPath }, undefined);
+		const downloading = handlers.download({ networkID: 'net-a', lishPath, acceptUnverified: true }, undefined);
 		downloading.catch(() => {});
 		while (!initDone) await Bun.sleep(2);
 		// The real import of A writes A, then holds the ID while it stops old work for it.
@@ -137,7 +129,7 @@ test('a local download cannot activate while a real import holds the ID before w
 		settings
 	);
 	const lishPath = join(await tempDir('lish-local-file-'), 'item.lish');
-	await writeFile(lishPath, JSON.stringify(await sign(manifest, keyQ)));
+	await writeFile(lishPath, JSON.stringify(manifest));
 	const networks = { getRunningNetwork: () => new MockNetwork(), set onNetworkLeft(_c: unknown) {}, set onNetworkJoined(_c: unknown) {} } as unknown as Networks;
 	const handlers = initTransferHandlers(
 		networks,
@@ -153,14 +145,14 @@ test('a local download cannot activate while a real import holds the ID before w
 	let releaseInit!: () => void;
 	const initHeld = new Promise<void>(resolve => (releaseInit = resolve));
 	let initDone = false;
-	const init = spyOn(Downloader.prototype, 'init').mockImplementation(async function (this: Downloader, path: string) {
-		await realInit.call(this, path);
+	const init = spyOn(Downloader.prototype, 'init').mockImplementation(async function (this: Downloader, path: string, acceptUnverified?: boolean) {
+		await realInit.call(this, path, acceptUnverified);
 		initDone = true;
 		await initHeld;
 	});
 	let open: { mockRestore(): void } | undefined;
 	try {
-		const downloading = handlers.download({ networkID: 'net-a', lishPath }, undefined);
+		const downloading = handlers.download({ networkID: 'net-a', lishPath, acceptUnverified: true }, undefined);
 		downloading.catch(() => {});
 		while (!initDone) await Bun.sleep(2);
 		// The real import of A takes the ID and is held at its first preparation step: A is not stored.
@@ -193,6 +185,104 @@ test('a local download cannot activate while a real import holds the ID before w
 		init.mockRestore();
 		open?.mockRestore();
 		await lishs.stopVerifyAll();
+		db.close();
+	}
+});
+
+test('a direct download refuses another valid signed revision and keeps the stored dataset', async () => {
+	initDownloadState(new Set(), () => {});
+	initUploadState(new Set(), () => {});
+	const dataDir = await tempDir('lish-local-data-');
+	const db = openDatabase(dataDir);
+	const dataServer = new DataServer(db);
+	const directory = await tempDir('lish-local-dataset-');
+	const stored = await sign(manifest, keyA);
+	dataServer.addDataset({ ...stored, directory }, { kind: 'explicit', path: directory });
+	const lishPath = join(dataDir, 'revised.lish');
+	await writeFile(lishPath, JSON.stringify(await sign({ ...manifest, name: 'Revised item' }, keyA)));
+	const networks = { getRunningNetwork: () => new MockNetwork() } as unknown as Networks;
+	const handlers = initTransferHandlers(
+		networks,
+		dataServer,
+		dataDir,
+		() => {},
+		() => {}
+	);
+	try {
+		await expect(handlers.download({ networkID: 'net-a', lishPath }, undefined)).rejects.toMatchObject({ code: ErrorCodes.LISH_INVALID_MANIFEST });
+		expect(dataServer.get(ID)).toMatchObject({ signature: stored.signature, directory });
+		expect(dataServer.getMissingChunks(ID)).toHaveLength(1);
+		expect(handlers.getActiveTransfers()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
+
+for (const kind of ['explicit', 'derived'] as const) {
+	test(`a direct download refuses a signed dataset at a stored ${kind} root outside managed downloads`, async () => {
+		initDownloadState(new Set(), () => {});
+		initUploadState(new Set(), () => {});
+		const dataDir = await tempDir('lish-local-data-');
+		const base = await tempDir('lish-local-source-');
+		const component = 'published';
+		const directory = join(base, component);
+		await mkdir(directory);
+		const filePath = join(directory, 'a.bin');
+		await writeFile(filePath, 'source file changed since publication');
+		const signed = await sign(manifest, keyA);
+		const lishPath = join(dataDir, 'signed.lish');
+		await writeFile(lishPath, JSON.stringify(signed));
+		const db = openDatabase(dataDir);
+		const dataServer = new DataServer(db);
+		dataServer.addDataset({ ...signed, directory }, kind === 'explicit' ? { kind, path: directory } : { kind, base, component });
+		const networks = { getRunningNetwork: () => new MockNetwork(), getNetwork: () => ({ pauseLISHProtocolHandlersAndDrain: async () => {} }) } as unknown as Networks;
+		const handlers = initTransferHandlers(
+			networks,
+			dataServer,
+			dataDir,
+			() => {},
+			() => {}
+		);
+		try {
+			await expect(handlers.download({ networkID: 'net-a', lishPath }, undefined)).rejects.toMatchObject({ code: ErrorCodes.LISH_UNSAFE_PATH });
+			expect(await readFile(filePath, 'utf8')).toBe('source file changed since publication');
+			expect(dataServer.get(ID)).toMatchObject({ signature: signed.signature, directory });
+		} finally {
+			await handlers.clearAll();
+			db.close();
+		}
+	});
+}
+
+test('initializing a signed dataset keeps its stored final directory and root', async () => {
+	initDownloadState(new Set(), () => {});
+	initUploadState(new Set(), () => {});
+	const dataDir = await tempDir('lish-local-data-');
+	const finalDirectory = await tempDir('lish-local-final-');
+	const finalRoot = { kind: 'explicit', path: finalDirectory } as const;
+	const signed = await sign(manifest, keyA);
+	const lishPath = join(dataDir, 'signed.lish');
+	await writeFile(lishPath, JSON.stringify(signed));
+
+	const db = openDatabase(dataDir);
+	const dataServer = new DataServer(db);
+	dataServer.add({ ...signed, finalDirectory });
+	dataServer.setDatasetRoot(ID, finalRoot, true);
+	const networks = { getRunningNetwork: () => new MockNetwork(), getNetwork: () => ({ pauseLISHProtocolHandlersAndDrain: async () => {} }) } as unknown as Networks;
+	const handlers = initTransferHandlers(
+		networks,
+		dataServer,
+		dataDir,
+		() => {},
+		() => {}
+	);
+	try {
+		const { downloadDir } = await handlers.download({ networkID: 'net-a', lishPath }, undefined);
+		expect(dataServer.get(ID)).toMatchObject({ signature: signed.signature, directory: downloadDir, finalDirectory });
+		expect(dataServer.getDatasetRoot(ID, true)).toEqual(finalRoot);
+		expect(dataServer.getMissingChunks(ID)).toHaveLength(1);
+	} finally {
+		await handlers.clearAll();
 		db.close();
 	}
 });

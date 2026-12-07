@@ -10,21 +10,23 @@ import { join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { encode as lpEncode } from 'it-length-prefixed';
-import { CodedError, encodeSignature, ErrorCodes, signedManifestBytes, type ILISH, type IStoredLISH } from '@shared';
+import { CodedError, ErrorCodes, unverifiedLISHFromError, type ILISH, type IStoredLISH } from '@shared';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { encode as codecEncode } from '../../../src/protocol/codec.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../../../src/lish/lish-ownership.ts';
 import { LISHClient } from '../../../src/protocol/lish-protocol.ts';
-import { verifyManifestSignature } from '../../../src/lish/manifest-signature.ts';
+import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
-import { MockDataServer, MockLISHClient, priv } from './downloader-test-helpers.ts';
+import { MockDataServer, MockLISHClient, priv, settled, shortHaveGrace } from './downloader-test-helpers.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { createTestDB } from '../helpers/fixtures.ts';
+import { addLISH } from '../../../src/db/lishs.ts';
+import { VERIFIED, fixedIDOf, signFixed as sign, signKeepingID } from '../helpers/signing.ts';
 
 useNetworkSettings(() => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH: 30, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as SettingsData['network']);
+shortHaveGrace();
 
-const ID = 'a1000000-0000-4000-8000-000000000007';
 const keyA = await generateKeyPairFromSeed(
 	'Ed25519',
 	Uint8Array.from({ length: 32 }, (_, i) => i + 1)
@@ -34,14 +36,10 @@ const keyQ = await generateKeyPairFromSeed(
 	Uint8Array.from({ length: 32 }, (_, i) => 100 + i)
 );
 const A = peerIdFromPrivateKey(keyA).toString();
+const ID = fixedIDOf(keyA);
 
 function manifest(overrides: Record<string, unknown> = {}): ILISH {
 	return { id: ID, name: 'Item', created: '2026-10-08T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['c'.repeat(64)] }], ...overrides } as ILISH;
-}
-
-async function sign(lish: ILISH, key: typeof keyA): Promise<ILISH> {
-	const withPublisher = { ...lish, publisher: peerIdFromPrivateKey(key).toString() };
-	return { ...withPublisher, signature: encodeSignature(await key.sign(signedManifestBytes(withPublisher))) };
 }
 
 /** Records the expectation every manifest request carried. */
@@ -104,6 +102,20 @@ describe('the connected-peer loop', () => {
 		await dl.destroy();
 	});
 
+	it('an unsigned stub whose only peer serves another publisher reports it instead of waiting silently', async () => {
+		const dl = awaitingManifest(new MockDataServer(), manifest({ files: [] }) as IStoredLISH);
+		const client = new MockLISHClient();
+		const cause = new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `expected unsigned, got ${A}`);
+		client.requestManifestError = new CodedError(ErrorCodes.PEER_INVALID_REQUEST, 'refused', { cause });
+		peers(dl).set('peer-signed-00001', client);
+		await dl.doWork();
+		// Reported only after a discovery round has asked around and found no other source.
+		await settled(dl);
+		expect(priv(dl)['state']).toBe('error');
+		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_PUBLISHER_MISMATCH);
+		await dl.destroy();
+	});
+
 	it('a downloader waiting to store a manifest is released by destroy while the owner still holds the ID', async () => {
 		const ds = new MockDataServer();
 		const dl = awaitingManifest(ds, null);
@@ -157,11 +169,46 @@ describe('the topic-peer probe', () => {
 	it('refuses a manifest of another publisher and stores the expected one', async () => {
 		const stored = { ...manifest({ files: [] }), publisher: A } as IStoredLISH;
 		const forged = new MockDataServer();
-		await (priv(awaitingManifest(forged, stored, servingNetwork(await sign(manifest(), keyQ)))) as Record<string, any>)['probeTopicPeers']();
+		await (priv(awaitingManifest(forged, stored, servingNetwork(await signKeepingID(manifest(), keyQ)))) as Record<string, any>)['probeTopicPeers']();
 		expect(forged.addedLishs).toHaveLength(0);
 		const genuine = new MockDataServer();
 		await (priv(awaitingManifest(genuine, stored, servingNetwork(await sign(manifest(), keyA)))) as Record<string, any>)['probeTopicPeers']();
 		expect(genuine.addedLishs.map(lish => lish.publisher)).toEqual([A]);
+	});
+
+	it('an unsigned stub offered only a signed manifest reports the publisher mismatch', async () => {
+		const ds = new MockDataServer();
+		const dl = awaitingManifest(ds, manifest({ files: [] }) as IStoredLISH, servingNetwork(await sign(manifest(), keyA)));
+		await (priv(dl) as Record<string, any>)['probeTopicPeers']();
+		await settled(dl);
+		expect(ds.addedLishs).toHaveLength(0);
+		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_PUBLISHER_MISMATCH);
+		await dl.destroy();
+	});
+
+	it('keeps as a source a peer serving the very manifest an item that failed a check is stored with', async () => {
+		const forged = { ...(await sign(manifest(), keyA)), name: 'Changed' };
+		/** A running download of the item the user added although its signature does not hold. */
+		async function probing(served: ILISH): Promise<{ kept: boolean; dropped: boolean }> {
+			const db = createTestDB();
+			addLISH(db, { ...forged, directory: '/tmp/stored-item' }, { checks: await ManifestAdmission.check(forged) });
+			const ds = new DataServer(db);
+			const dl = new Downloader('/tmp/dl-publisher', servingNetwork(served) as never, ds as never, 'net-001');
+			const p = priv(dl) as Record<string, any>;
+			p['state'] = 'downloading';
+			p['lish'] = ds.get(ID as never);
+			p['lishID'] = ID;
+			try {
+				await p['probeTopicPeers']();
+				return { kept: p['peerManager'].has('peer-probe-0001'), dropped: p['peerManager'].isDropped('peer-probe-0001') };
+			} finally {
+				await dl.destroy();
+			}
+		}
+		// The peer holds what this node holds: the same manifest, signature that does not hold and all.
+		expect(await probing(forged)).toEqual({ kept: true, dropped: false });
+		// Anything else under this ID is not the item's data: another change, the original, an unsigned body.
+		for (const other of [{ ...forged, name: 'Changed again' }, await sign(manifest(), keyA), manifest({ name: 'Changed' })]) expect(await probing(other)).toEqual({ kept: false, dropped: true });
 	});
 });
 
@@ -171,16 +218,15 @@ describe('a local .lish file', () => {
 		for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
 	});
 
-	async function initFrom(file: ILISH, stored: IStoredLISH | null): Promise<Downloader> {
+	async function initFrom(file: ILISH, stored: IStoredLISH | null, acceptUnverified = false, ds: MockDataServer | DataServer = new MockDataServer()): Promise<Downloader> {
 		const dir = await mkdtemp(join(tmpdir(), 'lish-local-'));
 		dirs.push(dir);
 		const path = join(dir, 'item.lish');
 		await writeFile(path, JSON.stringify(file));
-		const ds = new MockDataServer();
-		if (stored) ds.storedLishs.set(ID, stored);
+		if (stored && ds instanceof MockDataServer) ds.storedLishs.set(ID, stored);
 		const dl = new Downloader(dir, new MockNetwork() as never, ds as never, 'net-001');
 		try {
-			await dl.init(path);
+			await dl.init(path, acceptUnverified);
 		} finally {
 			await dl.destroy();
 		}
@@ -189,13 +235,39 @@ describe('a local .lish file', () => {
 
 	it('never overrides the stored publisher', async () => {
 		const stored = (await sign(manifest(), keyA)) as IStoredLISH;
-		await expect(initFrom(await sign(manifest(), keyQ), stored)).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
-		await expect(initFrom(manifest(), stored)).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+		// Whatever the user agreed to, a file that is not verified has no verified publisher, and the stored item has A.
+		for (const file of [await signKeepingID(manifest(), keyQ), { ...(await sign(manifest(), keyA)), name: 'Changed' }, manifest()]) {
+			await expect(initFrom(file, stored, true)).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+		}
 		await initFrom(await sign(manifest(), keyA), stored);
 	});
 
-	it('refuses a file whose signature does not match its body', async () => {
-		await expect(initFrom({ ...(await sign(manifest(), keyA)), name: 'Changed' }, null)).rejects.toMatchObject({ code: ErrorCodes.LISH_INVALID_SIGNATURE });
+	it('takes for a stored item that failed a check only the very manifest that is stored', async () => {
+		const db = createTestDB();
+		const forged = { ...(await sign(manifest(), keyA)), name: 'Changed' };
+		addLISH(db, { ...forged, directory: '/tmp/stored-item' }, { checks: await ManifestAdmission.check(forged) });
+		const ds = new DataServer(db);
+		const other = [{ path: 'other.bin', size: 4, checksums: ['d'.repeat(64)] }];
+		// Another publisher or none under the same ID: the chunk records kept for it are not theirs.
+		for (const file of [manifest({ files: other }), await signKeepingID(manifest({ files: other }), keyQ), await sign(manifest(), keyA)]) {
+			await expect(initFrom(file, null, true, ds)).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+		}
+		// The same publisher named over other files: a signature that does not hold binds nothing.
+		await expect(initFrom({ ...forged, files: other }, null, true, ds)).rejects.toMatchObject({ code: ErrorCodes.LISH_INVALID_MANIFEST });
+		await initFrom(forged, null, true, ds);
+	});
+
+	it('refuses a file that is not verified until the user agrees, then takes it as it is, with no verified publisher', async () => {
+		const forged = { ...(await sign(manifest(), keyA)), name: 'Changed' };
+		const refusal = unverifiedLISHFromError(await initFrom(forged, null).catch(error => error))!;
+		expect(refusal).toMatchObject({ code: 'LISH_INVALID_SIGNATURE', checks: { signed: true, signatureValid: false, idMatchesPublisher: true }, publisher: A });
+		// The file is on disk and read again on the next call, so nothing is held for an answer.
+		expect(refusal.token).toBeUndefined();
+		await expect(initFrom(await signKeepingID(manifest(), keyQ), null)).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_MISMATCH });
+		await expect(initFrom(manifest(), null)).rejects.toMatchObject({ code: ErrorCodes.LISH_UNSIGNED });
+		const accepted = priv(await initFrom(forged, null, true));
+		expect(accepted['localPublisher']).toBeNull();
+		expect(accepted['lish']).toEqual(forged);
 	});
 });
 
@@ -246,7 +318,8 @@ describe('late manifest answers against the real store', () => {
 	for (const loop of ['connected', 'probe'] as const) {
 		it(`${loop}: a publisher stored after the answer was verified wins over it`, async () => {
 			const ds = new DataServer(createTestDB());
-			const forged = await sign(manifest(), keyQ);
+			// Unsigned, so with nothing stored yet it passes verification.
+			const forged = manifest({ name: 'Forged' });
 			const dl = awaitingManifest(ds as never, null, loop === 'probe' ? servingNetworkOf([{ peer: 'peer-late-00001', manifest: () => forged }]) : new MockNetwork());
 			let imported = false;
 			priv(dl)['onManifestImported'] = () => (imported = true);
@@ -282,9 +355,9 @@ describe('late manifest answers against the real store', () => {
 		});
 	}
 
-	it('connected: a newer signed body of the same publisher is refused as another manifest, keeping old directories and links', async () => {
+	it('connected: a newer signed body of the same publisher is refused as another manifest, keeping old directories', async () => {
 		const ds = new DataServer(createTestDB());
-		ds.add((await sign(manifest({ directories: [{ path: 'old' }], links: [{ path: 'l', target: 'a.bin' }] }), keyA)) as IStoredLISH);
+		ds.add((await sign(manifest({ directories: [{ path: 'old' }] }), keyA)) as IStoredLISH);
 		const stored = ds.get(ID as never)!;
 		const dl = awaitingManifest(ds as never, stored);
 		const newer = await sign(manifest(), keyA);
@@ -293,15 +366,40 @@ describe('late manifest answers against the real store', () => {
 		await dl.doWork().catch(() => {});
 		const reloaded = ds.get(ID as never)!;
 		expect(reloaded.directories).toEqual([{ path: 'old' }]);
-		expect(reloaded.links).toEqual([expect.objectContaining({ path: 'l', target: 'a.bin' })]);
-		expect(await verifyManifestSignature(reloaded)).toEqual({ signed: true, publisher: A });
+		expect(await ManifestAdmission.check(reloaded)).toEqual(VERIFIED);
+		await dl.destroy();
+	});
+
+	it('a refusal from the last connected peer does not fail the download while a probe is about to store a valid manifest', async () => {
+		const ds = new MockDataServer();
+		const stored = { ...manifest({ files: [] }), publisher: A } as IStoredLISH;
+		const genuine = await sign(manifest(), keyA);
+		const dl = awaitingManifest(ds, stored, servingNetworkOf([{ peer: 'peer-probe-0001', manifest: () => genuine }]));
+		let probe!: Promise<unknown>;
+		/** Answers only once a probe holding a verified manifest waits for the lock this loop holds. */
+		class RefusingWhileProbing extends MockLISHClient {
+			override async requestManifest(): Promise<IStoredLISH | null> {
+				const mutex = priv(dl)['workMutex'] as { runExclusive: (fn: () => Promise<unknown>) => Promise<unknown> };
+				const original = mutex.runExclusive.bind(mutex);
+				const probeWaiting = new Promise<void>(resolve => (mutex.runExclusive = fn => (resolve(), original(fn))));
+				probe = (priv(dl) as Record<string, any>)['probeTopicPeers']();
+				await probeWaiting;
+				throw new CodedError(ErrorCodes.PEER_INVALID_REQUEST, 'refused', { cause: new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `expected ${A}, got another`) });
+			}
+		}
+		peers(dl).set('peer-refusing-001', new RefusingWhileProbing());
+		await dl.doWork();
+		expect(priv(dl)['errorCode']).toBeUndefined();
+		await probe;
+		expect(priv(dl)['errorCode']).toBeUndefined();
+		expect(ds.addedLishs.map(lish => lish.publisher)).toEqual([A]);
 		await dl.destroy();
 	});
 
 	it('probe: one pass refuses the forged peer and stores the genuine one', async () => {
 		const ds = new DataServer(createTestDB());
 		const stored = { ...manifest({ files: [] }), publisher: A } as IStoredLISH;
-		const forged = await sign(manifest({ name: 'Forged' }), keyQ);
+		const forged = await signKeepingID(manifest({ name: 'Forged' }), keyQ);
 		const genuine = await sign(manifest(), keyA);
 		const network = servingNetworkOf([
 			{ peer: 'peer-forged-0001', manifest: () => forged },

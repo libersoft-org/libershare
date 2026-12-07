@@ -1,4 +1,5 @@
-import type { Downloader } from '../../../src/protocol/downloader.ts';
+import { afterAll, beforeAll } from 'bun:test';
+import { Downloader } from '../../../src/protocol/downloader.ts';
 import type { IStoredLISH, LISHid, ChunkID } from '@shared';
 import type { MissingChunk } from '../../../src/lish/data-server.ts';
 import type { ChunkSlot } from '../../../src/db/lishs-chunks.ts';
@@ -126,6 +127,16 @@ export class MockDataServer {
 		return this.storedLishs.get(lishID) ?? null;
 	}
 
+	getPublisher(lishID: LISHid): string | null | undefined {
+		const stored = this.storedLishs.get(lishID);
+		return stored ? (stored.publisher ?? null) : undefined;
+	}
+
+	/** Every item of this mock counts as verified, so the publisher it names is the verified one. */
+	getNamedPublisher(lishID: LISHid): string | null | undefined {
+		return this.getPublisher(lishID);
+	}
+
 	isCompleteLISH(lish: IStoredLISH): boolean {
 		return this.completeLishs.has(lish.id);
 	}
@@ -155,4 +166,27 @@ export function makeMissingChunk(chunkID: ChunkID, fileIndex = 0, chunkIndex = 0
 /** Access private members for test assertions. */
 export function priv(d: Downloader): Record<string, unknown> {
 	return d as unknown as Record<string, unknown>;
+}
+
+/** Wait for the discovery rounds and reconnects the downloader started on its own to end. */
+export async function roundsEnded(d: Downloader): Promise<void> {
+	const active = priv(d)['activeLifecyclePromises'] as Set<Promise<unknown>>;
+	while (active.size > 0) await Promise.allSettled([...active]);
+}
+
+/** As {@link roundsEnded}, and also for the wait for HAVE answers that follows a manifest refusal. */
+export async function settled(d: Downloader): Promise<void> {
+	const active = priv(d)['activeLifecyclePromises'] as Set<Promise<unknown>>;
+	while (active.size > 0 || priv(d)['refusalGraceTimer']) {
+		if (active.size > 0) await Promise.allSettled([...active]);
+		else await Bun.sleep(5);
+	}
+}
+
+/** Cut the wait for HAVE answers short for the tests of one file: they only need it to pass. */
+export function shortHaveGrace(ms = 30): void {
+	const statics = Downloader as unknown as { HAVE_GRACE_MS: number };
+	const original = statics.HAVE_GRACE_MS;
+	beforeAll(() => void (statics.HAVE_GRACE_MS = ms));
+	afterAll(() => void (statics.HAVE_GRACE_MS = original));
 }

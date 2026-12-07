@@ -315,6 +315,7 @@
 		align-items: center;
 		height: 100%;
 		padding: 2vh;
+		box-sizing: border-box;
 		gap: 1vh;
 		overflow-y: auto;
 	}

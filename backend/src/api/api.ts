@@ -165,13 +165,16 @@ const MAX_QUEUED_IMPORTS = 8;
  * neighbours — so they ran beside a serialised parse and undid the point of the
  * lock. A name cannot be forgotten in the same way.
  *
+ * `lishs.inspectFile` and `lishs.inspectFileChecksums` parse a .lish file just
+ * as an import does, only to show it, so they queue on the same lock.
+ *
  * `parseFromUpload` is the one exclusion: it reaches the same lock further down,
  * inside `withFile`, where it also keeps the upload's disk accounting open while
  * it waits. Taking a non-reentrant mutex twice would deadlock the first upload
  * import.
  */
 export function isSerialisedImport(method: string): boolean {
-	return /\.(parseFrom|importFrom)/.test(method) && !method.endsWith('.parseFromUpload');
+	return /\.(parseFrom|importFrom|inspectFile)/.test(method) && !method.endsWith('.parseFromUpload');
 }
 
 /**
@@ -345,7 +348,14 @@ export class APIServer {
 		const _datasets = initDatasetsHandlers(this.dataServer);
 		const _fs = initFsHandlers();
 		this._upload = initUploadHandlers(dataDir, {}, this.importLock);
-		const _lishs = initLISHsHandlers(this.dataServer, emitTo, broadcastFn, this.settings, lish => this.networks.getNetwork().signManifest(lish));
+		const _lishs = initLISHsHandlers(
+			this.dataServer,
+			emitTo,
+			broadcastFn,
+			this.settings,
+			lish => this.networks.getNetwork().signManifest(lish),
+			() => this.networks.getNetwork().assertCanSign()
+		);
 		const _lishnets = initLISHnetsHandlers(this.networks, this.dataServer, broadcastFn, this.settings, _lishs.importManifestAdmitted, _lishs.runMutation, this.peerReadAbort.signal);
 		this.catalog = new CatalogService({
 			db: getDatabase(),
@@ -551,12 +561,18 @@ export class APIServer {
 			'lishs.exportAllToFile': _lishs.exportAllToFile,
 			'lishs.backup': _lishs.backup,
 			'lishs.create': _lishs.create,
+			'lishs.createSigned': (p, client) => {
+				if (p.sign !== true) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'sign must be true');
+				return _lishs.create(p, client);
+			},
 			'lishs.delete': _lishs.delete,
 			'lishs.importFromFile': _lishs.importFromFile,
 			'lishs.importFromJSON': _lishs.importFromJSON,
 			'lishs.importFromURL': _lishs.importFromURL,
+			'lishs.answerUnverified': _lishs.answerUnverified,
 			'lishs.parseFromFile': _lishs.parseFromFile,
 			'lishs.inspectFile': _lishs.inspectFile,
+			'lishs.inspectFileChecksums': _lishs.inspectFileChecksums,
 			'lishs.parseFromUpload': (p, client) => this._upload.withFile(p, client, filePath => _lishs.parseFromFile({ filePath })),
 			'lishs.parseFromJSON': _lishs.parseFromJSON,
 			'lishs.parseFromURL': _lishs.parseFromURL,

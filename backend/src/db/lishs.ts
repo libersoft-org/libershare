@@ -1,5 +1,5 @@
 import { type Database } from 'bun:sqlite';
-import { CodedError, ErrorCodes, type IStoredLISH, type LISHid } from '@shared';
+import { CodedError, ErrorCodes, isVerifiedLISH, type IStoredLISH, type LISHChecks, type LISHid } from '@shared';
 import { getInternalID } from './lishs-schema.ts';
 import { getLISH } from './lishs-queries.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
@@ -92,22 +92,46 @@ export interface AddLISHOptions {
 	readonly requireNew?: boolean;
 	/** Whose history the ID is checked against and recorded in; {@link LOCAL_LISH_SCOPE} when omitted. */
 	readonly scope?: string;
+	/**
+	 * What checking the manifest found when the user added it. A manifest that claimed a signature
+	 * and failed a check is stored as it came, and these failed checks are what tells it from a
+	 * verified one; without them the row keeps what it has.
+	 */
+	readonly checks?: LISHChecks;
+}
+
+/** The two checks of a signed manifest as bits: 1 the signature matches, 2 the ID belongs to the publisher. */
+function failedChecksBits(checks: LISHChecks): number | null {
+	if (!checks.signed || isVerifiedLISH(checks)) return null;
+	return (checks.signatureValid ? 1 : 0) | (checks.idMatchesPublisher ? 2 : 0);
+}
+
+/** How a refusal names a publisher: unsigned, verified, or only named by a manifest that failed a check. */
+export function describePublisher(publisher: string | null, verified: boolean): string {
+	if (publisher === null) return 'unsigned';
+	return verified ? publisher : `${publisher} (not verified)`;
 }
 
 export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions = {}): void {
 	const tx = db.transaction(() => {
 		// The final check against concurrent writers: whatever was verified before an await, the row
-		// as it is now decides. An item keeps its publisher (or stays unsigned) for its whole life.
-		const stored = db.query<{ publisher: string | null }, [string]>('SELECT publisher FROM lishs WHERE lish_id = ?').get(lish.id);
+		// as it is now decides. An item keeps for its whole life the publisher its manifest names
+		// (or stays unsigned), and whether that publisher was verified.
+		const stored = db.query<{ publisher: string | null; signature_checks: number | null }, [string]>('SELECT publisher, signature_checks FROM lishs WHERE lish_id = ?').get(lish.id);
 		if (stored && options.requireNew) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		const publisher = lish.publisher ?? null;
-		if (stored && stored.publisher !== publisher) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${stored.publisher ?? 'unsigned'}, received ${publisher ?? 'unsigned'}`);
+		// A write that gives no checks comes from a caller that takes only verified or unsigned manifests.
+		const verified = publisher !== null && (options.checks === undefined || isVerifiedLISH(options.checks));
+		if (stored && (stored.publisher !== publisher || (stored.publisher !== null && stored.signature_checks === null) !== verified)) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${describePublisher(stored.publisher, stored.signature_checks === null)}, received ${describePublisher(publisher, verified)}`);
+		// Only a signed manifest has a nonce, and only there is its shape checked: whatever an unsigned
+		// one carries under that name is not stored.
+		const nonce = publisher !== null ? (lish.nonce ?? null) : null;
 		const manifestHash = catalogManifestHash(lish);
 		recordLishID(db, lish.id as LISHid, manifestHash, options.scope ?? LOCAL_LISH_SCOPE);
 		// Upsert main record — preserves upload_enabled/download_enabled on conflict
 		db.run(
-			`INSERT INTO lishs (lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature, manifest_hash)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`INSERT INTO lishs (lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature, version, nonce, manifest_hash)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(lish_id) DO UPDATE SET
 			   name = excluded.name,
 			   description = excluded.description,
@@ -118,12 +142,15 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 			   final_directory = excluded.final_directory,
 			   publisher = excluded.publisher,
 			   signature = excluded.signature,
+			   version = excluded.version,
+			   nonce = excluded.nonce,
 			   manifest_hash = excluded.manifest_hash`,
-			[lish.id, lish.name ?? null, lish.description ?? null, lish.created ?? null, lish.chunkSize, lish.checksumAlgo, lish.directory ?? null, lish.finalDirectory ?? null, publisher, lish.signature ?? null, manifestHash]
+			[lish.id, lish.name ?? null, lish.description ?? null, lish.created ?? null, lish.chunkSize, lish.checksumAlgo, lish.directory ?? null, lish.finalDirectory ?? null, publisher, lish.signature ?? null, lish.version ?? null, nonce, manifestHash]
 		);
+		if (options.checks) db.run('UPDATE lishs SET signature_checks = ? WHERE lish_id = ?', [failedChecksBits(options.checks), lish.id]);
 		// A signed body is replaced whole: a collection it leaves out is empty, never "keep the old
 		// rows", or the stored body would no longer match its signature.
-		if (lish.signature !== undefined) lish = { ...lish, files: lish.files ?? [], directories: lish.directories ?? [], links: lish.links ?? [] };
+		if (lish.signature !== undefined) lish = { ...lish, files: lish.files ?? [], directories: lish.directories ?? [] };
 		const internalID = getInternalID(db, lish.id as LISHid)!;
 
 		// Replace child records only when replacement data is provided (prevents wiping download progress)
@@ -148,17 +175,6 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 					`INSERT INTO lishs_directories (id_lishs, path, permissions, modified, created)
 					 VALUES (?, ?, ?, ?, ?)`,
 					[internalID, dir.path, dir.permissions ?? null, dir.modified ?? null, dir.created ?? null]
-				);
-			}
-		}
-
-		if (lish.links) {
-			db.run('DELETE FROM lishs_links WHERE id_lishs = ?', [internalID]);
-			for (const link of lish.links) {
-				db.run(
-					`INSERT INTO lishs_links (id_lishs, path, target, hardlink, modified, created)
-					 VALUES (?, ?, ?, ?, ?, ?)`,
-					[internalID, link.path, link.target, link.hardlink ? 1 : 0, link.modified ?? null, link.created ?? null]
 				);
 			}
 		}

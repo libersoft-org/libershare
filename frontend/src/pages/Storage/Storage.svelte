@@ -53,16 +53,15 @@
 	let importFilePath = $state('');
 	let ImportComponent = $derived(SPECIAL_FILE_TYPES.find(t => t.mode === importMode)?.component as Component<any> | undefined);
 
-	// A LISH file opens on what it contains and whether its signature holds; importing is the next step.
+	// A LISH file opens on what it contains; importing it is the next step.
 	let lishInfoPath = $state('');
 	// The browser is rebuilt on return, so it reopens the folder of the file opened last, with that file selected.
 	let openedFrom = $state<{ dir: string; file: string } | null>(null);
 
 	const specialFileTypes = SPECIAL_FILE_TYPES.map(t => ({
 		extensions: t.extensions as unknown as string[],
-		onOpen: (path: string): void => {
-			const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-			openedFrom = cut > 0 ? { dir: path.slice(0, cut), file: path.slice(cut + 1) } : null;
+		onOpen: (path: string, dir: string, file: string): void => {
+			openedFrom = { dir, file };
 			if (t.mode === 'lish') {
 				lishInfoPath = path;
 				pushBreadcrumb(tt('lish.fileInfo'));

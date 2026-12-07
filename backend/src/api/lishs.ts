@@ -1,7 +1,7 @@
 import { type DataServer } from '../lish/data-server.ts';
-import { type ILISH, type IStoredLISH, type ILISHFileInspection, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, isSignedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName } from '@shared';
+import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
-import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, runVerification, summarizeManifest } from '../lish/lish.ts';
+import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE } from '@shared';
 import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
@@ -10,13 +10,12 @@ import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } fro
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
-import { openDataset, createDataset, type DatasetRoot } from '../lish/safe-dataset-files.ts';
-import type { DatasetLinkBinding } from '../db/lishs-link-bindings.ts';
+import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
+import { describePublisher, LOCAL_LISH_SCOPE } from '../db/lishs.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
-import { assertExpectedPublisher, verifyManifestSignature, type ExpectedPublisher } from '../lish/manifest-signature.ts';
+import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
-import { LOCAL_LISH_SCOPE } from '../db/lishs.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -36,26 +35,37 @@ interface CreateLISHParams {
 	/** Sign the new manifest as its publisher with the node identity. */
 	sign?: boolean;
 }
-interface ImportFromFileParams {
+/** How a manifest already in hand is imported. */
+export interface ImportManifestOptions {
+	overwrite?: boolean | undefined;
+	enableSharing?: boolean | undefined;
+	enableDownloading?: boolean | undefined;
+	/** Publisher the manifest must name; a different one is refused. */
+	expectedPublisher?: ExpectedPublisher;
+	/** The user already agreed to add the manifest even when it is not verified. */
+	acceptUnverified?: boolean | undefined;
+	/** History the ID is checked against and recorded in: a network ID for a library download, else the node's own. */
+	scope?: string | undefined;
+}
+interface ImportParams extends ImportManifestOptions {
+	downloadPath: string;
+}
+
+/**
+ * The options of an import request without the request itself: a manifest that waits for the
+ * user's answer keeps them, and must not keep the file content or JSON text it came in.
+ */
+function importOptions(p: ImportParams): ImportManifestOptions {
+	return { overwrite: p.overwrite, enableSharing: p.enableSharing, enableDownloading: p.enableDownloading, acceptUnverified: p.acceptUnverified };
+}
+interface ImportFromFileParams extends ImportParams {
 	filePath: string;
-	downloadPath: string;
-	overwrite?: boolean;
-	enableSharing?: boolean;
-	enableDownloading?: boolean;
 }
-interface ImportFromJSONParams {
+interface ImportFromJSONParams extends ImportParams {
 	json: string;
-	downloadPath: string;
-	overwrite?: boolean;
-	enableSharing?: boolean;
-	enableDownloading?: boolean;
 }
-interface ImportFromURLParams {
+interface ImportFromURLParams extends ImportParams {
 	url: string;
-	downloadPath: string;
-	overwrite?: boolean;
-	enableSharing?: boolean;
-	enableDownloading?: boolean;
 }
 interface ExportToFileParams {
 	lishID: string;
@@ -90,7 +100,8 @@ interface LISHsHandlers {
 	parseFromFile: (p: { filePath: string }) => Promise<ILISH[]>;
 	parseFromJSON: (p: { json: string }) => Promise<ILISH[]>;
 	parseFromURL: (p: { url: string }) => Promise<ILISH[]>;
-	inspectFile: (p: { filePath: string }) => Promise<ILISHFileInspection[]>;
+	inspectFile: (p: { filePath: string }) => Promise<ILISHFileInspectionResult>;
+	inspectFileChecksums: (p: { filePath: string; version: string; index: number; path: string }) => Promise<string[]>;
 	verify: (p: { lishID: string }) => Promise<SuccessResponse>;
 	verifyAll: () => Promise<SuccessResponse>;
 	stopVerify: (p: { lishID: string }) => Promise<SuccessResponse>;
@@ -107,24 +118,15 @@ interface LISHsHandlers {
 	finalizeDownload: (lishID: string) => Promise<SuccessResponse>; // Move from temp to final directory after download completes
 	/** Continue finalization for a transfer lifecycle admitted before mutation shutdown. */
 	finalizeDownloadAdmitted: (lishID: string) => Promise<SuccessResponse>;
-	importManifest: (lish: ILISH, downloadPath: string, opts?: { overwrite?: boolean; enableSharing?: boolean; enableDownloading?: boolean }) => Promise<ImportLISHResponse>; // Shared import entrypoint
+	importManifest: (lish: ILISH, downloadPath: string, opts?: ImportManifestOptions) => Promise<ImportLISHResponse>; // Shared import entrypoint
 	/** As {@link LISHsHandlers.importManifest}, for a caller that already holds mutation admission. */
 	importManifestAdmitted: (lish: ILISH, downloadPath: string, opts?: ImportManifestOptions) => Promise<ImportLISHResponse>;
+	answerUnverified: (p: { token: string; accept: boolean }) => Promise<ImportLISHResponse | null>;
 	pauseMutations: () => Promise<void>;
 	/** Pause verification without discarding the user's queue during a network restart. */
 	pauseForNetworkRestart: () => Promise<void>;
 	resumeMutations: () => void;
 	runMutation: <T>(operation: () => Promise<T>) => Promise<T>;
-}
-
-/** Options of {@link LISHsHandlers.importManifestAdmitted}. */
-export interface ImportManifestOptions {
-	overwrite?: boolean;
-	enableSharing?: boolean;
-	enableDownloading?: boolean;
-	expectedPublisher?: ExpectedPublisher;
-	/** History the ID is checked against and recorded in: a network ID for a library download, else the node's own. */
-	scope?: string;
 }
 
 /** Synchronous admission gate plus drain barrier for LISH state mutations. */
@@ -166,7 +168,11 @@ export class LISHMutationGate {
 /** Signs a manifest as its publisher; supplied by the running network, absent in tests without one. */
 export type ManifestSigner = (lish: ILISH) => Promise<ILISH>;
 
-export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcast: BroadcastFn, settings: Settings, signManifest?: ManifestSigner): LISHsHandlers {
+/**
+ * `checkSigner` throws what `signManifest` would throw right now, so a create that asks for a
+ * signature is refused before it hashes the whole dataset.
+ */
+export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcast: BroadcastFn, settings: Settings, signManifest?: ManifestSigner, checkSigner?: () => void): LISHsHandlers {
 	/**
 	 * Every creation admitted and not yet finished.
 	 *
@@ -189,6 +195,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 */
 	const currentCreation = new Map<unknown, AbortController>();
 	const mutationAdmission = new LISHMutationGate();
+	const admission = new ManifestAdmission<ImportLISHResponse>();
 
 	async function runMutation<T>(operation: () => Promise<T>): Promise<T> {
 		const leave = mutationAdmission.tryEnter();
@@ -268,6 +275,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function createWithController(p: CreateLISHParams, client: any, ac: AbortController): Promise<CreateLISHResponse> {
 		assert(p, ['dataPath']);
+		if (p.sign !== undefined && typeof p.sign !== 'boolean') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'sign must be a boolean');
 		const addToSharing = p.addToSharing ?? false;
 		const addToDownloading = p.addToDownloading ?? false;
 		const algorithm = p.algorithm ?? DEFAULT_ALGO;
@@ -295,17 +303,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const entries = await readdir(dataPath);
 			if (entries.length === 0) throw new CodedError(ErrorCodes.DIRECTORY_EMPTY);
 		}
+		if (p.sign) {
+			if (!signManifest) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
+			checkSigner?.();
+		}
 		console.log(`Creating LISH from: ${dataPath}, lishFile=${p.lishFile}, addToSharing=${addToSharing}, name=${p.name}, description=${p.description}`);
 		// 1. Create the LISH structure
 		let lish: IStoredLISH = await createLISH(dataPath, p.name, chunkSize, algorithm as any, threads, p.description, info => emit(client, 'lishs.create:progress', info), undefined, ac.signal);
-		// Only empty subfolders: no receiver could ever download such a LISH.
-		if (!lish.files?.length) throw new CodedError(ErrorCodes.DIRECTORY_EMPTY);
-		if (p.sign) {
-			if (!signManifest) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
+		// Checked again by the signer: the network can stop while the dataset is hashed.
+		if (p.sign && signManifest) {
 			lish = await signManifest(lish);
 			// Same check every receiver runs, so this node never publishes a signature it would refuse.
 			validateLISHStructure(lish, maxChunkSize);
-			await verifyManifestSignature(lish);
+			await ManifestAdmission.requireUnattended(lish);
 			if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		}
 		// 2. Export to .lish(.gz) file if requested
@@ -366,7 +376,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
 			clearBusy(p.lishID);
-			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish), dataServer.getDatasetLinkBindings(p.lishID)));
+			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
 				console.log(`✓ LISH deleted: ${p.lishID}`);
@@ -379,7 +389,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'deleting');
 			try {
-				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish), dataServer.getDatasetLinkBindings(p.lishID)));
+				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			} catch (error) {
 				clearBusy(p.lishID);
 				throw error;
@@ -398,7 +408,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * broadcasts, applies sharing/downloading flags, and starts verification.
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; scope?: string }): Promise<void> {
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; scope?: string }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
@@ -407,7 +417,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			await dataset.close();
 		}
-		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, scope: opts.scope ?? LOCAL_LISH_SCOPE });
+		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, scope: opts.scope ?? LOCAL_LISH_SCOPE, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
@@ -423,23 +433,45 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		enqueueVerification(lish.id);
 	}
 
-	async function importCommon(lish: ILISH, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean, expectedPublisher?: ExpectedPublisher, scope: string = LOCAL_LISH_SCOPE): Promise<ImportLISHResponse> {
+	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
+		const overwrite = opts.overwrite ?? false;
+		const scope = opts.scope ?? LOCAL_LISH_SCOPE;
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
-		const signature = await verifyManifestSignature(lish);
-		assertExpectedPublisher(signature, expectedPublisher);
-		// Owning the ID from here on: the stored state is re-read and a conflicting publisher refused
+		ManifestAdmission.assertExpected(lish, opts.expectedPublisher);
+		// Refused here as well as further on, so nobody is asked about an item that cannot be added anyway.
+		validateDatasetNamespace(lish);
+		datasetRootName(lish);
+		const refuseStored = (checks: LISHChecks): void => {
+			dataServer.assertLishIDFree(lish.id as LISHid, catalogManifestHash(lish), scope);
+			if (dataServer.getNamedPublisher(lish.id) === undefined) return;
+			if (!overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+			assertStoredPublisher(lish, checks);
+		};
+		// Owning the ID from there on: the stored state is re-read and a conflicting publisher refused
 		// before any existing work is stopped or any directory prepared.
-		return withLISHOwnership(lish.id, () => importOwned(lish, signature.signed ? signature.publisher : null, downloadPath, overwrite, enableSharing, enableDownloading, scope));
+		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading, scope)), refuseStored);
 	}
 
-	async function importOwned(lish: ILISH, publisher: string | null, downloadPath: string, overwrite: boolean, enableSharing: boolean | undefined, enableDownloading: boolean | undefined, scope: string): Promise<ImportLISHResponse> {
+	/**
+	 * A stored item keeps for life the publisher its manifest names and whether that publisher was
+	 * verified: refuse a manifest that differs in either from what the ID is stored with.
+	 */
+	function assertStoredPublisher(lish: ILISH, checks: LISHChecks): void {
+		const named = dataServer.getNamedPublisher(lish.id);
+		if (named === undefined) return;
+		const verified = dataServer.getPublisher(lish.id) != null;
+		const publisher = checks.signed ? lish.publisher! : null;
+		if (named !== publisher || verified !== isVerifiedLISH(checks)) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${describePublisher(named, verified)}, received ${describePublisher(publisher, isVerifiedLISH(checks))}`);
+	}
+
+	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing: boolean | undefined, enableDownloading: boolean | undefined, scope: string): Promise<ImportLISHResponse> {
 		const existing = dataServer.get(lish.id);
 		// Checked before anything is prepared on disk; the storing transaction checks it again.
 		dataServer.assertLishIDFree(lish.id as LISHid, catalogManifestHash(lish), scope);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
-		if (existing && (existing.publisher ?? null) !== publisher) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${existing.publisher ?? 'unsigned'}, received ${publisher ?? 'unsigned'}`);
+		assertStoredPublisher(lish, checks);
 		const dirName = datasetRootName(lish);
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
 		const destinationBase = await openDataset({ kind: 'explicit', path: finalRoot.base }, true);
@@ -466,6 +498,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const directory = datasetRootPath(root);
 		// Construct local state explicitly; imported root choices never grant authority.
 		const storedLISH: IStoredLISH = {
+			...(lish.version !== undefined ? { version: lish.version } : {}),
 			id: lish.id,
 			name: lish.name,
 			description: lish.description,
@@ -474,16 +507,37 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			checksumAlgo: lish.checksumAlgo,
 			files: lish.files ?? [],
 			directories: lish.directories ?? [],
-			links: lish.links ?? [],
 			directory,
 			...(enableDownloading ? { finalDirectory: datasetRootPath(finalRoot) } : {}),
-			...(publisher ? { publisher, signature: lish.signature! } : {}),
+			// A signed manifest is stored as it came, whatever its checks found: the failed checks are
+			// kept beside it, and nothing in what the user accepted is changed.
+			...(checks.signed ? { publisher: lish.publisher!, nonce: lish.nonce!, signature: lish.signature! } : {}),
 		};
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, scope });
+		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, scope });
 		return { lishID: lish.id, directory };
+	}
+
+	/** Import every manifest of one request, in order. */
+	async function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
+		const opts = importOptions(p);
+		// Taken out of the request here: what waits for the answer must not keep `p`, which for an
+		// import from JSON carries the whole text next to the manifests parsed from it.
+		const { downloadPath } = p;
+		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+			let lastResponse!: ImportLISHResponse;
+			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
+			return lastResponse;
+		};
+		if (lishs.length <= 1) return importAll(opts);
+		// With several in a request nothing is added before the user answers, and one question stands
+		// for all of them. The manifests wait here as they were read: the file or the address could
+		// hold something else by the time the answer comes.
+		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
+		for (const lish of lishs) validateLISHStructure(lish, maxChunkSize);
+		return admission.admitAll(lishs, opts.acceptUnverified === true, () => importAll({ ...opts, acceptUnverified: true }));
 	}
 
 	async function importFromFile(p: ImportFromFileParams): Promise<ImportLISHResponse> {
@@ -493,9 +547,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importFromFileAdmitted(p: ImportFromFileParams): Promise<ImportLISHResponse> {
 		assert(p, ['filePath', 'downloadPath']);
 		const lishs = await importLISHFromFile(Utils.expandHome(p.filePath));
-		let lastResponse!: ImportLISHResponse;
-		for (const lish of lishs) lastResponse = await importCommon(lish, p.downloadPath, p.overwrite ?? false, p.enableSharing, p.enableDownloading);
-		return lastResponse;
+		return importEach(lishs, p);
 	}
 
 	async function importFromJSON(p: ImportFromJSONParams): Promise<ImportLISHResponse> {
@@ -505,9 +557,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importFromJSONAdmitted(p: ImportFromJSONParams): Promise<ImportLISHResponse> {
 		assert(p, ['json', 'downloadPath']);
 		const lishs = parseLISHFromJSON(p.json);
-		let lastResponse!: ImportLISHResponse;
-		for (const lish of lishs) lastResponse = await importCommon(lish, p.downloadPath, p.overwrite ?? false, p.enableSharing, p.enableDownloading);
-		return lastResponse;
+		return importEach(lishs, p);
 	}
 
 	async function importFromURL(p: ImportFromURLParams): Promise<ImportLISHResponse> {
@@ -518,66 +568,96 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		assert(p, ['url', 'downloadPath']);
 		const content = await Utils.fetchURL(p.url);
 		const lishs = parseLISHFromJSON(content);
-		let lastResponse!: ImportLISHResponse;
-		for (const lish of lishs) lastResponse = await importCommon(lish, p.downloadPath, p.overwrite ?? false, p.enableSharing, p.enableDownloading);
-		return lastResponse;
+		return importEach(lishs, p);
 	}
 
 	/**
-	 * A preview never shows a signature it has not checked: a bad one fails the whole parse. A signed
-	 * manifest gets the full structural check first, as on import; unsigned previews stay as loose as before.
+	 * The user's answer about a manifest an import or an add from a peer is holding: `accept` adds
+	 * exactly that manifest, a refusal lets it go and returns `null`.
 	 */
-	async function verifiedPreview(lishs: ILISH[]): Promise<ILISH[]> {
+	async function answerUnverified(p: { token: string; accept: boolean }): Promise<ImportLISHResponse | null> {
+		assert(p, ['token']);
+		if (typeof p.token !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'token must be a string');
+		return admission.answer(p.token, p.accept === true, runMutation);
+	}
+
+	/**
+	 * A preview hands the manifests to the screen that imports them, so it checks only what would
+	 * make them unreadable: a signed manifest gets the full structural check, as on import; an
+	 * unsigned one stays as loose as before, except for a format version the import would refuse.
+	 * Whether a signature holds is decided when the item is added.
+	 */
+	function readablePreview(lishs: ILISH[]): ILISH[] {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		for (const lish of lishs) {
 			if (isSignedLISH(lish)) validateLISHStructure(lish, maxChunkSize);
-			await verifyManifestSignature(lish);
+			else checkManifestVersion(lish);
 		}
 		return lishs;
 	}
 
 	async function parseFromFile(p: { filePath: string }): Promise<ILISH[]> {
 		assert(p, ['filePath']);
-		return verifiedPreview(await importLISHFromFile(Utils.expandHome(p.filePath)));
+		return readablePreview(await importLISHFromFile(Utils.expandHome(p.filePath)));
+	}
+
+	/**
+	 * Unlike {@link parseFromFile}, each manifest is checked as an import would check it and a refused one
+	 * is reported per item instead of failing the whole file. Reads the file only; nothing is imported.
+	 */
+	async function inspectFile(p: { filePath: string }): Promise<ILISHFileInspectionResult> {
+		assert(p, ['filePath']);
+		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
+		const { manifests, version } = await readLISHFile(Utils.expandHome(p.filePath));
+		const items: ILISHFileInspection[] = [];
+		for (const data of manifests) {
+			try {
+				const lish = validateImportedLISH(data);
+				validateLISHStructure(lish, maxChunkSize);
+				const checks = await ManifestAdmission.check(lish);
+				// The import refuses these paths when it prepares the dataset; the check itself touches no disk.
+				validateDatasetNamespace(lish);
+				datasetRootName(lish);
+				items.push({ detail: summarizeManifest(lish, checks) });
+			} catch (error) {
+				if (error instanceof CodedError) items.push({ error: error.code, errorDetail: error.detail });
+				else throw error;
+			}
+		}
+		return { version, items };
+	}
+
+	/**
+	 * Chunk checksums of one file of the `index`-th manifest of a .lish / .lishs file, which
+	 * {@link inspectFile} leaves out to keep its answer small. Reads the file only. `version` is the
+	 * one {@link inspectFile} gave: a file rewritten since then is refused, so the checksums of another
+	 * manifest never show under the summary already on screen.
+	 */
+	async function inspectFileChecksums(p: { filePath: string; version: string; index: number; path: string }): Promise<string[]> {
+		assert(p, ['filePath', 'version', 'index', 'path']);
+		for (const name of ['version', 'path'] as const) if (typeof p[name] !== 'string' || p[name] === '') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `${name} must be a non-empty string`);
+		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
+		// Read whole again on every call: only hashing the current content proves it is still the version on screen.
+		// Each call holds the import lock for that read, so expanding many items of a large .lishs delays imports.
+		const { manifests, version } = await readLISHFile(Utils.expandHome(p.filePath));
+		if (version !== p.version) throw new CodedError(ErrorCodes.LISH_FILE_CHANGED, p.filePath);
+		if (!Number.isSafeInteger(p.index) || p.index < 0 || p.index >= manifests.length) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `index ${p.index} is not an item of the file`);
+		const lish = validateImportedLISH(manifests[p.index]);
+		validateLISHStructure(lish, maxChunkSize);
+		const file = lish.files?.find(f => f.path === p.path);
+		if (!file) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `${p.path} is not a file of item ${p.index}`);
+		return file.checksums;
 	}
 
 	async function parseFromJSON(p: { json: string }): Promise<ILISH[]> {
 		assert(p, ['json']);
-		return verifiedPreview(parseLISHFromJSON(p.json));
+		return readablePreview(parseLISHFromJSON(p.json));
 	}
 
 	async function parseFromURL(p: { url: string }): Promise<ILISH[]> {
 		assert(p, ['url']);
 		const content = await Utils.fetchURL(p.url);
-		return verifiedPreview(parseLISHFromJSON(content));
-	}
-
-	/**
-	 * Unlike {@link parseFromFile}, a refused manifest is reported per item instead of failing the
-	 * whole file, so the user sees what the file claims next to why it does not hold.
-	 */
-	async function inspectFile(p: { filePath: string }): Promise<ILISHFileInspection[]> {
-		assert(p, ['filePath']);
-		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
-		return Promise.all(
-			(await importLISHFromFile(Utils.expandHome(p.filePath))).map(async (lish): Promise<ILISHFileInspection> => {
-				try {
-					validateLISHStructure(lish, maxChunkSize);
-				} catch (error) {
-					if (error instanceof CodedError) return { signature: 'invalid', error: error.code };
-					throw error;
-				}
-				const { publisher: _claimed, ...withoutPublisher } = lish;
-				try {
-					const state = await verifyManifestSignature(lish);
-					return state.signed ? { signature: 'valid', detail: summarizeManifest(lish) } : { signature: 'unsigned', detail: summarizeManifest(withoutPublisher) };
-				} catch (error) {
-					// The body is structurally sound, so show it; only the publisher claim is withheld.
-					if (error instanceof CodedError) return { signature: 'invalid', error: error.code, detail: summarizeManifest(withoutPublisher) };
-					throw error;
-				}
-			})
-		);
+		return readablePreview(parseLISHFromJSON(content));
 	}
 
 	// Verification queue — only one verification runs at a time during normal use.
@@ -836,13 +916,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			assertOwner();
 			setBusy(p.lishID, 'moving');
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: true });
-			const commit = (bindings?: readonly DatasetLinkBinding[]): void => {
+			const commit = (): void => {
 				assertOwner();
-				dataServer.relocateDataset(p.lishID, root, false, bindings);
+				dataServer.relocateDataset(p.lishID, root);
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => moveDatasetData(lish, storedRoot(lish), root, commit, progress => broadcast('lishs:move:progress', { lishID: p.lishID, ...progress }), 'source', dataServer.getDatasetLinkBindings(p.lishID)));
+				const result = await withChunkFilesClosed(p.lishID, () => moveDatasetData(lish, storedRoot(lish), root, commit, progress => broadcast('lishs:move:progress', { lishID: p.lishID, ...progress }), 'source'));
 				reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -901,12 +981,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					lish,
 					storedRoot(lish),
 					targetRoot,
-					bindings => {
-						dataServer.relocateDataset(lishID, targetRoot, true, bindings);
+					() => {
+						dataServer.relocateDataset(lishID, targetRoot, true);
 					},
 					progress => broadcast('lishs:move:progress', { lishID, ...progress }),
-					'manifest',
-					dataServer.getDatasetLinkBindings(lishID)
+					'manifest'
 				)
 			);
 			reportMoveCleanup(lishID, finalDir, result);
@@ -926,16 +1005,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	async function importManifest(lish: ILISH, downloadPath: string, opts?: { overwrite?: boolean; enableSharing?: boolean; enableDownloading?: boolean }): Promise<ImportLISHResponse> {
+	async function importManifest(lish: ILISH, downloadPath: string, opts?: ImportManifestOptions): Promise<ImportLISHResponse> {
 		return runMutation(() => importManifestAdmitted(lish, downloadPath, opts));
 	}
 
 	async function importManifestAdmitted(lish: ILISH, downloadPath: string, opts?: ImportManifestOptions): Promise<ImportLISHResponse> {
-		return importCommon(lish, downloadPath, opts?.overwrite ?? false, opts?.enableSharing, opts?.enableDownloading, opts?.expectedPublisher, opts?.scope);
+		return importCommon(lish, downloadPath, opts);
 	}
 
 	async function pauseMutations(): Promise<void> {
 		await mutationAdmission.closeAndDrain();
+		// A question left open is about a state that maintenance is about to change or wipe. Cleared
+		// only now: an import already past the gate may still raise one while it drains.
+		admission.clear();
 	}
 
 	async function pauseForNetworkRestart(): Promise<void> {
@@ -957,5 +1039,5 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
-	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, parseFromFile, parseFromJSON, parseFromURL, inspectFile, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
+	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
 }

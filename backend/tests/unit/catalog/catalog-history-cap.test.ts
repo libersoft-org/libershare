@@ -17,7 +17,7 @@ const founder = await identity(110);
 const spammer = await identity(111);
 const KEY: CatalogKey = { networkID: NETWORK_A, genesis: catalogGenesisHash(NETWORK_A) };
 const services: CatalogService[] = [];
-const lish = (id: string): IStoredLISH => ({ id, name: id, created: '2026-11-02T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['aa'] }], directories: [], links: [] }) as IStoredLISH;
+const lish = (id: string): IStoredLISH => ({ id, name: id, created: '2026-11-02T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['aa'] }], directories: [] }) as IStoredLISH;
 
 afterEach(async () => {
 	for (const service of services.splice(0)) await service.stop();

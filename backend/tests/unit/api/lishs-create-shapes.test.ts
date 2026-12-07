@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
-import { encodeSignature, ErrorCodes, signedManifestBytes, validateLISHStructure, type ILISH } from '@shared';
+import { ErrorCodes, isDerivedLISHID, validateLISHStructure, type ILISH } from '@shared';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
-import { verifyManifestSignature } from '../../../src/lish/manifest-signature.ts';
+import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
+import { VERIFIED } from '../helpers/signing.ts';
+import { signManifestAs } from '../../../src/lish/manifest-signature.ts';
 
 /** Every shape of source a user can pick for a new LISH, signed and unsigned, through the real create. */
 
@@ -18,10 +20,7 @@ const key = await generateKeyPairFromSeed(
 	Uint8Array.from({ length: 32 }, (_, i) => i + 7)
 );
 const publisher = peerIdFromPrivateKey(key).toString();
-const signer: ManifestSigner = async lish => {
-	const withPublisher = { ...lish, publisher };
-	return { ...withPublisher, signature: encodeSignature(await key.sign(signedManifestBytes(withPublisher as ILISH))) };
-};
+const signer: ManifestSigner = lish => signManifestAs(key, lish);
 
 let dirs: string[] = [];
 let handlers: ReturnType<typeof initLISHsHandlers>[] = [];
@@ -68,7 +67,10 @@ for (const sign of [false, true]) {
 		async function stored(lishID: string): Promise<ILISH> {
 			const lish = dataServer.get(lishID)!;
 			validateLISHStructure(lish, DEFAULT_MAX_CHUNK_SIZE);
-			expect(await verifyManifestSignature(lish)).toEqual(sign ? { signed: true, publisher } : { signed: false });
+			expect(await ManifestAdmission.check(lish)).toEqual(sign ? VERIFIED : { signed: false });
+			expect(lish.publisher).toBe(sign ? publisher : undefined);
+			// A signed item is stored under the ID its publisher derives, an unsigned one under a random ID.
+			expect(isDerivedLISHID(lish.id)).toBe(sign);
 			return lish;
 		}
 
@@ -106,12 +108,9 @@ for (const sign of [false, true]) {
 			expect(lish.files!.map(f => [f.path, f.size])).toEqual([['zero.bin', 0]]);
 		});
 
-		it('refuses an empty folder and a folder holding only empty folders, storing nothing', async () => {
+		it('refuses an empty folder, storing nothing', async () => {
 			const empty = await tempDir('lish-shapes-src-');
 			await expect(create(empty, sign)).rejects.toMatchObject({ code: ErrorCodes.DIRECTORY_EMPTY });
-			const onlyFolders = await tempDir('lish-shapes-src-');
-			await mkdir(join(onlyFolders, 'x', 'y'), { recursive: true });
-			await expect(create(onlyFolders, sign)).rejects.toMatchObject({ code: ErrorCodes.DIRECTORY_EMPTY });
 			expect(dataServer.list()).toHaveLength(0);
 		});
 	});

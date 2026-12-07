@@ -46,8 +46,11 @@ describe('catalog hashes', () => {
 	it('pin one exact manifest version', () => {
 		const lish = { id: 'x', created: '2026-11-02T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a', size: 1, checksums: ['aa'] }] } as ILISH;
 		const hash = catalogManifestHash(lish);
-		expect(hash).toBe(sha256('libershare/catalog-manifest/v1\n{"checksumAlgo":"sha256","chunkSize":4,"created":"2026-11-02T10:00:00.000Z","directories":[],"files":[{"checksums":["aa"],"path":"a","size":1}],"id":"x","links":[]}'));
+		expect(hash).toBe(sha256('libershare/catalog-manifest/v1\n{"checksumAlgo":"sha256","chunkSize":4,"created":"2026-11-02T10:00:00.000Z","directories":[],"files":[{"checksums":["aa"],"path":"a","size":1}],"id":"x"}'));
 		expect(catalogManifestHash({ ...lish, directory: '/local', chunks: ['aa'] } as ILISH)).toBe(hash);
+		// Storage keeps a nonce only with a publisher, so an unsigned manifest hashes the same with one.
+		expect(catalogManifestHash({ ...lish, nonce: 'AAAAAAAAAAAAAAAAAAAAAA' })).toBe(hash);
+		expect(catalogManifestHash({ ...lish, publisher: 'p', nonce: 'AAAAAAAAAAAAAAAAAAAAAA' })).not.toBe(catalogManifestHash({ ...lish, publisher: 'p', nonce: 'AAAAAAAAAAAAAAAAAAAAAQ' }));
 		expect(catalogManifestHash({ ...lish, name: 'renamed' })).not.toBe(hash);
 	});
 });

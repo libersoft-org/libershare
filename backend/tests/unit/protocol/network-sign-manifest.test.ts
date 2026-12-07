@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'bun:test';
 import { generateKeyPair, generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
-import { ErrorCodes, type ILISH } from '@shared';
+import { ErrorCodes, isDerivedLISHID, type ILISH } from '@shared';
 import { Network } from '../../../src/protocol/network.ts';
-import { verifyManifestSignature } from '../../../src/lish/manifest-signature.ts';
+import { deriveLISHID } from '../../../src/lish/lish-id.ts';
+import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
+import { VERIFIED } from '../helpers/signing.ts';
 
 /** `signManifest` runs on the live identity; a stand-in `this` supplies just that state. */
 function signWith(state: { node: unknown; currentPrivateKey: unknown; lifecycle?: string }, lish: ILISH): Promise<ILISH> {
 	// The same object, not a copy: a test that swaps the identity mid-sign must reach the signer.
-	const self = Object.assign(state, { lifecycle: state.lifecycle ?? 'running', isRunning: Network.prototype.isRunning });
+	const self = Object.assign(state, { lifecycle: state.lifecycle ?? 'running', isRunning: Network.prototype.isRunning, signingKey: (Network.prototype as any).signingKey });
 	return Network.prototype.signManifest.call(self as never, lish);
 }
 
@@ -31,15 +33,20 @@ describe('Network.signManifest', () => {
 		});
 		const signed = await signWith(state, manifest);
 		expect(signed.publisher).toBe(peerIdFromPrivateKey(first).toString());
-		expect(await verifyManifestSignature(signed)).toEqual({ signed: true, publisher: signed.publisher! });
-		expect(Object.keys(signed).sort()).toEqual([...Object.keys(manifest), 'publisher', 'signature'].sort());
+		expect(await ManifestAdmission.check(signed)).toEqual(VERIFIED);
+		expect(Object.keys(signed).sort()).toEqual([...new Set([...Object.keys(manifest), 'version', 'publisher', 'nonce', 'signature'])].sort());
+		// The ID the manifest came with is replaced by the one the signing key derives.
+		expect(signed.id).not.toBe(manifest.id);
+		expect(signed.id).toBe(deriveLISHID(signed.publisher!, signed.nonce!));
+		expect(isDerivedLISHID(signed.id)).toBe(true);
+		expect(signed.version).toBe(1);
 	});
 
 	it('replaces an earlier signature instead of keeping a stale one', async () => {
 		const key = await generateKeyPair('Ed25519');
 		const once = await signWith({ node: {}, currentPrivateKey: key }, manifest);
 		const again = await signWith({ node: {}, currentPrivateKey: key }, { ...once, name: 'Renamed' });
-		expect(await verifyManifestSignature(again)).toEqual({ signed: true, publisher: once.publisher! });
+		expect(await ManifestAdmission.check(again)).toEqual(VERIFIED);
 	});
 
 	it('refuses a key type that cannot produce an Ed25519 signature', async () => {

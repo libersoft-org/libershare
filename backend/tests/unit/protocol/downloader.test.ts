@@ -1,10 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
 import { Downloader } from '../../../src/protocol/downloader.ts';
+import { defaultChunkInflightBudgetBytes } from '../../../src/settings.ts';
+import type { HaveAnnouncement } from '../../../src/protocol/lish-protocol.ts';
 import type { IStoredLISH, LISHid, ChunkID } from '@shared';
 import { CodedError, ErrorCodes } from '@shared';
 import type { MissingChunk } from '../../../src/lish/data-server.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
-import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv } from './downloader-test-helpers.ts';
+import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv, settled, shortHaveGrace } from './downloader-test-helpers.ts';
+
+shortHaveGrace();
 describe('Downloader – static speed limit', () => {
 	afterEach(() => {
 		// Reset static limit between tests
@@ -729,43 +736,168 @@ describe('Downloader – oversized manifest across peers', () => {
 		expect(priv(dl)['errorCode']).toBeUndefined();
 	});
 
-	it('surfaces the terminal error when the only peer returns an over-limit manifest', async () => {
+	it.each([true, false])('waits for a pending HAVE connection before reporting the manifest refusal (connects: %p)', async connects => {
+		const ds = new MockDataServer();
+		const dl = awaitingManifestDownloader(ds);
+		const peerManager = priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient>; hasCapacity: () => boolean };
+		peerManager.hasCapacity = () => true;
+		const peers = peerManager.peers;
+		const dialStarted = Promise.withResolvers<void>();
+		const dialing = Promise.withResolvers<void>();
+		const peerID = 'peer-connecting';
+		const next = new MockLISHClient();
+		next.requestManifestResult = { ...makeLISH(), id: 'test-oversized-lish' };
+		priv(dl)['connectToPeer'] = async () => {
+			dialStarted.resolve();
+			await dialing.promise;
+			if (!connects) throw new Error('connection timed out');
+			peers.set(peerID, next);
+		};
+		const doWork = dl.doWork.bind(dl);
+		let announcedWork: Promise<void> | undefined;
+		dl.doWork = () => (announcedWork = doWork());
+		const announcements = priv(dl) as { onHaveAnnouncement(announcement: HaveAnnouncement): Promise<void> };
+		const have = announcements.onHaveAnnouncement({ lishID: 'test-oversized-lish', peerID, multiaddrs: [], chunks: 'all' });
+		try {
+			try {
+				await Promise.race([
+					dialStarted.promise,
+					have.then(() => {
+						throw new Error('HAVE finished without connecting');
+					}),
+				]);
+				peers.set('peer-oversized-1', oversizedClient());
+				await doWork();
+				expect(dl.getError()).toBeNull();
+			} finally {
+				dialing.resolve();
+				await have;
+				await announcedWork;
+			}
+			// The refusal is reported only after the downloader has asked around once more.
+			await settled(dl);
+			if (connects) {
+				expect(ds.addedLishs).toHaveLength(1);
+				expect(dl.getError()).toBeNull();
+			} else {
+				expect(dl.getError()?.code).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
+			}
+		} finally {
+			await dl.destroy();
+		}
+	});
+
+	it('surfaces the terminal error when the only peer returns an over-limit manifest and asking around finds no other', async () => {
 		const ds = new MockDataServer();
 		const dl = awaitingManifestDownloader(ds);
 		const peers = (priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient> }).peers;
 		peers.set('peer-oversized-1', oversizedClient());
 
 		await dl.doWork();
+		// One peer's word does not end the download: first a discovery round asks around.
+		expect(dl.getError()).toBeNull();
+		expect(priv(dl)['discoveryRoundsBegun']).toBe(1);
+		await settled(dl);
 
 		expect(ds.addedLishs.length).toBe(0); // nothing imported
 		expect(peers.size).toBe(0); // the over-limit peer dropped
 		expect(priv(dl)['state']).toBe('error');
 		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
 	});
-});
 
-describe('Downloader – manifest without files', () => {
-	it('drops the peer instead of asking it again on every pass, and takes the manifest from the next one', async () => {
+	it('waits for a peer that is about to reconnect before reporting the manifest refusal', async () => {
 		const ds = new MockDataServer();
-		const dl = new Downloader('/tmp/dl-no-files', new MockNetwork() as never, ds as never, 'net-001');
-		const p = priv(dl);
-		p['state'] = 'awaiting-manifest';
-		p['needsManifest'] = true;
-		p['lish'] = null;
-		p['lishID'] = 'test-no-files-lish';
+		const dl = awaitingManifestDownloader(ds);
 		const peers = (priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient> }).peers;
-		const empty = new MockLISHClient();
-		const { files: _files, ...withoutFiles } = makeLISH();
-		empty.requestManifestResult = withoutFiles;
-		const good = new MockLISHClient();
-		good.requestManifestResult = makeLISH();
-		peers.set('peer-no-files-01', empty);
-		peers.set('peer-valid-00001', good);
+		peers.set('peer-oversized-1', oversizedClient());
+		// An honest peer lost its connection a moment ago; its reconnect is scheduled.
+		const reconnect = setTimeout(() => {}, 60_000);
+		(priv(dl)['reconnectTimers'] as Set<unknown>).add(reconnect);
+		try {
+			await dl.doWork();
+			await settled(dl);
+			expect(dl.getError()).toBeNull();
+			expect(priv(dl)['state']).toBe('awaiting-manifest');
+			expect(priv(dl)['discoveryRoundsBegun']).toBe(0);
+		} finally {
+			await dl.destroy();
+		}
+	});
+
+	it('forgets a refusal once another peer has supplied the manifest', async () => {
+		const ds = new MockDataServer();
+		const dl = awaitingManifestDownloader(ds);
+		const peers = (priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient> }).peers;
+		const second = new MockLISHClient();
+		second.requestManifestResult = makeLISH();
+		peers.set('peer-oversized-1', oversizedClient());
+		peers.set('peer-valid-00001', second);
 
 		await dl.doWork();
 
-		expect(peers.has('peer-no-files-01')).toBe(false);
-		expect(ds.addedLishs.length).toBe(1);
+		// A manifest asked for again later must not fail over what a dropped peer once claimed.
+		expect(priv(dl)['manifestRefusal']).toBeNull();
+	});
+});
+
+describe('Downloader – chunk larger than the in-flight budget', () => {
+	// One chunk above the default budget, whatever this machine's memory makes it, and a 100 B tail. Sizes only: no data is moved.
+	const HUGE = 2 * defaultChunkInflightBudgetBytes();
+	const big = makeMissingChunk('big-chunk' as ChunkID, 0, 0);
+	const tail = makeMissingChunk('tail-chunk' as ChunkID, 0, 1);
+	let dir: string;
+	let wants = 0;
+	let allocations = 0;
+	let dl: Downloader;
+	let ds: MockDataServer;
+
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), 'dl-budget-'));
+		wants = 0;
+		allocations = 0;
+		const net = new MockNetwork();
+		net.broadcast = async (): Promise<void> => {
+			wants++;
+		};
+		ds = new MockDataServer();
+		ds.missingChunks = [big, tail];
+		ds.allChunkCount = 2;
+		dl = new Downloader(join(dir, 'data'), net as never, ds as never, 'net-001');
+		priv(dl)['fileAllocator'] = {
+			findMissingFiles: async (): Promise<number[]> => [0],
+			allocateStructure: async (): Promise<void> => {
+				allocations++;
+			},
+		};
+		await dl.initFromManifest(makeLISH({ chunkSize: HUGE, files: [{ path: 'file.bin', size: HUGE + 100, checksums: ['big-chunk', 'tail-chunk'] }] }));
+	});
+
+	afterEach(async () => {
+		await dl.destroy();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('goes on when the oversized chunk is already stored and only a small one is missing', async () => {
+		// A download with a stored chunk has its directory already.
+		mkdirSync(join(dir, 'data'));
+		ds.missingChunks = [tail];
+		priv(dl)['state'] = 'preparing';
+
+		await dl.doWork();
+
+		expect(dl.getError()).toBeNull();
+		expect(allocations).toBe(1);
+		expect(wants).toBe(1);
+	}, 10000);
+
+	it('fails before any file is prepared', async () => {
+		priv(dl)['state'] = 'preparing';
+
+		await dl.doWork();
+
+		expect(dl.getError()).toMatchObject({ code: ErrorCodes.DOWNLOAD_CHUNK_EXCEEDS_BUDGET });
+		expect(allocations).toBe(0);
+		expect(wants).toBe(0);
 	});
 });
 
@@ -790,6 +922,28 @@ describe('Downloader – malformed manifest peer handling', () => {
 
 		expect(ds.addedLishs.length).toBe(1); // imported from the valid peer
 		expect(peers.has('peer-malformed-1')).toBe(false); // bad peer dropped, not stuck
+	});
+
+	it('drops a peer that cannot send the manifest under its message limit and imports from the next peer', async () => {
+		const ds = new MockDataServer();
+		const dl = new Downloader('/tmp/dl-too-large', new MockNetwork() as never, ds as never, 'net-001');
+		const p = priv(dl);
+		p['state'] = 'awaiting-manifest';
+		p['needsManifest'] = true;
+		p['lish'] = null;
+		p['lishID'] = 'test-too-large-lish';
+		const peers = (priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient> }).peers;
+		const limited = new MockLISHClient();
+		limited.requestManifestError = new CodedError(ErrorCodes.PEER_MANIFEST_TOO_LARGE);
+		const good = new MockLISHClient();
+		good.requestManifestResult = makeLISH();
+		peers.set('peer-limited-001', limited);
+		peers.set('peer-valid-00001', good);
+
+		await dl.doWork();
+
+		expect(ds.addedLishs.length).toBe(1); // imported from the valid peer
+		expect(peers.has('peer-limited-001')).toBe(false); // not asked again until its operator raises the limit
 	});
 });
 
@@ -834,6 +988,7 @@ describe('Downloader – peer-fault manifest failures are not terminal', () => {
 		peers.set('peer-oversized-1', oversized);
 
 		await dl.doWork();
+		await settled(dl);
 
 		expect(priv(dl)['state']).toBe('error');
 		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);

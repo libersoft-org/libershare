@@ -1,14 +1,14 @@
 import { writable, derived, get } from 'svelte/store';
-import { type ILISHDetail } from '@shared';
+import { type ILISHDetail, type LISHChecks } from '@shared';
 import { api } from './api.ts';
 import { formatSize } from './utils.ts';
 import { navigateBack } from './navigation.ts';
 import { addNotification } from './notifications.ts';
-import { tt } from './language.ts';
+import { tt, translateErrorCode } from './language.ts';
 export type DownloadStatus = 'downloading' | 'uploading' | 'downloading-uploading' | 'idling' | 'verifying' | 'pending-verification' | 'moving' | 'allocating' | 'error' | 'retrying';
 export type EnabledMode = 'disabled' | 'download' | 'upload' | 'both';
 // Download Data Types
-export type DownloadFileType = 'file' | 'directory' | 'link';
+export type DownloadFileType = 'file' | 'directory';
 export interface DownloadFileData {
 	id: number;
 	name: string;
@@ -19,7 +19,6 @@ export interface DownloadFileData {
 	totalChunks: number;
 	verifiedChunks: number;
 	downloadedSize?: string;
-	linkTarget?: string;
 	// Per-file ALLOCATION progress — shown instead of `progress` only while the LISH
 	// status is 'allocating'. Kept separate so allocation display never destroys the
 	// real download progress of files that receive no further progress events.
@@ -44,6 +43,8 @@ export interface DownloadData {
 	description?: string | undefined;
 	/** Peer ID whose manifest signature the backend verified; absent for an unsigned item. */
 	publisher?: string | undefined;
+	/** What checking the manifest signature found; absent until the backend has sent the item itself. */
+	checks?: LISHChecks | undefined;
 	directory?: string | undefined;
 	progress: number;
 	size: string;
@@ -101,7 +102,6 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 		};
 	});
 	for (const d of detail.directories) files.push({ id: nextID++, name: d.path, type: 'directory', progress: 100, size: '-', rawSize: 0, totalChunks: 0, verifiedChunks: 0 });
-	for (const l of detail.links) files.push({ id: nextID++, name: l.path, type: 'link', progress: 100, size: '-', rawSize: 0, totalChunks: 0, verifiedChunks: 0, linkTarget: l.target });
 	files.sort((a, b) => a.name.localeCompare(b.name));
 	const progress = detail.totalChunks > 0 ? Math.round((detail.verifiedChunks / detail.totalChunks) * 10000) / 100 : 0;
 	const downloadedSize = detail.totalSize > 0 && detail.verifiedChunks > 0 ? formatSize(Math.round((detail.totalSize * detail.verifiedChunks) / detail.totalChunks)) : '0 B';
@@ -110,6 +110,7 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 		name: detail.name ?? '-',
 		description: detail.description,
 		publisher: detail.publisher,
+		checks: detail.checks,
 		directory: detail.directory,
 		progress,
 		size: formatSize(detail.totalSize),
@@ -174,6 +175,14 @@ const lastUploadedChunks = new Map<string, number>();
 
 export function setCurrentDetailLISHID(lishID: string | null): void {
 	currentDetailLISHID = lishID;
+}
+
+/**
+ * The reason a failure notification ends with. The notification already says that the download
+ * failed, so the generic failure adds only its detail; its own translation would say it twice.
+ */
+function failureReason(code: string, detail?: string): string {
+	return code === 'DOWNLOAD_ERROR' ? detail || code : translateErrorCode(code, detail);
 }
 
 /**
@@ -599,7 +608,7 @@ export async function initDownloads(): Promise<void> {
 		// transfer.download:error
 		api.on('transfer.download:error', (data: { error: string; errorDetail?: string; lishID: string }) => {
 			const lish = get(downloads).find(d => d.id === data.lishID);
-			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: data.errorDetail || data.error }), 'error');
+			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
 			disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
 			downloads.update(list =>
@@ -685,7 +694,7 @@ export async function initDownloads(): Promise<void> {
 		// transfer.upload:error — I/O error during upload (e.g. source directory missing)
 		api.on('transfer.upload:error', (data: { lishID: string; error: string; errorDetail?: string }) => {
 			const lish = get(downloads).find(d => d.id === data.lishID);
-			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: data.errorDetail || data.error }), 'error');
+			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
 			activeUploadLishs.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {

@@ -47,7 +47,10 @@ export function catalogEventHash(event: ICatalogEvent): string {
  * order, over the same normalized payload a manifest signature covers.
  */
 export function catalogManifestHash(lish: ILISH): string {
-	return sha256(CATALOG_DOMAIN.manifest + canonicalJSON(signedManifestPayload(lish)));
+	const payload = signedManifestPayload(lish);
+	// Storage keeps a nonce only with a publisher, so the hash leaves out whatever an unsigned manifest carries there.
+	if (lish.publisher === undefined) delete payload['nonce'];
+	return sha256(CATALOG_DOMAIN.manifest + canonicalJSON(payload));
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

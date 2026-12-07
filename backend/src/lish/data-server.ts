@@ -5,7 +5,6 @@ import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
-import { getDatasetLinkBindings as dbGetDatasetLinkBindings, type DatasetLinkBinding } from '../db/lishs-link-bindings.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
 import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes } from '@shared';
@@ -59,12 +58,8 @@ export class DataServer {
 		dbAddDataset(this.db, lish, root, finalRoot, options);
 	}
 
-	getDatasetLinkBindings(lishID: LISHid): DatasetLinkBinding[] {
-		return dbGetDatasetLinkBindings(this.db, lishID);
-	}
-
-	relocateDataset(lishID: LISHid, root: DatasetRoot, clearFinal = false, bindings?: readonly DatasetLinkBinding[]): void {
-		dbRelocateDataset(this.db, lishID, root, clearFinal, bindings);
+	relocateDataset(lishID: LISHid, root: DatasetRoot, clearFinal = false): void {
+		dbRelocateDataset(this.db, lishID, root, clearFinal);
 	}
 
 	async openDataset(lishID: LISHid): Promise<SafeDataset> {
@@ -80,6 +75,16 @@ export class DataServer {
 
 	get(lishID: LISHid): IStoredLISH | null {
 		return getLISH(this.db, lishID);
+	}
+
+	/** The publisher a stored LISH was verified as (null when it is unsigned or failed a check), or undefined when the LISH is not stored. Reads one row. */
+	getPublisher(lishID: LISHid): string | null | undefined {
+		return getLISHMeta(this.db, lishID)?.publisher;
+	}
+
+	/** The publisher a stored LISH names, verified or not (null when unsigned), or undefined when the LISH is not stored. Reads one row. */
+	getNamedPublisher(lishID: LISHid): string | null | undefined {
+		return getLISHMeta(this.db, lishID)?.namedPublisher;
 	}
 
 	list(): IStoredLISH[] {

@@ -46,13 +46,13 @@ describe('failed import directories', () => {
 
 	it('leaves the directories it created, parents included', async () => {
 		const downloadPath = join(base, 'new-parent', 'nested');
-		await expect(handlers.importManifest(manifest('fresh'), downloadPath, { enableSharing: false, enableDownloading: false })).rejects.toThrow('disk refused the write');
+		await expect(handlers.importManifest(manifest('fresh'), downloadPath, { enableSharing: false, enableDownloading: false, acceptUnverified: true })).rejects.toThrow('disk refused the write');
 		expect(existsSync(join(downloadPath, 'fresh'))).toBe(true);
 	});
 
 	it('keeps a directory that already existed', async () => {
 		mkdirSync(join(base, 'kept'), { recursive: true });
-		await expect(handlers.importManifest(manifest('kept'), base, { enableSharing: false, enableDownloading: false })).rejects.toThrow('disk refused the write');
+		await expect(handlers.importManifest(manifest('kept'), base, { enableSharing: false, enableDownloading: false, acceptUnverified: true })).rejects.toThrow('disk refused the write');
 		expect(existsSync(join(base, 'kept'))).toBe(true);
 	});
 });
@@ -87,7 +87,7 @@ describe('failed overwrite import', () => {
 		dataServer.add(original as never);
 		// A regular file where the download directory's parent should be: mkdir must fail.
 		writeFileSync(join(base, 'blocker'), 'not a directory');
-		await expect(handlers.importManifest({ ...original } as never, join(base, 'blocker'), { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.not.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
+		await expect(handlers.importManifest({ ...original } as never, join(base, 'blocker'), { overwrite: true, enableSharing: false, enableDownloading: false, acceptUnverified: true })).rejects.not.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
 		expect(dataServer.get('kept-record' as never)?.name).toBe('kept-record');
 		expect(dataServer.get('kept-record' as never)?.directory).toBe(join(base, 'original'));
 	});
@@ -99,7 +99,7 @@ describe('failed overwrite import', () => {
 		const replacementDirectory = join(base, 'kept-on-write').replaceAll("'", "''");
 		db.run(`CREATE TRIGGER refuse_replacement BEFORE INSERT ON lishs WHEN NEW.directory = '${replacementDirectory}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
 		try {
-			await expect(handlers.importManifest({ ...original } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toThrow('refused');
+			await expect(handlers.importManifest({ ...original } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false, acceptUnverified: true })).rejects.toThrow('refused');
 			expect(dataServer.get('kept-on-write' as never)?.name).toBe('kept-on-write');
 			expect(dataServer.get('kept-on-write' as never)?.directory).toBe(join(base, 'first'));
 			expect(dataServer.get('kept-on-write' as never)?.files?.length).toBe(1);
@@ -112,7 +112,7 @@ describe('failed overwrite import', () => {
 		const original = { id: 'kept-file-target', name: 'file-target', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: ['c0'] }], directory: join(base, 'original') };
 		dataServer.add(original as never);
 		writeFileSync(join(base, 'file-target'), 'existing data');
-		await expect(handlers.importManifest({ ...original } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false })).rejects.toMatchObject({ code: ErrorCodes.LISH_UNSAFE_PATH });
+		await expect(handlers.importManifest({ ...original } as never, base, { overwrite: true, enableSharing: false, enableDownloading: false, acceptUnverified: true })).rejects.toMatchObject({ code: ErrorCodes.LISH_UNSAFE_PATH });
 		expect(dataServer.get('kept-file-target' as never)?.name).toBe('file-target');
 		expect(dataServer.get('kept-file-target' as never)?.directory).toBe(join(base, 'original'));
 		expect(readFileSync(join(base, 'file-target'), 'utf8')).toBe('existing data');
@@ -136,7 +136,7 @@ describe('failed overwrite import', () => {
 			await Settings.create(dataDir)
 		);
 		const manifest = { id: 'committed', name: 'committed', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: ['c0'] }] };
-		await expect(h.importManifest(manifest as never, base, { enableSharing: false, enableDownloading: false })).rejects.toThrow('broadcast failed');
+		await expect(h.importManifest(manifest as never, base, { enableSharing: false, enableDownloading: false, acceptUnverified: true })).rejects.toThrow('broadcast failed');
 		expect(dataServer.get('committed' as never)?.directory).toBe(join(base, 'committed'));
 		expect(existsSync(join(base, 'committed'))).toBe(true);
 	});

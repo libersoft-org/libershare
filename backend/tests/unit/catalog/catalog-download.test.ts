@@ -11,7 +11,7 @@ import { identity, NETWORK_A, NETWORK_B, signedEvent } from './helpers.ts';
 
 const founder = await identity(80);
 const keyOf = (networkID: string) => ({ networkID, genesis: catalogGenesisHash(networkID) });
-const manifest = (name: string): IStoredLISH => ({ id: 'item', name, created: '2026-11-02T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['aa'] }], directories: [], links: [{ path: 'link', target: 'a.bin' }] }) as IStoredLISH;
+const manifest = (name: string): IStoredLISH => ({ id: 'item', name, created: '2026-11-02T10:00:00.000Z', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['aa'] }], directories: [] }) as IStoredLISH;
 const ITEM = 'item' as LISHid;
 
 type Peers = Record<string, IStoredLISH | Error | (() => IStoredLISH | Error)>;
@@ -69,13 +69,13 @@ describe('download from the library', () => {
 	});
 
 	it('skips a manifest that hashes like the pinned one but would be stored as other content', async () => {
-		// A number where a flag belongs counts as "not a hard link" in the hash and is stored as one.
-		const flipped = { ...manifest('pinned'), links: [{ path: 'link', target: 'a.bin', hardlink: 1 }] } as unknown as IStoredLISH;
+		// A zero where a text belongs counts as "no description" in the hash and is stored as one.
+		const flipped = { ...manifest('pinned'), description: 0 } as unknown as IStoredLISH;
 		expect(catalogManifestHash(flipped)).toBe(catalogManifestHash(manifest('pinned')));
 		const { db, handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { liar: flipped, honest: manifest('pinned') });
 		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'honest' });
 		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
-		expect(getLISH(db, ITEM)?.links?.[0]?.hardlink ?? false).toBe(false);
+		expect(getLISH(db, ITEM)?.description).toBeUndefined();
 	});
 
 	it('imports nothing when the item is deleted while a peer answers', async () => {

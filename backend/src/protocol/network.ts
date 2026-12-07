@@ -12,6 +12,7 @@ import { peerIdFromPrivateKey, peerIdFromString as peerIDFromString } from '@lib
 import { join } from 'path';
 import { trace } from '../logger.ts';
 import { DataServer } from '../lish/data-server.ts';
+import { signManifestAs } from '../lish/manifest-signature.ts';
 import { type Settings } from '../settings.ts';
 import { LISH_PROTOCOL, handleLISHProtocol } from './lish-protocol.ts';
 import { buildLibp2pConfig, PEERSTORE_MAX_PEER_AGE_MS } from './network-config.ts';
@@ -20,7 +21,7 @@ import { type WantMessage } from './downloader.ts';
 import { CATALOG_PROTOCOL, CATALOG_REPORT_PROTOCOL, lishTopic, LISH_TOPIC_PREFIX } from './constants.ts';
 import { getLocalCidrs, shouldDenyDial } from './address-filter.ts';
 import { canonicalMultiaddr, extractDestinationPeerID } from './multiaddr-utils.ts';
-import { CodedError, ErrorCodes, encodeSignature, signedManifestBytes, type ILISH, type NetworkNodeInfo, type PeerConnectionInfo, type IMeshHealth, type BootstrapStatus, type BootstrapPeerDialStatus, type BootstrapPeerOrigin } from '@shared';
+import { CodedError, ErrorCodes, type ILISH, type NetworkNodeInfo, type PeerConnectionInfo, type IMeshHealth, type BootstrapStatus, type BootstrapPeerDialStatus, type BootstrapPeerOrigin } from '@shared';
 import { Circuit } from '@multiformats/multiaddr-matcher';
 import { createTopicScoreParams } from '@libp2p/gossipsub/score';
 import { type MeshPeer, type SubscriptionChangeData } from '@libp2p/gossipsub';
@@ -3989,14 +3990,20 @@ export class Network {
 	 * if the identity is replaced meanwhile. Only manifest bytes are ever signed with it.
 	 */
 	async signManifest(lish: ILISH): Promise<ILISH> {
+		return signManifestAs(this.signingKey(), lish);
+	}
+
+	/** Throws what {@link signManifest} would throw right now, so a caller can refuse before long work. */
+	assertCanSign(): void {
+		this.signingKey();
+	}
+
+	private signingKey(): PrivateKey {
 		// Only a running node: while starting, stopping or after a failed stop the key still exists.
 		const key = this.isRunning() && this.node ? this.currentPrivateKey : null;
 		if (!key) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
 		if (key.type !== 'Ed25519') throw new CodedError(ErrorCodes.LISH_SIGNING_UNSUPPORTED_KEY, key.type);
-		const { signature: _old, ...unsigned } = lish;
-		const withPublisher: ILISH = { ...unsigned, publisher: peerIdFromPrivateKey(key).toString() };
-		const signature = await key.sign(signedManifestBytes(withPublisher));
-		return { ...withPublisher, signature: encodeSignature(signature) };
+		return key;
 	}
 
 	/**
