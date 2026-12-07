@@ -140,7 +140,7 @@ export class ChunkDownloader {
 		// store is not read: the list of missing chunks costs a query per file.
 		if (!budget.tooLarge(lish.chunkSize)) return undefined;
 		let largest = 0;
-		for (const chunk of this.deps.dataServer.getMissingChunks(this.deps.lishID)) largest = Math.max(largest, reservedLength(lish, chunk));
+		for (const chunk of this.deps.dataServer.getMissingChunks(this.deps.lishID, true)) largest = Math.max(largest, reservedLength(lish, chunk));
 		return budget.tooLarge(largest);
 	}
 
@@ -163,10 +163,11 @@ export class ChunkDownloader {
 		const { lishID, downloadDir, dataServer, peerManager, pauseController, progressReporter, fileAllocator } = this.deps;
 		// Snapshot lish once per run — manifest is only mutated by the orchestrator in doWork Phase 1 BEFORE run() is called.
 		const lish = this.deps.getLish();
-		const missingChunks = dataServer.getMissingChunks(lishID);
+		const missingChunks = dataServer.getMissingChunks(lishID, true);
 		const allChunks = dataServer.getAllChunkCount(lishID);
 		const totalChunks = allChunks > 0 ? allChunks : missingChunks.length;
-		let downloadedCount = totalChunks - missingChunks.length;
+		// Progress counts the whole LISH: the slots of files left out on purpose are not downloaded.
+		let downloadedCount = totalChunks - dataServer.getMissingChunks(lishID).length;
 		console.log(`[DL] downloadChunks: ${missingChunks.length} missing, ${totalChunks} total, ${peerManager.size()} peers`);
 		this.notAvailableLoggedPeers.clear();
 
@@ -275,7 +276,7 @@ export class ChunkDownloader {
 		// the others stay zero-filled from allocation while reported complete (silent corruption).
 		// Build checksum → all-slots once; keep only checksums that occur in more than one slot.
 		const dupTargets = new Map<string, Array<{ fileIndex: number; chunkIndex: number }>>();
-		for (const slot of dataServer.getAllChunkSlots(lishID)) {
+		for (const slot of dataServer.getAllChunkSlots(lishID, true)) {
 			const arr = dupTargets.get(slot.checksum);
 			if (arr) arr.push({ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex });
 			else dupTargets.set(slot.checksum, [{ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex }]);
@@ -816,7 +817,7 @@ export class ChunkDownloader {
 									}
 
 									// Step 4: Rebuild queue from verified state
-									const allMissing = dataServer.getMissingChunks(lishID);
+									const allMissing = dataServer.getMissingChunks(lishID, true);
 									const allTotal = dataServer.getAllChunkCount(lishID) || totalChunks;
 									downloadedCount = allTotal - allMissing.length;
 									// Re-initialize per-file counters from verified DB state

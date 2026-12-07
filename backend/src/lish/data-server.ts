@@ -201,12 +201,14 @@ export class DataServer {
 		return dbGetHaveChunks(this.db, lishID);
 	}
 
-	getMissingChunks(lishID: LISHid): MissingChunk[] {
-		return dbGetMissingChunks(this.db, lishID);
+	/** Empty slots of a LISH; with `preparedOnly`, only those of files that are meant to be on disk. */
+	getMissingChunks(lishID: LISHid, preparedOnly = false): MissingChunk[] {
+		return dbGetMissingChunks(this.db, lishID, preparedOnly);
 	}
 
-	getAllChunkSlots(lishID: LISHid): ChunkSlot[] {
-		return dbGetAllChunkSlots(this.db, lishID);
+	/** Every slot of a LISH; with `preparedOnly`, only those of files that are meant to be on disk. */
+	getAllChunkSlots(lishID: LISHid, preparedOnly = false): ChunkSlot[] {
+		return dbGetAllChunkSlots(this.db, lishID, preparedOnly);
 	}
 
 	getAllChunkCount(lishID: LISHid): number {

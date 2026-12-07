@@ -8,6 +8,12 @@ export interface MissingChunk {
 	chunkID: ChunkID;
 }
 
+/**
+ * Whether the content with this checksum is stored in at least one slot of the LISH. A slot is
+ * one position of one file; the same content can belong to several, and a slot of a file left
+ * out on purpose stays empty while another one holds it. This is the question a download asks
+ * before fetching a chunk; it does not depend on the order of the files.
+ */
 export function isChunkDownloaded(db: Database, lishID: LISHid, chunkID: ChunkID): boolean {
 	const internalID = getInternalID(db, lishID);
 	if (internalID === null) return false;
@@ -15,20 +21,55 @@ export function isChunkDownloaded(db: Database, lishID: LISHid, chunkID: ChunkID
 		.query<{ have: number }, [number, string]>(
 			`SELECT c.have FROM lishs_chunks c
 		 JOIN lishs_files f ON f.id = c.id_lishs_files
-		 WHERE f.id_lishs = ? AND c.checksum = ?`
+		 WHERE f.id_lishs = ? AND c.checksum = ? AND c.have LIMIT 1`
 		)
 		.get(internalID, chunkID);
 	return row?.have === 1;
 }
 
+/**
+ * Marks every slot with this checksum as stored, in the files that are prepared. The caller has
+ * written the content to exactly those slots (see getAllChunkSlots with `preparedOnly`); a file
+ * left out on purpose has nothing on disk and gets its slots filled when it is prepared.
+ */
 export function markChunkDownloaded(db: Database, lishID: LISHid, chunkID: ChunkID): void {
 	const internalID = getInternalID(db, lishID);
 	if (internalID === null) return;
 	db.run(
 		`UPDATE lishs_chunks SET have = TRUE
-		 WHERE checksum = ? AND id_lishs_files IN (SELECT id FROM lishs_files WHERE id_lishs = ?)`,
+		 WHERE checksum = ? AND id_lishs_files IN (SELECT id FROM lishs_files WHERE id_lishs = ? AND prepared)`,
 		[chunkID, internalID]
 	);
+}
+
+/** Marks one slot as stored: the caller has just written its content there. */
+export function markSlotPresent(db: Database, lishID: LISHid, fileIndex: number, chunkIndex: number): void {
+	const internalID = getInternalID(db, lishID);
+	if (internalID === null) return;
+	db.run(
+		`UPDATE lishs_chunks SET have = TRUE WHERE id = (
+			SELECT id FROM lishs_chunks WHERE id_lishs_files = (SELECT id FROM lishs_files WHERE id_lishs = ? ORDER BY id LIMIT 1 OFFSET ?)
+			ORDER BY id LIMIT 1 OFFSET ?)`,
+		[internalID, fileIndex, chunkIndex]
+	);
+}
+
+/**
+ * Empty slots of one file whose content is already stored in another slot of the LISH. A file
+ * prepared later than the rest gets these by a local copy, without asking any peer.
+ */
+export function getFillableSlots(db: Database, lishID: LISHid, fileIndex: number): MissingChunk[] {
+	const internalID = getInternalID(db, lishID);
+	if (internalID === null) return [];
+	const file = db.query<{ id: number }, [number, number]>('SELECT id FROM lishs_files WHERE id_lishs = ? ORDER BY id LIMIT 1 OFFSET ?').get(internalID, fileIndex);
+	if (!file) return [];
+	const chunks = db.query<{ checksum: string; have: number }, [number]>('SELECT checksum, have FROM lishs_chunks WHERE id_lishs_files = ? ORDER BY id').all(file.id);
+	const fillable: MissingChunk[] = [];
+	for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
+		const chunk = chunks[chunkIndex]!;
+		if (!chunk.have && isChunkDownloaded(db, lishID, chunk.checksum as ChunkID)) fillable.push({ fileIndex, chunkIndex, chunkID: chunk.checksum as ChunkID });
+	}
+	return fillable;
 }
 
 export function isComplete(db: Database, lishID: LISHid): boolean {
@@ -78,16 +119,21 @@ export function getHaveChunks(db: Database, lishID: LISHid): Set<ChunkID> | 'all
 	return new Set(rows.map(r => r.checksum as ChunkID));
 }
 
-export function getMissingChunks(db: Database, lishID: LISHid): MissingChunk[] {
+/**
+ * Empty slots of a LISH in manifest order. With `preparedOnly` the files left out on purpose are
+ * skipped: that is the work a download has, while the whole list says what the LISH still lacks.
+ */
+export function getMissingChunks(db: Database, lishID: LISHid, preparedOnly = false): MissingChunk[] {
 	const internalID = getInternalID(db, lishID);
 	if (internalID === null) return [];
 
 	// Get files in insertion order (by id) with their checksums
-	const files = db.query<{ id: number; path: string }, [number]>('SELECT id, path FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
+	const files = db.query<{ id: number; prepared: number }, [number]>('SELECT id, prepared FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
 
 	const missing: MissingChunk[] = [];
 	for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
 		const file = files[fileIndex]!;
+		if (preparedOnly && !file.prepared) continue;
 		const chunks = db.query<{ checksum: string; have: number }, [number]>('SELECT checksum, have FROM lishs_chunks WHERE id_lishs_files = ? ORDER BY id').all(file.id);
 		for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
 			const chunk = chunks[chunkIndex]!;
@@ -111,12 +157,14 @@ export interface ChunkSlot {
 	checksum: ChunkID;
 }
 
-export function getAllChunkSlots(db: Database, lishID: LISHid): ChunkSlot[] {
+/** With `preparedOnly`, only the slots of files that are on disk: the ones a downloaded chunk is written to. */
+export function getAllChunkSlots(db: Database, lishID: LISHid, preparedOnly = false): ChunkSlot[] {
 	const internalID = getInternalID(db, lishID);
 	if (internalID === null) return [];
-	const files = db.query<{ id: number }, [number]>('SELECT id FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
+	const files = db.query<{ id: number; prepared: number }, [number]>('SELECT id, prepared FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
 	const slots: ChunkSlot[] = [];
 	for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
+		if (preparedOnly && !files[fileIndex]!.prepared) continue;
 		const chunks = db.query<{ checksum: string }, [number]>('SELECT checksum FROM lishs_chunks WHERE id_lishs_files = ? ORDER BY id').all(files[fileIndex]!.id);
 		for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) slots.push({ fileIndex, chunkIndex, checksum: chunks[chunkIndex]!.checksum as ChunkID });
 	}
