@@ -86,6 +86,8 @@ interface Session {
 	bytesRead: number;
 	stalled: boolean;
 	settled: boolean;
+	/** Resolves the promise that stands for this session's end in `settling`; set when it ends. */
+	finished?: () => void;
 }
 
 const EMPTY = new Uint8Array(0);
@@ -443,6 +445,11 @@ export class MediaSessions {
 		if (session.endReason) return;
 		session.endReason = reason;
 		this.sessions.delete(session.id);
+		// Counted as settling from here on, not only once its last read has returned: whoever waits
+		// for the sessions to be gone must also wait for a read that is still on its way out.
+		const settling = new Promise<void>(resolve => (session.finished = resolve));
+		this.settling.add(settling);
+		void settling.finally(() => this.settling.delete(settling));
 		session.ended.abort();
 		if (notify) this.deps.emit('media:ended', { sessionID: session.id, reason });
 		if (session.activeReads === 0) this.settle(session);
@@ -453,7 +460,7 @@ export class MediaSessions {
 		if (session.settled) return;
 		session.settled = true;
 		session.download?.demand.clear(session.aheadKey);
-		const settling = (async (): Promise<void> => {
+		void (async (): Promise<void> => {
 			try {
 				await session.reader.close();
 			} finally {
@@ -462,10 +469,9 @@ export class MediaSessions {
 					await this.deps.source.release(session.lishID).catch(error => console.error(`[Media] ${session.lishID.slice(0, 8)}: release failed`, error));
 					this.scheduleCleanup(session.lishID);
 				}
+				session.finished?.();
 			}
 		})();
-		this.settling.add(settling);
-		void settling.finally(() => this.settling.delete(settling));
 	}
 
 	private checkLeases(): void {
