@@ -3,7 +3,7 @@ import type { MediaEndedEvent, MediaMode, MediaSessionInfo, MediaStalledEvent } 
 import { api } from './api.ts';
 import { addNotification } from './notifications.ts';
 import { tt, translateError, translateErrorCode } from './language.ts';
-import { getMediaURL, nativeBackend } from './ws-client.ts';
+import { connected, getMediaURL, nativeBackend } from './ws-client.ts';
 
 /** What the player shows: the open session and the address its bytes are read from. */
 export interface PlayerState {
@@ -48,6 +48,14 @@ function listen(): void {
 		if (get(player)?.session.sessionID !== event.sessionID) return;
 		forget();
 		addNotification(tt('player.ended', { reason: translateErrorCode(event.reason) }), 'warning');
+	});
+	// The backend went away: a restart takes the session with it, and the page shown again after
+	// the reconnect would ask for a session that is gone. Closed here, it says why.
+	connected.subscribe(isConnected => {
+		const open = get(player);
+		if (isConnected || !open) return;
+		forget();
+		addNotification(tt('player.interrupted', { name: open.title }), 'warning');
 	});
 }
 

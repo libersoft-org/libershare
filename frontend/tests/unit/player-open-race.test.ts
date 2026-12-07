@@ -12,6 +12,7 @@ import { get } from 'svelte/store';
 import type { MediaSessionInfo } from '@shared';
 import { api } from '../../src/scripts/api.ts';
 import { closePlayer, player, playerPaused, playerStalled, playFile } from '../../src/scripts/player.ts';
+import { connected } from '../../src/scripts/ws-client.ts';
 
 const shared = api as unknown as { media?: unknown; on?: unknown };
 const original = { media: shared.media, on: shared.on };
@@ -39,6 +40,20 @@ test('a stall from a paused download is told apart, and cleared with the stall',
 	stalled({ sessionID: 'playing', stalled: false });
 	expect([get(playerStalled), get(playerPaused)]).toEqual([false, false]);
 	await closePlayer();
+});
+
+// The page shows "backend disconnected" instead of the player, and shows the player again once the
+// backend is back: by then its session is gone (a restart), the element got 404 for it and said
+// the browser cannot play the file. Losing the backend closes the player at once.
+test('losing the backend closes the player', async () => {
+	shared.media = { open: async () => session('playing'), close: async () => {}, keepalive: async () => {} };
+	connected.set(true);
+	await playFile('lish-a', 0, 'stream');
+	expect(get(player)?.session.sessionID).toBe('playing');
+	connected.set(false);
+	expect(get(player)).toBeNull();
+	connected.set(true);
+	expect(get(player)).toBeNull();
 });
 
 test('a play request that was overtaken closes its own session and keeps nothing alive', async () => {
