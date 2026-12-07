@@ -82,6 +82,18 @@ const SEEK_READ_WAIT: Duration = Duration::from_millis(100);
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 /// How many times in a row a file that ended before its end is opened again where it stopped.
 const MAX_REOPENS: u32 = 3;
+
+/// Set by the environment variable `LIBERSHARE_PLAYER_TRACE`: every read, stream seek and release goes
+/// to the app's error output, which is how a player that stands still is told from a download that does.
+static TRACE: AtomicBool = AtomicBool::new(false);
+
+macro_rules! trace {
+	($($argument:tt)*) => {
+		if TRACE.load(Ordering::Relaxed) {
+			eprintln!("[player] {}", format!($($argument)*));
+		}
+	};
+}
 /// How long a selected video track may show nothing, with data at hand, before the processor decodes it.
 const NO_PICTURE_WAIT: Duration = Duration::from_secs(4);
 const PICTURE_CHECK: Duration = Duration::from_millis(500);
@@ -185,6 +197,12 @@ struct Seeking {
 	generation: AtomicU64,
 	/// A seek waits for the stream: a read may not wait for a download meanwhile.
 	pending: AtomicBool,
+	/// mpv has moved the stream since the latest seek was asked: it is already reading for the new
+	/// position, and a read that waits now waits for data the user asked for.
+	moved: AtomicBool,
+	/// A read was released for a seek and mpv has not moved the stream since: an end of the file
+	/// reported now is that released read, not the real end.
+	cut: AtomicBool,
 }
 
 /// One open stream of mpv over a media session.
@@ -205,15 +223,24 @@ unsafe extern "C" fn read_fn(cookie: *mut c_void, buffer: *mut c_char, count: u6
 	}
 	let generation = source.seeking.generation.load(Ordering::SeqCst);
 	let length = count.min(MAX_READ).min(source.size - position) as u32;
+	let started = Instant::now();
 	let give_up = |waited: Duration| {
 		source.cancelled.load(Ordering::SeqCst)
 			|| source.seeking.generation.load(Ordering::SeqCst) != generation
 			|| (source.seeking.pending.load(Ordering::SeqCst) && waited >= SEEK_READ_WAIT)
 	};
-	match source
+	let answer = source
 		.bridge
-		.media_read(&source.session_id, position, length, &give_up)
-	{
+		.media_read(&source.session_id, position, length, &give_up);
+	trace!(
+		"read {position}+{length}: {} after {} ms",
+		match &answer {
+			Ok(data) => format!("{} bytes", data.len()),
+			Err(error) => error.clone(),
+		},
+		started.elapsed().as_millis()
+	);
+	match answer {
 		// No bytes before the end means the file is not what the session was opened on.
 		Ok(data) if !data.is_empty() && data.len() as u64 <= count => {
 			std::ptr::copy_nonoverlapping(data.as_ptr(), buffer as *mut u8, data.len());
@@ -221,6 +248,15 @@ unsafe extern "C" fn read_fn(cookie: *mut c_void, buffer: *mut c_char, count: u6
 				.position
 				.store(position + data.len() as u64, Ordering::SeqCst);
 			data.len() as i64
+		}
+		// A read given up for a seek looks like the end of the file to mpv; remember that it was not.
+		Err(_)
+			if !source.cancelled.load(Ordering::SeqCst)
+				&& (source.seeking.generation.load(Ordering::SeqCst) != generation
+					|| source.seeking.pending.load(Ordering::SeqCst)) =>
+		{
+			source.seeking.cut.store(true, Ordering::SeqCst);
+			-1
 		}
 		_ => -1,
 	}
@@ -231,9 +267,12 @@ unsafe extern "C" fn seek_fn(cookie: *mut c_void, offset: i64) -> i64 {
 	if offset < 0 || offset as u64 > source.size {
 		return ERROR_GENERIC;
 	}
+	trace!("stream seek to {offset}");
+	source.seeking.moved.store(true, Ordering::SeqCst);
 	source.position.store(offset as u64, Ordering::SeqCst);
 	// mpv moved the stream itself: reads are for the new position from here on.
 	source.seeking.pending.store(false, Ordering::SeqCst);
+	source.seeking.cut.store(false, Ordering::SeqCst);
 	offset
 }
 
@@ -312,6 +351,8 @@ struct SeekState {
 	waiting: Option<(u64, Instant)>,
 	/// The seek the stream's reads were released for.
 	released: u64,
+	/// Where the latest seek goes, in seconds.
+	target: f64,
 }
 
 /// mpv does not cancel a read when the user seeks: a read that waits for a download of the old
@@ -321,8 +362,10 @@ struct SeekState {
 /// not wait for a download either.
 impl SeekState {
 	/// The page asks for a seek; its number goes to mpv with the command.
-	fn ask(&mut self, now: Instant) -> u64 {
+	fn ask(&mut self, now: Instant, target: f64, seeking: &Seeking) -> u64 {
 		self.asked += 1;
+		self.target = target;
+		seeking.moved.store(false, Ordering::SeqCst);
 		self.waiting = Some((self.asked, now));
 		self.asked
 	}
@@ -332,7 +375,12 @@ impl SeekState {
 		if let Some((asked, at)) = self.waiting {
 			if self.answered >= asked && now.duration_since(at) >= SEEK_RESTART_WAIT {
 				self.waiting = None;
+				// mpv is past the old position already: what it waits for is the new one.
+				if seeking.moved.load(Ordering::SeqCst) {
+					return;
+				}
 				self.released = asked;
+				trace!("seek {asked} waits behind a read: reads released");
 				seeking.pending.store(true, Ordering::SeqCst);
 				seeking.generation.fetch_add(1, Ordering::SeqCst);
 			}
@@ -432,8 +480,15 @@ impl Core {
 			playing.started = false;
 			playing.uri()
 		};
-		*self.seek.lock().unwrap() = SeekState::default();
+		// The numbers of the seeks go on: an answer to a seek of the file before must not pass for
+		// an answer to one of this file.
+		{
+			let mut seek = self.seek.lock().unwrap();
+			seek.waiting = None;
+			seek.released = 0;
+		}
 		self.seeking.pending.store(false, Ordering::SeqCst);
+		self.seeking.cut.store(false, Ordering::SeqCst);
 		match start {
 			Some(start) => self.command(
 				0,
@@ -450,7 +505,12 @@ impl Core {
 	}
 
 	fn seek(&self, seconds: f64) {
-		let asked = self.seek.lock().unwrap().ask(Instant::now());
+		let asked = self
+			.seek
+			.lock()
+			.unwrap()
+			.ask(Instant::now(), seconds, &self.seeking);
+		trace!("seek {asked} to {seconds:.1} s asked");
 		if self.command(asked, &["seek", &format!("{seconds:.3}"), "absolute"]) < 0 {
 			self
 				.seek
@@ -472,7 +532,9 @@ impl Core {
 	/// the seek then never moved the stream, the file "ends" far from its end: it is opened again
 	/// where it stopped instead of being left there.
 	fn reopen_if_cut_short(&self, position: f64, duration: f64) -> bool {
-		if position >= duration - 1.5 {
+		// Only an end that follows a released read: a file whose length was guessed wrong ends
+		// early for real, and opening it again would end it again, for ever.
+		if !self.seeking.cut.swap(false, Ordering::SeqCst) || position >= duration - 1.5 {
 			return false;
 		}
 		{
@@ -485,7 +547,9 @@ impl Core {
 			};
 			playing.reopens += 1;
 		}
-		self.load(Some(position));
+		// The seek that released the read is what the user wants to see.
+		let target = self.seek.lock().unwrap().target;
+		self.load(Some(if target < duration { target } else { position }));
 		true
 	}
 
@@ -559,6 +623,7 @@ impl Core {
 						.answered(event.reply_userdata, event.error < 0, &self.seeking)
 				}
 				EVENT_PLAYBACK_RESTART => {
+					trace!("playback restarted");
 					self.seek.lock().unwrap().restarted(&self.seeking);
 					changed = true;
 				}
@@ -570,6 +635,7 @@ impl Core {
 				}
 				EVENT_END_FILE => {
 					let end = unsafe { &*(event.data as *const EndFile) };
+					trace!("end of file: reason {} error {}", end.reason, end.error);
 					let mut playing = self.playing.lock().unwrap();
 					if end.reason == END_FILE_ERROR && playing.as_ref().is_some_and(|playing| playing.started) {
 						eprintln!(
@@ -679,6 +745,10 @@ impl Core {
 		if mpv.is_null() {
 			return Err("mpv_create failed".into());
 		}
+		TRACE.store(
+			std::env::var_os("LIBERSHARE_PLAYER_TRACE").is_some(),
+			Ordering::Relaxed,
+		);
 		let core = Arc::new(Self {
 			api,
 			mpv,
@@ -837,7 +907,16 @@ pub fn player_set(
 	value: String,
 ) -> Result<(), String> {
 	require_main(&window)?;
-	if !["pause", "volume", "mute", "aid", "sid", "video-margin-ratio-bottom"].contains(&name.as_str()) {
+	if ![
+		"pause",
+		"volume",
+		"mute",
+		"aid",
+		"sid",
+		"video-margin-ratio-bottom",
+	]
+	.contains(&name.as_str())
+	{
 		return Err("INVALID_INPUT_TYPE".into());
 	}
 	match player.started() {
@@ -871,7 +950,7 @@ mod tests {
 	#[test]
 	fn a_seek_served_from_the_cache_leaves_the_reads_alone() {
 		let (mut seek, seeking, start) = (SeekState::default(), Seeking::default(), Instant::now());
-		let asked = seek.ask(start);
+		let asked = seek.ask(start, 1.0, &seeking);
 		seek.answered(asked, false, &seeking);
 		seek.restarted(&seeking);
 		seek.watch(start + SEEK_RESTART_WAIT * 3, &seeking);
@@ -882,7 +961,7 @@ mod tests {
 	#[test]
 	fn a_seek_that_waits_behind_a_read_releases_it_until_playback_restarts() {
 		let (mut seek, seeking, start) = (SeekState::default(), Seeking::default(), Instant::now());
-		let asked = seek.ask(start);
+		let asked = seek.ask(start, 1.0, &seeking);
 		seek.answered(asked, false, &seeking);
 		seek.watch(start + SEEK_RESTART_WAIT / 2, &seeking);
 		assert_eq!((pending(&seeking), generation(&seeking)), (false, 0));
@@ -896,9 +975,25 @@ mod tests {
 	}
 
 	#[test]
+	fn a_seek_after_which_mpv_moved_the_stream_keeps_its_reads() {
+		let (mut seek, seeking, start) = (SeekState::default(), Seeking::default(), Instant::now());
+		let asked = seek.ask(start, 1.0, &seeking);
+		seek.answered(asked, false, &seeking);
+		// mpv went for the index at the end of the file and waits there for its download.
+		seeking.moved.store(true, Ordering::SeqCst);
+		seek.watch(start + SEEK_RESTART_WAIT * 10, &seeking);
+		assert_eq!((pending(&seeking), generation(&seeking)), (false, 0));
+		// The next seek starts from a stream that has not moved for it yet.
+		let next = seek.ask(start + SEEK_RESTART_WAIT * 20, 2.0, &seeking);
+		seek.answered(next, false, &seeking);
+		seek.watch(start + SEEK_RESTART_WAIT * 30, &seeking);
+		assert_eq!((pending(&seeking), generation(&seeking)), (true, 1));
+	}
+
+	#[test]
 	fn a_seek_mpv_has_not_answered_yet_releases_nothing() {
 		let (mut seek, seeking, start) = (SeekState::default(), Seeking::default(), Instant::now());
-		seek.ask(start);
+		seek.ask(start, 1.0, &seeking);
 		seek.watch(start + SEEK_RESTART_WAIT * 5, &seeking);
 		assert_eq!((pending(&seeking), generation(&seeking)), (false, 0));
 	}
@@ -906,8 +1001,8 @@ mod tests {
 	#[test]
 	fn a_restart_of_an_earlier_seek_does_not_settle_the_latest_one() {
 		let (mut seek, seeking, start) = (SeekState::default(), Seeking::default(), Instant::now());
-		let first = seek.ask(start);
-		let second = seek.ask(start + Duration::from_millis(50));
+		let first = seek.ask(start, 1.0, &seeking);
+		let second = seek.ask(start + Duration::from_millis(50), 2.0, &seeking);
 		seek.answered(first, false, &seeking);
 		// This restart belongs to the first seek; the second is still on its way.
 		seek.restarted(&seeking);
@@ -923,7 +1018,7 @@ mod tests {
 	#[test]
 	fn a_refused_seek_waits_for_nothing() {
 		let (mut seek, seeking, start) = (SeekState::default(), Seeking::default(), Instant::now());
-		let asked = seek.ask(start);
+		let asked = seek.ask(start, 1.0, &seeking);
 		seek.answered(asked, true, &seeking);
 		seek.watch(start + SEEK_RESTART_WAIT * 2, &seeking);
 		assert_eq!((pending(&seeking), generation(&seeking)), (false, 0));
@@ -932,7 +1027,7 @@ mod tests {
 	#[test]
 	fn a_seek_refused_after_the_reads_were_released_lets_them_wait_again() {
 		let (mut seek, seeking, start) = (SeekState::default(), Seeking::default(), Instant::now());
-		let asked = seek.ask(start);
+		let asked = seek.ask(start, 1.0, &seeking);
 		seek.answered(asked, false, &seeking);
 		seek.watch(start + SEEK_RESTART_WAIT, &seeking);
 		assert!(pending(&seeking));
