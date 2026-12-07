@@ -399,7 +399,17 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 				}
 			});
 			if (found) return found;
-			throw lastError;
+			// A holder still checking the data it has just published refuses like a peer without the
+			// item and does not answer the search either. The search took its time, so the connected
+			// peers are asked once more before the download gives up; what is reported stays the
+			// refusal from before, which says more than a second "not shared".
+			const refusal = lastError;
+			for (const peer of deps.topicPeers(key.networkID)) {
+				tried.delete(peer);
+				const done = await fromPeer(peer);
+				if (done) return done;
+			}
+			throw refusal;
 		},
 		async addImage(p) {
 			assert(p, ['networkID', 'data', 'mime', 'width', 'height']);

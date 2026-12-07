@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { ErrorCodes, type IStoredLISH, type LISHid } from '@shared';
+import { CodedError, ErrorCodes, type IStoredLISH, type LISHid } from '@shared';
 import { initCatalogHandlers } from '../../../src/api/catalog.ts';
 import { catalogGenesisHash, catalogManifestHash } from '../../../src/catalog/catalog-event.ts';
 import { rebuildCatalogState } from '../../../src/catalog/catalog-state.ts';
@@ -66,6 +66,15 @@ describe('download from the library', () => {
 		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'honest' });
 		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
 		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', alreadyHave: true });
+	});
+
+	it('asks a connected holder again when it was busy at first and the search found nobody', async () => {
+		// A holder that is still checking what it has just published refuses like a peer without the item.
+		let asked = 0;
+		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { busy: () => (asked++ === 0 ? new CodedError(ErrorCodes.PEER_LISH_NOT_SHARED, 'item') : manifest('pinned')) });
+		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'busy' });
+		expect(asked).toBe(2);
+		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
 	});
 
 	it('skips a manifest that hashes like the pinned one but would be stored as other content', async () => {
