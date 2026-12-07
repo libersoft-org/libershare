@@ -60,6 +60,10 @@ async function setup(options: { joined?: boolean; complete?: boolean } = {}) {
 	const handlers = initTransferHandlers(networks, data, base, () => {}, undefined, settings);
 	cleanups.push(async () => {
 		await handlers.clearAll();
+		// The process-wide transfer state wrote into this database: detach it before the database
+		// closes, or the next test file that imports a LISH writes into a closed handle.
+		initDownloadState(new Set(), () => {});
+		initUploadState(new Set(), () => {});
 		db.close();
 		await rm(base, { recursive: true, force: true });
 	});
