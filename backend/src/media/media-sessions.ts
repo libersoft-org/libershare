@@ -226,7 +226,8 @@ export class MediaSessions {
 					if (session.endReason) throw new CodedError(session.endReason, sessionID);
 					if (data instanceof Uint8Array) {
 						session.bytesRead += data.length;
-						this.setStalled(session, false);
+						// Another read of the player may still wait; the stall ends with the last one.
+						if (session.waitingReads === 0) this.setStalled(session, false);
 						this.lookAhead(session, chunkIndex);
 						return data;
 					}

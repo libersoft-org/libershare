@@ -140,6 +140,23 @@ describe('MediaSessions reads', () => {
 		expect(t.events[1]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
 	});
 
+	// A player reads several ranges at once. One of them coming through while another still waits
+	// is not the end of the stall: reporting it as such made the notice flicker (629 events in 93 s).
+	it('stays stalled while any read still waits', async () => {
+		const t = await setup({ stallMs: 30 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const first = t.sessions.read(s.sessionID, 4, 4);
+		const second = t.sessions.read(s.sessionID, 8, 2);
+		await Bun.sleep(120);
+		await t.store(1);
+		await first;
+		await Bun.sleep(1200);
+		expect(t.events).toEqual([{ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: true } }]);
+		await t.store(2);
+		await second;
+		expect(t.events[1]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
+	});
+
 	// The user paused the download while playing: the player waits for them, not for a peer, and says so.
 	it('says a stall comes from a paused download, also when the pause comes while it waits', async () => {
 		const t = await setup({ stallMs: 30 });
@@ -155,7 +172,8 @@ describe('MediaSessions reads', () => {
 		t.calls.paused = false;
 		await t.store(1);
 		await reading;
-		expect(t.events[2]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
+		// Resumed, a tick may still say it waits (no longer for the user) before the data lands.
+		expect(t.events.at(-1)).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
 	});
 
 	it('a complete LISH is read without a download, and a hole in it ends the session', async () => {
