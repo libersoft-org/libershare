@@ -4,7 +4,7 @@ import { IPC_KIND, IPC_VERSION, IpcFrameDecoder, encodeIpcFrame, type IpcFrame }
 import { StdioTransport } from '../../../src/api/stdio-transport.ts';
 import type { APIClient } from '../../../src/api/client.ts';
 
-function harness(message: (client: APIClient, data: string | Buffer) => Promise<void> = async () => {}) {
+function harness(message: (client: APIClient, data: string | Buffer) => Promise<void> = async () => {}, mediaRead: (sessionID: string, offset: number, length: number, signal: AbortSignal) => Promise<Uint8Array> = async () => new Uint8Array()) {
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const decoder = new IpcFrameDecoder();
@@ -13,7 +13,7 @@ function harness(message: (client: APIClient, data: string | Buffer) => Promise<
 	const closed: APIClient[] = [];
 	const disconnected: boolean[] = [];
 	output.on('data', (chunk: Buffer) => frames.push(...decoder.push(chunk)));
-	const transport = new StdioTransport({ open: client => clients.push(client), close: client => closed.push(client), message, disconnect: failed => disconnected.push(failed) }, input, output);
+	const transport = new StdioTransport({ open: client => clients.push(client), close: client => closed.push(client), message, disconnect: failed => disconnected.push(failed), mediaRead }, input, output);
 	transport.start();
 	transport.ready();
 	return { input, output, frames, clients, closed, disconnected, transport };
@@ -106,6 +106,7 @@ describe('desktop IPC sessions', () => {
 				close: value => closed.push(value),
 				message: async () => {},
 				disconnect: failed => failures.push(failed),
+				mediaRead: async () => new Uint8Array(),
 			},
 			input,
 			output
@@ -174,7 +175,7 @@ describe('desktop IPC sessions', () => {
 		});
 		const clients: APIClient[] = [],
 			closed: APIClient[] = [];
-		const transport = new StdioTransport({ open: client => clients.push(client), close: client => closed.push(client), message: async () => {}, disconnect: () => {} }, input, output);
+		const transport = new StdioTransport({ open: client => clients.push(client), close: client => closed.push(client), message: async () => {}, disconnect: () => {}, mediaRead: async () => new Uint8Array() }, input, output);
 		transport.start();
 		transport.ready();
 		input.write(encodeIpcFrame(IPC_KIND.Open, 1));
@@ -214,6 +215,7 @@ describe('desktop IPC sessions', () => {
 				close: () => {},
 				message: async () => {},
 				disconnect: () => {},
+				mediaRead: async () => new Uint8Array(),
 			},
 			input,
 			output

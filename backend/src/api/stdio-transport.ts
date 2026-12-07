@@ -1,4 +1,5 @@
 import type { Readable, Writable } from 'node:stream';
+import { ErrorCodes } from '@shared';
 import { IPC_KIND, IPC_VERSION, IPC_MAX_PAYLOAD_SIZE, encodeIpcFrame, IpcFrameDecoder, type IpcFrame, type IpcKind } from '@shared/ipc-frame.ts';
 import type { APIClient } from './client.ts';
 
@@ -7,6 +8,8 @@ const MAX_QUEUED_FRAMES = 512;
 const MAX_QUEUED_BYTES = 2 * (IPC_MAX_PAYLOAD_SIZE + 9);
 const MAX_PENDING_REQUESTS = 128;
 const MAX_HOST_REQUESTS = 4;
+// One player reads one range at a time; the rest is room for a second player and reads being cancelled.
+const MAX_MEDIA_READS = 8;
 
 interface Session extends APIClient {
 	id: number;
@@ -19,6 +22,8 @@ interface Callbacks {
 	close(client: APIClient): void;
 	message(client: APIClient, message: string | Buffer): Promise<void>;
 	disconnect(failed: boolean): void;
+	/** Bytes of a media session for the player inside the desktop app. */
+	mediaRead(sessionID: string, offset: number, length: number, signal: AbortSignal): Promise<Uint8Array>;
 }
 
 /** RPC over the parent's private pipes. Session IDs must increase within one child process. */
@@ -42,6 +47,7 @@ export class StdioTransport {
 	private lastSession = 0;
 	private lastHostRequest = 0;
 	private readonly hostCalls = new Map<number, { resolve: (reply: string) => void; reject: (error: Error) => void }>();
+	private readonly mediaReads = new Map<number, AbortController>();
 	private readonly idleWaiters = new Set<() => void>();
 	private readonly callbacks: Callbacks;
 	private readonly input: Readable;
@@ -119,6 +125,16 @@ export class StdioTransport {
 			call.resolve(new TextDecoder('utf-8', { fatal: true }).decode(frame.payload));
 			return;
 		}
+		if (frame.kind === IPC_KIND.MediaRead) {
+			this.mediaRead(frame);
+			return;
+		}
+		if (frame.kind === IPC_KIND.MediaCancel) {
+			if (frame.payload.length) throw new Error('Invalid media cancel');
+			// A cancel that lost the race with the answer finds nothing to stop.
+			this.mediaReads.get(frame.session)?.abort();
+			return;
+		}
 		if (frame.kind === IPC_KIND.Open) {
 			if (frame.payload.length || frame.session <= this.lastSession || this.sessions.size >= MAX_SESSIONS) throw new Error('Invalid open');
 			this.lastSession = frame.session;
@@ -171,6 +187,36 @@ export class StdioTransport {
 			.finally(() => client.pending--);
 	}
 
+	/**
+	 * One read of the app's player. It is always answered, with bytes or with an error code, so the
+	 * player thread that waits for it is never left waiting for nothing.
+	 */
+	private mediaRead(frame: IpcFrame): void {
+		const id = frame.session;
+		const request: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(frame.payload));
+		const { sessionID, offset, length } = (request ?? {}) as { sessionID?: unknown; offset?: unknown; length?: unknown };
+		if (typeof sessionID !== 'string' || typeof offset !== 'number' || typeof length !== 'number' || this.mediaReads.has(id)) throw new Error('Invalid media read');
+		const reply = (failed: boolean, body: Uint8Array): void => {
+			const payload = new Uint8Array(1 + body.length);
+			payload[0] = failed ? 1 : 0;
+			payload.set(body, 1);
+			if (!this.enqueue(IPC_KIND.MediaData, id, payload) && !this.ended) this.finish(true);
+		};
+		if (this.mediaReads.size >= MAX_MEDIA_READS) {
+			reply(true, Buffer.from('IPC_BACKPRESSURE'));
+			return;
+		}
+		const abort = new AbortController();
+		this.mediaReads.set(id, abort);
+		void this.callbacks
+			.mediaRead(sessionID, offset, length, abort.signal)
+			.then(
+				data => reply(false, data),
+				error => reply(true, Buffer.from(String((error as { code?: unknown } | null)?.code ?? ErrorCodes.INTERNAL_ERROR)))
+			)
+			.finally(() => this.mediaReads.delete(id));
+	}
+
 	private closeSession(client: Session, notify = true): void {
 		if (!client.active) return;
 		client.active = false;
@@ -188,7 +234,9 @@ export class StdioTransport {
 		const size = 9 + payload.length;
 		if (this.ended || this.queue.length >= MAX_QUEUED_FRAMES || this.queuedBytes + size > MAX_QUEUED_BYTES) return false;
 		const bytes = encodeIpcFrame(kind, session, payload);
-		this.queue.push({ session, bytes });
+		// Request and read ids share the field with window sessions but belong to none: closing a
+		// window that happens to carry the same number must not take their frames out of the queue.
+		this.queue.push({ session: kind === IPC_KIND.HostRequest || kind === IPC_KIND.MediaData ? 0 : session, bytes });
 		this.queuedBytes += bytes.length;
 		this.pump();
 		return true;
@@ -222,6 +270,8 @@ export class StdioTransport {
 		// No reply can arrive any more; a caller must not wait for one.
 		for (const call of this.hostCalls.values()) call.reject(new Error('The desktop app disconnected'));
 		this.hostCalls.clear();
+		// Nobody is left to read the bytes; the waits end and free their place in the downloader.
+		for (const read of this.mediaReads.values()) read.abort();
 		this.input.off('data', this.onData);
 		this.input.off('end', this.onEnd);
 		this.input.pause();

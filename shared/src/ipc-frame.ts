@@ -7,8 +7,13 @@ export const IPC_MAX_PAYLOAD_SIZE: number = MAX_API_MESSAGE_SIZE;
  * `HostRequest` goes from the backend to the desktop app and `HostReply` back, under the same
  * request id in the session field: work only the app process may do, such as macOS Wi-Fi, whose
  * network names the system reveals only to the application holding Location Services access.
+ *
+ * `MediaRead` goes from the app to the backend when its player needs bytes of a media session; the
+ * session field is the read's id and the payload is JSON `{ sessionID, offset, length }`. `MediaData`
+ * answers under the same id: one status byte, 0 followed by the bytes (none at the end of the file)
+ * or 1 followed by an error code as text. `MediaCancel` (no payload) gives up a read that still waits.
  */
-export const IPC_KIND: Readonly<{ Ready: 1; Open: 2; Opened: 3; Text: 4; Binary: 5; Close: 6; HostRequest: 7; HostReply: 8 }> = {
+export const IPC_KIND: Readonly<{ Ready: 1; Open: 2; Opened: 3; Text: 4; Binary: 5; Close: 6; HostRequest: 7; HostReply: 8; MediaRead: 9; MediaData: 10; MediaCancel: 11 }> = {
 	Ready: 1,
 	Open: 2,
 	Opened: 3,
@@ -17,6 +22,9 @@ export const IPC_KIND: Readonly<{ Ready: 1; Open: 2; Opened: 3; Text: 4; Binary:
 	Close: 6,
 	HostRequest: 7,
 	HostReply: 8,
+	MediaRead: 9,
+	MediaData: 10,
+	MediaCancel: 11,
 };
 export type IpcKind = (typeof IPC_KIND)[keyof typeof IPC_KIND];
 
@@ -27,7 +35,7 @@ export interface IpcFrame {
 }
 
 function isKind(kind: number): kind is IpcKind {
-	return Number.isInteger(kind) && kind >= IPC_KIND.Ready && kind <= IPC_KIND.HostReply;
+	return Number.isInteger(kind) && kind >= IPC_KIND.Ready && kind <= IPC_KIND.MediaCancel;
 }
 
 function validateBodySize(size: number): void {

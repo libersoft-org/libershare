@@ -620,6 +620,7 @@ export class APIServer {
 			close: client => this.closeClient(client),
 			message: (client, message) => this.handleMessage(client, message),
 			disconnect: failed => this.onIpcDisconnect(failed),
+			mediaRead: (sessionID, offset, length, signal) => this.mediaSessions.read(sessionID, offset, length, signal),
 		});
 		const stdio = this.stdio;
 		// Only the app process holds the Location Services grant that reveals macOS Wi-Fi names.
