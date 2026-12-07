@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
+	import { get } from 'svelte/store';
+	import { activateArea, activeArea } from '../../scripts/areas.ts';
 	import { t } from '../../scripts/language.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
@@ -10,6 +13,15 @@
 		state: PlayerState;
 	}
 	let { state }: Props = $props();
+
+	// The player covers whatever page it was opened from, and no page owns it to take the keyboard
+	// back when it closes: the area that had it gets it again, once the player's own area is gone.
+	const previousArea = get(activeArea);
+	onDestroy(() =>
+		queueMicrotask(() => {
+			if (previousArea && get(activeArea) === null) activateArea(previousArea);
+		})
+	);
 
 	createNavArea(() => ({ areaID: 'player', position: LAYOUT.content, activate: true, trap: true, onBack: () => void closePlayer(), initialPosition: [state.session.temporary ? 1 : 0, 0] }));
 
