@@ -28,6 +28,19 @@ function getStatusURL(): string {
 	return parsed.toString();
 }
 
+/**
+ * Address of a media session's bytes on the backend, for a `<video>` element. The element cannot
+ * send headers, so the token travels in the address like it does for the WebSocket.
+ */
+export function getMediaURL(sessionID: string): string {
+	const parsed = new URL(apiURL);
+	parsed.protocol = parsed.protocol === 'wss:' ? 'https:' : 'http:';
+	parsed.pathname = `/media/${encodeURIComponent(sessionID)}`;
+	parsed.search = '';
+	if (backendToken) parsed.searchParams.set('token', backendToken);
+	return parsed.toString();
+}
+
 export const nativeBackend = isNativeBackend();
 export const apiURL = nativeBackend ? 'ipc://backend' : getAPIURL();
 export const connected = writable(false);

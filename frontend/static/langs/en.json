@@ -881,5 +881,25 @@
 		"backendToken": "Backend token",
 		"backendTokenRequired": "Backend authorization token is required",
 		"backendTokenInvalid": "Backend authorization token is invalid"
+	},
+	"player": {
+		"play": "Play",
+		"playWithoutSaving": "Play without saving",
+		"nothingToPlay": "This item has no file the player can play.",
+		"stalled": "Waiting for a source…",
+		"temporary": "Not saved: the data is removed after playing",
+		"keep": "Keep and download",
+		"kept": "\"{name}\" will be kept and downloaded whole.",
+		"ended": "Playing ended: {reason}",
+		"cannotPlay": "This browser cannot play \"{name}\". Download it and open it in a player.",
+		"error": {
+			"busy": "This item is being moved, checked or deleted. Try again in a moment.",
+			"sessionNotFound": "Playing has already ended.",
+			"tooManySessions": "Too many files are being played at once.",
+			"sourceChanged": "The data being played was moved, checked again or deleted.",
+			"leaseExpired": "The player did not respond.",
+			"downloadPaused": "This download is paused. Resume it to play from it.",
+			"deleting": "The data is already being removed and can no longer be kept."
+		}
 	}
 }

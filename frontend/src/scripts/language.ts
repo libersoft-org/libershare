@@ -132,6 +132,13 @@ const errorCodeKeys: Record<string, string> = {
 	DIRECTORY_ACCESS_DENIED: 'lish.errorDirectoryAccessDenied',
 	DOWNLOADER_NOT_INITIALIZED: 'lish.errorDownloaderNotInitialized',
 	DOWNLOAD_ERROR: 'lish.errorDownload',
+	DATASET_BUSY: 'player.error.busy',
+	MEDIA_SESSION_NOT_FOUND: 'player.error.sessionNotFound',
+	MEDIA_TOO_MANY_SESSIONS: 'player.error.tooManySessions',
+	MEDIA_SOURCE_CHANGED: 'player.error.sourceChanged',
+	MEDIA_LEASE_EXPIRED: 'player.error.leaseExpired',
+	MEDIA_DOWNLOAD_PAUSED: 'player.error.downloadPaused',
+	MEDIA_DELETING: 'player.error.deleting',
 	DOWNLOAD_CHUNK_EXCEEDS_BUDGET: 'lish.errorChunkExceedsBudget',
 	// Network → settings.lishNetwork
 	NETWORK_NOT_FOUND: 'settings.lishNetwork.errorNotFound',

@@ -1,0 +1,82 @@
+<script lang="ts">
+	import { t } from '../../scripts/language.ts';
+	import { LAYOUT } from '../../scripts/navigationLayout.ts';
+	import { createNavArea } from '../../scripts/navArea.svelte.ts';
+	import { addNotification } from '../../scripts/notifications.ts';
+	import { closePlayer, keepPlayedData, playerStalled, type PlayerState } from '../../scripts/player.ts';
+	import ButtonBar from '../Buttons/ButtonBar.svelte';
+	import Button from '../Buttons/Button.svelte';
+	interface Props {
+		state: PlayerState;
+	}
+	let { state }: Props = $props();
+
+	createNavArea(() => ({ areaID: 'player', position: LAYOUT.content, activate: true, trap: true, onBack: () => void closePlayer(), initialPosition: [state.session.temporary ? 1 : 0, 0] }));
+
+	// The element reports a failed source and a format it cannot decode the same way; either way
+	// this browser does not play the file, and the data stays where it is.
+	function handleError(): void {
+		addNotification($t('player.cannotPlay', { name: state.title }), 'error');
+		void closePlayer();
+	}
+</script>
+
+<style>
+	.player {
+		position: fixed;
+		inset: 0;
+		z-index: 900;
+		display: flex;
+		flex-direction: column;
+		background-color: #000;
+	}
+
+	video {
+		flex: 1;
+		min-height: 0;
+		width: 100%;
+		background-color: #000;
+	}
+
+	.bar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 2vh;
+		padding: 1vh 2vh;
+		color: var(--secondary-foreground);
+		background-color: var(--secondary-background);
+	}
+
+	.title {
+		font-size: 2vh;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.notice {
+		font-size: 1.6vh;
+		color: var(--primary-foreground);
+		white-space: nowrap;
+	}
+</style>
+
+<div class="player">
+	<!-- svelte-ignore a11y_media_has_caption -->
+	<video src={state.url} controls autoplay onerror={handleError}></video>
+	<div class="bar">
+		<div class="title">{state.title}</div>
+		{#if $playerStalled}
+			<div class="notice">{$t('player.stalled')}</div>
+		{:else if state.session.temporary}
+			<div class="notice">{$t('player.temporary')}</div>
+		{/if}
+		<ButtonBar justify="flex-end" basePosition={[0, 0]}>
+			{#if state.session.temporary}
+				<Button icon="/img/download.svg" label={$t('player.keep')} onConfirm={() => void keepPlayedData()} />
+			{/if}
+			<Button icon="/img/cross.svg" label={$t('common.back')} onConfirm={() => void closePlayer()} />
+		</ButtonBar>
+	</div>
+</div>

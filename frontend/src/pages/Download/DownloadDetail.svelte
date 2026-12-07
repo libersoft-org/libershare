@@ -7,6 +7,7 @@
 	import { checkRows, verificationKey } from '../../scripts/lishVerification.ts';
 	import { downloads, peerDetails, peerSnapshotReceived, resetVerifyState, setCurrentDetailLISHID, DOWNLOAD_TOOLBAR_ACTIONS, handleDownloadToolbarAction, type DownloadToolbarActionID, type PeerDetail, type DownloadFileData, computeEnabledMode } from '../../scripts/downloads.ts';
 	import { copyToClipboard } from '../../scripts/clipboard.ts';
+	import { canPlay, playFile } from '../../scripts/player.ts';
 	import AllowedBadge from '../../components/Badge/AllowedBadge.svelte';
 	import { formatSize } from '../../scripts/utils.ts';
 	import { api } from '../../scripts/api.ts';
@@ -641,7 +642,7 @@
 									{#each download.files as file, index (file.id)}
 										<!-- The wrapper keeps each row the last child of its own box, as before (no row borders). -->
 										<div>
-											<DownloadFile position={[0, index]} name={file.name} type={file.type} progress={fileDisplayProgress(file)} size={file.size} downloadedSize={file.downloadedSize} animated={(download.status === 'downloading' || download.status === 'downloading-uploading' || download.status === 'verifying' || download.status === 'moving' || download.status === 'allocating') && fileDisplayProgress(file) < 100} />
+											<DownloadFile position={[0, index]} onConfirm={file.type === 'file' && canPlay(file.name) ? () => void playFile(download.id, index, 'save') : undefined} name={file.name} type={file.type} progress={fileDisplayProgress(file)} size={file.size} downloadedSize={file.downloadedSize} animated={(download.status === 'downloading' || download.status === 'downloading-uploading' || download.status === 'verifying' || download.status === 'moving' || download.status === 'allocating') && fileDisplayProgress(file) < 100} />
 										</div>
 									{/each}
 								</div>

@@ -881,5 +881,25 @@
 		"backendToken": "Token backendu",
 		"backendTokenRequired": "Je vyžadován autorizační token backendu",
 		"backendTokenInvalid": "Autorizační token backendu není platný"
+	},
+	"player": {
+		"play": "Přehrát",
+		"playWithoutSaving": "Přehrát bez uložení",
+		"nothingToPlay": "Tato položka nemá žádný soubor, který přehrávač umí přehrát.",
+		"stalled": "Čekám na zdroj…",
+		"temporary": "Neukládá se: data se po přehrání smažou",
+		"keep": "Ponechat a stáhnout",
+		"kept": "„{name}“ se ponechá a stáhne celé.",
+		"ended": "Přehrávání skončilo: {reason}",
+		"cannotPlay": "Tento prohlížeč neumí „{name}“ přehrát. Stáhněte si ho a otevřete v přehrávači.",
+		"error": {
+			"busy": "Tato položka se právě přesouvá, ověřuje nebo maže. Zkuste to za chvíli.",
+			"sessionNotFound": "Přehrávání už skončilo.",
+			"tooManySessions": "Přehrává se příliš mnoho souborů najednou.",
+			"sourceChanged": "Přehrávaná data někdo přesunul, znovu ověřil nebo smazal.",
+			"leaseExpired": "Přehrávač se neozval.",
+			"downloadPaused": "Toto stahování je pozastavené. Obnovte ho, aby z něj šlo přehrávat.",
+			"deleting": "Data se už mažou a ponechat je nejde."
+		}
 	}
 }
