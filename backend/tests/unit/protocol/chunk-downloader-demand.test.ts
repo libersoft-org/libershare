@@ -179,6 +179,30 @@ describe('ChunkDownloader with readers waiting', () => {
 		expect(t.ds.downloaded.size).toBe(3);
 	});
 
+	// Seeking under a speed limit: read-ahead taken for the old position stood in the limiter's front
+	// lane, and the chunk the read now waits on queued behind all of it (first byte after ~16 s).
+	it('lets a chunk a read is blocked on pass read-ahead waiting for a limiter slot', async () => {
+		const demand = new ChunkDemand();
+		demand.streamOnly = true;
+		const t = setup(20, demand);
+		downloadLimiter.reset();
+		downloadLimiter.setLimit(10); // 10 KB/s: each 1 kB chunk owns the line for 100 ms
+		demand.set(
+			{},
+			[],
+			t.missing.slice(10, 18).map(c => c.chunkID)
+		);
+		const run = t.cd.run();
+		await until(() => t.client.requests.length === 1, 'the first read-ahead request');
+		await Bun.sleep(20);
+		demand.set({}, [t.missing[3]!.chunkID]);
+		await until(() => t.client.requests.length >= 2, 'the second request');
+		expect(t.index(t.client.requests[1]!)).toBe(3);
+		downloadLimiter.setLimit(0);
+		t.controller.abort();
+		await run;
+	});
+
 	// A holder that went silent (its packets dropped, the connection not reset) used to keep a
 	// blocked read waiting for the whole request timeout, though another holder sat idle.
 	it('asks a second peer for a chunk a read is blocked on when the first does not answer', async () => {

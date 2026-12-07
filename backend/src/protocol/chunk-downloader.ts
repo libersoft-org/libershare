@@ -584,6 +584,9 @@ export class ChunkDownloader {
 					let chunk: MissingChunk | undefined;
 					// The chunk was taken for a reader: it goes first in the budget and in the limiter.
 					let urgent = false;
+					// A read waits on it right now: only such a chunk takes the front lane of the budget and
+					// the limiter. Read-ahead stays behind it, or a seek waits for the old position's chunks.
+					let blocked = false;
 					let secondAsk = false;
 					const claim = {};
 					let onlyNotFoundLeft = false;
@@ -605,6 +608,7 @@ export class ChunkDownloader {
 								if (!wanted || dataServer.isChunkDownloaded(lishID, id)) continue;
 								chunk = wanted;
 								urgent = true;
+								blocked = blocking.includes(id);
 								secondAsk = again;
 								if (again) askedTwice.add(id);
 								break;
@@ -685,12 +689,12 @@ export class ChunkDownloader {
 					let releaseBudget: (() => void) | undefined;
 					// A worker holding an ordinary chunk gives its place up when a reader starts waiting
 					// for another one; a worker holding a reader's chunk keeps it.
-					const giveWaySignal = urgent ? undefined : giveWay.signal;
+					const giveWaySignal = blocked ? undefined : giveWay.signal;
 					try {
 						// Reserve the chunk's own length before asking for it. The reservation is held until the
 						// data is written or dropped, also while a failed write is retried from memory.
 						try {
-							releaseBudget = await budget.reserve(chunkBytes, giveWaySignal ? AbortSignal.any([waitSignal, giveWaySignal]) : waitSignal, urgent);
+							releaseBudget = await budget.reserve(chunkBytes, giveWaySignal ? AbortSignal.any([waitSignal, giveWaySignal]) : waitSignal, blocked);
 						} catch (err) {
 							// Either the wait ended (this peer or the download stopped), or the chunk is larger
 							// than the whole budget and no peer can ever be asked for it.
@@ -720,7 +724,7 @@ export class ChunkDownloader {
 							continue;
 						}
 						const limiterSignals = [waitSignal, ...(downloadLimiter.getLimit() > 0 ? [lowered] : []), ...(giveWaySignal ? [giveWaySignal] : [])];
-						const limiterReservation = await downloadLimiter.throttle(lish.chunkSize, limiterSignals.length > 1 ? AbortSignal.any(limiterSignals) : waitSignal, urgent);
+						const limiterReservation = await downloadLimiter.throttle(lish.chunkSize, limiterSignals.length > 1 ? AbortSignal.any(limiterSignals) : waitSignal, blocked);
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 						if (waitSignal.aborted) {
 							downloadLimiter.refund(limiterReservation);
@@ -745,7 +749,7 @@ export class ChunkDownloader {
 						if (!secondAsk) {
 							sentAt.set(chunk.chunkID, { peerID, at: Date.now() });
 							// Idle workers sleep until work changes; this wakes them when a second ask may be due.
-							if (urgent) setTimeout(() => requeueVersion++, BLOCKED_CHUNK_SECOND_ASK_MS).unref?.();
+							if (blocked) setTimeout(() => requeueVersion++, BLOCKED_CHUNK_SECOND_ASK_MS).unref?.();
 						}
 						outstanding++;
 						if (outstanding === 1) lastArrival = Date.now();
