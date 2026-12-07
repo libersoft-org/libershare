@@ -32,11 +32,14 @@ export function mediaResponse(req: Request, sessionID: string, sessions: MediaSe
 	if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD' } });
 	if (!sessions.has(sessionID)) return new Response('No such media session', { status: 404 });
 	const { size } = sessions.describe(sessionID);
-	const range = requestedRange(req.headers.get('range'), size);
+	// RFC 9110 14.2: an unknown range unit is ignored, and so is a request for several ranges (a server may).
+	const asked = req.headers.get('range');
+	const rangeHeader = asked !== null && /^\s*bytes=/.test(asked) && !asked.includes(',') ? asked : null;
+	const range = requestedRange(rangeHeader, size);
 	const common = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream' };
 	if (!range) {
 		// An empty file is a valid answer to a request for all of it; any other miss is a bad range.
-		if (size === 0 && req.headers.get('range') === null) return new Response(null, { status: 200, headers: { ...common, 'Content-Length': '0' } });
+		if (size === 0 && rangeHeader === null) return new Response(null, { status: 200, headers: { ...common, 'Content-Length': '0' } });
 		return new Response(null, { status: 416, headers: { ...common, 'Content-Range': `bytes */${size}` } });
 	}
 	const headers = { ...common, 'Content-Length': String(range.end - range.start + 1), ...(range.partial ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}) };

@@ -69,10 +69,18 @@ describe('media bytes over HTTP', () => {
 
 	it('answers a range it cannot satisfy with 416 and the size, and other mistakes plainly', async () => {
 		const t = await setup();
-		for (const range of ['bytes=10-', 'bytes=20-30', 'bytes=5-2', 'bytes=a-b', 'bytes=-', 'bytes=0-1,4-5', 'chunks=0-1']) {
+		for (const range of ['bytes=10-', 'bytes=20-30', 'bytes=5-2', 'bytes=a-b', 'bytes=-']) {
 			const response = t.get(range);
 			expect(response.status).toBe(416);
 			expect(response.headers.get('content-range')).toBe('bytes */10');
+		}
+		// RFC 9110 14.2: a range unit the server does not know MUST be ignored, and a server MAY
+		// ignore a request for several ranges; either way the whole file is the answer.
+		for (const range of ['bytes=0-1,4-5', 'chunks=0-1']) {
+			const response = t.get(range);
+			expect(response.status).toBe(200);
+			expect(response.headers.get('content-range')).toBeNull();
+			expect(await response.text()).toBe('aaaabbbbcc');
 		}
 		expect(mediaResponse(new Request('http://node/media/none'), 'none', t.sessions).status).toBe(404);
 		expect(t.get(undefined, { method: 'POST' }).status).toBe(405);
