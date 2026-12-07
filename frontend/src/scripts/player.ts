@@ -17,6 +17,8 @@ export interface PlayerState {
 export const player = writable<PlayerState | null>(null);
 /** The player's read waits for a source; shown as a notice, playing goes on by itself. */
 export const playerStalled = writable(false);
+/** The stall comes from a download the user paused; it waits for them, not for a peer. */
+export const playerPaused = writable(false);
 
 // Containers and codecs differ by browser; this is the list of what is worth trying, not a promise.
 const PLAYABLE = new Set(['mp4', 'm4v', 'webm', 'mkv', 'mov', 'ogv', 'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus']);
@@ -38,7 +40,9 @@ function listen(): void {
 	if (listening) return;
 	listening = true;
 	api.on('media:stalled', (event: MediaStalledEvent) => {
-		if (get(player)?.session.sessionID === event.sessionID) playerStalled.set(event.stalled);
+		if (get(player)?.session.sessionID !== event.sessionID) return;
+		playerStalled.set(event.stalled);
+		playerPaused.set(event.paused === true);
 	});
 	api.on('media:ended', (event: MediaEndedEvent) => {
 		if (get(player)?.session.sessionID !== event.sessionID) return;
@@ -51,6 +55,7 @@ function forget(): void {
 	clearInterval(keepaliveTimer);
 	keepaliveTimer = undefined;
 	playerStalled.set(false);
+	playerPaused.set(false);
 	player.set(null);
 }
 

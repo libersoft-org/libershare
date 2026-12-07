@@ -3,7 +3,7 @@
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
 	import { addNotification } from '../../scripts/notifications.ts';
-	import { closePlayer, keepPlayedData, playerStalled, type PlayerState } from '../../scripts/player.ts';
+	import { closePlayer, keepPlayedData, playerPaused, playerStalled, type PlayerState } from '../../scripts/player.ts';
 	import ButtonBar from '../Buttons/ButtonBar.svelte';
 	import Button from '../Buttons/Button.svelte';
 	interface Props {
@@ -70,7 +70,7 @@
 	<div class="bar">
 		<div class="title">{state.title}</div>
 		{#if $playerStalled}
-			<div class="notice">{$t('player.stalled')}</div>
+			<div class="notice">{$t($playerPaused ? 'player.paused' : 'player.stalled')}</div>
 		{:else if state.session.temporary}
 			<div class="notice">{$t('player.temporary')}</div>
 		{/if}

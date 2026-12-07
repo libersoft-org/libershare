@@ -32,12 +32,12 @@ async function setup(limits: Partial<MediaLimits> = {}, complete = false) {
 	data.addDataset(lish, { kind: 'explicit', path: dir });
 	for (const chunk of complete ? CHUNKS : CHUNKS.slice(0, 1)) data.markChunkDownloaded(ID, hash(chunk));
 	const demand = new ChunkDemand();
-	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0, destroyed: false };
+	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0, destroyed: false, paused: false };
 	const source: MediaSource = {
 		acquire: async (_lishID, mode) => {
 			calls.acquired.push(mode);
 			if (complete) return { mode: 'save' };
-			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => void calls.peerSearches++, isDestroyed: () => calls.destroyed } };
+			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => void calls.peerSearches++, isDestroyed: () => calls.destroyed, isDisabled: () => calls.paused } };
 		},
 		release: async () => void calls.released++,
 		keep: async () => {},
@@ -138,6 +138,24 @@ describe('MediaSessions reads', () => {
 		await t.store(1);
 		await reading;
 		expect(t.events[1]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
+	});
+
+	// The user paused the download while playing: the player waits for them, not for a peer, and says so.
+	it('says a stall comes from a paused download, also when the pause comes while it waits', async () => {
+		const t = await setup({ stallMs: 30 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		const reading = t.sessions.read(s.sessionID, 4, 4);
+		await Bun.sleep(120);
+		t.calls.paused = true;
+		await Bun.sleep(1200);
+		expect(t.events).toEqual([
+			{ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: true } },
+			{ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: true, paused: true } },
+		]);
+		t.calls.paused = false;
+		await t.store(1);
+		await reading;
+		expect(t.events[2]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
 	});
 
 	it('a complete LISH is read without a download, and a hole in it ends the session', async () => {

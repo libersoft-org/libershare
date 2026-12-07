@@ -48,6 +48,8 @@ export interface MediaSessionStatus {
 export interface MediaStalledEvent {
 	sessionID: string;
 	stalled: boolean;
+	/** Set while stalled because the user paused the download that feeds the session; playing goes on once it is resumed. */
+	paused?: true;
 }
 
 /** Event `media:ended`: the backend ended a session on its own. */

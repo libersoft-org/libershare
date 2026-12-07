@@ -11,16 +11,35 @@ import { afterEach, expect, test } from 'bun:test';
 import { get } from 'svelte/store';
 import type { MediaSessionInfo } from '@shared';
 import { api } from '../../src/scripts/api.ts';
-import { closePlayer, player, playFile } from '../../src/scripts/player.ts';
+import { closePlayer, player, playerPaused, playerStalled, playFile } from '../../src/scripts/player.ts';
 
-const shared = api as unknown as { media?: unknown };
-const original = shared.media;
+const shared = api as unknown as { media?: unknown; on?: unknown };
+const original = { media: shared.media, on: shared.on };
 
 afterEach(() => {
-	shared.media = original;
+	shared.media = original.media;
+	shared.on = original.on;
 });
 
 const session = (sessionID: string): MediaSessionInfo => ({ sessionID, lishID: 'lish-a', fileIndex: 0, mode: 'stream', path: 'film.mkv', size: 10, temporary: true, leaseMs: 3000 });
+
+// First in the file: the player subscribes to its events once, on the first play request.
+test('a stall from a paused download is told apart, and cleared with the stall', async () => {
+	const handlers = new Map<string, (event: unknown) => void>();
+	shared.on = (event: string, handler: (event: unknown) => void) => void handlers.set(event, handler);
+	shared.media = { open: async () => session('playing'), close: async () => {}, keepalive: async () => {} };
+	await playFile('lish-a', 0, 'save');
+	const stalled = handlers.get('media:stalled')!;
+	stalled({ sessionID: 'playing', stalled: true });
+	expect([get(playerStalled), get(playerPaused)]).toEqual([true, false]);
+	stalled({ sessionID: 'playing', stalled: true, paused: true });
+	expect([get(playerStalled), get(playerPaused)]).toEqual([true, true]);
+	stalled({ sessionID: 'other', stalled: false });
+	expect(get(playerPaused)).toBe(true);
+	stalled({ sessionID: 'playing', stalled: false });
+	expect([get(playerStalled), get(playerPaused)]).toEqual([false, false]);
+	await closePlayer();
+});
 
 test('a play request that was overtaken closes its own session and keeps nothing alive', async () => {
 	const opens: Array<(info: MediaSessionInfo) => void> = [];

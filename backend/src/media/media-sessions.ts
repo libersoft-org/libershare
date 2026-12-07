@@ -15,6 +15,8 @@ export interface MediaDownload {
 	findPeersNow(): void;
 	/** A destroyed download fetches nothing any more; nothing brings the same one back. */
 	isDestroyed(): boolean;
+	/** Paused by the user: it fetches nothing until it is resumed, and playing does not resume it. */
+	isDisabled(): boolean;
 }
 
 /** What the transfer manager does for media sessions; it stays the only owner of downloads. */
@@ -89,6 +91,8 @@ interface Session {
 	waitingReads: number;
 	bytesRead: number;
 	stalled: boolean;
+	/** The last stall reported came from a paused download. */
+	paused: boolean;
 	settled: boolean;
 	/** Resolves the promise that stands for this session's end in `settling`; set when it ends. */
 	finished?: () => void;
@@ -173,6 +177,7 @@ export class MediaSessions {
 					waitingReads: 0,
 					bytesRead: 0,
 					stalled: false,
+					paused: false,
 					settled: false,
 				};
 				this.sessions.set(session.id, session);
@@ -477,9 +482,12 @@ export class MediaSessions {
 	}
 
 	private setStalled(session: Session, stalled: boolean): void {
-		if (session.stalled === stalled || session.endReason) return;
+		// Said apart so the player can tell the user why it waits: a paused download waits for them.
+		const paused = stalled && session.download?.isDisabled() === true;
+		if ((session.stalled === stalled && session.paused === paused) || session.endReason) return;
 		session.stalled = stalled;
-		this.deps.emit('media:stalled', { sessionID: session.id, stalled });
+		session.paused = paused;
+		this.deps.emit('media:stalled', { sessionID: session.id, stalled, ...(paused ? { paused: true as const } : {}) });
 	}
 
 	private end(session: Session, reason: ErrorCode, notify = true): void {
