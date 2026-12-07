@@ -892,6 +892,7 @@
 		"kept": "\"{name}\" will be kept and downloaded whole.",
 		"ended": "Playing ended: {reason}",
 		"cannotPlay": "This browser cannot play \"{name}\". Download it and open it in a player.",
+		"interrupted": "Playing \"{name}\" stopped because the data stopped coming. Try playing it again.",
 		"error": {
 			"busy": "This item is being moved, checked or deleted. Try again in a moment.",
 			"sessionNotFound": "Playing has already ended.",

@@ -13,10 +13,12 @@
 
 	createNavArea(() => ({ areaID: 'player', position: LAYOUT.content, activate: true, trap: true, onBack: () => void closePlayer(), initialPosition: [state.session.temporary ? 1 : 0, 0] }));
 
-	// The element reports a failed source and a format it cannot decode the same way; either way
-	// this browser does not play the file, and the data stays where it is.
-	function handleError(): void {
-		addNotification($t('player.cannotPlay', { name: state.title }), 'error');
+	// A format the element cannot decode and a source it does not support mean this browser does
+	// not play the file. A network error means the bytes stopped coming (the backend went away, the
+	// session was cut off); the file itself may be fine.
+	function handleError(event: Event): void {
+		const interrupted = (event.currentTarget as HTMLVideoElement).error?.code === MediaError.MEDIA_ERR_NETWORK;
+		addNotification($t(interrupted ? 'player.interrupted' : 'player.cannotPlay', { name: state.title }), 'error');
 		void closePlayer();
 	}
 </script>

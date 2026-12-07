@@ -892,6 +892,7 @@
 		"kept": "„{name}“ se ponechá a stáhne celé.",
 		"ended": "Přehrávání skončilo: {reason}",
 		"cannotPlay": "Tento prohlížeč neumí „{name}“ přehrát. Stáhněte si ho a otevřete v přehrávači.",
+		"interrupted": "Přehrávání „{name}“ se zastavilo, protože přestala přicházet data. Zkuste ho spustit znovu.",
 		"error": {
 			"busy": "Tato položka se právě přesouvá, ověřuje nebo maže. Zkuste to za chvíli.",
 			"sessionNotFound": "Přehrávání už skončilo.",
