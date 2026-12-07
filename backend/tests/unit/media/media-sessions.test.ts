@@ -1,0 +1,196 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase } from '../../../src/db/database.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
+import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
+import { MediaSessions, type MediaLimits, type MediaSource } from '../../../src/media/media-sessions.ts';
+import { clearBusy, closeDataset, datasetInUse, setBusy } from '../../../src/api/busy.ts';
+import { ErrorCodes, type ChunkID, type LISHid, type MediaMode } from '@shared';
+
+const hash = (text: string): ChunkID => new Bun.CryptoHasher('sha256').update(text).digest('hex') as ChunkID;
+const ID = 'media-session-lish' as LISHid;
+const CHUNKS = ['aaaa', 'bbbb', 'cc'];
+const text = (data: Uint8Array): string => new TextDecoder().decode(data);
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+	clearBusy(ID);
+	for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+/** One file of three chunks (4 + 4 + 2 bytes), the first stored; a download that never fetches anything on its own. */
+async function setup(limits: Partial<MediaLimits> = {}, complete = false) {
+	const base = await mkdtemp(join(tmpdir(), 'lish-media-session-'));
+	const db = openDatabase(base);
+	const data = new DataServer(db);
+	const dir = join(base, 'data');
+	await mkdir(dir);
+	await writeFile(join(dir, 'film.mkv'), complete ? CHUNKS.join('') : 'aaaa\0\0\0\0\0\0');
+	const lish = { id: ID, name: 'film', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256' as const, directory: dir, files: [{ path: 'film.mkv', size: 10, checksums: CHUNKS.map(hash) }] };
+	data.addDataset(lish, { kind: 'explicit', path: dir });
+	for (const chunk of complete ? CHUNKS : CHUNKS.slice(0, 1)) data.markChunkDownloaded(ID, hash(chunk));
+	const demand = new ChunkDemand();
+	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0 };
+	const source: MediaSource = {
+		acquire: async (_lishID, mode) => {
+			calls.acquired.push(mode);
+			if (complete) return { mode: 'save' };
+			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => void calls.peerSearches++ } };
+		},
+		release: async () => void calls.released++,
+	};
+	const events: Array<{ event: string; data: unknown }> = [];
+	const sessions = new MediaSessions({ dataServer: data, source, emit: (event, payload) => events.push({ event, data: payload }), limits });
+	/** What a peer does: put the chunk on disk, then record it. */
+	const store = async (index: number): Promise<void> => {
+		await data.writeChunk({ kind: 'explicit', path: dir }, data.get(ID)!, 0, index, new TextEncoder().encode(CHUNKS[index]!));
+		data.markChunkDownloaded(ID, hash(CHUNKS[index]!));
+	};
+	cleanups.push(async () => {
+		await sessions.shutdown();
+		db.close();
+		await rm(base, { recursive: true, force: true });
+	});
+	return { data, sessions, demand, calls, events, store };
+}
+
+const code = (promise: Promise<unknown>): Promise<unknown> =>
+	promise.then(
+		() => 'resolved',
+		error => (error as { code?: string }).code ?? String(error)
+	);
+
+describe('MediaSessions reads', () => {
+	it('returns stored bytes, never past the end of a chunk or of the file', async () => {
+		const t = await setup({ maxReadBytes: 3 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		expect(s).toMatchObject({ lishID: ID, fileIndex: 0, mode: 'save', path: 'film.mkv', size: 10, leaseMs: 10_000 });
+		expect(t.calls.prepared).toEqual([0]);
+		expect(text(await t.sessions.read(s.sessionID, 0, 100))).toBe('aaa');
+		expect(text(await t.sessions.read(s.sessionID, 3, 100))).toBe('a');
+		expect((await t.sessions.read(s.sessionID, 10, 5)).length).toBe(0);
+		expect(await code(t.sessions.read(s.sessionID, -1, 5))).toBe(ErrorCodes.INVALID_INPUT_TYPE);
+		expect(await code(t.sessions.read('no-such-session', 0, 5))).toBe(ErrorCodes.MEDIA_SESSION_NOT_FOUND);
+		expect(t.sessions.status(s.sessionID)).toEqual({ sessionID: s.sessionID, state: 'ready', bytesRead: 4 });
+	});
+
+	it('waits for a missing chunk, tells the download which one, and returns it once it is stored', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		let done = false;
+		const reading = t.sessions.read(s.sessionID, 5, 2).then(data => {
+			done = true;
+			return data;
+		});
+		await Bun.sleep(20);
+		expect(done).toBe(false);
+		expect(t.demand.blocking()).toEqual([hash('bbbb')]);
+		expect(t.demand.ahead()).toEqual([hash('cc')]);
+		expect(t.calls.peerSearches).toBeGreaterThan(0);
+		expect(t.sessions.status(s.sessionID).state).toBe('waiting');
+		await t.store(1);
+		expect(text(await reading)).toBe('bb');
+		// The read is served; what stays asked for is the read-ahead after its position.
+		expect(t.demand.blocking()).toEqual([]);
+		expect(t.demand.ahead()).toEqual([hash('cc')]);
+		await t.store(2);
+		expect(text(await t.sessions.read(s.sessionID, 8, 10))).toBe('cc');
+		expect(t.demand.ahead()).toEqual([]);
+	});
+
+	it('a read cancelled by its caller ends alone and leaves no demand behind', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const abort = new AbortController();
+		const reading = code(t.sessions.read(s.sessionID, 4, 4, abort.signal));
+		await Bun.sleep(10);
+		abort.abort();
+		expect(await reading).not.toBe('resolved');
+		expect(t.demand.blocking()).toEqual([]);
+		expect(text(await t.sessions.read(s.sessionID, 0, 4))).toBe('aaaa');
+	});
+
+	it('reports a read that makes no progress as stalled, and as running again when data comes', async () => {
+		const t = await setup({ stallMs: 30 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const reading = t.sessions.read(s.sessionID, 4, 4);
+		await Bun.sleep(120);
+		expect(t.events).toEqual([{ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: true } }]);
+		expect(t.sessions.status(s.sessionID).state).toBe('stalled');
+		await t.store(1);
+		await reading;
+		expect(t.events[1]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
+	});
+
+	it('a complete LISH is read without a download, and a hole in it ends the session', async () => {
+		const t = await setup({}, true);
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		expect(s.mode).toBe('save');
+		expect(text(await t.sessions.read(s.sessionID, 4, 4))).toBe('bbbb');
+		t.data.resetFileChunks(ID, 0);
+		expect(await code(t.sessions.read(s.sessionID, 0, 4))).toBe(ErrorCodes.MEDIA_SOURCE_CHANGED);
+	});
+});
+
+describe('MediaSessions life', () => {
+	it('refuses to open on a busy LISH, a file that is not there, or past the limit', async () => {
+		const t = await setup({ maxSessions: 1 });
+		expect(await code(t.sessions.open({ lishID: ID, fileIndex: 7, mode: 'save' }))).toBe(ErrorCodes.INVALID_FILE_INDEX);
+		expect(await code(t.sessions.open({ lishID: 'unknown', fileIndex: 0, mode: 'save' }))).toBe(ErrorCodes.LISH_NOT_FOUND);
+		setBusy(ID, 'verifying');
+		expect(await code(t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' }))).toBe(ErrorCodes.DATASET_BUSY);
+		clearBusy(ID);
+		await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		expect(await code(t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' }))).toBe(ErrorCodes.MEDIA_TOO_MANY_SESSIONS);
+	});
+
+	it('ends, with its waiting read, when the data under it is taken for a move or delete', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const reading = code(t.sessions.read(s.sessionID, 4, 4));
+		await Bun.sleep(10);
+		// What a delete or move does first; it resolves only when the session has let go of the files.
+		const reopen = await closeDataset(ID);
+		expect(await reading).toBe(ErrorCodes.MEDIA_SOURCE_CHANGED);
+		expect(t.events).toEqual([{ event: 'media:ended', data: { sessionID: s.sessionID, reason: ErrorCodes.MEDIA_SOURCE_CHANGED } }]);
+		expect(datasetInUse(ID)).toBe(false);
+		expect(t.sessions.has(s.sessionID)).toBe(false);
+		expect(t.demand.active).toBe(false);
+		reopen();
+		await Bun.sleep(10);
+		expect(t.calls.released).toBe(1);
+	});
+
+	it('ends a session nobody reads from when its lease runs out, and keeps one with a read waiting', async () => {
+		const t = await setup({ leaseMs: 60, stallMs: 10_000 });
+		const idle = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const busy = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const reading = t.sessions.read(busy.sessionID, 4, 4);
+		await Bun.sleep(250);
+		expect(t.sessions.has(idle.sessionID)).toBe(false);
+		expect(t.sessions.has(busy.sessionID)).toBe(true);
+		expect(t.events).toContainEqual({ event: 'media:ended', data: { sessionID: idle.sessionID, reason: ErrorCodes.MEDIA_LEASE_EXPIRED } });
+		// The download stays: another session of the LISH is still open.
+		expect(t.calls.released).toBe(0);
+		await t.store(1);
+		await reading;
+		t.sessions.keepalive(busy.sessionID);
+		expect(await code(Promise.resolve().then(() => t.sessions.keepalive(idle.sessionID)))).toBe(ErrorCodes.MEDIA_SESSION_NOT_FOUND);
+	});
+
+	it('closed by the player, it ends its reads without an event and releases the download', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const reading = code(t.sessions.read(s.sessionID, 4, 4));
+		await Bun.sleep(10);
+		t.sessions.close(s.sessionID);
+		t.sessions.close(s.sessionID);
+		expect(await reading).toBe(ErrorCodes.MEDIA_SESSION_NOT_FOUND);
+		await Bun.sleep(20);
+		expect(t.events).toEqual([]);
+		expect(t.calls.released).toBe(1);
+		expect(datasetInUse(ID)).toBe(false);
+	});
+});
