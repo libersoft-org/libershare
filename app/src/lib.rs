@@ -1,6 +1,7 @@
 mod backend_ipc;
 #[cfg(target_os = "macos")]
 mod corewlan;
+mod player;
 
 use backend_ipc::{
 	backend_ack, backend_close, backend_open, backend_send, require_main, BackendBridge,
@@ -162,19 +163,31 @@ fn request_location_access() {
 pub fn run() {
 	let debug_mode = std::env::args().any(|a| a == "--debug" || a == "/debug");
 
-	let app = tauri::Builder::default()
+	macro_rules! handlers {
+		($($extra:tt)*) => {
+			tauri::generate_handler![
+				app_quit,
+				app_restart,
+				app_shutdown,
+				app_fullscreen,
+				backend_open,
+				backend_send,
+				backend_close,
+				backend_ack,
+				player::player_open,
+				player::player_seek,
+				player::player_set,
+				player::player_close,
+				$($extra)*
+			]
+		};
+	}
+
+	let builder = tauri::Builder::default()
 		.plugin(tauri_plugin_window_state::Builder::default().build())
-		.manage(PendingHostAction(Mutex::new(None)))
-		.invoke_handler(tauri::generate_handler![
-			app_quit,
-			app_restart,
-			app_shutdown,
-			app_fullscreen,
-			backend_open,
-			backend_send,
-			backend_close,
-			backend_ack
-		])
+		.manage(PendingHostAction(Mutex::new(None)));
+	let builder = builder.invoke_handler(handlers![]);
+	let app = builder
 		.setup(move |app| {
 			#[cfg(target_os = "macos")]
 			request_location_access();
@@ -186,21 +199,26 @@ pub fn run() {
 
 			// .devtools(debug_mode) enables F12/inspector in debug mode, disables in normal mode
 			// Requires "devtools" feature in Cargo.toml for release builds
-			let window =
-				tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
-					.title(&product_name)
-					.initialization_script("window.__BACKEND_IPC__ = true;")
-					.on_navigation(backend_ipc::is_app_url)
-					.on_page_load(|window, payload| {
-						if payload.event() == tauri::webview::PageLoadEvent::Started {
-							if let Some(bridge) = window.try_state::<BackendBridge>() {
-								bridge.invalidate();
-							}
+			let builder =
+				tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()));
+			// The player draws under the page, which shows it by leaving its own background out.
+			// macOS switches the web view's background off itself, when something is played first.
+			#[cfg(not(target_os = "macos"))]
+			let builder = builder.transparent(true);
+			let window = builder
+				.title(&product_name)
+				.initialization_script("window.__BACKEND_IPC__ = true;")
+				.on_navigation(backend_ipc::is_app_url)
+				.on_page_load(|window, payload| {
+					if payload.event() == tauri::webview::PageLoadEvent::Started {
+						if let Some(bridge) = window.try_state::<BackendBridge>() {
+							bridge.invalidate();
 						}
-					})
-					.devtools(debug_mode)
-					.visible(false)
-					.build()?;
+					}
+				})
+				.devtools(debug_mode)
+				.visible(false)
+				.build()?;
 
 			// Set initial size to 75% of primary monitor (only on first run)
 			let state_file = data_dir.join(".window-state.json");
@@ -302,11 +320,9 @@ pub fn run() {
 				cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 			}
 
-			app.manage(BackendBridge::spawn(
-				app.handle().clone(),
-				&mut cmd,
-				debug_mode,
-			)?);
+			let bridge = BackendBridge::spawn(app.handle().clone(), &mut cmd, debug_mode)?;
+			app.manage(player::Player::new(bridge.clone()));
+			app.manage(bridge);
 
 			Ok(())
 		})
