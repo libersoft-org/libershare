@@ -8,7 +8,10 @@ import { connected, getMediaURL, nativeBackend } from './ws-client.ts';
 /** What the player shows: the open session and the address its bytes are read from. */
 export interface PlayerState {
 	session: MediaSessionInfo;
+	/** Where the `<video>` element reads from; empty when the app's own player plays. */
 	url: string;
+	/** The desktop app plays with its own player, which draws under the page. */
+	native: boolean;
 	/** Shown in the player's bar; the file's path when the caller gives nothing better. */
 	title: string;
 }
@@ -22,13 +25,70 @@ export const playerPaused = writable(false);
 
 // Containers and codecs differ by browser; this is the list of what is worth trying, not a promise.
 const PLAYABLE = new Set(['mp4', 'm4v', 'webm', 'mkv', 'mov', 'ogv', 'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus']);
+// The app's own player also takes what no browser plays.
+const NATIVE_PLAYABLE = new Set([...PLAYABLE, 'avi', 'divx', 'mpg', 'mpeg', 'm2v', 'vob', 'ts', 'm2ts', 'mts', 'wmv', 'asf', 'flv', '3gp', 'ogm', 'rm', 'rmvb', 'mka', 'ac3', 'dts', 'wma', 'mp2', 'aiff', 'ape', 'wv']);
+
+/** One track of the played file, as the app's player lists it. */
+export interface NativeTrack {
+	id: number;
+	type: 'video' | 'audio' | 'sub';
+	selected?: boolean;
+	title?: string;
+	lang?: string;
+}
+
+/** What the app's player reports about the file it plays. */
+export interface NativePlayerState {
+	position: number | null;
+	duration: number | null;
+	paused: boolean;
+	/** Playing waits for data. */
+	buffering: boolean;
+	/** The end of the file was reached; the last picture stays. */
+	ended: boolean;
+	/** How the picture is decoded by the graphics card, `no` when it is not. */
+	hwdec: string | null;
+	volume: number | null;
+	muted: boolean;
+	tracks: NativeTrack[] | null;
+}
+
+type NativeMessage = ({ type: 'state' } & NativePlayerState & { sessionID: string }) | { type: 'failed'; sessionID: string; reason: 'noSound' | 'file' };
+
+interface NativeHost {
+	__TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
+	__LIBERSHARE_PLAYER__?: (message: NativeMessage) => void;
+}
+
+const host = typeof window === 'undefined' ? undefined : (window as unknown as NativeHost);
+
+function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+	const core = host?.__TAURI__?.core;
+	return core ? core.invoke<T>(command, args) : Promise.reject(new Error('The app player is not available'));
+}
+
+/** State of the app's player, `null` until it reports for the open session. */
+export const nativeState = writable<NativePlayerState | null>(null);
 
 /**
- * Whether playing can be offered for a file. Without an HTTP backend (the desktop app talks to
- * its backend over a pipe) there is nowhere for the element to read from yet.
+ * Whether playing can be offered for a file. A browser plays through a `<video>` element that
+ * reads from the backend over HTTP; the desktop app, whose backend has no HTTP, plays with its
+ * own player. An installation that lost the player's library still offers playing and says
+ * why it cannot when asked to.
  */
 export function canPlay(path: string): boolean {
-	return !nativeBackend && PLAYABLE.has(path.slice(path.lastIndexOf('.') + 1).toLowerCase());
+	const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+	return (nativeBackend ? NATIVE_PLAYABLE : PLAYABLE).has(extension);
+}
+
+/** Move the app's player to a position in seconds. */
+export function seekPlayer(seconds: number): void {
+	void invoke('player_seek', { seconds }).catch(() => {});
+}
+
+/** Change one setting of the app's player. */
+export function setPlayer(name: 'pause' | 'volume' | 'mute' | 'aid' | 'sid', value: string): void {
+	void invoke('player_set', { name, value }).catch(() => {});
 }
 
 let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -39,6 +99,17 @@ let latestRequest = 0;
 function listen(): void {
 	if (listening) return;
 	listening = true;
+	if (host && nativeBackend)
+		host.__LIBERSHARE_PLAYER__ = message => {
+			const open = get(player);
+			if (!open?.native || open.session.sessionID !== message.sessionID) return;
+			if (message.type === 'state') {
+				nativeState.set(message);
+				return;
+			}
+			addNotification(message.reason === 'noSound' ? tt('player.noSound') : tt('player.failed', { name: open.title }), 'error');
+			void closePlayer();
+		};
 	api.on('media:stalled', (event: MediaStalledEvent) => {
 		if (get(player)?.session.sessionID !== event.sessionID) return;
 		playerStalled.set(event.stalled);
@@ -69,6 +140,8 @@ function listen(): void {
 function forget(): void {
 	clearInterval(keepaliveTimer);
 	keepaliveTimer = undefined;
+	if (get(player)?.native) void invoke('player_close').catch(() => {});
+	nativeState.set(null);
 	playerStalled.set(false);
 	playerPaused.set(false);
 	player.set(null);
@@ -100,9 +173,18 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 			await api.media.close(session.sessionID).catch(() => {});
 			return;
 		}
+		if (nativeBackend) {
+			try {
+				await invoke('player_open', { sessionId: session.sessionID, size: session.size });
+			} catch {
+				await api.media.close(session.sessionID).catch(() => {});
+				if (request === latestRequest) addNotification(tt('player.unavailable'), 'error');
+				return;
+			}
+		}
 		// Well inside the lease, so one lost call does not end the session.
 		keepaliveTimer = setInterval(() => void api.media.keepalive(session.sessionID).catch(() => {}), Math.max(1000, Math.floor(session.leaseMs / 3)));
-		player.set({ session, url: getMediaURL(session.sessionID), title: title ?? session.path });
+		player.set({ session, url: nativeBackend ? '' : getMediaURL(session.sessionID), title: title ?? session.path, native: nativeBackend });
 	} catch (error) {
 		if (request === latestRequest) addNotification(translateError(error), 'error');
 	}
