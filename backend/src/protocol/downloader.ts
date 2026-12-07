@@ -9,7 +9,7 @@ import { markSparseFile } from '../native/win32/sparse-file.ts';
 import { ChunkDemand } from './chunk-demand.ts';
 import { type Network } from './network.ts';
 import { downloadLimiter } from './speed-limiter.ts';
-import { lishTopic } from './constants.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS, lishTopic } from './constants.ts';
 import { multiaddr, type Multiaddr } from '@multiformats/multiaddr';
 import { Circuit } from '@multiformats/multiaddr-matcher';
 import { type HaveAnnouncement, type HaveChunks, LISH_PROTOCOL, LISHClient, registerHaveAnnouncementHandler } from './lish-protocol.ts';
@@ -112,6 +112,8 @@ export class Downloader {
 	private localPublisher: string | null = null;
 	private disabled = false;
 	private destroyed = false;
+	/** When a stuck reader last made this download look for more peers; see findPeersNow. */
+	private lastStuckSearch = 0;
 	/** In-flight probes and HAVE attempts can still supply a manifest or another peer. */
 	private manifestDiscoveryInFlight = 0;
 	/** Last manifest refusal the user can act on, the discovery round under way or last begun when it came, and the peers that refused. */
@@ -694,11 +696,15 @@ export class Downloader {
 	}
 
 	/**
-	 * Look for peers now if none is connected. A reader is waiting, and the retry of a download
-	 * left without peers backs off to minutes.
+	 * Look for peers now. A reader is waiting, and the retry of a download left without peers
+	 * backs off to minutes. A download that has peers looks for more only when the reader is stuck
+	 * on them (one went silent, another holder may be idle), and then at most every few seconds.
 	 */
-	findPeersNow(): void {
-		if (this.peerManager.size() === 0) this.triggerPeerDiscovery();
+	findPeersNow(stuck = false): void {
+		if (this.peerManager.size() === 0) return this.triggerPeerDiscovery();
+		if (!stuck || Date.now() - this.lastStuckSearch < BLOCKED_CHUNK_SECOND_ASK_MS) return;
+		this.lastStuckSearch = Date.now();
+		this.triggerPeerDiscovery();
 	}
 
 	// Main download loop — returns only when fully downloaded (or throws on error)

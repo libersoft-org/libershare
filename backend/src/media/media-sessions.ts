@@ -4,6 +4,7 @@ import type { ChunkReader, DataServer } from '../lish/data-server.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import type { SafeDataset } from '../lish/safe-dataset-files.ts';
 import type { ChunkDemand } from '../protocol/chunk-demand.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS } from '../protocol/constants.ts';
 
 /** The download that feeds the sessions of one LISH, as far as they need it. */
 export interface MediaDownload {
@@ -11,8 +12,8 @@ export interface MediaDownload {
 	readonly demand: ChunkDemand;
 	/** Bring a file that a partial download left out onto disk. */
 	prepareFile(fileIndex: number): Promise<void>;
-	/** Look for peers now if none is connected. */
-	findPeersNow(): void;
+	/** Look for peers now if none is connected; `stuck`: the read waits on its peers too long, look for more. */
+	findPeersNow(stuck?: boolean): void;
 	/** A destroyed download fetches nothing any more; nothing brings the same one back. */
 	isDestroyed(): boolean;
 	/** Paused by the user: it fetches nothing until it is resumed, and playing does not resume it. */
@@ -466,7 +467,7 @@ export class MediaSessions {
 					// Woken so that the read finds the download gone and ends the session.
 					if (download.isDestroyed()) return done();
 					// The download's own retry backs off to minutes; a waiting reader asks every second.
-					download.findPeersNow();
+					download.findPeersNow(Date.now() - started >= BLOCKED_CHUNK_SECOND_ASK_MS);
 					if (Date.now() - started >= this.limits.stallMs) this.setStalled(session, true);
 				},
 				Math.min(1000, this.limits.stallMs)

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS } from '../../../src/protocol/constants.ts';
 import { MediaSessions, type MediaLimits, type MediaSource } from '../../../src/media/media-sessions.ts';
 import { clearBusy, closeDataset, datasetInUse, setBusy } from '../../../src/api/busy.ts';
 import { CodedError, ErrorCodes, type ChunkID, type LISHid, type MediaMode } from '@shared';
@@ -32,12 +33,12 @@ async function setup(limits: Partial<MediaLimits> = {}, complete = false) {
 	data.addDataset(lish, { kind: 'explicit', path: dir });
 	for (const chunk of complete ? CHUNKS : CHUNKS.slice(0, 1)) data.markChunkDownloaded(ID, hash(chunk));
 	const demand = new ChunkDemand();
-	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0, destroyed: false, paused: false };
+	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0, stuckSearches: 0, destroyed: false, paused: false };
 	const source: MediaSource = {
 		acquire: async (_lishID, mode) => {
 			calls.acquired.push(mode);
 			if (complete) return { mode: 'save' };
-			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => void calls.peerSearches++, isDestroyed: () => calls.destroyed, isDisabled: () => calls.paused } };
+			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: (stuck?: boolean) => void (stuck ? calls.stuckSearches++ : calls.peerSearches++), isDestroyed: () => calls.destroyed, isDisabled: () => calls.paused } };
 		},
 		release: async () => void calls.released++,
 		keep: async () => {},
@@ -138,6 +139,21 @@ describe('MediaSessions reads', () => {
 		await t.store(1);
 		await reading;
 		expect(t.events[1]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
+	});
+
+	// The peers it has do not deliver (one went silent): after the second-ask delay the read also
+	// asks the download to look for more, where before it asked only a download with no peers.
+	it('asks for more peers once a read has waited past the second-ask delay', async () => {
+		const t = await setup({ stallMs: 30 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const reading = t.sessions.read(s.sessionID, 4, 4);
+		await Bun.sleep(BLOCKED_CHUNK_SECOND_ASK_MS - 500);
+		expect(t.calls.stuckSearches).toBe(0);
+		expect(t.calls.peerSearches).toBeGreaterThan(0);
+		await Bun.sleep(1000);
+		expect(t.calls.stuckSearches).toBeGreaterThan(0);
+		await t.store(1);
+		await reading;
 	});
 
 	// A player reads several ranges at once. One of them coming through while another still waits
