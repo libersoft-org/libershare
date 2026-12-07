@@ -120,6 +120,8 @@ export class Downloader {
 	private refusalGraceTimer: ReturnType<typeof setTimeout> | undefined;
 	// A seeder that is no gossip neighbour answers a WANT with a HAVE and has to dial in first; dials are cut off at 10 s.
 	private static readonly HAVE_GRACE_MS = 10_000;
+	/** Longest wait for the first peer after a call for peers, before the download backs off. */
+	private static readonly PEER_WAIT_MS = 2000;
 	private lastExhaustedTime = 0;
 	private downloadActive = false; // true while downloadChunks is running inside workMutex
 	/** Async work that must settle before this downloader no longer owns runtime state. */
@@ -839,8 +841,9 @@ export class Downloader {
 					console.debug(`[DL] no peers, calling for peers (banned: ${this.peerManager.bannedSize()})`);
 					await this.callForPeers();
 					if (this.destroyed) return;
-					// Wait briefly for have responses via GossipSub before giving up
-					if (this.peerManager.size() === 0) await new Promise(r => setTimeout(r, 2000));
+					// Wait briefly for have responses via GossipSub before giving up. The wait ends with the
+					// first peer: a seeder that answers at once must not cost every start the full time.
+					await this.peerManager.waitForPeer(Downloader.PEER_WAIT_MS, this.abortController.signal);
 					if (this.destroyed) return;
 					if (this.peerManager.size() === 0) {
 						console.debug(`[DL] no peers found, retry in 10s`);

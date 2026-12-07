@@ -47,6 +47,8 @@ export class PeerManager {
 	/** Wall-clock timestamp of the last droppedPeers reset. Drives maybeResetDroppedAfter5Min(). */
 	private lastDroppedReset = Date.now();
 	private callbacks: PeerManagerCallbacks = {};
+	/** Callers of waitForPeer() that have not been answered yet. */
+	private readonly peerWaiters = new Set<() => void>();
 
 	// ============ Lifecycle ============
 
@@ -126,7 +128,27 @@ export class PeerManager {
 			else registerDownloadPeer(this.lishID, peerID, connectionType);
 		}
 		this.callbacks.onPeerAdded?.(peerID, client);
+		for (const wake of [...this.peerWaiters]) wake();
 		return true;
+	}
+
+	/**
+	 * Resolves as soon as a peer is connected: at once when one already is, otherwise with the
+	 * next successful tryAdd(), after `timeoutMs`, or when `signal` aborts — whichever comes first.
+	 */
+	waitForPeer(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+		if (this.peers.size > 0 || signal?.aborted) return Promise.resolve();
+		return new Promise(resolve => {
+			const done = (): void => {
+				clearTimeout(timer);
+				signal?.removeEventListener('abort', done);
+				this.peerWaiters.delete(done);
+				resolve();
+			};
+			const timer = setTimeout(done, timeoutMs);
+			signal?.addEventListener('abort', done, { once: true });
+			this.peerWaiters.add(done);
+		});
 	}
 
 	/**
