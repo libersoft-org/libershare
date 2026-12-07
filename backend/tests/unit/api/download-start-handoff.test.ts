@@ -44,6 +44,7 @@ for (const batch of [false, true])
 			const data = {
 				get: () => ({ id, name: 'download', directory: null, files: [] }),
 				getDatasetRoot: (): null => null,
+				getUnpreparedFiles: (): number[] => [],
 				getAllChunkCount: () => 4,
 				getMissingChunks: () => ['chunk-0'],
 				isCompleteLISH: () => false,

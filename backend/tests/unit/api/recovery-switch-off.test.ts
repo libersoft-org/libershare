@@ -35,6 +35,7 @@ describe('error recovery and a switch-off during the attempt', () => {
 	const dataServer = {
 		get: (): any => ({ id: LISH, directory: dir, chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 4, checksums: ['c0'] }] }),
 		getMissingChunks: (): string[] => [],
+		getUnpreparedFiles: (): number[] => [],
 		getAllChunkCount: (): number => 1,
 		getChunk: async (): Promise<string> => 'file_missing',
 		clearError: (): void => {},

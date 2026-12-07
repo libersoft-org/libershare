@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtemp, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
-import { initTransferHandlers, initDownloadState, getDownloadEnabledLishs } from '../../../src/api/transfer.ts';
+import { initTransferHandlers, initDownloadState, getDownloadEnabledLishs, forceDisableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
@@ -140,5 +140,43 @@ describe('the download behind a media session', () => {
 		expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(true);
 		// The same download goes on; it was not stopped and started again.
 		expect((await t.source.acquire(ID, 'stream')).download).toBe(acquired.download);
+	});
+});
+
+describe('a download the user stopped or asked for', () => {
+	it('is told from a fresh import, which also records an off: the import can be played, the stopped download cannot', async () => {
+		const fresh = await setup();
+		await forceDisableDownload(ID);
+		expect((await fresh.source.acquire(ID, 'stream')).mode).toBe('stream');
+
+		const stopped = await setup();
+		// The user's own partial download: one file on disk and stored, every file wanted.
+		await mkdir(stopped.dir);
+		await writeFile(join(stopped.dir, 'one.mkv'), 'aaaa');
+		stopped.data.markChunkDownloaded(ID, hash('aaaa'));
+		expect(await code(stopped.source.acquire(ID, 'stream'))).toBe(ErrorCodes.MEDIA_DOWNLOAD_PAUSED);
+		// Asking to save is the user resuming it.
+		expect((await stopped.source.acquire(ID, 'save')).mode).toBe('save');
+	});
+
+	it('asked for while it only serves a player, it goes on as the download of the whole LISH', async () => {
+		const t = await setup();
+		t.data.setFilesPrepared(ID, false);
+		const acquired = await t.source.acquire(ID, 'stream');
+		await acquired.download!.prepareFile(1);
+		expect(await t.handlers.enableDownload({ lishID: ID })).toEqual({ success: true });
+		expect(acquired.download!.demand.streamOnly).toBe(false);
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([]);
+		expect(await exists(join(t.dir, 'one.mkv'))).toBe(true);
+		// The last session leaving does not stop what the user asked for.
+		await t.source.release(ID);
+		expect((await t.source.acquire(ID, 'stream')).download).toBe(acquired.download);
+	});
+
+	it('asked for with nothing running, it wants the files a player had left out', async () => {
+		const t = await setup({ joined: false });
+		t.data.setFilesPrepared(ID, false);
+		await t.handlers.enableDownload({ lishID: ID });
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([]);
 	});
 });

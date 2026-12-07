@@ -666,6 +666,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) lastManualIntent.set(p.lishID, true);
 		try {
+			const widening = manual ? wantWholeLISH(p.lishID) : undefined;
+			if (widening) await widening;
 			return await enableDownloadAdmitted(p, client, recoveryAttempt);
 		} finally {
 			leave();
@@ -1267,14 +1269,19 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (isStoredComplete(lishID)) return { mode: 'save' };
 		const running = activeDownloaders.get(lishID);
 		if (running && !running.isDisabled()) return { download: running, mode: running.demand.streamOnly ? 'stream' : 'save' };
-		// The user's pause is the last word; so is a download kept waiting for its lishnet.
-		if (running || lastManualIntent.get(lishID) === false) throw new CodedError(ErrorCodes.MEDIA_DOWNLOAD_PAUSED, lishID);
 		if (isBusy(lishID) || dataServer.isVerifyPending(lishID)) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
 		if (mode === 'save') {
 			if (!(await enableDownload({ lishID }, undefined, true)).success) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, lishID);
 			const started = activeDownloaders.get(lishID);
 			return started ? { download: started, mode: 'save' } : { mode: 'save' };
 		}
+		// Playing must not resume, behind the user's back, a download they stopped or one kept waiting
+		// for its lishnet. A stopped download is told by what is stored, not by the last request seen
+		// in this run (an import records "off" too, and a restart forgets it): the LISH holds data,
+		// all of its files are wanted, and it is not data fetched only for playing.
+		const holdsData = dataServer.getMissingChunks(lishID).length < dataServer.getAllChunkCount(lishID);
+		const playedOnly = dataServer.getMediaState(lishID) === 'temporary' || dataServer.getUnpreparedFiles(lishID).length > 0;
+		if (running || (holdsData && !playedOnly)) throw new CodedError(ErrorCodes.MEDIA_DOWNLOAD_PAUSED, lishID);
 		const leave = transferAdmission.tryEnter();
 		if (!leave) throw new CodedError(ErrorCodes.DATASET_BUSY, 'Transfers are paused during factory reset');
 		try {
@@ -1295,13 +1302,29 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (activeDownloaders.get(lishID)?.demand.streamOnly) await destroyActiveDownloader(lishID);
 	}
 
+	/**
+	 * A download the user asked for covers the whole LISH. One that so far only served a player
+	 * left files out and took nothing from the queue: those files are wanted from now on, and the
+	 * running download goes on as an ordinary one, with its peers.
+	 * Returns a promise only when there is something to wait for; the usual request, with nothing
+	 * left out, goes on without a pause.
+	 */
+	function wantWholeLISH(lishID: string): Promise<void> | undefined {
+		const running = activeDownloaders.get(lishID);
+		const leftOut = dataServer.getUnpreparedFiles(lishID as LISHid);
+		if (!running) {
+			if (leftOut.length > 0) dataServer.setFilesPrepared(lishID as LISHid, true);
+			return undefined;
+		}
+		if (leftOut.length === 0 && !running.demand.streamOnly) return undefined;
+		return (async (): Promise<void> => {
+			for (const fileIndex of leftOut) await running.prepareFile(fileIndex);
+			running.demand.streamOnly = false;
+		})();
+	}
+
 	/** Data that was only being played becomes the user's download of the whole LISH. */
 	async function keepMediaDownload(lishID: LISHid): Promise<void> {
-		const running = activeDownloaders.get(lishID);
-		if (running) {
-			for (const fileIndex of dataServer.getUnpreparedFiles(lishID)) await running.prepareFile(fileIndex);
-			running.demand.streamOnly = false;
-		} else dataServer.setFilesPrepared(lishID, true);
 		// With no lishnet joined this stores the request and reports no start; it is kept all the same.
 		await enableDownload({ lishID }, undefined, true);
 	}

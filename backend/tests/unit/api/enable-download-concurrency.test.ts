@@ -26,6 +26,7 @@ function makeDataServer(): DataServer {
 		setError: (): void => {},
 		get: (): any => ({ directory: MISSING_DIR, files: [{ path: 'a.bin', size: 1 }] }),
 		getMissingChunks: (): string[] => ['chunk-0'],
+		getUnpreparedFiles: (): number[] => [],
 		getAllChunkCount: (): number => 4,
 		resetVerification: (): void => {},
 	} as unknown as DataServer;
