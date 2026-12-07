@@ -18,6 +18,8 @@ import { initUploadHandlers } from './upload.ts';
 import { initLISHsHandlers } from './lishs.ts';
 import { initTransferHandlers } from './transfer.ts';
 import { initMediaHandlers } from './media.ts';
+import { MEDIA_PATH, mediaResponse } from './media-http.ts';
+import type { MediaSessions } from '../media/media-sessions.ts';
 import { initEventsHandlers } from './events.ts';
 import { initSystemHandlers, restrictNetworkCapabilities } from './system.ts';
 import { createTimeApiHandlers, timeStatusForClient } from './system-time.ts';
@@ -283,6 +285,8 @@ export class APIServer {
 	private readonly apiToken: string;
 	private readonly dataDir: string;
 	private readonly dataServer: DataServer;
+	/** Media sessions; the HTTP transport reads their bytes. */
+	private mediaSessions!: MediaSessions;
 	private readonly networks: Networks;
 	private readonly _upload: ReturnType<typeof initUploadHandlers>;
 	/**
@@ -357,6 +361,7 @@ export class APIServer {
 		// Media sessions take their downloads from the transfer handlers and remove temporary data
 		// the way the user's own "delete data" does, so neither has a second path.
 		const _media = initMediaHandlers(this.dataServer, { ..._transfer.mediaSource, removeData: async lishID => void (await _lishs.delete({ lishID, deleteLISH: false, deleteData: true })) }, broadcastFn);
+		this.mediaSessions = _media.sessions;
 		_media.sessions.resume().catch(error => console.error('[Media] cleanup after start failed:', error));
 		// Sessions end before the transfers under them are paused or taken away.
 		const pauseAllTransfers = async (): Promise<void> => {
@@ -654,6 +659,13 @@ export class APIServer {
 				if (url.pathname === '/status') return self.statusResponse(url);
 				if (!self.isAuthorized(url)) return self.unauthorizedResponse();
 				if (!self.accepting) return new Response(SHUTTING_DOWN, { status: 503 });
+				// Bytes of a media session, for a player that reads over HTTP. Behind the same token as
+				// everything else; the session ID in the path is not a secret on its own.
+				if (url.pathname.startsWith(MEDIA_PATH)) {
+					// A read may wait for a chunk from the network for longer than the idle timeout of a request.
+					server.timeout(req, 0);
+					return mediaResponse(req, url.pathname.slice(MEDIA_PATH.length), self.mediaSessions);
+				}
 				const clientIP = server.requestIP(req)?.address ?? '';
 				const upgraded = server.upgrade(req, {
 					data: { subscribedEvents: new Set<string>(), isLocalClient: isLocalClientAddress(clientIP, getLocalAddresses()) },
