@@ -1,5 +1,6 @@
 import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspectionResult, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus } from './index.ts';
 import { CodedError, ErrorCodes } from './errors.ts';
+import type { MediaMode, MediaOpenRequest, MediaSessionInfo, MediaSessionStatus } from './media.ts';
 import { toNetworkMutationResponse, type NetworkMutationResponse } from './network-mutation.ts';
 
 type EventCallback = (data: any) => void;
@@ -29,6 +30,7 @@ export class API {
 	readonly lishs: LISHsAPI;
 	readonly transfer: TransferAPI;
 	readonly search: SearchAPI;
+	readonly media: MediaAPI;
 	readonly upload: UploadAPI;
 
 	constructor(client: IWsClient) {
@@ -41,6 +43,7 @@ export class API {
 		this.lishs = new LISHsAPI(client);
 		this.transfer = new TransferAPI(client);
 		this.search = new SearchAPI(client);
+		this.media = new MediaAPI(client);
 		this.upload = new UploadAPI(client);
 	}
 
@@ -591,6 +594,39 @@ class TransferAPI {
 	/** `acceptUnverified`: the user agreed to download from a manifest that is not verified. */
 	download(networkID: string, lishPath: string, acceptUnverified?: boolean): Promise<DownloadResponse> {
 		return this.client.call<DownloadResponse>('transfer.download', { networkID, lishPath, ...(acceptUnverified ? { acceptUnverified } : {}) });
+	}
+}
+
+/**
+ * Media sessions: one file of a stored LISH read by a player while it may still be downloading.
+ * The bytes go over the transport (HTTP ranges at `/media/<sessionID>`), not through these calls.
+ */
+class MediaAPI {
+	private client: IWsClient;
+	constructor(client: IWsClient) {
+		this.client = client;
+	}
+
+	open(lishID: string, fileIndex: number, mode: MediaMode): Promise<MediaSessionInfo> {
+		return this.client.call<MediaSessionInfo>('media.open', { lishID, fileIndex, mode } satisfies MediaOpenRequest);
+	}
+
+	/** The player is still there; a session not heard from for its lease ends. */
+	keepalive(sessionID: string): Promise<SuccessResponse> {
+		return this.client.call<SuccessResponse>('media.keepalive', { sessionID });
+	}
+
+	status(sessionID: string): Promise<MediaSessionStatus> {
+		return this.client.call<MediaSessionStatus>('media.status', { sessionID });
+	}
+
+	close(sessionID: string): Promise<SuccessResponse> {
+		return this.client.call<SuccessResponse>('media.close', { sessionID });
+	}
+
+	/** Keep data that was fetched only for playing: it becomes an ordinary download. */
+	setKeep(lishID: string): Promise<SuccessResponse> {
+		return this.client.call<SuccessResponse>('media.setKeep', { lishID });
 	}
 }
 
