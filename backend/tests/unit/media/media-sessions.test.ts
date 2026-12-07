@@ -40,6 +40,8 @@ async function setup(limits: Partial<MediaLimits> = {}, complete = false) {
 			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => void calls.peerSearches++ } };
 		},
 		release: async () => void calls.released++,
+		keep: async () => {},
+		removeData: async () => {},
 	};
 	const events: Array<{ event: string; data: unknown }> = [];
 	const sessions = new MediaSessions({ dataServer: data, source, emit: (event, payload) => events.push({ event, data: payload }), limits });

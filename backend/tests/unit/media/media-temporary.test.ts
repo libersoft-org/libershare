@@ -1,0 +1,163 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase } from '../../../src/db/database.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
+import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
+import { MediaSessions, type MediaLimits, type MediaSource } from '../../../src/media/media-sessions.ts';
+import { clearBusy } from '../../../src/api/busy.ts';
+import { ErrorCodes, type ChunkID, type LISHid } from '@shared';
+
+const hash = (text: string): ChunkID => new Bun.CryptoHasher('sha256').update(text).digest('hex') as ChunkID;
+const ID = 'media-temporary-lish' as LISHid;
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+	clearBusy(ID);
+	for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+/** A stored LISH of two files with nothing downloaded; `onDisk` puts the first file there as the user's own. */
+async function setup(limits: Partial<MediaLimits> = {}, onDisk = false) {
+	const base = await mkdtemp(join(tmpdir(), 'lish-media-temporary-'));
+	const db = openDatabase(base);
+	const data = new DataServer(db);
+	const dir = join(base, 'data');
+	if (onDisk) {
+		await mkdir(dir);
+		await writeFile(join(dir, 'one.mkv'), 'aaaa');
+	}
+	const lish = {
+		id: ID,
+		name: 'series',
+		created: '2026-01-01',
+		chunkSize: 4,
+		checksumAlgo: 'sha256' as const,
+		directory: dir,
+		files: [
+			{ path: 'one.mkv', size: 4, checksums: [hash('aaaa')] },
+			{ path: 'two.mkv', size: 4, checksums: [hash('bbbb')] },
+		],
+	};
+	data.addDataset(lish, { kind: 'explicit', path: dir });
+	const calls = { prepared: [] as number[], kept: 0, removed: 0, released: 0 };
+	const source: MediaSource = {
+		acquire: async (_lishID, mode) => ({ mode, download: { demand: new ChunkDemand(), prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => {} } }),
+		release: async () => void calls.released++,
+		keep: async () => void calls.kept++,
+		removeData: async () => void calls.removed++,
+	};
+	const sessions = new MediaSessions({ dataServer: data, source, emit: () => {}, limits });
+	cleanups.push(async () => {
+		await sessions.shutdown();
+		db.close();
+		await rm(base, { recursive: true, force: true });
+	});
+	return { data, sessions, calls };
+}
+
+const code = (promise: Promise<unknown>): Promise<unknown> =>
+	promise.then(
+		() => 'resolved',
+		error => (error as { code?: string }).code ?? String(error)
+	);
+
+describe('data fetched only for playing', () => {
+	it('is marked temporary with every file left out; the played one is then prepared by the download', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+		expect(s.temporary).toBe(true);
+		expect(t.data.getMediaState(ID)).toBe('temporary');
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([0, 1]);
+		expect(t.calls.prepared).toEqual([1]);
+	});
+
+	it('is never made of data the user already has, downloads, or asked to save', async () => {
+		const onDisk = await setup({}, true);
+		expect((await onDisk.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' })).temporary).toBe(false);
+		expect(onDisk.data.getMediaState(ID)).toBeNull();
+		expect(onDisk.data.getUnpreparedFiles(ID)).toEqual([]);
+
+		const saving = await setup();
+		expect((await saving.sessions.open({ lishID: ID, fileIndex: 1, mode: 'save' })).temporary).toBe(false);
+		expect(saving.data.getMediaState(ID)).toBeNull();
+
+		const wanted = await setup();
+		wanted.data.setDownloadEnabled(ID, true);
+		expect((await wanted.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' })).temporary).toBe(false);
+		expect(wanted.data.getMediaState(ID)).toBeNull();
+	});
+
+	it('is removed some time after its last session, and the LISH is ordinary again', async () => {
+		const t = await setup({ cleanupGraceMs: 40 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+		t.sessions.close(s.sessionID);
+		await Bun.sleep(15);
+		expect(t.calls.removed).toBe(0);
+		await Bun.sleep(120);
+		expect(t.calls.removed).toBe(1);
+		expect(t.data.getMediaState(ID)).toBeNull();
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([]);
+	});
+
+	it('stays when a session opens again in time, and while the user wants the LISH', async () => {
+		const t = await setup({ cleanupGraceMs: 40 });
+		const first = await t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+		t.sessions.close(first.sessionID);
+		await Bun.sleep(15);
+		const second = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		expect(second.temporary).toBe(true);
+		await Bun.sleep(120);
+		expect(t.calls.removed).toBe(0);
+		// Sharing switched on by hand, without keeping: nothing is removed as long as that stands.
+		t.data.setUploadEnabled(ID, true);
+		t.sessions.close(second.sessionID);
+		await Bun.sleep(120);
+		expect(t.calls.removed).toBe(0);
+		expect(t.data.getMediaState(ID)).toBe('temporary');
+	});
+
+	it('kept by the user, it becomes their download and is never removed', async () => {
+		const t = await setup({ cleanupGraceMs: 30 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+		await t.sessions.setKeep(ID);
+		expect(t.data.getMediaState(ID)).toBe('kept');
+		expect(t.calls.kept).toBe(1);
+		await t.sessions.setKeep(ID);
+		expect(t.calls.kept).toBe(2);
+		t.sessions.close(s.sessionID);
+		await Bun.sleep(100);
+		expect(t.calls.removed).toBe(0);
+	});
+
+	it('cannot be kept, or opened, once its removal has started', async () => {
+		const t = await setup();
+		t.data.changeMediaState(ID, null, 'deleting');
+		expect(await code(t.sessions.setKeep(ID))).toBe(ErrorCodes.MEDIA_DELETING);
+		expect(await code(t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' }))).toBe(ErrorCodes.MEDIA_DELETING);
+		expect(t.calls.kept).toBe(0);
+	});
+
+	it('after a restart, removals under way are finished and leftovers removed, except what the user wants', async () => {
+		const deleting = await setup();
+		deleting.data.changeMediaState(ID, null, 'deleting');
+		await deleting.sessions.resume();
+		expect(deleting.calls.removed).toBe(1);
+		expect(deleting.data.getMediaState(ID)).toBeNull();
+
+		const leftover = await setup();
+		leftover.data.changeMediaState(ID, null, 'temporary');
+		leftover.data.setFilesPrepared(ID, false);
+		await leftover.sessions.resume();
+		expect(leftover.calls.removed).toBe(1);
+		expect(leftover.data.getUnpreparedFiles(ID)).toEqual([]);
+
+		const wanted = await setup();
+		wanted.data.changeMediaState(ID, null, 'temporary');
+		wanted.data.setDownloadEnabled(ID, true);
+		await wanted.sessions.resume();
+		expect(wanted.calls.removed).toBe(0);
+		expect(wanted.data.getMediaState(ID)).toBe('temporary');
+	});
+});
