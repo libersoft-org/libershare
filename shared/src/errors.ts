@@ -101,6 +101,8 @@ const errorCodes = [
 	'CATALOG_ITEM_EXISTS',
 	// This LISH ID was used for another manifest; an ID never carries other content.
 	'CATALOG_ID_USED',
+	// The LISH is unsigned under an ID only signing makes: its signature was taken off, and a library takes no such copy.
+	'CATALOG_SIGNATURE_REMOVED',
 	'CATALOG_ITEM_NOT_FOUND',
 	// The disk is below the catalog's free-space floor or the catalog reached its safety cap.
 	'CATALOG_FULL',

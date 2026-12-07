@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CATALOG_DOMAIN, CATALOG_EVENT_KINDS, CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_RULES_VERSION, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, canonicalJSON, decodeSignature, encodeSignature, formatUntrustedValue, signedManifestPayload, type ICatalogEvent, type ICatalogGenesis, type ILISH, type ISignedCatalogEvent } from '@shared';
+import { CATALOG_DOMAIN, CATALOG_EVENT_KINDS, CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_RULES_VERSION, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, canonicalJSON, decodeSignature, encodeSignature, formatUntrustedValue, isDerivedLISHID, signedManifestPayload, type ICatalogEvent, type ICatalogGenesis, type ILISH, type ISignedCatalogEvent } from '@shared';
 import { decode, encode } from '../protocol/codec.ts';
 import { ed25519KeyOfPeerID } from '../lish/manifest-signature.ts';
 
@@ -134,6 +134,9 @@ function checkPutBody(value: unknown): void {
 	const manifest = exactKeys('manifest', body['manifest'], ['hash'], ['publisher']);
 	hash('manifest.hash', manifest['hash']);
 	if (manifest['publisher'] !== undefined) namedPeer('manifest.publisher', manifest['publisher']);
+	// A derived ID is only ever made by signing: a put under one that names no publisher would pin
+	// a manifest whose signature was taken off, and bind the ID to it in this library for good.
+	else if (isDerivedLISHID(body['lishID'])) invalid('lishID is the ID of a signed LISH, but the manifest names no publisher');
 	text('name', body['name'], CATALOG_LIMITS.maxNameBytes);
 	text('description', body['description'], CATALOG_LIMITS.maxDescriptionBytes, false);
 	text('contentType', body['contentType'], CATALOG_LIMITS.maxContentTypeBytes, false);

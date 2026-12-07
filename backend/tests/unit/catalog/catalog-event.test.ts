@@ -150,6 +150,16 @@ describe('signed catalog events', () => {
 		await expect(signCatalogEvent(alice.signer, draft({ kind: 'put', body } as Partial<ICatalogEvent>))).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
 	});
 
+	it('refuse an item under the ID of a signed LISH that names no publisher', async () => {
+		// A version 8 UUID is only ever made by signing: without a publisher the signature was taken off.
+		const body = { lishID: '123add53-1166-8c2c-b024-1428dd1104aa', manifest: { hash: 'sha256:' + '1'.repeat(64) }, name: 'n', totalSize: 1, fileCount: 1 };
+		await expect(signCatalogEvent(alice.signer, draft({ kind: 'put', body } as Partial<ICatalogEvent>))).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
+		const blob = encode({ event: { ...draft({ kind: 'put', body } as Partial<ICatalogEvent>), author: alice.peerID }, sig: encodeSignature(new Uint8Array(64)) });
+		await expect(verifyCatalogEventBlob(blob, target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
+		const named = await signCatalogEvent(alice.signer, draft({ kind: 'put', body: { ...body, manifest: { ...body.manifest, publisher: alice.peerID } } } as Partial<ICatalogEvent>));
+		expect((await verifyCatalogEventBlob(named.blob, target)).event.kind).toBe('put');
+	});
+
 	it('refuse an oversized blob before decoding it', async () => {
 		await expect(verifyCatalogEventBlob(new Uint8Array(65537), target)).rejects.toMatchObject(rejectedAs(ErrorCodes.CATALOG_INVALID_EVENT));
 	});

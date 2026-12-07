@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogCategory, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
+import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, isDerivedLISHID, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogCategory, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
 import { CATALOG_REPORT_LIMITS } from '../catalog/catalog-limits.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
 import { suggestContentType } from '../catalog/catalog-content-type.ts';
@@ -238,6 +238,7 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 			validateStableLISHShape(lish);
 			// A stored manifest that failed a check names a publisher nobody verified: the library pins none of those.
 			const publisher = await ManifestAdmission.requireUnattended(lish);
+			if (publisher === null && isDerivedLISHID(lishID)) throw new CodedError(ErrorCodes.CATALOG_SIGNATURE_REMOVED, lishID);
 			const manifestHash = catalogManifestHash(lish);
 			const existing = getCatalogEntry(db, key, lishID);
 			// An ID is bound to one manifest for good; a live item is not added twice.

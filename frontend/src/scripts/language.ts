@@ -123,6 +123,7 @@ const errorCodeKeys: Record<string, string> = {
 	CATALOG_NOT_ALLOWED: 'library.error.notAllowed',
 	CATALOG_ITEM_EXISTS: 'library.error.itemExists',
 	CATALOG_ID_USED: 'library.error.idUsed',
+	CATALOG_SIGNATURE_REMOVED: 'library.error.signatureRemoved',
 	CATALOG_ITEM_NOT_FOUND: 'library.error.itemNotFound',
 	CATALOG_FULL: 'library.error.full',
 	CATALOG_LOCKED: 'library.error.locked',

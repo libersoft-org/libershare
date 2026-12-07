@@ -173,6 +173,7 @@
 			"notAllowed": "Vaše role v této knihovně to nedovoluje",
 			"itemExists": "Tento LISH už v knihovně je",
 			"idUsed": "Toto ID LISHe už bylo v knihovně použito pro jiný obsah",
+			"signatureRemoved": "Tento LISH není podepsaný, ale podle ID podepsaný byl. Podpis někdo odstranil, a takový LISH do knihovny přidat nejde.",
 			"itemNotFound": "Položka v knihovně není",
 			"full": "Knihovna je plná nebo dochází místo na disku",
 			"locked": "Knihovna přesáhla limit nastavený v tomto zařízení a je zamčená",

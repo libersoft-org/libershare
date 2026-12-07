@@ -40,6 +40,16 @@ function handlersFor(self: TestIdentity, db: Database) {
 	return initCatalogHandlers({ db, service, getLISH: id => lish(id), localPeerID: () => self.peerID, assertLishIDFree: () => {}, topicPeers: () => [], findHolder: async () => null, fetchManifest: async () => lish('x'), importForDownload: async () => ({ lishID: 'x' }) });
 }
 
+describe('adding an item over the API', () => {
+	it('refuses an unsigned LISH under the ID of a signed one before signing', async () => {
+		const db = new Database(':memory:');
+		initCatalogTables(db);
+		const api = handlersFor(founder, db);
+		await expect(api.add({ networkID: NETWORK_A, lishID: '123add53-1166-8c2c-b024-1428dd1104aa' })).rejects.toMatchObject({ code: ErrorCodes.CATALOG_SIGNATURE_REMOVED });
+		expect(api.list({ networkID: NETWORK_A }).total).toBe(0);
+	});
+});
+
 describe('custom categories over the API', () => {
 	it('lets the founder manage categories and file items under them, with fallback after a delete', async () => {
 		const db = new Database(':memory:');

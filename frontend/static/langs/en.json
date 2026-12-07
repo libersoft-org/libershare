@@ -173,6 +173,7 @@
 			"notAllowed": "Your role in this library does not allow this",
 			"itemExists": "This LISH is already in the library",
 			"idUsed": "This LISH ID was used in the library for other content",
+			"signatureRemoved": "This LISH is not signed, but its ID says it once was. Someone took the signature off, and such a LISH cannot be added to a library.",
 			"itemNotFound": "The item is not in the library",
 			"full": "The library is full or the disk is low on space",
 			"locked": "The library went over the local limit on this node and is locked",
