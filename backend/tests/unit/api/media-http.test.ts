@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
-import { MediaSessions, type MediaSource } from '../../../src/media/media-sessions.ts';
+import { MediaSessions, type MediaLimits, type MediaSource } from '../../../src/media/media-sessions.ts';
 import { mediaResponse } from '../../../src/api/media-http.ts';
 import { type ChunkID, type LISHid } from '@shared';
 
@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 /** A 10-byte file in three chunks and one open session on it; `stored` says how many chunks are there. */
-async function setup(stored = CHUNKS.length) {
+async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}) {
 	const base = await mkdtemp(join(tmpdir(), 'lish-media-http-'));
 	const db = openDatabase(base);
 	const data = new DataServer(db);
@@ -29,7 +29,7 @@ async function setup(stored = CHUNKS.length) {
 	for (const chunk of CHUNKS.slice(0, stored)) data.markChunkDownloaded(ID, hash(chunk));
 	const demand = new ChunkDemand();
 	const source: MediaSource = { acquire: async (_id, mode) => ({ mode, download: { demand, prepareFile: async () => {}, findPeersNow: () => {}, isDestroyed: () => false } }), release: async () => {}, keep: async () => {}, removeData: async () => {} };
-	const sessions = new MediaSessions({ dataServer: data, source, emit: () => {} });
+	const sessions = new MediaSessions({ dataServer: data, source, emit: () => {}, limits });
 	const session = await sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
 	const store = async (index: number): Promise<void> => {
 		await data.writeChunk({ kind: 'explicit', path: dir }, data.get(ID)!, 0, index, new TextEncoder().encode(CHUNKS[index]!));
@@ -127,5 +127,26 @@ describe('media bytes over HTTP', () => {
 		expect(t.demand.blocking()).toEqual([]);
 		// The session itself lives on for the player's next request.
 		expect(t.sessions.has(t.session.sessionID)).toBe(true);
+	});
+
+	// A player with a full buffer stops reading and keeps the connection open, and one that reads
+	// over HTTP alone (mpv, VLC) sends no keepalive. The open response is its sign of life.
+	it('keeps a session alive while a response to it is open, even when nobody reads from it', async () => {
+		const t = await setup(CHUNKS.length, { leaseMs: 200 });
+		const reader = t.get().body!.getReader();
+		await reader.read();
+		await Bun.sleep(700);
+		expect(t.sessions.has(t.session.sessionID)).toBe(true);
+		await reader.cancel();
+		await Bun.sleep(700);
+		// Dropped by the player: the lease runs again.
+		expect(t.sessions.has(t.session.sessionID)).toBe(false);
+	});
+
+	it('lets the lease run again once a response has been sent in full', async () => {
+		const t = await setup(CHUNKS.length, { leaseMs: 200 });
+		expect(await t.get('bytes=0-3').text()).toBe('aaaa');
+		await Bun.sleep(700);
+		expect(t.sessions.has(t.session.sessionID)).toBe(false);
 	});
 });

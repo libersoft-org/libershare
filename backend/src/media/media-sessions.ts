@@ -83,6 +83,8 @@ interface Session {
 	endReason: ErrorCode | undefined;
 	lastSeen: number;
 	activeReads: number;
+	/** Responses a transport is sending from this session right now; see hold(). */
+	held: number;
 	/** Reads that wait for a chunk right now. */
 	waitingReads: number;
 	bytesRead: number;
@@ -163,6 +165,7 @@ export class MediaSessions {
 					endReason: undefined,
 					lastSeen: Date.now(),
 					activeReads: 0,
+					held: 0,
 					waitingReads: 0,
 					bytesRead: 0,
 					stalled: false,
@@ -237,6 +240,24 @@ export class MediaSessions {
 			session.lastSeen = Date.now();
 			if (session.endReason && session.activeReads === 0) this.settle(session);
 		}
+	}
+
+	/**
+	 * A transport is sending a response from the session: until the returned release is called the
+	 * lease does not run out. A player with a full buffer stops reading but keeps the connection
+	 * open, and one that only speaks HTTP sends no keepalive. Releasing twice is fine.
+	 */
+	hold(sessionID: string): () => void {
+		const session = this.sessions.get(sessionID);
+		if (!session) throw new CodedError(ErrorCodes.MEDIA_SESSION_NOT_FOUND, sessionID);
+		session.held++;
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			session.held--;
+			session.lastSeen = Date.now();
+		};
 	}
 
 	/** The player is still there. */
@@ -494,7 +515,7 @@ export class MediaSessions {
 		const slept = now - this.lastTick > this.limits.leaseMs;
 		this.lastTick = now;
 		for (const session of [...this.sessions.values()]) {
-			if (slept || session.activeReads > 0) session.lastSeen = now;
+			if (slept || session.activeReads > 0 || session.held > 0) session.lastSeen = now;
 			else if (now - session.lastSeen > this.limits.leaseMs) this.end(session, ErrorCodes.MEDIA_LEASE_EXPIRED);
 		}
 	}

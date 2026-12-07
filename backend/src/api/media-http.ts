@@ -46,6 +46,9 @@ export function mediaResponse(req: Request, sessionID: string, sessions: MediaSe
 		return new Response(null, { status, headers });
 	}
 	let position = range.start;
+	// The open response keeps the session alive, also while the player has stopped reading.
+	const release = sessions.hold(sessionID);
+	req.signal.addEventListener('abort', release, { once: true });
 	const body = new ReadableStream<Uint8Array>({
 		async pull(controller): Promise<void> {
 			try {
@@ -54,10 +57,17 @@ export function mediaResponse(req: Request, sessionID: string, sessions: MediaSe
 				if (data.length === 0) throw new CodedError(ErrorCodes.MEDIA_SOURCE_CHANGED, sessionID);
 				controller.enqueue(data);
 				position += data.length;
-				if (position > range.end) controller.close();
+				if (position > range.end) {
+					controller.close();
+					release();
+				}
 			} catch (error) {
 				controller.error(error);
+				release();
 			}
+		},
+		cancel(): void {
+			release();
 		},
 	});
 	return new Response(body, { status, headers });
