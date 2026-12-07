@@ -5,7 +5,7 @@ import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, re
 import { DEFAULT_CHUNK_SIZE } from '@shared';
 import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
-import { setBusy, clearBusy, getBusyReason } from './busy.ts';
+import { setBusy, clearBusy, getBusyReason, closeDataset, datasetInUse, whenDatasetIdle } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
@@ -868,11 +868,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. */
 	async function withChunkFilesClosed<T>(lishID: string, operation: () => Promise<T>): Promise<T> {
-		const release = await dataServer.holdChunkFiles(lishID as LISHid);
+		// Long reads of the dataset (media sessions) stop first; only then are the files let go.
+		const reopen = await closeDataset(lishID);
 		try {
-			return await operation();
+			const release = await dataServer.holdChunkFiles(lishID as LISHid);
+			try {
+				return await operation();
+			} finally {
+				release();
+			}
 		} finally {
-			release();
+			reopen();
 		}
 	}
 
@@ -963,6 +969,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
+		// The finished file is being played: the move would end the session, so it waits for it.
+		if (datasetInUse(lishID)) {
+			void whenDatasetIdle(lishID).then(() => finalizeDownload(lishID).catch(error => console.error(`[Finalize] ${lishID.slice(0, 8)}: deferred move failed`, error)));
+			return { success: true };
+		}
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
 		movingLISHs.add(lishID);
