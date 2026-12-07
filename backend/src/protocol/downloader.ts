@@ -500,7 +500,7 @@ export class Downloader {
 		const ids = Array.isArray(networkIDs) ? [...networkIDs] : [networkIDs];
 		this.networkIDs = ids;
 		this.originalNetworkIDs = originalNetworkIDs ? [...originalNetworkIDs] : [...ids];
-		this.fileAllocator = new FileAllocator(this.datasetRoot);
+		this.fileAllocator = this.createFileAllocator();
 	}
 
 	/**
@@ -591,7 +591,7 @@ export class Downloader {
 		if (this.localPublisher !== null) {
 			({ lish: this.lish, root: this.datasetRoot } = await bindSignedDataset(this.dataServer, this.lish, dirname(this.downloadDir)));
 			this.downloadDir = datasetRootPath(this.datasetRoot);
-			this.fileAllocator = new FileAllocator(this.datasetRoot);
+			this.fileAllocator = this.createFileAllocator();
 		}
 		this.peerManager.setLishID(this.lishID);
 		this.chunkDownloader = this.createChunkDownloader();
@@ -621,6 +621,18 @@ export class Downloader {
 	}
 
 	/** Build ChunkDownloader deps. Called once lishID is set (in init/initFromManifest). */
+	/**
+	 * The allocator of this download. It reads on every call which files are left out on purpose
+	 * and whether the data is only being played, so a file prepared later or data the user decided
+	 * to keep is handled as it is then.
+	 */
+	private createFileAllocator(): FileAllocator {
+		return new FileAllocator(this.datasetRoot, {
+			leftOut: () => (this.lishID ? this.dataServer.getUnpreparedFiles(this.lishID) : []),
+			sparse: () => !!this.lishID && this.dataServer.getMediaState(this.lishID) === 'temporary',
+		});
+	}
+
 	private createChunkDownloader(): ChunkDownloader {
 		return new ChunkDownloader({
 			lishID: this.lishID,

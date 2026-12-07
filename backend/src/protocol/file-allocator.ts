@@ -29,6 +29,16 @@ export interface IAllocationResult {
 	skipped: number;
 }
 
+/** What a download tells its allocator about files that are handled differently from the rest. */
+export interface FileAllocatorOptions {
+	/** Manifest indexes of the files left out on purpose: checked like the rest, never created and never missing. */
+	readonly leftOut?: () => readonly number[];
+	/** Whether new files get only their size instead of being filled with zeros. */
+	readonly sparse?: () => boolean;
+	/** Tells the filesystem a file just created will be sparse, where a plain truncate does not make it so. */
+	readonly markSparse?: (datasetDirectory: string, filePath: string) => Promise<void> | void;
+}
+
 const ZERO_BUFFER = new Uint8Array(1024 * 1024); // 1MB reusable zero-fill buffer
 const PROGRESS_EMIT_INTERVAL = 50 * 1024 * 1024; // emit progress every 50MB
 
@@ -49,24 +59,33 @@ const PROGRESS_EMIT_INTERVAL = 50 * 1024 * 1024; // emit progress every 50MB
 export class FileAllocator {
 	private readonly downloadDir: string;
 	private readonly root: DatasetRoot | string;
+	private readonly options: FileAllocatorOptions;
 
-	constructor(root: DatasetRoot | string) {
+	constructor(root: DatasetRoot | string, options: FileAllocatorOptions = {}) {
 		this.root = root;
 		this.downloadDir = datasetPath(root);
+		this.options = options;
+	}
+
+	/** Manifest indexes of the files that are left out on purpose, as they are now. */
+	private leftOut(): ReadonlySet<number> {
+		return new Set(this.options.leftOut?.() ?? []);
 	}
 
 	/**
 	 * Return indexes of files that are missing on disk or have the wrong size.
 	 * Pure read-only — modifies nothing. Empty array means all files are OK.
+	 * A file left out on purpose is not on disk and is not missing.
 	 */
 	async findMissingFiles(lish: IStoredLISH): Promise<number[]> {
 		if (!lish.files || lish.files.length === 0) return [];
 		validateDatasetNamespace(lish);
+		const leftOut = this.leftOut();
 		let dataset: SafeDataset;
 		try {
 			dataset = await openDataset(this.root);
 		} catch (error: any) {
-			if (error?.code === 'ENOENT') return lish.files.map((_, index) => index);
+			if (error?.code === 'ENOENT') return lish.files.flatMap((_, index) => (leftOut.has(index) ? [] : [index]));
 			throw error;
 		}
 		try {
@@ -74,6 +93,7 @@ export class FileAllocator {
 			await this.ensureSpaceFor(dataset, lish, []);
 			const missing: number[] = [];
 			for (let i = 0; i < lish.files.length; i++) {
+				if (leftOut.has(i)) continue;
 				const file = lish.files[i]!;
 				const info = await dataset.statFile(file.path);
 				if (!info || info.size !== file.size) {
@@ -98,8 +118,9 @@ export class FileAllocator {
 	async allocateStructure(lish: IStoredLISH, onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal): Promise<IAllocationResult> {
 		const startTime = Date.now();
 
+		const leftOut = this.leftOut();
 		const allIndexes: number[] = [];
-		for (let i = 0; i < (lish.files?.length ?? 0); i++) allIndexes.push(i);
+		for (let i = 0; i < (lish.files?.length ?? 0); i++) if (!leftOut.has(i)) allIndexes.push(i);
 		const result = await this.allocateFilesInternal(lish, allIndexes, onProgress, signal);
 		console.log(`[FA] Allocated structure: ${lish.files?.length ?? 0} files in ${this.downloadDir} (created=${result.created}, skipped=${result.skipped}, ${Date.now() - startTime}ms)`);
 		return result;
@@ -168,7 +189,10 @@ export class FileAllocator {
 				const file = lish.files?.[fi];
 				if (file && (await dataset.statFile(file.path))) present.add(file.path);
 			}
-			await dataset.prepare(lish, signal ? { reserve: true, signal } : { reserve: true });
+			// The whole manifest was checked above; only the files meant to be on disk are created.
+			const leftOut = new Set([...this.leftOut()].flatMap(index => lish.files?.[index]?.path ?? []));
+			await dataset.prepare(lish, { reserve: true, leftOut, ...(signal ? { signal } : {}) });
+			const sparse = this.options.sparse?.() ?? false;
 			let totalBytesWritten = 0;
 			let nextProgressAt = PROGRESS_EMIT_INTERVAL;
 			for (const fi of fileIndexes) {
@@ -185,6 +209,16 @@ export class FileAllocator {
 					}
 					if (signal?.aborted) return { created, skipped };
 					await fd.truncate(0);
+					if (sparse) {
+						// Only the size is set: the blocks come as chunks are written, so a file that is
+						// played and never finished takes the space of what was fetched.
+						await this.options.markSparse?.(datasetPath(this.root), file.path);
+						await fd.truncate(file.size);
+						totalBytesWritten += file.size;
+						created++;
+						trace(`[FA] created sparse file: ${file.path} (${file.size}B)`);
+						continue;
+					}
 					let remaining = file.size;
 					let fileBytesWritten = 0;
 					while (remaining > 0) {

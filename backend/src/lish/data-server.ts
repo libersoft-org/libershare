@@ -6,6 +6,7 @@ import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
+import { type MediaState, getMediaState as dbGetMediaState, changeMediaState as dbChangeMediaState, getLishsInMediaState as dbGetLishsInMediaState, getUnpreparedFiles as dbGetUnpreparedFiles, setFilePrepared as dbSetFilePrepared, setAllFilesPrepared as dbSetAllFilesPrepared } from '../db/lishs-media.ts';
 import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes } from '@shared';
 import { type AddLISHOptions, type MissingChunk, type VerificationProgress, type FileVerificationProgress, type ChunkSlot, type FileForVerification, type TransferStats, getLISH, getLISHMeta, addLISH, deleteLISH as dbDeleteLISH, updateLISHDirectory as dbUpdateLISHDirectory, updateLISHFinalDirectory as dbUpdateLISHFinalDirectory, listLISHSummaries, getLISHDetail, listAllStoredLISHs, getDatasets as dbGetDatasets, isChunkDownloaded as dbIsChunkDownloaded, markChunkDownloaded as dbMarkChunkDownloaded, isComplete as dbIsComplete, getHaveChunks as dbGetHaveChunks, getMissingChunks as dbGetMissingChunks, getAllChunkSlots as dbGetAllChunkSlots, findChunkLocation, getVerificationProgress as dbGetVerificationProgress, getFileVerificationProgress as dbGetFileVerificationProgress, markChunkVerified as dbMarkChunkVerified, markChunkFailed as dbMarkChunkFailed, markAllFileChunksFailed as dbMarkAllFileChunksFailed, resetVerification as dbResetVerification, isVerified as dbIsVerified, getFilesForVerification as dbGetFilesForVerification, incrementUploadedBytes as dbIncrementUploadedBytes, incrementDownloadedBytes as dbIncrementDownloadedBytes, getTransferStats as dbGetTransferStats, setLISHError as dbSetLISHError, clearLISHError as dbClearLISHError, resetFileChunks as dbResetFileChunks, getFileInternalID as dbGetFileInternalID } from '../db/lishs.ts';
@@ -147,6 +148,32 @@ export class DataServer {
 	/** Whether a LISH still owes a verification that has not run to its end. */
 	isVerifyPending(lishID: LISHid): boolean {
 		return dbIsVerifyPending(this.db, lishID);
+	}
+
+	/** The media state of a LISH (null for ordinary user data); see db/lishs-media.ts. */
+	getMediaState(lishID: LISHid): MediaState | null {
+		return dbGetMediaState(this.db, lishID);
+	}
+
+	/** Move a LISH between media states, only if it still is in `from`. */
+	changeMediaState(lishID: LISHid, from: MediaState | null, to: MediaState | null): boolean {
+		return dbChangeMediaState(this.db, lishID, from, to);
+	}
+
+	/** LISHs in a media state, oldest first. */
+	getLishsInMediaState(state: MediaState): LISHid[] {
+		return dbGetLishsInMediaState(this.db, state);
+	}
+
+	/** Manifest indexes of the files a partial download leaves out on purpose. */
+	getUnpreparedFiles(lishID: LISHid): number[] {
+		return dbGetUnpreparedFiles(this.db, lishID);
+	}
+
+	/** Marks one file, or with no index every file, as meant to be on disk or left out. */
+	setFilesPrepared(lishID: LISHid, prepared: boolean, fileIndex?: number): void {
+		if (fileIndex === undefined) dbSetAllFilesPrepared(this.db, lishID, prepared);
+		else dbSetFilePrepared(this.db, lishID, fileIndex, prepared);
 	}
 
 	/** Forgets every pending verification, as when the user stops them all. */

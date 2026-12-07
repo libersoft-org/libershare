@@ -140,6 +140,16 @@ export class MockDataServer {
 	isCompleteLISH(lish: IStoredLISH): boolean {
 		return this.completeLishs.has(lish.id);
 	}
+
+	/** Every file of this mock is meant to be on disk. */
+	getUnpreparedFiles(_lishID: LISHid): number[] {
+		return [];
+	}
+
+	/** The data of this mock is ordinary user data. */
+	getMediaState(_lishID: LISHid): null {
+		return null;
+	}
 }
 
 // ---------------------------------------------------------------------------
