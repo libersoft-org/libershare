@@ -6,8 +6,8 @@ export type CatalogContentType = 'video' | 'audio' | 'image' | 'document' | 'arc
 const BY_EXTENSION: Readonly<Record<string, CatalogContentType>> = Object.fromEntries(
 	(
 		[
-			['video', 'mp4 mkv avi mov webm m4v wmv flv mpg mpeg ts'],
-			['audio', 'mp3 flac wav ogg opus m4a aac wma'],
+			['video', 'mp4 mkv avi mov webm m4v wmv flv mpg mpeg ts m2ts mts vob ogv 3gp'],
+			['audio', 'mp3 flac wav ogg opus m4a aac wma ac3 dts mka ape wv aiff'],
 			['image', 'jpg jpeg png gif webp avif bmp tif tiff svg heic'],
 			['document', 'pdf epub mobi txt md doc docx odt rtf xls xlsx ods ppt pptx odp'],
 			['archive', 'zip 7z rar tar gz bz2 xz zst iso'],

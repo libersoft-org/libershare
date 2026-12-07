@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { ErrorCodes, type IStoredLISH } from '@shared';
 import { initCatalogHandlers } from '../../../src/api/catalog.ts';
+import { suggestContentType } from '../../../src/catalog/catalog-content-type.ts';
 import { catalogGenesisHash } from '../../../src/catalog/catalog-event.ts';
 import { CatalogService } from '../../../src/catalog/catalog-service.ts';
 import { initCatalogTables, setCatalogSyncState } from '../../../src/db/catalog.ts';
@@ -39,6 +40,17 @@ function handlersFor(self: TestIdentity, db: Database) {
 	services.push(service);
 	return initCatalogHandlers({ db, service, getLISH: id => lish(id), localPeerID: () => self.peerID, assertLishIDFree: () => {}, topicPeers: () => [], findHolder: async () => null, fetchManifest: async () => lish('x'), importForDownload: async () => ({ lishID: 'x' }) });
 }
+
+describe('the suggested category', () => {
+	const files = (...paths: string[]) => ({ files: paths.map(path => ({ path, size: 1000, checksums: ['aa'] })) });
+
+	it('knows a DVD folder, a Blu-ray stream and bare audio tracks', () => {
+		expect(suggestContentType(files('VIDEO_TS/VTS_01_1.VOB', 'VIDEO_TS/VIDEO_TS.IFO'))).toBe('video');
+		expect(suggestContentType(files('BDMV/STREAM/00000.m2ts'))).toBe('video');
+		expect(suggestContentType(files('concert.dts', 'concert.ac3'))).toBe('audio');
+		expect(suggestContentType(files('notes.xyz'))).toBe('other');
+	});
+});
 
 describe('adding an item over the API', () => {
 	it('refuses an unsigned LISH under the ID of a signed one before signing', async () => {
