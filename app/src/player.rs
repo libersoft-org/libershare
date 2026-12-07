@@ -837,7 +837,7 @@ pub fn player_set(
 	value: String,
 ) -> Result<(), String> {
 	require_main(&window)?;
-	if !["pause", "volume", "mute", "aid", "sid"].contains(&name.as_str()) {
+	if !["pause", "volume", "mute", "aid", "sid", "video-margin-ratio-bottom"].contains(&name.as_str()) {
 		return Err("INVALID_INPUT_TYPE".into());
 	}
 	match player.started() {

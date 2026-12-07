@@ -35,6 +35,13 @@
 		return () => document.documentElement.classList.remove('native-player');
 	});
 
+	// The picture is drawn under the whole page; the player is told how much of the bottom the controls cover.
+	function reportCovered(area: HTMLElement): { destroy: () => void } {
+		const observer = new ResizeObserver(() => setPlayer('video-margin-ratio-bottom', Math.max(0, 1 - area.offsetHeight / window.innerHeight).toFixed(4)));
+		observer.observe(area);
+		return { destroy: () => observer.disconnect() };
+	}
+
 	const SEEK_STEP = 10;
 	let position = $derived($nativeState?.position ?? 0);
 	let duration = $derived($nativeState?.duration ?? 0);
@@ -150,7 +157,7 @@
 
 <div class="player" class:native={state.native}>
 	{#if state.native}
-		<div class="stage"></div>
+		<div class="stage" use:reportCovered></div>
 		<div class="seek">
 			<div class="time">{formatDuration(position)}</div>
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
