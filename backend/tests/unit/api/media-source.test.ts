@@ -55,7 +55,7 @@ async function setup(options: { joined?: boolean; complete?: boolean } = {}) {
 		set onNetworkLeft(_cb: unknown) {},
 		set onNetworkJoined(_cb: unknown) {},
 	} as unknown as Networks;
-	initUploadState(new Set());
+	initUploadState(new Set(), () => {});
 	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as LISHid, enabled));
 	const handlers = initTransferHandlers(networks, data, base, () => {}, undefined, settings);
 	cleanups.push(async () => {
@@ -97,7 +97,8 @@ describe('the download behind a media session', () => {
 		expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(true);
 		// "Play without saving" on a running download does not narrow it.
 		const second = await t.source.acquire(ID, 'stream');
-		expect(second).toEqual({ download: acquired.download, mode: 'save' });
+		expect(second.download).toBe(acquired.download);
+		expect(second.mode).toBe('save');
 		// Releasing a session leaves the user's download running.
 		await t.source.release(ID);
 		expect((await t.source.acquire(ID, 'save')).download).toBe(acquired.download);
