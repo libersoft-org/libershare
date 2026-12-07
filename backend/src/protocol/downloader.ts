@@ -128,6 +128,8 @@ export class Downloader {
 	private static readonly HAVE_GRACE_MS = 10_000;
 	/** Longest wait for the first peer after a call for peers, before the download backs off. */
 	private static readonly PEER_WAIT_MS = 2000;
+	/** Topic peers probed at the same time; see probeTopicPeersInternal. */
+	private static readonly PROBE_CONCURRENCY = 4;
 	private lastExhaustedTime = 0;
 	private downloadActive = false; // true while downloadChunks is running inside workMutex
 	/** Async work that must settle before this downloader no longer owns runtime state. */
@@ -1005,24 +1007,39 @@ export class Downloader {
 			for (const p of this.network.getTopicPeers(nid)) topicPeers.add(p);
 		}
 		console.debug(`[DL] probeTopicPeers: ${topicPeers.size} topic, ${this.peerManager.size()} connected, ${this.peerManager.bannedSize()} banned`);
-		let foundNew = false;
-		for (const peerID of topicPeers) {
-			if (this.destroyed) return;
-			if (!this.peerManager.hasCapacity()) {
-				trace(`[DL] probe skip: per-LISH peer cap reached`);
-				break;
+		// A few peers are asked at a time. A peer that went silent holds its probe until the request
+		// timeout, and asked one after another it held up every peer behind it — with a reader waiting.
+		const candidates = [...topicPeers];
+		let next = 0;
+		let stop = false;
+		const worker = async (): Promise<void> => {
+			while (!stop && next < candidates.length) {
+				if (this.destroyed) return;
+				if (!this.peerManager.hasCapacity()) {
+					trace(`[DL] probe skip: per-LISH peer cap reached`);
+					return;
+				}
+				if ((await this.probeTopicPeer(candidates[next++]!)) === 'stop') stop = true;
 			}
+		};
+		await Promise.all(Array.from({ length: Math.min(Downloader.PROBE_CONCURRENCY, candidates.length) }, worker));
+	}
+
+	/** One peer of {@link probeTopicPeersInternal}; `stop` when the download no longer wants any. */
+	private async probeTopicPeer(peerID: string): Promise<'stop' | void> {
+		{
+			if (this.destroyed) return 'stop';
 			if (this.peerManager.has(peerID)) {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: connected`);
-				continue;
+				return;
 			}
 			if (this.peerManager.isBanned(peerID)) {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: banned`);
-				continue;
+				return;
 			}
 			if (this.peerManager.isDropped(peerID)) {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: dropped`);
-				continue;
+				return;
 			}
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
@@ -1039,11 +1056,11 @@ export class Downloader {
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
 					this.peerManager.remove(peerID, 'drop');
 				}
-				if (this.destroyed) return;
+				if (this.destroyed) return 'stop';
 
 				if (!manifest) {
 					this.peerManager.remove(peerID, 'drop');
-					continue;
+					return;
 				}
 
 				if (this.needsManifest && manifest.files && manifest.files.length > 0) {
@@ -1059,13 +1076,13 @@ export class Downloader {
 						console.log(`[DL] Got manifest from ${peerID.slice(0, 12)}: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 					});
 				}
-				if (this.destroyed) return;
+				if (this.destroyed) return 'stop';
 
 				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, this.abortController.signal);
 				// Re-checked after the dial: the download may have been stopped or finished while it ran.
 				if (this.wantsNoPeers()) {
 					dlStream.abort(new Error('download no longer wants peers'));
-					return;
+					return 'stop';
 				}
 				// Atomic add — if onHaveAnnouncement concurrently added this peer during our dial,
 				// tryAdd returns false and we close the duplicate stream. No check-then-act race.
@@ -1073,19 +1090,19 @@ export class Downloader {
 				if (!this.peerManager.tryAdd(peerID, dlClient, connectionType)) {
 					dlClient.abort(new Error('duplicate peer stream'));
 					trace(`[DL] probe ${peerID.slice(0, 12)}: already connected, closing duplicate`);
-					continue;
+					return;
 				}
 				this.lastExhaustedTime = 0;
-				foundNew = true;
 				console.debug(`[DL] probe: ${peerID.slice(0, 12)} connected [${connectionType}] (total: ${this.peerManager.size()})`);
+				// Started with the first peer found, not once the whole round is over.
+				if (!this.downloadActive && !this.destroyed) {
+					this.doWork().catch(e => {
+						if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
+					});
+				}
 			} catch (err: any) {
 				console.debug(`[DL] probe ${peerID.slice(0, 12)} unreachable: ${err.message?.slice(0, 80)}`);
 			}
-		}
-		if (foundNew && !this.downloadActive && !this.destroyed) {
-			this.doWork().catch(e => {
-				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
-			});
 		}
 	}
 
