@@ -8,6 +8,9 @@
 	import { api } from '../../scripts/api.ts';
 	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type IImageRef } from '@shared';
 	import { catalogImageURL, catalogRevision, IMAGE_ACCEPT, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
+	import { unverifiedOffer, type UnverifiedOffer } from '../../scripts/lishVerification.ts';
+	import { answerUnverifiedOffers } from '../../scripts/lishUnverifiedAnswer.ts';
+	import UnverifiedLISHDialog from '../../components/Dialog/UnverifiedLISHDialog.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
 	import ProductFile from './ProductFile.svelte';
@@ -50,6 +53,8 @@
 	let leaving = false;
 	let files = $derived([{ id: item.lishID, name: item.name, size: formatBytes(item.totalSize) }]);
 	let downloading = $state(false);
+	// The unverified LISH the user is being asked about before it is downloaded.
+	let offer = $state<UnverifiedOffer | null>(null);
 	let busy = $state(false);
 	let editing = $state(false);
 	let confirmDelete = $state(false);
@@ -190,10 +195,25 @@
 			const result = await api.catalog.download(item.networkID, item.lishID);
 			addNotification(result.alreadyHave ? tt('library.product.alreadyHave', { name: item.name }) : tt('library.product.downloadStarted', { name: item.name }), 'success');
 		} catch (error) {
-			addNotification(translateError(error), 'error');
+			// The manifest is not verified: the backend holds it and the user decides.
+			offer = unverifiedOffer(error, { id: item.lishID, name: item.name });
+			if (!offer?.token) addNotification(translateError(error), 'error');
 		} finally {
 			downloading = false;
 		}
+	}
+
+	async function answerOffer(accept: boolean): Promise<void> {
+		const answered = offer;
+		offer = null;
+		if (!answered) return;
+		downloading = accept;
+		try {
+			if (await answerUnverifiedOffers([answered], accept)) addNotification(tt('library.product.downloadStarted', { name: answered.name }), 'success');
+		} catch (error) {
+			addNotification(translateError(error), 'error');
+		}
+		downloading = false;
 	}
 	let imageElement: HTMLElement;
 	const navHandle = createNavArea(() => ({ areaID, position, activate: true, onBack, initialPosition: [0, 0], listRange: (): [number, number] => [1, Math.max(1, files.length)] }));
@@ -409,3 +429,6 @@
 		{/if}
 	</div>
 </div>
+{#if offer}
+	<UnverifiedLISHDialog {offer} {position} onAccept={() => answerOffer(true)} onRefuse={() => answerOffer(false)} />
+{/if}
