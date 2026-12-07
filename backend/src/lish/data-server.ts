@@ -7,6 +7,7 @@ import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.t
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
 import { type MediaState, getMediaState as dbGetMediaState, changeMediaState as dbChangeMediaState, getLishsInMediaState as dbGetLishsInMediaState, getUnpreparedFiles as dbGetUnpreparedFiles, setFilePrepared as dbSetFilePrepared, setAllFilesPrepared as dbSetAllFilesPrepared } from '../db/lishs-media.ts';
+import { getFillableSlots as dbGetFillableSlots, markSlotPresent as dbMarkSlotPresent } from '../db/lishs-chunks.ts';
 import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes } from '@shared';
 import { type AddLISHOptions, type MissingChunk, type VerificationProgress, type FileVerificationProgress, type ChunkSlot, type FileForVerification, type TransferStats, getLISH, getLISHMeta, addLISH, deleteLISH as dbDeleteLISH, updateLISHDirectory as dbUpdateLISHDirectory, updateLISHFinalDirectory as dbUpdateLISHFinalDirectory, listLISHSummaries, getLISHDetail, listAllStoredLISHs, getDatasets as dbGetDatasets, isChunkDownloaded as dbIsChunkDownloaded, markChunkDownloaded as dbMarkChunkDownloaded, isComplete as dbIsComplete, getHaveChunks as dbGetHaveChunks, getMissingChunks as dbGetMissingChunks, getAllChunkSlots as dbGetAllChunkSlots, findChunkLocation, getVerificationProgress as dbGetVerificationProgress, getFileVerificationProgress as dbGetFileVerificationProgress, markChunkVerified as dbMarkChunkVerified, markChunkFailed as dbMarkChunkFailed, markAllFileChunksFailed as dbMarkAllFileChunksFailed, resetVerification as dbResetVerification, isVerified as dbIsVerified, getFilesForVerification as dbGetFilesForVerification, incrementUploadedBytes as dbIncrementUploadedBytes, incrementDownloadedBytes as dbIncrementDownloadedBytes, getTransferStats as dbGetTransferStats, setLISHError as dbSetLISHError, clearLISHError as dbClearLISHError, resetFileChunks as dbResetFileChunks, getFileInternalID as dbGetFileInternalID } from '../db/lishs.ts';
@@ -17,8 +18,15 @@ export type { MissingChunk };
 export type ChunkReadResult = Uint8Array | 'lish_not_found' | 'chunk_not_found' | 'file_missing' | 'io_error';
 
 /** Reads chunks for one stream, keeping their files open between reads; see DataServer.createChunkReader. */
+/** A part of a chunk: `length` bytes starting `from` bytes into it. */
+export interface ChunkRange {
+	readonly from: number;
+	readonly length: number;
+}
+
 export interface ChunkReader {
-	getChunk(lishID: LISHid, chunkID: ChunkID): Promise<ChunkReadResult>;
+	/** With `range`, only that part of the chunk is read from disk; it is cut to what the chunk holds. */
+	getChunk(lishID: LISHid, chunkID: ChunkID, range?: ChunkRange): Promise<ChunkReadResult>;
 	/** Close every file the reader still keeps open. */
 	close(): Promise<void>;
 }
@@ -40,6 +48,7 @@ export class DataServer {
 	private readonly chunkReaders = new Set<{ release(lishID: LISHid): Promise<void> }>();
 	/** LISHs whose kept chunk files must stay closed, with how many holders want that. */
 	private readonly chunkFileHolds = new Map<LISHid, number>();
+	private readonly chunkStoredListeners = new Set<(lishID: LISHid, chunkID: ChunkID) => void>();
 
 	constructor(db: Database, openRoot: typeof openDataset = openDataset) {
 		this.db = db;
@@ -200,8 +209,38 @@ export class DataServer {
 		return dbIsChunkDownloaded(this.db, lishID, chunkID);
 	}
 
+	/**
+	 * Record a chunk as stored. The data is on disk before this is called, and only after the
+	 * record is written are the waiting readers told: whoever hears of a chunk here can read it.
+	 */
 	markChunkDownloaded(lishID: LISHid, chunkID: ChunkID): void {
 		dbMarkChunkDownloaded(this.db, lishID, chunkID);
+		for (const listener of [...this.chunkStoredListeners]) listener(lishID, chunkID);
+	}
+
+	/** Call `listener` for every chunk recorded as stored. Returns the function that removes it. */
+	onChunkStored(listener: (lishID: LISHid, chunkID: ChunkID) => void): () => void {
+		this.chunkStoredListeners.add(listener);
+		return () => this.chunkStoredListeners.delete(listener);
+	}
+
+	/**
+	 * Fill the empty slots of one file whose content another slot of the LISH already holds, by
+	 * a local copy. A file prepared later than the rest gets its shared content this way; no
+	 * peer is asked for it again. Returns how many slots were filled.
+	 */
+	async fillSlotsFromContent(lishID: LISHid, fileIndex: number, root: DatasetRoot | string): Promise<number> {
+		const lish = this.get(lishID);
+		if (!lish) return 0;
+		let filled = 0;
+		for (const slot of dbGetFillableSlots(this.db, lishID, fileIndex)) {
+			const data = await this.getChunk(lishID, slot.chunkID);
+			if (!(data instanceof Uint8Array)) continue;
+			await this.writeChunk(root, lish, fileIndex, slot.chunkIndex, data);
+			dbMarkSlotPresent(this.db, lishID, fileIndex, slot.chunkIndex);
+			filled++;
+		}
+		return filled;
 	}
 
 	incrementUploadedBytes(lishID: LISHid, bytes: number): void {
@@ -302,7 +341,7 @@ export class DataServer {
 	// Chunk I/O
 
 	public getChunk(lishID: LISHid, chunkID: ChunkID): Promise<ChunkReadResult> {
-		return this.readChunk(lishID, chunkID, async (id, filePath) => {
+		return this.readChunk(lishID, chunkID, undefined, async (id, filePath) => {
 			const opened = await this.openChunkFile(id, filePath);
 			return { ...opened, done: () => opened.close() };
 		});
@@ -386,8 +425,8 @@ export class DataServer {
 		const control = { release: (lishID: LISHid) => dropAll(entry => entry.lishID === lishID) };
 		this.chunkReaders.add(control);
 		return {
-			getChunk: (lishID, chunkID) =>
-				this.readChunk(lishID, chunkID, async (id, filePath) => {
+			getChunk: (lishID, chunkID, range) =>
+				this.readChunk(lishID, chunkID, range, async (id, filePath) => {
 					const key = JSON.stringify([id, this.getDatasetRoot(id) ?? getLISHMeta(this.db, id)?.directory ?? null, filePath]);
 					for (;;) {
 						// The dataset is being deleted or moved: read it as an uncached read would, so no handle outlives the read.
@@ -523,7 +562,7 @@ export class DataServer {
 		}
 	}
 
-	private async readChunk(lishID: LISHid, chunkID: ChunkID, open: (lishID: LISHid, filePath: string) => Promise<{ file: DatasetFileHandle; size: number; done(failed: boolean): Promise<void> }>): Promise<ChunkReadResult> {
+	private async readChunk(lishID: LISHid, chunkID: ChunkID, range: ChunkRange | undefined, open: (lishID: LISHid, filePath: string) => Promise<{ file: DatasetFileHandle; size: number; done(failed: boolean): Promise<void> }>): Promise<ChunkReadResult> {
 		const meta = getLISHMeta(this.db, lishID);
 		if (!meta) {
 			console.log(`LISH not found: ${lishID}`);
@@ -545,7 +584,10 @@ export class DataServer {
 			const opened = await open(lishID, location.filePath);
 			let failed = true;
 			try {
-				const data = await readDatasetRange(opened.file, offset, Math.max(0, Math.min(meta.chunkSize, opened.size - offset)));
+				const chunkLength = Math.max(0, Math.min(meta.chunkSize, opened.size - offset));
+				// The part is cut to the chunk before any buffer is made: a read of a few bytes never loads the chunk.
+				const from = Math.min(Math.max(0, range?.from ?? 0), chunkLength);
+				const data = await readDatasetRange(opened.file, offset + from, Math.min(Math.max(0, range?.length ?? chunkLength), chunkLength - from));
 				failed = false;
 				return data;
 			} finally {

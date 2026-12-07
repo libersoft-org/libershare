@@ -6,6 +6,7 @@ import type { ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { readLocalDownload, bindSignedDataset } from './local-download.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { markSparseFile } from '../native/win32/sparse-file.ts';
+import { ChunkDemand } from './chunk-demand.ts';
 import { type Network } from './network.ts';
 import { downloadLimiter } from './speed-limiter.ts';
 import { lishTopic } from './constants.ts';
@@ -87,6 +88,8 @@ export class Downloader {
 	private workMutex = new Mutex();
 	private missingChunks: MissingChunk[] = [];
 	private readonly peerManager = new PeerManager();
+	/** What readers of this LISH wait for, and whether the download serves only them; the media sessions that play it write here. */
+	readonly demand: ChunkDemand = new ChunkDemand();
 	// File allocation (zero-fill + directory layout). Stateless — only config is downloadDir;
 	// it's assigned in the constructor once downloadDir is known.
 	private fileAllocator: FileAllocator;
@@ -668,7 +671,29 @@ export class Downloader {
 			onPeerConnectionLost: (peerID): void => this.onPeerConnectionLost(peerID),
 			onChunkVerified: (peerID): void => this.onPeerDelivered(peerID),
 			announcedHave: (peerID): boolean => this.seederHave.has(peerID),
+			demand: this.demand,
 		});
+	}
+
+	/**
+	 * Bring one more file of a partial download onto disk: create it, give it the content other
+	 * files already hold, and hand its chunks to the download if one is running.
+	 */
+	async prepareFile(fileIndex: number): Promise<void> {
+		if (this.destroyed || !this.dataServer.getUnpreparedFiles(this.lishID).includes(fileIndex)) return;
+		this.dataServer.setFilesPrepared(this.lishID, true, fileIndex);
+		await this.fileAllocator.allocateFile(this.lish, fileIndex, this.abortController.signal);
+		if (this.destroyed) return;
+		await this.dataServer.fillSlotsFromContent(this.lishID, fileIndex, this.datasetRoot);
+		this.chunkDownloader?.refreshWork();
+	}
+
+	/**
+	 * Look for peers now if none is connected. A reader is waiting, and the retry of a download
+	 * left without peers backs off to minutes.
+	 */
+	findPeersNow(): void {
+		if (this.peerManager.size() === 0) this.triggerPeerDiscovery();
 	}
 
 	// Main download loop — returns only when fully downloaded (or throws on error)
