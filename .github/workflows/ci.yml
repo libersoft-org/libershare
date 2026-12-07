@@ -259,32 +259,36 @@ jobs:
   #     fail-fast: false
   #     matrix:
   #       include:
-  #         - { name: linux-x64, runner: ubuntu-24.04, platform: linux }
-  #         - { name: linux-arm64, runner: ubuntu-24.04-arm, platform: linux }
-  #         - { name: macos-arm64, runner: macos-15, platform: macos }
+  #         - { name: linux-x64, runner: ubuntu-24.04, platform: linux, container: 'debian:bookworm' }
+  #         - { name: linux-arm64, runner: ubuntu-24.04-arm, platform: linux, container: 'debian:bookworm' }
+  #         - { name: macos-arm64, runner: macos-15, platform: macos, container: '' }
   #   runs-on: ${{ matrix.runner }}
+  #   # Debian 12 is the oldest system the app supports, so the Linux libraries are built on it.
+  #   container: ${{ matrix.container }}
   #   timeout-minutes: 90
   #   steps:
   #     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
   #     - name: Build tools and libraries (Linux)
   #       if: matrix.platform == 'linux'
   #       run: |
-  #         sudo apt-get update
-  #         sudo apt-get install -y --no-install-recommends git build-essential pkg-config nasm meson ninja-build python3 \
-  #           libdav1d-dev libva-dev libvulkan-dev libdrm-dev libegl-dev libgl-dev libx11-dev libxext-dev \
-  #           libxpresent-dev libxrandr-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols \
-  #           libass-dev libplacebo-dev libfribidi-dev libharfbuzz-dev libfreetype-dev libfontconfig-dev \
-  #           libdisplay-info-dev libgbm-dev zlib1g-dev
+  #         apt-get update
+  #         apt-get install -y --no-install-recommends ca-certificates git build-essential pkg-config nasm ninja-build python3 python3-pip patchelf hwdata \
+  #           libdav1d-dev libass-dev libva-dev libdrm-dev libegl-dev libgl-dev libgbm-dev zlib1g-dev libasound2-dev libpulse-dev
+  #         pip install --break-system-packages meson
   #     - name: Build tools and libraries (macOS)
   #       if: matrix.platform == 'macos'
   #       run: brew install meson ninja pkgconf dav1d libass libplacebo
   #     - name: Build FFmpeg and libmpv
   #       run: sh app/media-libs/build-unix.sh ${{ matrix.platform }} "$PWD/media-out"
+  #     - name: Bundle the libraries with what they need (Linux)
+  #       if: matrix.platform == 'linux'
+  #       run: sh app/media-libs/bundle-linux.sh "$PWD/media-out"
   #     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
   #       with:
   #         name: media-libs-${{ matrix.name }}
   #         path: |
   #           media-out/prefix/lib
+  #           media-out/bundle
   #           media-out/*.log
   #
   # media-libs-windows:
@@ -307,9 +311,11 @@ jobs:
   #           mingw-w64-ucrt-x86_64-ffnvcodec-headers mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-spirv-cross
   #     - name: Build FFmpeg and libmpv
   #       run: sh app/media-libs/build-win.sh "$PWD/media-out"
+  #     - name: Bundle the libraries with what they need
+  #       run: sh app/media-libs/bundle-win.sh "$PWD/media-out"
   #     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
   #       with:
   #         name: media-libs-windows-x64
   #         path: |
-  #           media-out/prefix/bin/*.dll
+  #           media-out/bundle
   #           media-out/*.log

@@ -18,7 +18,7 @@ export PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH
 cd ffmpeg
 # No --enable-gpl / --enable-nonfree: FFmpeg stays LGPL 2.1+.
 ./configure --prefix=$PREFIX --enable-shared --disable-static --disable-doc --disable-programs --enable-ffmpeg \
-	--disable-encoders --enable-encoder=png,mjpeg --disable-muxers --enable-muxer=image2 --disable-devices --disable-indevs --disable-outdevs \
+	--disable-encoders --enable-encoder=png,mjpeg --disable-muxers --enable-muxer=image2,spdif --disable-devices --disable-indevs --disable-outdevs \
 	--disable-protocols --enable-protocol=file --enable-libdav1d \
 	--enable-d3d11va --enable-dxva2 --enable-d3d12va --enable-ffnvcodec --enable-nvdec --enable-cuvid --enable-vulkan \
 	> $O/ffmpeg-configure.log 2>&1 || { tail -40 $O/ffmpeg-configure.log; tail -60 ffbuild/config.log; exit 1; }

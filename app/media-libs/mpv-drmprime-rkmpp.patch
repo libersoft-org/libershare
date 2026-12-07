@@ -1,0 +1,47 @@
+diff --git a/video/out/hwdec/hwdec_drmprime.c b/video/out/hwdec/hwdec_drmprime.c
+index 7869eb1..b19647c 100644
+--- a/video/out/hwdec/hwdec_drmprime.c
++++ b/video/out/hwdec/hwdec_drmprime.c
+@@ -39,6 +39,7 @@ extern const struct m_sub_options drm_conf;
+ 
+ struct priv_owner {
+     struct mp_hwdec_ctx hwctx;
++    struct mp_hwdec_ctx rkmpp_hwctx;
+     int *formats;
+ 
+     struct dmabuf_interop dmabuf_interop;
+@@ -50,6 +51,9 @@ static void uninit(struct ra_hwdec *hw)
+     if (p->hwctx.driver_name)
+         hwdec_devices_remove(hw->devs, &p->hwctx);
+     av_buffer_unref(&p->hwctx.av_device_ref);
++    if (p->rkmpp_hwctx.driver_name)
++        hwdec_devices_remove(hw->devs, &p->rkmpp_hwctx);
++    av_buffer_unref(&p->rkmpp_hwctx.av_device_ref);
+ }
+ 
+ static const dmabuf_interop_init interop_inits[] = {
+@@ -151,6 +155,24 @@ static int init(struct ra_hwdec *hw)
+     p->hwctx.driver_name = hw->driver->name;
+     hwdec_devices_add(hw->devs, &p->hwctx);
+ 
++    /*
++     * The ffmpeg-rockchip fork attaches its rkmpp decoders and rkrga filters to
++     * an "rkmpp" device type that only exists there; its frames are still
++     * DRM_PRIME, so the same interop maps them. Looked up by name to avoid a
++     * build time dependency on the fork.
++     */
++    enum AVHWDeviceType rkmpp_type = av_hwdevice_find_type_by_name("rkmpp");
++    if (rkmpp_type != AV_HWDEVICE_TYPE_NONE &&
++        av_hwdevice_ctx_create(&p->rkmpp_hwctx.av_device_ref, rkmpp_type,
++                               NULL, NULL, 0) == 0)
++    {
++        p->rkmpp_hwctx.hw_imgfmt = IMGFMT_DRMPRIME;
++        p->rkmpp_hwctx.supported_formats = p->formats;
++        p->rkmpp_hwctx.driver_name = hw->driver->name;
++        hwdec_devices_add(hw->devs, &p->rkmpp_hwctx);
++        MP_VERBOSE(hw, "Registered rkmpp hwdevice for DRM_PRIME frames\n");
++    }
++
+     return 0;
+ }
+ 
