@@ -1,6 +1,8 @@
 mod backend_ipc;
 #[cfg(target_os = "macos")]
 mod corewlan;
+#[cfg(feature = "e2e")]
+mod e2e;
 mod player;
 
 use backend_ipc::{
@@ -186,6 +188,9 @@ pub fn run() {
 	let builder = tauri::Builder::default()
 		.plugin(tauri_plugin_window_state::Builder::default().build())
 		.manage(PendingHostAction(Mutex::new(None)));
+	#[cfg(feature = "e2e")]
+	let builder = builder.invoke_handler(handlers![e2e::e2e_report]);
+	#[cfg(not(feature = "e2e"))]
 	let builder = builder.invoke_handler(handlers![]);
 	let app = builder
 		.setup(move |app| {
@@ -214,6 +219,10 @@ pub fn run() {
 						if let Some(bridge) = window.try_state::<BackendBridge>() {
 							bridge.invalidate();
 						}
+					}
+					#[cfg(feature = "e2e")]
+					if payload.event() == tauri::webview::PageLoadEvent::Finished {
+						e2e::page_loaded(&window);
 					}
 				})
 				.devtools(debug_mode)
