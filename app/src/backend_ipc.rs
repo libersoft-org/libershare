@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, BufRead, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -21,6 +21,14 @@ const CLOSE: u8 = 6;
 #[cfg(target_os = "macos")]
 const HOST_REQUEST: u8 = 7;
 const HOST_REPLY: u8 = 8;
+/// The player asks for bytes of a media session; the session field is the id of the read.
+const MEDIA_READ: u8 = 9;
+/// The answer to a read: one status byte, 0 with the bytes (none at the end of the file) or 1 with an error code.
+const MEDIA_DATA: u8 = 10;
+/// The player gave up a read that still waits.
+const MEDIA_CANCEL: u8 = 11;
+/// How often a waiting read looks at whether its player still wants it.
+const MEDIA_POLL: Duration = Duration::from_millis(50);
 
 type Completion = mpsc::Sender<Result<(), &'static str>>;
 
@@ -51,6 +59,9 @@ struct BridgeState {
 	queue: VecDeque<WriteJob>,
 	queued_bytes: usize,
 	queued_frames: usize,
+	next_read: u32,
+	/// Reads of the player: `None` until the backend answers.
+	reads: HashMap<u32, Option<Result<Vec<u8>, String>>>,
 }
 
 impl BridgeState {
@@ -78,8 +89,10 @@ impl BridgeState {
 		let old = self.session.take()?;
 		let mut kept = VecDeque::new();
 		while let Some(job) = self.queue.pop_front() {
-			// A host reply's id is a request id, unrelated to window sessions.
-			if job.body[0] != HOST_REPLY && frame_session(&job.body) == old.id {
+			// The id of a host reply or of a media read is unrelated to window sessions.
+			if !matches!(job.body[0], HOST_REPLY | MEDIA_READ | MEDIA_CANCEL)
+				&& frame_session(&job.body) == old.id
+			{
 				self.queued_bytes -= job.body.len();
 				self.queued_frames -= 1;
 				if let Some(done) = job.done {
@@ -145,6 +158,36 @@ impl BridgeState {
 		self.queued_bytes += body.len();
 		self.queued_frames += 1;
 		self.queue.push_back(WriteJob { body, done: None });
+	}
+
+	fn queue_media(&mut self, kind: u8, id: u32, payload: &[u8]) {
+		let mut body = vec![kind];
+		body.extend_from_slice(&id.to_be_bytes());
+		body.extend_from_slice(payload);
+		self.queued_bytes += body.len();
+		self.queued_frames += 1;
+		self.queue.push_back(WriteJob { body, done: None });
+	}
+
+	/// Start a read of the player and return its id.
+	fn start_read(&mut self, request: &str) -> Result<u32, &'static str> {
+		self.check_running()?;
+		self.next_read = self.next_read.wrapping_add(1).max(1);
+		let id = self.next_read;
+		self.reads.insert(id, None);
+		self.queue_media(MEDIA_READ, id, request.as_bytes());
+		Ok(id)
+	}
+
+	/// Keep the answer of a read that still waits; an answer nobody waits for is dropped.
+	fn answer_read(&mut self, id: u32, status: u8, data: &[u8]) {
+		if let Some(slot) = self.reads.get_mut(&id) {
+			*slot = Some(if status == 0 {
+				Ok(data.to_vec())
+			} else {
+				Err(String::from_utf8_lossy(data).into_owned())
+			});
+		}
 	}
 
 	fn acknowledge(&mut self, id: u32, sequence: u32) {
@@ -450,6 +493,15 @@ impl BackendBridge {
 						bridge.0.changed.notify_all();
 					});
 				}
+				MEDIA_DATA if session != 0 && body.len() >= 6 && body[5] <= 1 => {
+					self
+						.0
+						.state
+						.lock()
+						.unwrap()
+						.answer_read(session, body[5], &body[6..]);
+					self.0.changed.notify_all();
+				}
 				CLOSE if session != 0 && body.len() == 5 => {
 					let old = {
 						let mut state = self.0.state.lock().unwrap();
@@ -626,6 +678,47 @@ impl BackendBridge {
 		}
 		if let Some(code) = done {
 			self.0.app.exit(code);
+		}
+	}
+
+	/// Read bytes of a media session for the player. Blocks the calling (player) thread until the
+	/// backend answers, `give_up` says the player no longer wants the read, or the backend is gone.
+	/// No bytes mean the end of the file. `give_up` is asked with the time the read has waited.
+	pub fn media_read(
+		&self,
+		session_id: &str,
+		offset: u64,
+		length: u32,
+		give_up: &dyn Fn(Duration) -> bool,
+	) -> Result<Vec<u8>, String> {
+		let request =
+			serde_json::json!({ "sessionID": session_id, "offset": offset, "length": length }).to_string();
+		let started = Instant::now();
+		let mut state = self.0.state.lock().unwrap();
+		let id = state.start_read(&request).map_err(str::to_owned)?;
+		self.0.changed.notify_all();
+		loop {
+			if matches!(state.reads.get(&id), Some(Some(_))) {
+				return state.reads.remove(&id).flatten().expect("answered read");
+			}
+			let gone = state.exited || state.failed || state.shutdown.is_some();
+			if gone || give_up(started.elapsed()) {
+				state.reads.remove(&id);
+				if !gone {
+					// The backend still waits for the bytes and would hold their place in the download.
+					state.queue_media(MEDIA_CANCEL, id, &[]);
+					self.0.changed.notify_all();
+				}
+				return Err(
+					if gone {
+						"BACKEND_FAILED"
+					} else {
+						"MEDIA_READ_CANCELLED"
+					}
+					.into(),
+				);
+			}
+			state = self.0.changed.wait_timeout(state, MEDIA_POLL).unwrap().0;
 		}
 	}
 
@@ -840,6 +933,35 @@ mod tests {
 		);
 		assert_eq!(state.queue.back().unwrap().body, [CLOSE, 0, 0, 0, 2]);
 		assert_eq!(state.queued_frames, 2);
+	}
+
+	#[test]
+	fn a_closed_window_session_keeps_a_media_read_that_shares_its_number() {
+		let mut state = active_state();
+		state.next_read = 1;
+		assert_eq!(state.start_read("{}"), Ok(2));
+		state.queue_media(MEDIA_CANCEL, 2, &[]);
+		let (done, _receiver) = mpsc::channel();
+		state.enqueue_data(&[TEXT, 0, 0, 0, 2, b'x'], done).unwrap();
+		assert_eq!(state.invalidate(true), Some(2));
+		let kinds: Vec<u8> = state.queue.iter().map(|job| job.body[0]).collect();
+		assert_eq!(kinds, [MEDIA_READ, MEDIA_CANCEL, CLOSE]);
+	}
+
+	#[test]
+	fn a_read_keeps_only_the_answer_it_waits_for() {
+		let mut state = active_state();
+		let id = state.start_read("{}").unwrap();
+		state.answer_read(id + 1, 0, b"other");
+		assert_eq!(state.reads.len(), 1);
+		assert_eq!(state.reads[&id], None);
+		state.answer_read(id, 1, b"MEDIA_SESSION_NOT_FOUND");
+		assert_eq!(
+			state.reads[&id],
+			Some(Err("MEDIA_SESSION_NOT_FOUND".into()))
+		);
+		state.ready = false;
+		assert_eq!(state.start_read("{}"), Err("BACKEND_STARTING"));
 	}
 
 	fn active_state() -> BridgeState {
