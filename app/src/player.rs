@@ -94,7 +94,7 @@ macro_rules! trace {
 		}
 	};
 }
-/// How long a selected video track may show nothing, with data at hand, before the processor decodes it.
+/// How long playing may stand still with nothing to wait for before the processor decodes the file.
 const NO_PICTURE_WAIT: Duration = Duration::from_secs(4);
 const PICTURE_CHECK: Duration = Duration::from_millis(500);
 
@@ -197,6 +197,8 @@ struct Seeking {
 	generation: AtomicU64,
 	/// A seek waits for the stream: a read may not wait for a download meanwhile.
 	pending: AtomicBool,
+	/// Reads of the stream that wait for the backend right now.
+	reading: std::sync::atomic::AtomicU32,
 	/// mpv has moved the stream since the latest seek was asked: it is already reading for the new
 	/// position, and a read that waits now waits for data the user asked for.
 	moved: AtomicBool,
@@ -229,9 +231,11 @@ unsafe extern "C" fn read_fn(cookie: *mut c_void, buffer: *mut c_char, count: u6
 			|| source.seeking.generation.load(Ordering::SeqCst) != generation
 			|| (source.seeking.pending.load(Ordering::SeqCst) && waited >= SEEK_READ_WAIT)
 	};
+	source.seeking.reading.fetch_add(1, Ordering::SeqCst);
 	let answer = source
 		.bridge
 		.media_read(&source.session_id, position, length, &give_up);
+	source.seeking.reading.fetch_sub(1, Ordering::SeqCst);
 	trace!(
 		"read {position}+{length}: {} after {} ms",
 		match &answer {
@@ -329,8 +333,9 @@ struct Playing {
 	reopens: u32,
 	/// mpv has started on this file: an end reported before that belongs to the file played before it.
 	started: bool,
-	/// Since when a video track has been selected without a decoded picture.
+	/// Since when playing has stood still with nothing to wait for, and where.
 	no_picture_since: Option<Instant>,
+	stood_at: f64,
 	/// The graphics card gave no picture for this file and the processor decodes it.
 	software: bool,
 }
@@ -701,22 +706,24 @@ impl Core {
 	}
 
 	/// A hardware decoder that takes a stream it cannot decode gives neither a picture nor an error
-	/// (measured: 12-bit and 4:4:4 HEVC on RK3588), and playing stands still. A selected video track
-	/// that shows nothing for a while although its data is there is decoded by the processor instead.
+	/// (measured: 12-bit and 4:4:4 HEVC on RK3588): it swallows the whole file and playing stands
+	/// still. A file with a picture that stands still for a while although nothing is paused, nothing
+	/// is being waited for from the backend and the end was not reached is decoded by the processor
+	/// instead.
 	fn watch_picture(&self) {
-		let stuck = self.property("vid").is_some_and(|track| track != "no")
-			&& self.property("video-params/w").is_none()
+		let position = self.number("time-pos").unwrap_or(0.0);
+		let idle = self.property("vid").is_some_and(|track| track != "no")
 			&& !self.flag("pause")
 			&& !self.flag("paused-for-cache")
-			&& self
-				.number("demuxer-cache-duration")
-				.is_some_and(|seconds| seconds > 0.5);
+			&& !self.flag("eof-reached")
+			&& self.seeking.reading.load(Ordering::SeqCst) == 0;
 		{
 			let mut playing = self.playing.lock().unwrap();
 			let Some(playing) = playing.as_mut().filter(|playing| !playing.software) else {
 				return;
 			};
-			if !stuck {
+			if !idle || position != playing.stood_at {
+				playing.stood_at = position;
 				playing.no_picture_since = None;
 				return;
 			}
@@ -730,6 +737,7 @@ impl Core {
 			}
 			playing.software = true;
 		}
+		trace!("playing stands still at {position:.1} s with nothing to wait for: the processor decodes");
 		self.set_property("hwdec", "no");
 		self.set_property("vf", "");
 		self.load(Some(self.number("time-pos").unwrap_or(0.0)));
@@ -784,6 +792,10 @@ impl Core {
 			core.option(name, value);
 		}
 		core.option("hwdec-codecs", "all");
+		// For finding out why something does not play: mpv writes its own log where it is told to.
+		if let Some(log) = std::env::var_os("LIBERSHARE_PLAYER_LOG") {
+			core.option("log-file", &log.to_string_lossy());
+		}
 		view::before_start(window, &core)?;
 		let started = unsafe { (core.api.initialize)(core.mpv) };
 		if started < 0 {
@@ -872,6 +884,7 @@ pub fn player_open(
 		reopens: 0,
 		started: false,
 		no_picture_since: None,
+		stood_at: 0.0,
 		software: false,
 	});
 	core.set_property("pause", "no");
