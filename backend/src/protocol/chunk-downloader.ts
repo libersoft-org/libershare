@@ -15,6 +15,7 @@ import { FileAllocator, type AllocationProgress } from './file-allocator.ts';
 import type { DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { DatasetWriteScope } from '../lish/dataset-write-scope.ts';
 import { checksumBytes } from '../lish/checksum.ts';
+import type { ChunkDemand } from './chunk-demand.ts';
 /**
  * Bytes the in-flight budget holds for a chunk: its exact length from the manifest, or a whole
  * chunk size for one the manifest does not place. Shared by the request and by the check made
@@ -80,6 +81,8 @@ export interface ChunkDownloaderDeps {
 	onChunkVerified?(peerID: string): void;
 	/** The peer announced (HAVE) that it holds this LISH. */
 	announcedHave?(peerID: string): boolean;
+	/** Chunks readers of this LISH wait for; they are fetched before the queue. Absent: nothing is being played. */
+	readonly demand?: ChunkDemand;
 }
 
 /**
@@ -100,6 +103,8 @@ export class ChunkDownloader {
 	private writeRetryCount = 0;
 	private notAvailableLoggedPeers = new Set<string>(); // debug: track first not_available per peer
 	private peerHaveUpdates = new Map<string, { version: number; chunks: HaveChunks }>();
+	/** Set while a run is under way: takes up work that appeared since the run began. */
+	private refreshRun: (() => void) | undefined;
 
 	private static readonly MAX_CORRUPT_CHUNKS = 3; // max corrupted chunks before banning peer
 	private static readonly MAX_FILE_REALLOC = 3;
@@ -126,6 +131,15 @@ export class ChunkDownloader {
 	notifyPeerHave(peerID: string, chunks: HaveChunks): void {
 		const version = (this.peerHaveUpdates.get(peerID)?.version ?? 0) + 1;
 		this.peerHaveUpdates.set(peerID, { version, chunks: chunks === 'all' ? 'all' : [...chunks] });
+	}
+
+	/**
+	 * A file was prepared after the running download had listed its work: add that file's chunks
+	 * and write targets to the run, without ending it and losing its peers. No-op between runs,
+	 * the next one lists everything anew.
+	 */
+	refreshWork(): void {
+		this.refreshRun?.();
 	}
 
 	/**
@@ -176,6 +190,19 @@ export class ChunkDownloader {
 		// Shared queue \u2014 peers pull chunks concurrently
 		const queue = [...missingChunks];
 		let queueIdx = 0;
+		const demand = this.deps.demand;
+		// The slot each wanted chunk goes to, so that one a reader waits for is found without a scan.
+		const wantedByID = new Map<ChunkID, MissingChunk>();
+		for (const wanted of missingChunks) if (!wantedByID.has(wanted.chunkID)) wantedByID.set(wanted.chunkID, wanted);
+		// Requests on the wire. A chunk a reader waits for that is not among them is still to be asked for.
+		const sent = new Set<ChunkID>();
+		// Bytes taken for readers and bytes taken from the queue in this run; see aheadAllowed.
+		let urgentBytes = 0;
+		let queueBytes = 0;
+		// Aborts when a reader starts waiting for a chunk no peer has been asked for yet. Workers that
+		// hold an ordinary chunk and still wait for the budget or a limiter slot then give their place
+		// up, the way they do when the budget is lowered. A new controller after every such moment.
+		let giveWay = new AbortController();
 		// Chunks checked out by a peer loop (pulled, not yet resolved or requeued).
 		// A peer that finds nothing servable must NOT exit or drop while this is
 		// non-zero \u2014 an in-flight failure requeues the chunk, possibly one that
@@ -205,6 +232,26 @@ export class ChunkDownloader {
 				queue.push(chunk);
 				requeueVersion++;
 			});
+		};
+		// Back to the head of the queue: a chunk handed back to make way for a reader keeps its turn.
+		const returnChunk = async (chunk: MissingChunk, claim: object): Promise<void> => {
+			await lock.runExclusive(() => {
+				releaseClaim(chunk, claim);
+				queue.splice(queueIdx, 0, chunk);
+				requeueVersion++;
+			});
+		};
+		// Read-ahead is served before the queue only while the queue has had its share: a third of
+		// what was fetched for readers, give or take one chunk. A chunk a read is blocked on is
+		// always served first; with nothing else to do, or when only playing, so is read-ahead.
+		const aheadAllowed = (): boolean => !!demand && (demand.streamOnly || queueIdx >= queue.length || (queueBytes + lish.chunkSize) * 3 >= urgentBytes);
+		const onDemand = (): void => {
+			// Idle workers look again.
+			requeueVersion++;
+			if (!demand?.blocking().some(id => !sent.has(id) && wantedByID.has(id) && !dataServer.isChunkDownloaded(lishID, id))) return;
+			const previous = giveWay;
+			giveWay = new AbortController();
+			previous.abort();
 		};
 		const notifyRetry = (info: RetryInfo): void => {
 			try {
@@ -276,13 +323,26 @@ export class ChunkDownloader {
 		// the others stay zero-filled from allocation while reported complete (silent corruption).
 		// Build checksum → all-slots once; keep only checksums that occur in more than one slot.
 		const dupTargets = new Map<string, Array<{ fileIndex: number; chunkIndex: number }>>();
-		for (const slot of dataServer.getAllChunkSlots(lishID, true)) {
-			const arr = dupTargets.get(slot.checksum);
-			if (arr) arr.push({ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex });
-			else dupTargets.set(slot.checksum, [{ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex }]);
-		}
-		for (const [cs, arr] of dupTargets) if (arr.length < 2) dupTargets.delete(cs);
+		const listDupTargets = (): void => {
+			dupTargets.clear();
+			for (const slot of dataServer.getAllChunkSlots(lishID, true)) {
+				const arr = dupTargets.get(slot.checksum);
+				if (arr) arr.push({ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex });
+				else dupTargets.set(slot.checksum, [{ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex }]);
+			}
+			for (const [cs, arr] of dupTargets) if (arr.length < 2) dupTargets.delete(cs);
+		};
+		listDupTargets();
 		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets`);
+		this.refreshRun = (): void => {
+			for (const wanted of dataServer.getMissingChunks(lishID, true)) {
+				if (wantedByID.has(wanted.chunkID)) continue;
+				wantedByID.set(wanted.chunkID, wanted);
+				queue.push(wanted);
+			}
+			listDupTargets();
+			onDemand();
+		};
 
 		// Write a verified chunk to its own offset, plus every other offset sharing its checksum.
 		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<void> => {
@@ -476,7 +536,25 @@ export class ChunkDownloader {
 			};
 			// Requests pipelined to this peer: enough to keep chunkWindowBytes in flight, at least one.
 			// Read at every decision, so a settings change applies to running downloads.
-			const depth = (): number => pipelineDepth(lish.chunkSize);
+			// This peer's speed while it has requests outstanding, smoothed; 0 until its first chunk.
+			let peerBytesPerSecond = 0;
+			let lastArrival = 0;
+			let outstanding = 0;
+			const noteArrival = (bytes: number): void => {
+				const now = Date.now();
+				if (lastArrival > 0 && now > lastArrival) {
+					const rate = (bytes * 1000) / (now - lastArrival);
+					peerBytesPerSecond = peerBytesPerSecond > 0 ? peerBytesPerSecond * 0.7 + rate * 0.3 : rate;
+				}
+				lastArrival = now;
+			};
+			const depth = (): number => {
+				const configured = pipelineDepth(lish.chunkSize);
+				if (!demand?.active) return configured;
+				// While something is played, a chunk asked for after a seek arrives behind everything
+				// already requested on this stream: keep about two seconds of the peer's speed in flight.
+				return Math.max(1, Math.min(configured, peerBytesPerSecond > 0 ? Math.floor((2 * peerBytesPerSecond) / lish.chunkSize) : 2));
+			};
 			// Ends every wait of this run: the download stopping (disable, error, destroy, a refused chunk) or this peer being stopped.
 			const waitSignal = AbortSignal.any([this.deps.abortSignal, pauseController.stopSignal(), peerAbort.signal, refused.signal]);
 			// Nothing more is to be asked of this peer in this run. One test for the workers and for
@@ -500,11 +578,23 @@ export class ChunkDownloader {
 					await waitForRetainedWritesToDrain();
 					if (ending()) break;
 					let chunk: MissingChunk | undefined;
+					// The chunk was taken for a reader: it goes first in the budget and in the limiter.
+					let urgent = false;
 					const claim = {};
 					let onlyNotFoundLeft = false;
 					let observedRequeueVersion = 0;
 					await lock.runExclusive(() => {
 						applyHaveUpdate();
+						if (demand) {
+							for (const id of aheadAllowed() ? [...demand.blocking(), ...demand.ahead()] : demand.blocking()) {
+								if (inFlightChunks.has(id) || notFound.has(id)) continue;
+								const wanted = wantedByID.get(id);
+								if (!wanted || dataServer.isChunkDownloaded(lishID, id)) continue;
+								chunk = wanted;
+								urgent = true;
+								break;
+							}
+						}
 						// Compact the consumed prefix — every requeue/rotation appends, so without
 						// this the array grows by O(requeues) and the dead slots are never reclaimed.
 						if (queueIdx > 1024) {
@@ -512,7 +602,8 @@ export class ChunkDownloader {
 							queueIdx = 0;
 						}
 						const unservable: MissingChunk[] = [];
-						while (queueIdx < queue.length) {
+						// A download that only serves readers takes nothing from the queue.
+						while (!chunk && !demand?.streamOnly && queueIdx < queue.length) {
 							const candidate = queue[queueIdx++]!;
 							// Skip chunks already downloaded (dedup re-queued entries)
 							if (dataServer.isChunkDownloaded(lishID, candidate.chunkID)) continue;
@@ -531,6 +622,8 @@ export class ChunkDownloader {
 						if (chunk) {
 							inFlight++;
 							inFlightChunks.set(chunk.chunkID, claim);
+							if (urgent) urgentBytes += reservedLength(lish, chunk);
+							else queueBytes += reservedLength(lish, chunk);
 						}
 						observedRequeueVersion = requeueVersion;
 					});
@@ -542,6 +635,12 @@ export class ChunkDownloader {
 						if (activeWorkers > 1) {
 							activeWorkers--;
 							return;
+						}
+						// Only playing: no demand is no work, not the end. The peer is kept for the next
+						// read; the short timeout also catches a chunk that another worker handed back.
+						if (demand?.streamOnly) {
+							await demand.wait(AbortSignal.any([waitSignal, AbortSignal.timeout(250)]));
+							continue;
 						}
 						if (inFlight > 0) {
 							// Chunks are checked out by other peer loops. Poll only the cheap
@@ -569,17 +668,24 @@ export class ChunkDownloader {
 					const chunkBytes = reservedLength(lish, chunk);
 					const budget = this.deps.inflightBudget ?? chunkInflightBudget;
 					let releaseBudget: (() => void) | undefined;
+					// A worker holding an ordinary chunk gives its place up when a reader starts waiting
+					// for another one; a worker holding a reader's chunk keeps it.
+					const giveWaySignal = urgent ? undefined : giveWay.signal;
 					try {
 						// Reserve the chunk's own length before asking for it. The reservation is held until the
 						// data is written or dropped, also while a failed write is retried from memory.
 						try {
-							releaseBudget = await budget.reserve(chunkBytes, waitSignal);
+							releaseBudget = await budget.reserve(chunkBytes, giveWaySignal ? AbortSignal.any([waitSignal, giveWaySignal]) : waitSignal, urgent);
 						} catch (err) {
 							// Either the wait ended (this peer or the download stopped), or the chunk is larger
 							// than the whole budget and no peer can ever be asked for it.
 							if (err instanceof CodedError && err.code === ErrorCodes.DOWNLOAD_CHUNK_EXCEEDS_BUDGET) {
 								budgetRefusal ??= err;
 								refused.abort();
+							} else if (giveWaySignal?.aborted && !waitSignal.aborted) {
+								// Nothing was reserved: hand the chunk back and choose again, the reader's first.
+								await returnChunk(chunk, claim);
+								continue;
 							}
 							await requeueChunk(chunk, claim);
 							break;
@@ -598,12 +704,20 @@ export class ChunkDownloader {
 							await requeueChunk(chunk, claim);
 							continue;
 						}
-						const limiterReservation = await downloadLimiter.throttle(lish.chunkSize, downloadLimiter.getLimit() > 0 ? AbortSignal.any([waitSignal, lowered]) : waitSignal);
+						const limiterSignals = [waitSignal, ...(downloadLimiter.getLimit() > 0 ? [lowered] : []), ...(giveWaySignal ? [giveWaySignal] : [])];
+						const limiterReservation = await downloadLimiter.throttle(lish.chunkSize, limiterSignals.length > 1 ? AbortSignal.any(limiterSignals) : waitSignal, urgent);
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 						if (waitSignal.aborted) {
 							downloadLimiter.refund(limiterReservation);
 							await requeueChunk(chunk, claim);
 							break;
+						}
+						// A reader started waiting meanwhile and nothing was sent yet: the slot and the
+						// reservation go back, and the next choice takes the reader's chunk.
+						if (giveWaySignal?.aborted) {
+							downloadLimiter.refund(limiterReservation);
+							await returnChunk(chunk, claim);
+							continue;
 						}
 						// Nothing was sent yet, so the request has to fit the budget as it is now: hand the chunk
 						// back and take a fresh place in the queue, which also asks the limiter again.
@@ -612,7 +726,16 @@ export class ChunkDownloader {
 							await requeueChunk(chunk, claim);
 							continue;
 						}
-						const result = await this.downloadChunk(client, chunk.chunkID, peerID, () => !answered, chunkBytes);
+						sent.add(chunk.chunkID);
+						outstanding++;
+						if (outstanding === 1) lastArrival = Date.now();
+						let result: Awaited<ReturnType<typeof this.downloadChunk>>;
+						try {
+							result = await this.downloadChunk(client, chunk.chunkID, peerID, () => !answered, chunkBytes);
+						} finally {
+							outstanding--;
+						}
+						if (typeof result !== 'string') noteArrival(result.data.length);
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 						if (result !== 'peer-lost' && result !== 'drop-peer') answered = true;
 						// A sibling stopped the peer while this request was in flight: a non-data answer, or
@@ -886,6 +1009,7 @@ export class ChunkDownloader {
 						// The chunk's fate is settled (downloaded, requeued, or fatal) — release
 						// the in-flight claim so idle peers can make their exit/drop decision.
 						inFlight--;
+						sent.delete(chunk.chunkID);
 						releaseClaim(chunk, claim);
 						releaseBudget?.();
 						if (retainedWriteDrainPending) notifyRetainedWriteDrain();
@@ -926,6 +1050,7 @@ export class ChunkDownloader {
 			paused: pauseController.progressPaused,
 		}));
 
+		const stopListening = demand?.onChange(onDemand);
 		try {
 			// Wire dynamic spawn: any peer added to peerManager (via tryAdd from pubsub / probe)
 			// fires this callback and gets its own peerLoop. Replaces the old poll-based spawnNewPeerLoops.
@@ -948,6 +1073,8 @@ export class ChunkDownloader {
 				console.log(`[DL] Peers exhausted at ${downloadedCount}/${totalChunks}, will retry`);
 			}
 		} finally {
+			stopListening?.();
+			this.refreshRun = undefined;
 			progressReporter.stopTicker();
 			// Unwire spawn BEFORE closing \u2014 avoids spawning a loop for a peer we're about to tear down.
 			peerManager.clearCallbacks();

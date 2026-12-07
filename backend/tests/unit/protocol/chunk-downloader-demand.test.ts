@@ -1,0 +1,197 @@
+import { describe, it, expect, afterEach } from 'bun:test';
+import { ChunkDownloader, type ChunkDownloaderDeps } from '../../../src/protocol/chunk-downloader.ts';
+import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
+import { PeerManager } from '../../../src/protocol/peer-manager.ts';
+import { PauseController } from '../../../src/protocol/pause-controller.ts';
+import { ByteBudget } from '../../../src/protocol/inflight-budget.ts';
+import { downloadLimiter } from '../../../src/protocol/speed-limiter.ts';
+import { ProgressReporter } from '../../../src/protocol/progress-reporter.ts';
+import type { ChunkID, LISHid, IStoredLISH } from '@shared';
+import type { MissingChunk } from '../../../src/lish/data-server.ts';
+
+const CHUNK_SIZE = 1024;
+const LISH_ID = 'lish-demand-test' as LISHid;
+
+function makeChunks(count: number): { missing: MissingChunk[]; data: Map<ChunkID, Uint8Array> } {
+	const missing: MissingChunk[] = [];
+	const data = new Map<ChunkID, Uint8Array>();
+	for (let i = 0; i < count; i++) {
+		const payload = new Uint8Array(CHUNK_SIZE).fill((i + 1) & 0xff);
+		new DataView(payload.buffer).setUint32(0, i + 1, true);
+		const id = new Bun.CryptoHasher('sha256').update(payload).digest('hex') as ChunkID;
+		missing.push({ fileIndex: 0, chunkIndex: i, chunkID: id });
+		data.set(id, payload);
+	}
+	return { missing, data };
+}
+
+class FakeDataServer {
+	downloaded = new Set<ChunkID>();
+	missing: MissingChunk[];
+	constructor(missing: MissingChunk[]) {
+		this.missing = missing;
+	}
+	getMissingChunks(_l: LISHid): MissingChunk[] {
+		return this.missing.filter(c => !this.downloaded.has(c.chunkID));
+	}
+	getAllChunkCount(_l: LISHid): number {
+		return this.missing.length;
+	}
+	getAllChunkSlots(_l: LISHid): never[] {
+		return [];
+	}
+	isChunkDownloaded(_l: LISHid, c: ChunkID): boolean {
+		return this.downloaded.has(c);
+	}
+	markChunkDownloaded(_l: LISHid, c: ChunkID): void {
+		this.downloaded.add(c);
+	}
+	async writeChunk(): Promise<void> {}
+	incrementDownloadedBytes(): void {}
+	getFileVerificationProgress(): never[] {
+		return [];
+	}
+}
+
+/** Serves every chunk it knows after a fixed delay and records the order of the requests. */
+class RecordingClient {
+	requests: ChunkID[] = [];
+	private readonly data: Map<ChunkID, Uint8Array>;
+	private readonly delayMs: number;
+	constructor(data: Map<ChunkID, Uint8Array>, delayMs = 2) {
+		this.data = data;
+		this.delayMs = delayMs;
+	}
+	async requestChunk(_l: LISHid, c: ChunkID): Promise<Uint8Array> {
+		this.requests.push(c);
+		await Bun.sleep(this.delayMs);
+		return this.data.get(c)!;
+	}
+	async close(): Promise<void> {}
+	abort(): void {}
+}
+
+function setup(count: number, demand: ChunkDemand, known = count) {
+	const { missing, data } = makeChunks(count);
+	const ds = new FakeDataServer(missing.slice(0, known));
+	const pm = new PeerManager();
+	const controller = new AbortController();
+	const lish = { id: LISH_ID, name: 'test', chunkSize: CHUNK_SIZE, checksumAlgo: 'sha256', files: [{ path: 'f.bin', size: count * CHUNK_SIZE, checksums: [] }] } as unknown as IStoredLISH;
+	const deps = {
+		lishID: LISH_ID,
+		downloadDir: '/tmp/demand-test',
+		abortSignal: controller.signal,
+		dataServer: ds as never,
+		peerManager: pm,
+		pauseController: new PauseController(
+			() => false,
+			() => false
+		),
+		progressReporter: new ProgressReporter(),
+		fileAllocator: {} as never,
+		getLish: () => lish,
+		isDestroyed: () => controller.signal.aborted,
+		isDisabled: () => false,
+		inflightBudget: new ByteBudget(() => 64 * 1024 * 1024),
+		onSetError: () => {},
+		emitAllocProgress: () => {},
+		demand,
+	} as unknown as ChunkDownloaderDeps;
+	const client = new RecordingClient(data);
+	pm.tryAdd('peer-demand-0001', client as never, 'DIRECT');
+	const index = (id: ChunkID): number => missing.findIndex(c => c.chunkID === id);
+	return { missing, ds, client, controller, cd: new ChunkDownloader(deps), index };
+}
+
+/** Polls until `done()` holds; fails the test instead of hanging when it never does. */
+async function until(done: () => boolean, what: string): Promise<void> {
+	for (let i = 0; i < 400; i++) {
+		if (done()) return;
+		await Bun.sleep(5);
+	}
+	throw new Error(`timed out waiting for ${what}`);
+}
+
+afterEach(() => downloadLimiter.setLimit(0));
+
+describe('ChunkDownloader with readers waiting', () => {
+	it('fetches the chunk a read is blocked on before anything from the queue', async () => {
+		const demand = new ChunkDemand();
+		const t = setup(20, demand);
+		demand.set({}, [t.missing[15]!.chunkID]);
+		await t.cd.run();
+		expect(t.index(t.client.requests[0]!)).toBe(15);
+		expect(t.ds.downloaded.size).toBe(20);
+	});
+
+	it('gives the queue its share while read-ahead keeps asking', async () => {
+		const demand = new ChunkDemand();
+		const t = setup(20, demand);
+		// Nothing blocked, ten chunks of read-ahead: the queue (chunks 0–9) must not wait for all of them.
+		demand.set(
+			{},
+			[],
+			t.missing.slice(10).map(c => c.chunkID)
+		);
+		await t.cd.run();
+		const firstSix = t.client.requests.slice(0, 6).map(t.index);
+		expect(firstSix.some(i => i < 10)).toBe(true);
+		expect(firstSix.filter(i => i >= 10).length).toBeGreaterThanOrEqual(3);
+		expect(t.ds.downloaded.size).toBe(20);
+	});
+
+	it('only serves readers when told to, and waits for them instead of ending', async () => {
+		const demand = new ChunkDemand();
+		demand.streamOnly = true;
+		const t = setup(20, demand);
+		const reader = {};
+		demand.set(reader, [t.missing[5]!.chunkID]);
+		const run = t.cd.run();
+		await until(() => t.ds.downloaded.has(t.missing[5]!.chunkID), 'the first demanded chunk');
+		await Bun.sleep(30);
+		expect(t.client.requests.map(t.index)).toEqual([5]);
+		demand.set(reader, [t.missing[9]!.chunkID], [t.missing[10]!.chunkID]);
+		await until(() => t.ds.downloaded.has(t.missing[10]!.chunkID), 'the second demanded chunk and its read-ahead');
+		expect(t.client.requests.map(t.index)).toEqual([5, 9, 10]);
+		t.controller.abort();
+		await run;
+		expect(t.ds.downloaded.size).toBe(3);
+	});
+
+	it('takes up the chunks of a file prepared after the run began', async () => {
+		const demand = new ChunkDemand();
+		demand.streamOnly = true;
+		// The run knows the first ten chunks; the rest belong to a file that is not prepared yet.
+		const t = setup(20, demand, 10);
+		const run = t.cd.run();
+		demand.set({}, [t.missing[14]!.chunkID]);
+		await Bun.sleep(40);
+		expect(t.client.requests).toEqual([]);
+		t.ds.missing = t.missing;
+		t.cd.refreshWork();
+		await until(() => t.ds.downloaded.has(t.missing[14]!.chunkID), 'the chunk of the newly prepared file');
+		t.controller.abort();
+		await run;
+	});
+
+	it('a worker waiting for a limiter slot with an ordinary chunk gives its place to a reader', async () => {
+		const demand = new ChunkDemand();
+		const t = setup(20, demand);
+		// A registered reader with nothing to wait for yet: something is being played.
+		const reader = {};
+		demand.set(reader, []);
+		downloadLimiter.reset();
+		downloadLimiter.setLimit(10); // 10 KB/s: each 1 kB chunk owns the line for 100 ms
+		const run = t.cd.run();
+		// The first request went out at once; the second worker holds chunk 1 and waits for its slot.
+		await until(() => t.client.requests.length === 1, 'the first request');
+		await Bun.sleep(20);
+		demand.set(reader, [t.missing[18]!.chunkID]);
+		await until(() => t.client.requests.length >= 2, 'the second request');
+		expect(t.index(t.client.requests[1]!)).toBe(18);
+		downloadLimiter.setLimit(0);
+		await run;
+		// The chunk handed back was fetched after all.
+		expect(t.ds.downloaded.size).toBe(20);
+	});
+});
