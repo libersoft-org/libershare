@@ -98,3 +98,10 @@ export const MAX_ACK_RESPONSE_SIZE: number = 4 * 1024;
  * upgrade path if a fixed one proves too small on slow or long links.
  */
 export const CHUNK_WINDOW_MAX_REQUESTS = 32;
+
+/**
+ * A chunk a read is blocked on, asked of one peer this long ago and still not here, is asked of a
+ * second peer too; the first answer wins. A peer that went silent (packets dropped, no reset) would
+ * otherwise hold the player until the request timeout, though another holder is idle.
+ */
+export const BLOCKED_CHUNK_SECOND_ASK_MS = 3000;

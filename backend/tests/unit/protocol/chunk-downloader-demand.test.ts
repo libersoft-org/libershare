@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'bun:test';
 import { ChunkDownloader, type ChunkDownloaderDeps } from '../../../src/protocol/chunk-downloader.ts';
 import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS } from '../../../src/protocol/constants.ts';
 import { PeerManager } from '../../../src/protocol/peer-manager.ts';
 import { PauseController } from '../../../src/protocol/pause-controller.ts';
 import { ByteBudget } from '../../../src/protocol/inflight-budget.ts';
@@ -71,7 +72,27 @@ class RecordingClient {
 	abort(): void {}
 }
 
-function setup(count: number, demand: ChunkDemand, known = count) {
+/** Takes requests and answers none of them until it is let go: a peer that went silent without closing. */
+class SilentClient {
+	requests: ChunkID[] = [];
+	private readonly data: Map<ChunkID, Uint8Array>;
+	private readonly released = Promise.withResolvers<void>();
+	constructor(data: Map<ChunkID, Uint8Array>) {
+		this.data = data;
+	}
+	async requestChunk(_l: LISHid, c: ChunkID): Promise<Uint8Array> {
+		this.requests.push(c);
+		await this.released.promise;
+		return this.data.get(c)!;
+	}
+	release(): void {
+		this.released.resolve();
+	}
+	async close(): Promise<void> {}
+	abort(): void {}
+}
+
+function setup(count: number, demand: ChunkDemand, known = count, makeClient: (data: Map<ChunkID, Uint8Array>) => RecordingClient | SilentClient = data => new RecordingClient(data)) {
 	const { missing, data } = makeChunks(count);
 	const ds = new FakeDataServer(missing.slice(0, known));
 	const pm = new PeerManager();
@@ -97,10 +118,10 @@ function setup(count: number, demand: ChunkDemand, known = count) {
 		emitAllocProgress: () => {},
 		demand,
 	} as unknown as ChunkDownloaderDeps;
-	const client = new RecordingClient(data);
+	const client = makeClient(data);
 	pm.tryAdd('peer-demand-0001', client as never, 'DIRECT');
 	const index = (id: ChunkID): number => missing.findIndex(c => c.chunkID === id);
-	return { missing, ds, client, controller, cd: new ChunkDownloader(deps), index };
+	return { missing, ds, client, controller, cd: new ChunkDownloader(deps), index, pm, data };
 }
 
 /** Polls until `done()` holds; fails the test instead of hanging when it never does. */
@@ -157,6 +178,32 @@ describe('ChunkDownloader with readers waiting', () => {
 		await run;
 		expect(t.ds.downloaded.size).toBe(3);
 	});
+
+	// A holder that went silent (its packets dropped, the connection not reset) used to keep a
+	// blocked read waiting for the whole request timeout, though another holder sat idle.
+	it('asks a second peer for a chunk a read is blocked on when the first does not answer', async () => {
+		const demand = new ChunkDemand();
+		demand.streamOnly = true;
+		const t = setup(20, demand, 20, data => new SilentClient(data));
+		const silent = t.client as SilentClient;
+		const blocked = t.missing[5]!.chunkID;
+		demand.set({}, [blocked]);
+		const run = t.cd.run();
+		await until(() => silent.requests.includes(blocked), 'the first request');
+		const asked = Date.now();
+		const second = new RecordingClient(t.data);
+		t.pm.tryAdd('peer-demand-0002', second as never, 'DIRECT');
+		await Bun.sleep(BLOCKED_CHUNK_SECOND_ASK_MS / 2);
+		// Not at once: a slow answer is not a silent peer.
+		expect(second.requests).toEqual([]);
+		for (let i = 0; i < 200 && !t.ds.downloaded.has(blocked); i++) await Bun.sleep(25);
+		expect(t.ds.downloaded.has(blocked)).toBe(true);
+		expect(second.requests).toEqual([blocked]);
+		expect(Date.now() - asked).toBeGreaterThanOrEqual(BLOCKED_CHUNK_SECOND_ASK_MS - 100);
+		silent.release();
+		t.controller.abort();
+		await run;
+	}, 15_000);
 
 	it('takes up the chunks of a file prepared after the run began', async () => {
 		const demand = new ChunkDemand();

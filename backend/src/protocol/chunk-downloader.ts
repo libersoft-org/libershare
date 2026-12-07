@@ -4,7 +4,7 @@ import { DataServer, type MissingChunk } from '../lish/data-server.ts';
 import { LISHClient, type HaveChunks } from './lish-protocol.ts';
 import { downloadLimiter } from './speed-limiter.ts';
 import { ByteBudget, chunkInflightBudget } from './inflight-budget.ts';
-import { CHUNK_WINDOW_MAX_REQUESTS } from './constants.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS, CHUNK_WINDOW_MAX_REQUESTS } from './constants.ts';
 import { DEFAULT_CHUNK_WINDOW_BYTES, networkSetting } from '../settings.ts';
 import { recordDownloadBytes, touchPeer } from './peer-tracker.ts';
 import { trace } from '../logger.ts';
@@ -196,6 +196,10 @@ export class ChunkDownloader {
 		for (const wanted of missingChunks) if (!wantedByID.has(wanted.chunkID)) wantedByID.set(wanted.chunkID, wanted);
 		// Requests on the wire. A chunk a reader waits for that is not among them is still to be asked for.
 		const sent = new Set<ChunkID>();
+		// Who was asked for each chunk on the wire, and when; see BLOCKED_CHUNK_SECOND_ASK_MS.
+		const sentAt = new Map<ChunkID, { peerID: string; at: number }>();
+		// Blocked chunks a second peer is asked for as well; one extra request each.
+		const askedTwice = new Set<ChunkID>();
 		// Bytes taken for readers and bytes taken from the queue in this run; see aheadAllowed.
 		let urgentBytes = 0;
 		let queueBytes = 0;
@@ -580,18 +584,29 @@ export class ChunkDownloader {
 					let chunk: MissingChunk | undefined;
 					// The chunk was taken for a reader: it goes first in the budget and in the limiter.
 					let urgent = false;
+					let secondAsk = false;
 					const claim = {};
 					let onlyNotFoundLeft = false;
 					let observedRequeueVersion = 0;
 					await lock.runExclusive(() => {
 						applyHaveUpdate();
 						if (demand) {
-							for (const id of aheadAllowed() ? [...demand.blocking(), ...demand.ahead()] : demand.blocking()) {
-								if (inFlightChunks.has(id) || notFound.has(id)) continue;
+							const blocking = demand.blocking();
+							for (const id of aheadAllowed() ? [...blocking, ...demand.ahead()] : blocking) {
+								if (notFound.has(id)) continue;
+								let again = false;
+								if (inFlightChunks.has(id)) {
+									// A read waits on it and the peer asked has not answered for a while: ask this one too.
+									const asked = sentAt.get(id);
+									if (!asked || asked.peerID === peerID || askedTwice.has(id) || !blocking.includes(id) || Date.now() - asked.at < BLOCKED_CHUNK_SECOND_ASK_MS) continue;
+									again = true;
+								}
 								const wanted = wantedByID.get(id);
 								if (!wanted || dataServer.isChunkDownloaded(lishID, id)) continue;
 								chunk = wanted;
 								urgent = true;
+								secondAsk = again;
+								if (again) askedTwice.add(id);
 								break;
 							}
 						}
@@ -727,6 +742,11 @@ export class ChunkDownloader {
 							continue;
 						}
 						sent.add(chunk.chunkID);
+						if (!secondAsk) {
+							sentAt.set(chunk.chunkID, { peerID, at: Date.now() });
+							// Idle workers sleep until work changes; this wakes them when a second ask may be due.
+							if (urgent) setTimeout(() => requeueVersion++, BLOCKED_CHUNK_SECOND_ASK_MS).unref?.();
+						}
 						outstanding++;
 						if (outstanding === 1) lastArrival = Date.now();
 						let result: Awaited<ReturnType<typeof this.downloadChunk>>;
@@ -1010,6 +1030,8 @@ export class ChunkDownloader {
 						// the in-flight claim so idle peers can make their exit/drop decision.
 						inFlight--;
 						sent.delete(chunk.chunkID);
+						if (sentAt.get(chunk.chunkID)?.peerID === peerID) sentAt.delete(chunk.chunkID);
+						if (secondAsk) askedTwice.delete(chunk.chunkID);
 						releaseClaim(chunk, claim);
 						releaseBudget?.();
 						if (retainedWriteDrainPending) notifyRetainedWriteDrain();
