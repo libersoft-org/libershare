@@ -52,12 +52,26 @@ function forget(): void {
 	player.set(null);
 }
 
-/** Open the player on one file of a stored LISH; a player already open is closed first. */
-export async function playFile(lishID: string, fileIndex: number, mode: MediaMode, title?: string): Promise<void> {
+/**
+ * Open the player on one file of a stored LISH; a player already open is closed first. A LISH
+ * that was stored a moment ago is still being checked: with `waitBusyMs` the open is tried again
+ * for that long instead of failing at once.
+ */
+export async function playFile(lishID: string, fileIndex: number, mode: MediaMode, title?: string, waitBusyMs: number = 0): Promise<void> {
 	await closePlayer();
 	listen();
+	const deadline = Date.now() + waitBusyMs;
 	try {
-		const session = await api.media.open(lishID, fileIndex, mode);
+		let session: MediaSessionInfo;
+		for (;;) {
+			try {
+				session = await api.media.open(lishID, fileIndex, mode);
+				break;
+			} catch (error) {
+				if ((error as { code?: string }).code !== 'DATASET_BUSY' || Date.now() >= deadline) throw error;
+				await new Promise(resolve => setTimeout(resolve, 500));
+			}
+		}
 		// Well inside the lease, so one lost call does not end the session.
 		keepaliveTimer = setInterval(() => void api.media.keepalive(session.sessionID).catch(() => {}), Math.max(1000, Math.floor(session.leaseMs / 3)));
 		player.set({ session, url: getMediaURL(session.sessionID), title: title ?? session.path });
