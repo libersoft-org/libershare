@@ -17,6 +17,7 @@ import { drainForShutdown, type ShutdownDeps } from './shutdown.ts';
 import { initUploadHandlers } from './upload.ts';
 import { initLISHsHandlers } from './lishs.ts';
 import { initTransferHandlers } from './transfer.ts';
+import { initMediaHandlers } from './media.ts';
 import { initEventsHandlers } from './events.ts';
 import { initSystemHandlers, restrictNetworkCapabilities } from './system.ts';
 import { createTimeApiHandlers, timeStatusForClient } from './system-time.ts';
@@ -353,6 +354,15 @@ export class APIServer {
 		const _transfer = initTransferHandlers(this.networks, this.dataServer, this.dataDir, emitTo, broadcastFn, this.settings, _lishs.startVerification, _lishs.finalizeDownloadAdmitted);
 		// After the transfer handlers: a finished verification resumes the LISH's download through them.
 		_lishs.resumePendingVerifications();
+		// Media sessions take their downloads from the transfer handlers and remove temporary data
+		// the way the user's own "delete data" does, so neither has a second path.
+		const _media = initMediaHandlers(this.dataServer, { ..._transfer.mediaSource, removeData: async lishID => void (await _lishs.delete({ lishID, deleteLISH: false, deleteData: true })) }, broadcastFn);
+		_media.sessions.resume().catch(error => console.error('[Media] cleanup after start failed:', error));
+		// Sessions end before the transfers under them are paused or taken away.
+		const pauseAllTransfers = async (): Promise<void> => {
+			await _media.sessions.endAll();
+			await _transfer.pauseAll();
+		};
 		const hasSubscribers = (event: string): boolean => {
 			for (const client of this.clients) {
 				if (client.data.subscribedEvents.has(event) || client.data.subscribedEvents.has('*')) return true;
@@ -376,7 +386,7 @@ export class APIServer {
 			startEnabledNetworks: () => this.networks.startEnabledNetworks(),
 			isRunning: () => this.networks.getNetwork().isRunning(),
 			appliedNetworkConfig: () => this.networks.getNetwork().getAppliedNetworkConfig(),
-			pauseTransfers: _transfer.pauseAll,
+			pauseTransfers: pauseAllTransfers,
 			pauseLISHMutations: _lishs.pauseForNetworkRestart,
 			resumeLISHMutations: _lishs.resumeMutations,
 			clearTransfers: () => _transfer.clearAll({ preserveRecovery: true }),
@@ -400,7 +410,7 @@ export class APIServer {
 			stopCreate: _lishs.stopAllCreates,
 			pauseAllLISHMutations: _lishs.pauseMutations,
 			resumeAllLISHMutations: _lishs.resumeMutations,
-			pauseAllTransfers: _transfer.pauseAll,
+			pauseAllTransfers,
 			clearAllTransfers: _transfer.clearAll,
 			clearUploadRuntime: _transfer.clearUploads,
 			restoreAllTransfers: _transfer.restoreAll,
@@ -418,7 +428,7 @@ export class APIServer {
 			stopAllCreates: _lishs.stopAllCreates,
 			drainAcceptedRequests: () => this.drainAcceptedRequests(),
 			prepareMaintenance: () => this.networks.prepareMaintenance(),
-			pauseAllTransfers: _transfer.pauseAll,
+			pauseAllTransfers,
 			pauseAllLISHMutations: _lishs.pauseMutations,
 			stopVerifyAll: _lishs.stopVerifyAll,
 			clearAllTransfers: _transfer.clearAll,
@@ -531,6 +541,12 @@ export class APIServer {
 			'transfer.unsubscribePeers': _transfer.unsubscribePeers,
 			'transfer.debugPeers': _transfer.debugPeers,
 			'transfer.findPeers': _transfer.findPeers,
+			// Media
+			'media.open': _media.open,
+			'media.keepalive': _media.keepalive,
+			'media.status': _media.status,
+			'media.close': _media.close,
+			'media.setKeep': _media.setKeep,
 			// Datasets
 			'datasets.getDatasets': _datasets.getDatasets,
 			'datasets.getDataset': _datasets.getDataset,

@@ -196,3 +196,19 @@ describe('MediaSessions life', () => {
 		expect(datasetInUse(ID)).toBe(false);
 	});
 });
+
+describe('MediaSessions reset', () => {
+	it('ends every session with a reason, releases their downloads and takes new sessions afterwards', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const reading = code(t.sessions.read(s.sessionID, 4, 4));
+		await Bun.sleep(10);
+		await t.sessions.endAll();
+		expect(await reading).toBe(ErrorCodes.MEDIA_SOURCE_CHANGED);
+		expect(t.events).toEqual([{ event: 'media:ended', data: { sessionID: s.sessionID, reason: ErrorCodes.MEDIA_SOURCE_CHANGED } }]);
+		expect(t.calls.released).toBe(1);
+		expect(datasetInUse(ID)).toBe(false);
+		const again = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		expect(text(await t.sessions.read(again.sessionID, 0, 4))).toBe('aaaa');
+	});
+});

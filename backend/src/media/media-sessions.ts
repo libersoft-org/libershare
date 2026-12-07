@@ -290,7 +290,16 @@ export class MediaSessions {
 		for (const lishID of this.deps.dataServer.getLishsInMediaState('temporary')) await this.cleanup(lishID);
 	}
 
-	/** End every session and wait until their files are closed. */
+	/**
+	 * End every session and wait until their files are closed and their downloads released. For a
+	 * reset that takes the transfers and the stored LISHs away; sessions can be opened again after.
+	 */
+	async endAll(reason: ErrorCode = ErrorCodes.MEDIA_SOURCE_CHANGED): Promise<void> {
+		for (const session of [...this.sessions.values()]) this.end(session, reason);
+		while (this.settling.size > 0) await Promise.allSettled([...this.settling]);
+	}
+
+	/** End every session for good, without events, and wait until their files are closed. */
 	async shutdown(): Promise<void> {
 		clearInterval(this.leaseTimer);
 		for (const timer of this.cleanupTimers.values()) clearTimeout(timer);
