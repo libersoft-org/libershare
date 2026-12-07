@@ -5,6 +5,7 @@ import { describePublisher } from '../db/lishs.ts';
 import type { ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { readLocalDownload, bindSignedDataset } from './local-download.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
+import { markSparseFile } from '../native/win32/sparse-file.ts';
 import { type Network } from './network.ts';
 import { downloadLimiter } from './speed-limiter.ts';
 import { lishTopic } from './constants.ts';
@@ -630,6 +631,19 @@ export class Downloader {
 		return new FileAllocator(this.datasetRoot, {
 			leftOut: () => (this.lishID ? this.dataServer.getUnpreparedFiles(this.lishID) : []),
 			sparse: () => !!this.lishID && this.dataServer.getMediaState(this.lishID) === 'temporary',
+			// NTFS needs to be told; elsewhere setting the size is enough. Without the mark the file
+			// is an ordinary one, which costs time and space but nothing else.
+			...(process.platform === 'win32'
+				? {
+						markSparse: (directory: string, path: string): void => {
+							try {
+								markSparseFile(directory, path);
+							} catch (error) {
+								console.warn(`[DL] ${path}: not marked sparse: ${(error as Error).message}`);
+							}
+						},
+					}
+				: {}),
 		});
 	}
 
