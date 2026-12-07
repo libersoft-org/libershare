@@ -32,12 +32,12 @@ async function setup(limits: Partial<MediaLimits> = {}, complete = false) {
 	data.addDataset(lish, { kind: 'explicit', path: dir });
 	for (const chunk of complete ? CHUNKS : CHUNKS.slice(0, 1)) data.markChunkDownloaded(ID, hash(chunk));
 	const demand = new ChunkDemand();
-	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0 };
+	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0, destroyed: false };
 	const source: MediaSource = {
 		acquire: async (_lishID, mode) => {
 			calls.acquired.push(mode);
 			if (complete) return { mode: 'save' };
-			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => void calls.peerSearches++ } };
+			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => void calls.peerSearches++, isDestroyed: () => calls.destroyed } };
 		},
 		release: async () => void calls.released++,
 		keep: async () => {},
@@ -100,6 +100,20 @@ describe('MediaSessions reads', () => {
 		await t.store(2);
 		expect(text(await t.sessions.read(s.sessionID, 8, 10))).toBe('cc');
 		expect(t.demand.ahead()).toEqual([]);
+	});
+
+	// Leaving the last lishnet destroys a download started only for playing. Nothing brings that
+	// object back, so a read waiting on it used to wait for good, reported as stalled.
+	it('ends the session when the download it waits on is gone', async () => {
+		const t = await setup({ stallMs: 30 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const reading = code(t.sessions.read(s.sessionID, 4, 4));
+		await Bun.sleep(10);
+		t.calls.destroyed = true;
+		expect(await reading).toBe(ErrorCodes.MEDIA_DOWNLOAD_STOPPED);
+		expect(t.sessions.has(s.sessionID)).toBe(false);
+		expect(t.events).toContainEqual({ event: 'media:ended', data: { sessionID: s.sessionID, reason: ErrorCodes.MEDIA_DOWNLOAD_STOPPED } });
+		expect(t.demand.blocking()).toEqual([]);
 	});
 
 	it('a read cancelled by its caller ends alone and leaves no demand behind', async () => {

@@ -43,7 +43,7 @@ async function setup(limits: Partial<MediaLimits> = {}, onDisk = false) {
 	data.addDataset(lish, { kind: 'explicit', path: dir });
 	const calls = { prepared: [] as number[], kept: 0, removed: 0, released: 0 };
 	const source: MediaSource = {
-		acquire: async (_lishID, mode) => ({ mode, download: { demand: new ChunkDemand(), prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => {} } }),
+		acquire: async (_lishID, mode) => ({ mode, download: { demand: new ChunkDemand(), prepareFile: async index => void calls.prepared.push(index), findPeersNow: () => {}, isDestroyed: () => false } }),
 		release: async () => void calls.released++,
 		keep: async () => void calls.kept++,
 		removeData: async () => void calls.removed++,

@@ -899,7 +899,8 @@
 			"sourceChanged": "Přehrávaná data někdo přesunul, znovu ověřil nebo smazal.",
 			"leaseExpired": "Přehrávač se neozval.",
 			"downloadPaused": "Toto stahování je pozastavené. Obnovte ho, aby z něj šlo přehrávat.",
-			"deleting": "Data se už mažou a ponechat je nejde."
+			"deleting": "Data se už mažou a ponechat je nejde.",
+			"downloadStopped": "Stahování skončilo, třeba protože jste opustili síť. Spusťte přehrávání znovu."
 		}
 	}
 }

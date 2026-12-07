@@ -423,6 +423,11 @@ export class Downloader {
 		return this.disabled;
 	}
 
+	/** Whether destroy() has run; a destroyed downloader never fetches again. */
+	isDestroyed(): boolean {
+		return this.destroyed;
+	}
+
 	/**
 	 * Idempotently release network-level subscriptions: the peer:disconnect handler
 	 * and the unicast HAVE announcement handler. Called from every terminal path

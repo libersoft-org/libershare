@@ -13,6 +13,8 @@ export interface MediaDownload {
 	prepareFile(fileIndex: number): Promise<void>;
 	/** Look for peers now if none is connected. */
 	findPeersNow(): void;
+	/** A destroyed download fetches nothing any more; nothing brings the same one back. */
+	isDestroyed(): boolean;
 }
 
 /** What the transfer manager does for media sessions; it stays the only owner of downloads. */
@@ -220,6 +222,7 @@ export class MediaSessions {
 				}
 				// Nothing downloads this LISH, so a chunk that is not here will not come.
 				if (!session.download) this.end(session, ErrorCodes.MEDIA_SOURCE_CHANGED);
+				else if (session.download.isDestroyed()) this.end(session, ErrorCodes.MEDIA_DOWNLOAD_STOPPED);
 				if (session.endReason) throw new CodedError(session.endReason, sessionID);
 				session.waitingReads++;
 				try {
@@ -421,6 +424,8 @@ export class MediaSessions {
 			const started = Date.now();
 			tick = setInterval(
 				() => {
+					// Woken so that the read finds the download gone and ends the session.
+					if (download.isDestroyed()) return done();
 					// The download's own retry backs off to minutes; a waiting reader asks every second.
 					download.findPeersNow();
 					if (Date.now() - started >= this.limits.stallMs) this.setStalled(session, true);

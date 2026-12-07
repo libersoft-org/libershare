@@ -152,6 +152,8 @@ const errorCodes = [
 	'MEDIA_DOWNLOAD_PAUSED',
 	// Temporary data is already being removed and can no longer be kept.
 	'MEDIA_DELETING',
+	// The download that fed the session stopped for good, e.g. its last lishnet was left.
+	'MEDIA_DOWNLOAD_STOPPED',
 
 	// Internal (catch-all for uncoded errors)
 	'INTERNAL_ERROR',

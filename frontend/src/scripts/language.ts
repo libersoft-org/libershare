@@ -139,6 +139,7 @@ const errorCodeKeys: Record<string, string> = {
 	MEDIA_LEASE_EXPIRED: 'player.error.leaseExpired',
 	MEDIA_DOWNLOAD_PAUSED: 'player.error.downloadPaused',
 	MEDIA_DELETING: 'player.error.deleting',
+	MEDIA_DOWNLOAD_STOPPED: 'player.error.downloadStopped',
 	DOWNLOAD_CHUNK_EXCEEDS_BUDGET: 'lish.errorChunkExceedsBudget',
 	// Network → settings.lishNetwork
 	NETWORK_NOT_FOUND: 'settings.lishNetwork.errorNotFound',

@@ -899,7 +899,8 @@
 			"sourceChanged": "The data being played was moved, checked again or deleted.",
 			"leaseExpired": "The player did not respond.",
 			"downloadPaused": "This download is paused. Resume it to play from it.",
-			"deleting": "The data is already being removed and can no longer be kept."
+			"deleting": "The data is already being removed and can no longer be kept.",
+			"downloadStopped": "Its download stopped, for example because its network was left. Play it again."
 		}
 	}
 }
