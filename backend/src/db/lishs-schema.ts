@@ -16,7 +16,33 @@ const LISHS_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 	['version', 'INTEGER DEFAULT NULL'],
 	['nonce', 'TEXT DEFAULT NULL'],
 	['signature_checks', 'INTEGER DEFAULT NULL'],
+	// Set only for data fetched to be played without saving; NULL is user data, which nothing removes on its own.
+	['media_state', 'TEXT DEFAULT NULL'],
 ];
+
+/** Columns added to `lishs_files` after the first release. Fixed SQL. */
+const LISHS_FILES_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+	// FALSE for a file left out on purpose while another file of the LISH is played: it is not on disk and is not missing.
+	['prepared', 'BOOL NOT NULL DEFAULT TRUE'],
+];
+
+/** Adds the columns of `columns` that `table` lacks, decided from the actual schema. */
+function addMissingColumns(db: Database, table: string, columns: ReadonlyArray<readonly [string, string]>): void {
+	const present = new Set(
+		db
+			.query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+			.all()
+			.map(c => c.name)
+	);
+	for (const [column, definition] of columns) {
+		if (present.has(column)) continue;
+		try {
+			db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+		} catch (error) {
+			throw new Error(`Cannot add column ${table}.${column}: ${(error as Error).message}`, { cause: error });
+		}
+	}
+}
 
 /**
  * Creates the LISH-related tables (lishs, lishs_files, lishs_chunks,
@@ -49,20 +75,7 @@ function createLISHsSchema(db: Database): void {
 	// by trying every ALTER and swallowing the error: a locked, read-only or corrupt database
 	// fails the same way as "column already exists", and treating that as success started the
 	// node on a schema it never checked.
-	const present = new Set(
-		db
-			.query<{ name: string }, []>('PRAGMA table_info(lishs)')
-			.all()
-			.map(c => c.name)
-	);
-	for (const [column, definition] of LISHS_ADDED_COLUMNS) {
-		if (present.has(column)) continue;
-		try {
-			db.run(`ALTER TABLE lishs ADD COLUMN ${column} ${definition}`);
-		} catch (error) {
-			throw new Error(`Cannot add column lishs.${column}: ${(error as Error).message}`, { cause: error });
-		}
-	}
+	addMissingColumns(db, 'lishs', LISHS_ADDED_COLUMNS);
 
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishs_files (
@@ -75,6 +88,8 @@ function createLISHsSchema(db: Database): void {
 			created         TIMESTAMP
 		)
 	`);
+
+	addMissingColumns(db, 'lishs_files', LISHS_FILES_ADDED_COLUMNS);
 
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishs_chunks (
