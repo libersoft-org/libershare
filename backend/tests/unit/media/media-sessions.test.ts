@@ -7,7 +7,7 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
 import { MediaSessions, type MediaLimits, type MediaSource } from '../../../src/media/media-sessions.ts';
 import { clearBusy, closeDataset, datasetInUse, setBusy } from '../../../src/api/busy.ts';
-import { ErrorCodes, type ChunkID, type LISHid, type MediaMode } from '@shared';
+import { CodedError, ErrorCodes, type ChunkID, type LISHid, type MediaMode } from '@shared';
 
 const hash = (text: string): ChunkID => new Bun.CryptoHasher('sha256').update(text).digest('hex') as ChunkID;
 const ID = 'media-session-lish' as LISHid;
@@ -210,5 +210,22 @@ describe('MediaSessions reset', () => {
 		expect(datasetInUse(ID)).toBe(false);
 		const again = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
 		expect(text(await t.sessions.read(again.sessionID, 0, 4))).toBe('aaaa');
+	});
+});
+
+describe('MediaSessions on a stopped download', () => {
+	it('plays a file that is already whole without a download, and refuses one that is not', async () => {
+		const t = await setup({}, true);
+		const paused: MediaSource = { acquire: async () => Promise.reject(new CodedError(ErrorCodes.MEDIA_DOWNLOAD_PAUSED, ID)), release: async () => {}, keep: async () => {}, removeData: async () => {} };
+		const sessions = new MediaSessions({ dataServer: t.data, source: paused, emit: () => {} });
+		try {
+			const s = await sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+			expect(text(await sessions.read(s.sessionID, 4, 4))).toBe('bbbb');
+			sessions.close(s.sessionID);
+			t.data.resetFileChunks(ID, 0);
+			expect(await code(sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' }))).toBe(ErrorCodes.MEDIA_DOWNLOAD_PAUSED);
+		} finally {
+			await sessions.shutdown();
+		}
 	});
 });

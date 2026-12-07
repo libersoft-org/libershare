@@ -137,7 +137,11 @@ export class MediaSessions {
 			try {
 				this.cancelCleanup(lishID as LISHid);
 				await this.markTemporary(lish, mode);
-				const acquired = await this.deps.source.acquire(lishID as LISHid, mode);
+				const acquired = await this.deps.source.acquire(lishID as LISHid, mode).catch(error => {
+					// A stopped download stays stopped, and a file of it that is already whole needs none.
+					if (error instanceof CodedError && error.code === ErrorCodes.MEDIA_DOWNLOAD_PAUSED && file.checksums.every(id => this.deps.dataServer.isChunkDownloaded(lishID as LISHid, id as ChunkID))) return { mode: 'save' as const, download: undefined };
+					throw error;
+				});
 				await acquired.download?.prepareFile(fileIndex);
 				if (use.signal.aborted) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
 				const session: Session = {
@@ -316,18 +320,22 @@ export class MediaSessions {
 	}
 
 	/**
-	 * Mark a LISH that is played without being saved as temporary, and leave out every file but
-	 * the one played. Only data this session is about to create qualifies: a LISH that holds a
-	 * chunk, that the user downloads or shares, or that has any of its files on disk is user data
-	 * and stays so. The file to play is brought onto disk afterwards by the download (prepareFile),
-	 * which also gives it the content other files already hold.
+	 * A LISH that is played without being saved and has nothing on disk yet gets only what is
+	 * played: every file is left out here, and the one to play is brought onto disk afterwards by
+	 * the download (prepareFile), which also gives it the content other files already hold. A
+	 * LISH that holds a chunk, has a file on disk or is being downloaded on the user's request is
+	 * theirs as a whole and stays so.
+	 *
+	 * Such data is also marked temporary, to be removed after its last session — unless the user
+	 * shares the LISH: what they chose to offer to others is not taken away behind their back.
 	 */
 	private async markTemporary(lish: IStoredLISH, mode: MediaMode): Promise<void> {
 		const { dataServer } = this.deps;
 		const lishID = lish.id as LISHid;
-		if (mode !== 'stream' || dataServer.getMediaState(lishID) !== null || this.wanted(lishID)) return;
-		if (dataServer.getMissingChunks(lishID).length < dataServer.getAllChunkCount(lishID) || (await this.hasFilesOnDisk(lish))) return;
-		if (dataServer.changeMediaState(lishID, null, 'temporary')) dataServer.setFilesPrepared(lishID, false);
+		if (mode !== 'stream' || dataServer.getMediaState(lishID) !== null || dataServer.getUnpreparedFiles(lishID).length > 0) return;
+		if (dataServer.getDownloadEnabledLishs().has(lishID) || dataServer.getMissingChunks(lishID).length < dataServer.getAllChunkCount(lishID) || (await this.hasFilesOnDisk(lish))) return;
+		dataServer.setFilesPrepared(lishID, false);
+		if (!dataServer.getUploadEnabledLishs().has(lishID)) dataServer.changeMediaState(lishID, null, 'temporary');
 	}
 
 	/** Whether the user asked for this LISH to be downloaded or shared; the stored intent, running or not. */
@@ -336,6 +344,7 @@ export class MediaSessions {
 	}
 
 	private async hasFilesOnDisk(lish: IStoredLISH): Promise<boolean> {
+		if (!lish.directory) return false;
 		let dataset: SafeDataset | undefined;
 		try {
 			dataset = await this.deps.dataServer.openDataset(lish.id as LISHid);

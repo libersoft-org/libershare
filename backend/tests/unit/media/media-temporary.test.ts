@@ -161,3 +161,18 @@ describe('data fetched only for playing', () => {
 		expect(wanted.data.getMediaState(ID)).toBe('temporary');
 	});
 });
+
+describe('data of a LISH the user shares', () => {
+	it('is fetched for the played file only, and stays: it was their choice to offer it', async () => {
+		const t = await setup({ cleanupGraceMs: 30 });
+		t.data.setUploadEnabled(ID, true);
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+		expect(s.temporary).toBe(false);
+		expect(t.data.getMediaState(ID)).toBeNull();
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([0, 1]);
+		expect(t.calls.prepared).toEqual([1]);
+		t.sessions.close(s.sessionID);
+		await Bun.sleep(100);
+		expect(t.calls.removed).toBe(0);
+	});
+});
