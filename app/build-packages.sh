@@ -6,7 +6,7 @@ Version: ${PRODUCT_VERSION}
 Architecture: ${PKG_DEB_ARCH}
 Maintainer: LiberSoft <info@libersoft.org>
 Installed-Size: ${PKG_INSTALLED_SIZE}
-Depends: libwebkit2gtk-4.1-0, libgtk-3-0, pkexec, libsystemd0, libasound2t64 | libasound2, libglib2.0-0t64 | libglib2.0-0
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0, pkexec, libsystemd0, libasound2t64 | libasound2, libglib2.0-0t64 | libglib2.0-0${PKG_MEDIA_DEB}
 Recommends: libpulse0
 Section: net
 Priority: optional
@@ -33,7 +33,7 @@ Summary: ${PRODUCT_NAME} - peer-to-peer file sharing
 License: MIT
 URL: ${PRODUCT_WEBSITE}
 AutoReqProv: no
-Requires: webkit2gtk4.1, gtk3, polkit, systemd-libs, alsa-lib, glib2
+Requires: webkit2gtk4.1, gtk3, polkit, systemd-libs, alsa-lib, glib2${PKG_MEDIA_RPM}
 Recommends: pulseaudio-libs
 
 # Nothing may rewrite a binary on its way into the package. The helper's SHA-256
@@ -52,6 +52,7 @@ ${PRODUCT_NAME} - peer-to-peer file sharing application
 /usr/share/applications/${PRODUCT_NAME_LOWER}-debug.desktop
 /usr/share/icons/hicolor/256x256/apps/${PRODUCT_NAME_LOWER}.png
 /usr/share/polkit-1/actions/org.libersoft.libershare.network.policy
+${PKG_MEDIA_RPM_FILES}
 SPEC_EOF
 	XZ_DEFAULTS="-T0" rpmbuild -bb --quiet \
 		--define "_topdir $WORK" \
@@ -92,7 +93,7 @@ depend = polkit
 depend = systemd-libs
 depend = alsa-lib
 depend = glib2
-optdepend = libpulse: PulseAudio or PipeWire volume control
+${PKG_MEDIA_PACMAN}optdepend = libpulse: PulseAudio or PipeWire volume control
 PKGINFO_EOF
 	cd "$PKG_STAGING"
 	bsdtar -czf "$WORK/.MTREE" \
@@ -144,9 +145,17 @@ APPRUN_EOF
 	chmod +x "$AI_OUTPUT"
 }
 
+# The player's libraries go beside the app, the first place it looks for them.
+_stage_media_libs() {
+	[ -f "$SCRIPT_DIR/media-libs/dist/$BUILD_OS-$BUILD_ARCH/LICENSES.txt" ] || return 0
+	mkdir -p "$ZIP_STAGING/media-libs"
+	cp "$SCRIPT_DIR/media-libs/dist/$BUILD_OS-$BUILD_ARCH"/* "$ZIP_STAGING/media-libs/"
+}
+
 _stage_zip_linux() {
 	cp "$BUILD_RELEASE_DIR/$PRODUCT_NAME_LOWER" "$ZIP_STAGING/"
 	cp "$ROOT_DIR/backend/build/lish-backend" "$ZIP_STAGING/lish-backend"
+	_stage_media_libs
 	_copy_debug_script
 	chmod +x "$ZIP_STAGING/$PRODUCT_NAME_LOWER" "$ZIP_STAGING/lish-backend"
 }
@@ -154,6 +163,7 @@ _stage_zip_linux() {
 _stage_zip_windows() {
 	cp "$BUILD_RELEASE_DIR/${PRODUCT_NAME}.exe" "$ZIP_STAGING/"
 	cp "$ROOT_DIR/backend/build/lish-backend.exe" "$ZIP_STAGING/lish-backend.exe"
+	_stage_media_libs
 	# No network helper here on purpose: it may only elevate from an administrator-
 	# owned directory (Program Files), and a portable ZIP runs from wherever it was
 	# extracted. Host network settings are read-only in this bundle.
@@ -198,6 +208,25 @@ build_linux_packages() {
 	chmod 0755 "$PKG_STAGING/usr/libexec/libershare/lish-network-helper"
 	cp "$SCRIPT_DIR/polkit/org.libersoft.libershare.network.policy" "$PKG_STAGING/usr/share/polkit-1/actions/"
 	chmod 0644 "$PKG_STAGING/usr/share/polkit-1/actions/org.libersoft.libershare.network.policy"
+
+	# The player's libraries (see build.sh) lie beside each other in the app's resource folder. What they
+	# need from the system is asked of the package manager, so the player works after a plain install.
+	PKG_MEDIA_DEB=""
+	PKG_MEDIA_RPM=""
+	PKG_MEDIA_RPM_FILES=""
+	PKG_MEDIA_PACMAN=""
+	if [ -f "$SCRIPT_DIR/media-libs/dist/linux-$BUILD_ARCH/LICENSES.txt" ]; then
+		mkdir -p "$PKG_STAGING/usr/lib/$PRODUCT_NAME_LOWER/media-libs"
+		cp "$SCRIPT_DIR/media-libs/dist/linux-$BUILD_ARCH"/* "$PKG_STAGING/usr/lib/$PRODUCT_NAME_LOWER/media-libs/"
+		chmod 0644 "$PKG_STAGING/usr/lib/$PRODUCT_NAME_LOWER/media-libs"/*
+		PKG_MEDIA_DEB=", libva2, libva-drm2, libdrm2, libegl1, libgbm1, libpulse0, libfontconfig1, libfreetype6, libharfbuzz0b, libfribidi0"
+		PKG_MEDIA_RPM=", libva, libdrm, libglvnd-egl, mesa-libgbm, pulseaudio-libs, fontconfig, freetype, harfbuzz, fribidi"
+		PKG_MEDIA_RPM_FILES="/usr/lib/$PRODUCT_NAME_LOWER/media-libs"
+		PKG_MEDIA_PACMAN=$(printf 'depend = %s
+' libva libdrm libglvnd mesa libpulse fontconfig freetype2 harfbuzz fribidi)
+		PKG_MEDIA_PACMAN="$PKG_MEDIA_PACMAN
+"
+	fi
 
 	generate_desktop_entry "$PKG_STAGING/usr/share/applications/${PRODUCT_NAME_LOWER}.desktop"
 	generate_desktop_entry "$PKG_STAGING/usr/share/applications/${PRODUCT_NAME_LOWER}-debug.desktop" --debug
