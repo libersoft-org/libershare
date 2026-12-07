@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import type { ICatalogItemPage, ICatalogRole, ICatalogSyncStatus, LISHNetworkConfig } from '@shared';
+import { unverifiedLISHFromError, type ICatalogItemPage, type ICatalogRole, type ICatalogSyncStatus, type LISHNetworkConfig } from '@shared';
 import { getNodeDataDir, getNodeListenAddresses, getNodeURL, startNodes, stopNodes } from '../helpers/node-manager.ts';
 import { TestClient } from '../helpers/ws-test-client.ts';
 
@@ -147,7 +147,15 @@ describe('catalog replication between three nodes', () => {
 	it('downloads a library item from the node that shares it, with the pinned manifest', async () => {
 		const found = await nodes[2]!.call<ICatalogItemPage>('catalog.list', { networkID, query: 'founder' });
 		const item = found.items[0]!;
-		const started = await nodes[2]!.call('catalog.download', { networkID, lishID: item.lishID }, 120_000);
+		// The item is unsigned, so the node asks first; it holds the manifest it fetched and adds exactly that one on a yes.
+		const asked = unverifiedLISHFromError(
+			await nodes[2]!.call('catalog.download', { networkID, lishID: item.lishID }, 120_000).then(
+				() => null,
+				error => error
+			)
+		);
+		expect(asked).toMatchObject({ code: 'LISH_UNSIGNED', checks: { signed: false } });
+		const started = await nodes[2]!.call('lishs.answerUnverified', { token: asked!.token, accept: true }, 120_000);
 		expect(started.lishID).toBe(item.lishID);
 		const done = await waitFor(
 			'download complete',

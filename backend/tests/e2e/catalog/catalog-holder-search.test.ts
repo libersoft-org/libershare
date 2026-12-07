@@ -98,7 +98,7 @@ describe('library download through the network search', () => {
 		const dir = join(getNodeDataDir(HOLDER), 'sources', 'remote-item');
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(join(dir, 'remote-item.bin'), randomBytes(4096));
-		const { lishID } = await nodes[HOLDER]!.call('lishs.create', { dataPath: dir, name: 'remote-item', addToSharing: true, chunkSize: 1024 }, 120_000);
+		const { lishID } = await nodes[HOLDER]!.call('lishs.createSigned', { dataPath: dir, name: 'remote-item', addToSharing: true, chunkSize: 1024, sign: true }, 120_000);
 		await nodes[HOLDER]!.call('catalog.add', { networkID, lishID });
 		await waitFor(
 			'downloader sees the item',
