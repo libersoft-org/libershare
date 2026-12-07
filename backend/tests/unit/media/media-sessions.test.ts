@@ -173,7 +173,7 @@ describe('MediaSessions reads', () => {
 		await t.store(1);
 		await reading;
 		// Resumed, a tick may still say it waits (no longer for the user) before the data lands.
-		expect(t.events.at(-1)).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
+		expect(t.events[t.events.length - 1]).toEqual({ event: 'media:stalled', data: { sessionID: s.sessionID, stalled: false } });
 	});
 
 	it('a complete LISH is read without a download, and a hole in it ends the session', async () => {
