@@ -306,20 +306,26 @@ export class MediaSessions {
 	/**
 	 * Keep data that was fetched only for playing: it becomes the user's download of the whole
 	 * LISH and nothing removes it on its own any more. Throws `MEDIA_DELETING` when its removal
-	 * has already started; ordinary data is kept as it is.
+	 * has already started. A LISH that holds nothing and is not wanted (its played data already
+	 * removed) is downloaded; ordinary data is kept as it is.
 	 */
 	async setKeep(lishID: LISHid): Promise<void> {
 		const { dataServer } = this.deps;
+		let download = false;
 		await withLISHOwnership(lishID, () => {
 			if (!dataServer.get(lishID)) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 			const state = dataServer.getMediaState(lishID);
-			if (state === null || state === 'kept') return;
+			if (state === null) {
+				download = !this.wanted(lishID) && dataServer.getMissingChunks(lishID).length === dataServer.getAllChunkCount(lishID);
+				return;
+			}
 			// Whoever changes the state first has decided; a removal that got there is not undone.
-			if (!dataServer.changeMediaState(lishID, 'temporary', 'kept')) throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
+			if (state !== 'kept' && !dataServer.changeMediaState(lishID, 'temporary', 'kept')) throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
 			this.cancelCleanup(lishID);
+			download = true;
 		});
 		// Recorded as kept before anything is started: a crash in between leaves data nobody removes.
-		if (dataServer.getMediaState(lishID) === 'kept') await this.deps.source.keep(lishID);
+		if (download) await this.deps.source.keep(lishID);
 	}
 
 	/**

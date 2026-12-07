@@ -131,6 +131,23 @@ describe('data fetched only for playing', () => {
 		expect(t.calls.removed).toBe(0);
 	});
 
+	// Asked to keep after the removal had finished, setKeep used to answer success and leave
+	// nothing: no data, no download. Keeping what holds nothing can only mean downloading it.
+	it('kept after its removal, it is downloaded; data the user holds is left as it is', async () => {
+		const t = await setup({ cleanupGraceMs: 20 });
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+		t.sessions.close(s.sessionID);
+		for (let i = 0; i < 40 && t.calls.removed === 0; i++) await Bun.sleep(10);
+		expect(t.data.getMediaState(ID)).toBeNull();
+		await t.sessions.setKeep(ID);
+		expect(t.calls.kept).toBe(1);
+
+		const holding = await setup();
+		holding.data.markChunkDownloaded(ID, hash('aaaa'));
+		await holding.sessions.setKeep(ID);
+		expect(holding.calls.kept).toBe(0);
+	});
+
 	it('cannot be kept, or opened, once its removal has started', async () => {
 		const t = await setup();
 		t.data.changeMediaState(ID, null, 'deleting');
