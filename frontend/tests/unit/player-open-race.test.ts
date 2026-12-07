@@ -13,6 +13,7 @@ import type { MediaSessionInfo } from '@shared';
 import { api } from '../../src/scripts/api.ts';
 import { closePlayer, player, playerPaused, playerStalled, playFile } from '../../src/scripts/player.ts';
 import { connected } from '../../src/scripts/ws-client.ts';
+import { notifications } from '../../src/scripts/notifications.ts';
 
 const shared = api as unknown as { media?: unknown; on?: unknown };
 const original = { media: shared.media, on: shared.on };
@@ -50,10 +51,14 @@ test('losing the backend closes the player', async () => {
 	connected.set(true);
 	await playFile('lish-a', 0, 'stream');
 	expect(get(player)?.session.sessionID).toBe('playing');
+	const before = get(notifications).length;
 	connected.set(false);
 	expect(get(player)).toBeNull();
 	connected.set(true);
 	expect(get(player)).toBeNull();
+	// Told once the page is back, not while the disconnected screen hides it.
+	expect(get(notifications).length).toBe(before + 1);
+	expect(get(notifications)[get(notifications).length - 1]?.text).toContain('interrupted');
 });
 
 test('a play request that was overtaken closes its own session and keeps nothing alive', async () => {

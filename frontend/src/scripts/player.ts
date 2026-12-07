@@ -50,12 +50,19 @@ function listen(): void {
 		addNotification(tt('player.ended', { reason: translateErrorCode(event.reason) }), 'warning');
 	});
 	// The backend went away: a restart takes the session with it, and the page shown again after
-	// the reconnect would ask for a session that is gone. Closed here, it says why.
+	// the reconnect would ask for a session that is gone. Closed at once, it says why once the
+	// page is back: the "backend disconnected" screen hides notices, and they expire meanwhile.
+	let interrupted: string | undefined;
 	connected.subscribe(isConnected => {
+		if (isConnected) {
+			if (interrupted !== undefined) addNotification(tt('player.interrupted', { name: interrupted }), 'warning');
+			interrupted = undefined;
+			return;
+		}
 		const open = get(player);
-		if (isConnected || !open) return;
+		if (!open) return;
+		interrupted = open.title;
 		forget();
-		addNotification(tt('player.interrupted', { name: open.title }), 'warning');
 	});
 }
 
