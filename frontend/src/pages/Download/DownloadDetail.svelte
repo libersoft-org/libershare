@@ -642,7 +642,7 @@
 									{#each download.files as file, index (file.id)}
 										<!-- The wrapper keeps each row the last child of its own box, as before (no row borders). -->
 										<div>
-											<DownloadFile position={[0, index]} onConfirm={file.type === 'file' && canPlay(file.name) ? () => void playFile(download.id, index, 'save') : undefined} name={file.name} type={file.type} progress={fileDisplayProgress(file)} size={file.size} downloadedSize={file.downloadedSize} animated={(download.status === 'downloading' || download.status === 'downloading-uploading' || download.status === 'verifying' || download.status === 'moving' || download.status === 'allocating') && fileDisplayProgress(file) < 100} />
+											<DownloadFile position={[0, index]} onConfirm={file.fileIndex !== undefined && canPlay(file.name) ? () => void playFile(download.id, file.fileIndex!, 'save') : undefined} name={file.name} type={file.type} progress={fileDisplayProgress(file)} size={file.size} downloadedSize={file.downloadedSize} animated={(download.status === 'downloading' || download.status === 'downloading-uploading' || download.status === 'verifying' || download.status === 'moving' || download.status === 'allocating') && fileDisplayProgress(file) < 100} />
 										</div>
 									{/each}
 								</div>
