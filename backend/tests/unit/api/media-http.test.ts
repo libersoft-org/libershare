@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, rename, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -40,26 +40,28 @@ async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}) 
 		db.close();
 		await rm(base, { recursive: true, force: true });
 	});
-	const get = (range?: string, init: RequestInit = {}): Response => mediaResponse(new Request(`http://node/media/${session.sessionID}`, { ...init, headers: range ? { Range: range } : {} }), session.sessionID, sessions);
+	const get = (range?: string, init: RequestInit = {}, limit?: number): Promise<Response> => mediaResponse(new Request(`http://node/media/${session.sessionID}`, { ...init, headers: range ? { Range: range } : {} }), session.sessionID, sessions, limit);
 	return { sessions, session, demand, store, get };
 }
 
 describe('media bytes over HTTP', () => {
 	it('serves the whole file and any single range of it', async () => {
 		const t = await setup();
-		const whole = t.get();
+		const whole = await t.get();
 		expect(whole.status).toBe(200);
 		expect(whole.headers.get('accept-ranges')).toBe('bytes');
 		expect(whole.headers.get('content-length')).toBe('10');
 		expect(await whole.text()).toBe('aaaabbbbcc');
 		for (const [range, body, contentRange] of [
 			['bytes=2-6', 'aabbb', 'bytes 2-6/10'],
+			['bytes=4-6', 'bbb', 'bytes 4-6/10'],
 			['bytes=8-', 'cc', 'bytes 8-9/10'],
+			['bytes=3-', 'abbbbcc', 'bytes 3-9/10'],
 			['bytes=-3', 'bcc', 'bytes 7-9/10'],
 			['bytes=4-100', 'bbbbcc', 'bytes 4-9/10'],
 			['bytes=0-0', 'a', 'bytes 0-0/10'],
 		] as const) {
-			const response = t.get(range);
+			const response = await t.get(range);
 			expect(response.status).toBe(206);
 			expect(response.headers.get('content-range')).toBe(contentRange);
 			expect(response.headers.get('content-length')).toBe(String(body.length));
@@ -67,38 +69,79 @@ describe('media bytes over HTTP', () => {
 		}
 	});
 
+	// Safari asks for ranges with an end, up to the whole file, and wants each answer's length: a range
+	// with an end is read before it is sent, at most `limit` of it, and the player asks on for the rest.
+	it('answers a range with an end with its exact length, at most the limit of it', async () => {
+		const t = await setup();
+		const first = await t.get('bytes=0-9', {}, 4);
+		expect(first.headers.get('content-range')).toBe('bytes 0-3/10');
+		expect(first.headers.get('content-length')).toBe('4');
+		expect(await first.text()).toBe('aaaa');
+		let received = '';
+		for (let asks = 0; asks < 10 && received.length < 10; asks++) {
+			const response = await t.get(`bytes=${received.length}-9`, {}, 3);
+			expect(response.headers.get('content-range')).toMatch(new RegExp(`^bytes ${received.length}-\\d+/10$`));
+			received += await response.text();
+		}
+		expect(received).toBe('aaaabbbbcc');
+	});
+
 	it('answers a range it cannot satisfy with 416 and the size, and other mistakes plainly', async () => {
 		const t = await setup();
 		for (const range of ['bytes=10-', 'bytes=20-30', 'bytes=5-2', 'bytes=a-b', 'bytes=-']) {
-			const response = t.get(range);
+			const response = await t.get(range);
 			expect(response.status).toBe(416);
 			expect(response.headers.get('content-range')).toBe('bytes */10');
 		}
 		// RFC 9110 14.2: a range unit the server does not know MUST be ignored, and a server MAY
 		// ignore a request for several ranges; either way the whole file is the answer.
 		for (const range of ['bytes=0-1,4-5', 'chunks=0-1']) {
-			const response = t.get(range);
+			const response = await t.get(range);
 			expect(response.status).toBe(200);
 			expect(response.headers.get('content-range')).toBeNull();
 			expect(await response.text()).toBe('aaaabbbbcc');
 		}
-		expect(mediaResponse(new Request('http://node/media/none'), 'none', t.sessions).status).toBe(404);
-		expect(t.get(undefined, { method: 'POST' }).status).toBe(405);
-		const head = t.get('bytes=2-6', { method: 'HEAD' });
+		expect((await mediaResponse(new Request('http://node/media/none'), 'none', t.sessions)).status).toBe(404);
+		expect((await t.get(undefined, { method: 'POST' })).status).toBe(405);
+		const head = await t.get('bytes=2-6', { method: 'HEAD' });
 		expect(head.status).toBe(206);
 		expect(head.headers.get('content-length')).toBe('5');
 		expect(await head.text()).toBe('');
 	});
 
-	it('sends what is stored and waits with the rest until it is downloaded', async () => {
+	it('answers a range of a part not downloaded yet once it is there', async () => {
 		const t = await setup(1);
-		const reader = t.get('bytes=2-9').body!.getReader();
-		expect(new TextDecoder().decode((await reader.read()).value)).toBe('aa');
+		expect(await (await t.get('bytes=2-3')).text()).toBe('aa');
+		let answer: Response | undefined;
+		const pending = t.get('bytes=2-7').then(response => void (answer = response));
+		await Bun.sleep(20);
+		expect(answer).toBeUndefined();
+		expect(t.demand.blocking()).toEqual([hash('bbbb')]);
+		await t.store(1);
+		await pending;
+		expect(answer!.headers.get('content-range')).toBe('bytes 2-7/10');
+		expect(await answer!.text()).toBe('aabbbb');
+	});
+
+	it('answers a waiting range with 404 when its session ends meanwhile, and keeps it alive until then', async () => {
+		const t = await setup(1, { leaseMs: 150 });
+		const pending = t.get('bytes=4-7');
+		await Bun.sleep(500);
+		// The wait for the chunk counted as a sign of life.
+		expect(t.sessions.has(t.session.sessionID)).toBe(true);
+		t.sessions.close(t.session.sessionID);
+		expect((await pending).status).toBe(404);
+	});
+
+	it('streams the whole file, and a range without an end, part by part while it downloads', async () => {
+		const t = await setup(1);
+		expect(new TextDecoder().decode((await (await t.get('bytes=2-')).body!.getReader().read()).value)).toBe('aa');
+		const reader = (await t.get()).body!.getReader();
+		expect(new TextDecoder().decode((await reader.read()).value)).toBe('aaaa');
 		let next: string | undefined;
 		const pending = reader.read().then(part => void (next = new TextDecoder().decode(part.value)));
 		await Bun.sleep(20);
 		expect(next).toBeUndefined();
-		expect(t.demand.blocking()).toEqual([hash('bbbb')]);
 		await t.store(1);
 		await pending;
 		expect(next).toBe('bbbb');
@@ -109,7 +152,7 @@ describe('media bytes over HTTP', () => {
 
 	it('cuts the body off when the session ends, instead of padding it', async () => {
 		const t = await setup(1);
-		const reader = t.get().body!.getReader();
+		const reader = (await t.get()).body!.getReader();
 		await reader.read();
 		const failed = reader.read().then(
 			() => 'resolved',
@@ -123,25 +166,62 @@ describe('media bytes over HTTP', () => {
 	it('a player that closes the connection takes its waiting read with it', async () => {
 		const t = await setup(1);
 		const abort = new AbortController();
-		const reader = t.get('bytes=4-', { signal: abort.signal }).body!.getReader();
-		const failed = reader.read().then(
-			() => 'resolved',
-			() => 'errored'
-		);
+		const answer = t.get('bytes=4-7', { signal: abort.signal });
 		await Bun.sleep(10);
 		expect(t.demand.blocking()).toEqual([hash('bbbb')]);
 		abort.abort();
-		expect(await failed).toBe('errored');
+		expect((await answer).status).toBe(500);
 		expect(t.demand.blocking()).toEqual([]);
 		// The session itself lives on for the player's next request.
 		expect(t.sessions.has(t.session.sessionID)).toBe(true);
+	});
+
+	// WebKitGTK seeks only in an answer with a length, and a body read part by part has none. The
+	// rest of a file that is all stored goes out as the file, which Bun sends with its length.
+	it.skipIf(process.platform === 'win32')('sends the stored rest of a file as the file, and only that', async () => {
+		const t = await setup(2);
+		expect(await t.sessions.storedPath(t.session.sessionID, 0)).toBeNull();
+		await t.store(2);
+		const path = await t.sessions.storedPath(t.session.sessionID, 3);
+		expect(path).toEndWith('film.mkv');
+		const response = await t.get('bytes=3-');
+		expect(response.headers.get('content-range')).toBe('bytes 3-9/10');
+		expect(response.headers.get('content-length')).toBe('7');
+		expect(await response.text()).toBe('abbbbcc');
+		// A link put in place of the file is not followed: the dataset's own walk would refuse it.
+		await rename(path!, `${path}.real`);
+		await symlink(`${path}.real`, path!);
+		expect(await t.sessions.storedPath(t.session.sessionID, 0)).toBeNull();
+	});
+
+	it.skipIf(process.platform === 'win32')('keeps a session alive while its file is being sent, but not for ever', async () => {
+		const t = await setup(CHUNKS.length, { leaseMs: 150, sendingLeaseMs: 700 });
+		const abort = new AbortController();
+		await t.get('bytes=2-', { signal: abort.signal });
+		await Bun.sleep(450);
+		expect(t.sessions.has(t.session.sessionID)).toBe(true);
+		// Dropped by the player: the short lease runs again.
+		abort.abort();
+		await Bun.sleep(450);
+		expect(t.sessions.has(t.session.sessionID)).toBe(false);
+		// Sent whole to a player that went away without a word: it ends after the longer lease.
+		const u = await setup(CHUNKS.length, { leaseMs: 150, sendingLeaseMs: 700 });
+		await u.get('bytes=2-');
+		await Bun.sleep(450);
+		u.sessions.keepalive(u.session.sessionID);
+		await Bun.sleep(450);
+		expect(u.sessions.has(u.session.sessionID)).toBe(true);
+		await Bun.sleep(900);
+		expect(u.sessions.has(u.session.sessionID)).toBe(false);
 	});
 
 	// A player with a full buffer stops reading and keeps the connection open, and one that reads
 	// over HTTP alone (mpv, VLC) sends no keepalive. The open response is its sign of life.
 	it('keeps a session alive while a response to it is open, even when nobody reads from it', async () => {
 		const t = await setup(CHUNKS.length, { leaseMs: 200 });
-		const reader = t.get().body!.getReader();
+		// Read part by part, as when the file is not all stored or cannot be sent as a file.
+		t.sessions.storedPath = async () => null;
+		const reader = (await t.get()).body!.getReader();
 		await reader.read();
 		await Bun.sleep(700);
 		expect(t.sessions.has(t.session.sessionID)).toBe(true);
@@ -153,7 +233,7 @@ describe('media bytes over HTTP', () => {
 
 	it('lets the lease run again once a response has been sent in full', async () => {
 		const t = await setup(CHUNKS.length, { leaseMs: 200 });
-		expect(await t.get('bytes=0-3').text()).toBe('aaaa');
+		expect(await (await t.get('bytes=0-3')).text()).toBe('aaaa');
 		await Bun.sleep(700);
 		expect(t.sessions.has(t.session.sessionID)).toBe(false);
 	});

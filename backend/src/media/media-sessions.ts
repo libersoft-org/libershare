@@ -53,9 +53,14 @@ export interface MediaLimits {
 	 * hidden for a while, is opened again on the same data.
 	 */
 	readonly cleanupGraceMs: number;
+	/**
+	 * The lease of a session while the HTTP server sends a file of it by itself (see holdSending()):
+	 * its end is not told, so the session lives this long after the last sign of life, not for ever.
+	 */
+	readonly sendingLeaseMs: number;
 }
 
-export const MEDIA_LIMITS: MediaLimits = { leaseMs: 10_000, stallMs: 5000, maxSessions: 4, maxReadBytes: 1024 * 1024, readAhead: 2, cleanupGraceMs: 120_000 };
+export const MEDIA_LIMITS: MediaLimits = { leaseMs: 10_000, stallMs: 5000, maxSessions: 4, maxReadBytes: 1024 * 1024, readAhead: 2, cleanupGraceMs: 120_000, sendingLeaseMs: 300_000 };
 
 export interface MediaSessionsDeps {
 	readonly dataServer: DataServer;
@@ -88,6 +93,8 @@ interface Session {
 	activeReads: number;
 	/** Responses a transport is sending from this session right now; see hold(). */
 	held: number;
+	/** Files the HTTP server may still be sending from this session; see holdSending(). */
+	sending: number;
 	/** Reads that wait for a chunk right now. */
 	waitingReads: number;
 	bytesRead: number;
@@ -178,6 +185,7 @@ export class MediaSessions {
 					lastSeen: Date.now(),
 					activeReads: 0,
 					held: 0,
+					sending: 0,
 					waitingReads: 0,
 					bytesRead: 0,
 					stalled: false,
@@ -257,6 +265,41 @@ export class MediaSessions {
 			session.lastSeen = Date.now();
 			if (session.endReason && session.activeReads === 0) this.settle(session);
 		}
+	}
+
+	/**
+	 * The HTTP server sends a file of the session by itself, and only a dropped connection is told,
+	 * not the end of sending. Until the returned release, a player with a full buffer that stops
+	 * reading keeps the session alive like with hold(), but only for `sendingLeaseMs` after the last
+	 * sign of life: one that went away after it got the whole rest does not keep it for ever.
+	 */
+	holdSending(sessionID: string): () => void {
+		const session = this.sessions.get(sessionID);
+		if (!session) throw new CodedError(ErrorCodes.MEDIA_SESSION_NOT_FOUND, sessionID);
+		session.sending++;
+		session.lastSeen = Date.now();
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			session.sending--;
+			session.lastSeen = Date.now();
+		};
+	}
+
+	/**
+	 * The session's file on disk when every chunk from `offset` to its end is stored, for a transport
+	 * that sends the rest as the file itself, with its length known up front (see DataServer.filePath).
+	 * `null` while a part is missing or when the file cannot be handed over that way.
+	 */
+	async storedPath(sessionID: string, offset: number): Promise<string | null> {
+		const session = this.sessions.get(sessionID);
+		if (!session || session.endReason) return null;
+		const { dataServer } = this.deps;
+		for (let index = Math.floor(offset / session.chunkSize); index < session.checksums.length; index++) {
+			if (!dataServer.isChunkDownloaded(session.lishID, session.checksums[index] as ChunkID)) return null;
+		}
+		return dataServer.filePath(session.lishID, session.path, session.size);
 	}
 
 	/**
@@ -558,7 +601,7 @@ export class MediaSessions {
 		this.lastTick = now;
 		for (const session of [...this.sessions.values()]) {
 			if (slept || session.activeReads > 0 || session.held > 0) session.lastSeen = now;
-			else if (now - session.lastSeen > this.limits.leaseMs) this.end(session, ErrorCodes.MEDIA_LEASE_EXPIRED);
+			else if (now - session.lastSeen > (session.sending > 0 ? Math.max(this.limits.leaseMs, this.limits.sendingLeaseMs) : this.limits.leaseMs)) this.end(session, ErrorCodes.MEDIA_LEASE_EXPIRED);
 		}
 	}
 }

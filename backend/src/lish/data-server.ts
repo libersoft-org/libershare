@@ -1,6 +1,8 @@
 import { type Database } from 'bun:sqlite';
 import { openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
-import { conservativeDatasetRoot } from './dataset-root.ts';
+import { conservativeDatasetRoot, datasetRootPath } from './dataset-root.ts';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
@@ -75,6 +77,30 @@ export class DataServer {
 		const meta = getLISHMeta(this.db, lishID);
 		if (!meta?.directory) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		return this.openRoot(this.getDatasetRoot(lishID) ?? conservativeDatasetRoot(meta.directory));
+	}
+
+	/**
+	 * Where a dataset file of `size` bytes lies on disk, for a sender that hands the file itself to
+	 * the HTTP server. Only where an open file stops neither a move nor a removal of its dataset (not
+	 * on Windows), and only when the path names the very file the dataset's own walk reaches, so no
+	 * link was put in its way. `null` otherwise: the caller then reads through the dataset.
+	 */
+	async filePath(lishID: LISHid, path: string, size: number): Promise<string | null> {
+		if (!PATH_CAN_CHANGE_WHILE_OPEN) return null;
+		const meta = getLISHMeta(this.db, lishID);
+		if (!meta?.directory) return null;
+		const root = this.getDatasetRoot(lishID) ?? conservativeDatasetRoot(meta.directory);
+		const dataset = await this.openRoot(root).catch(() => null);
+		if (!dataset) return null;
+		try {
+			const entry = await dataset.statFile(path).catch(() => null);
+			if (entry?.kind !== 'file' || entry.size !== size) return null;
+			const full = join(datasetRootPath(root), ...path.split('/'));
+			const info = await stat(full, { bigint: true }).catch(() => null);
+			return info?.isFile() && `${info.dev}:${info.ino}` === entry.identity ? full : null;
+		} finally {
+			await dataset.close().catch(() => {});
+		}
 	}
 
 	get(lishID: LISHid): IStoredLISH | null {

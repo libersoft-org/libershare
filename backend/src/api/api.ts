@@ -649,7 +649,7 @@ export class APIServer {
 		const serverConfig: Parameters<typeof Bun.serve<ClientData>>[0] = {
 			port: this.port,
 			hostname: this.host,
-			fetch(req, server): Response | undefined {
+			fetch(req, server): Response | Promise<Response> | undefined {
 				const url = new URL(req.url);
 				// Liveness probe used by docker-compose healthcheck and external
 				// orchestrators. Placed before auth + per-request log so probes
