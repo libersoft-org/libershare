@@ -19,6 +19,15 @@ export const cursorSize = writable<CursorSize>('medium');
 export const inputInitialDelay = writable(400);
 export const inputRepeatDelay = writable(150);
 export const gamepadDeadzone = writable(0.5);
+/** How the app's player plays; the same shape as `player` in the backend's settings. */
+export interface PlayerSettings {
+	hardwareDecoding: 'auto' | 'off';
+	audioDevice: string;
+	audioChannels: 'auto' | 'stereo' | '5.1' | '7.1';
+	audioPassthrough: string[];
+	audioLanguage: string;
+}
+export const playerSettings = writable<PlayerSettings>({ hardwareDecoding: 'auto', audioDevice: 'auto', audioChannels: 'auto', audioPassthrough: [], audioLanguage: '' });
 export const volume = writable(50);
 // Whether the OS exposes a controllable audio device. False on headless/device-less
 // systems — the footer widget then shows an "unavailable" state instead of a level.
@@ -175,6 +184,7 @@ export async function loadSettings(options: { throwOnError?: boolean } = {}): Pr
 		inputInitialDelay.set(settings.input.initialDelay);
 		inputRepeatDelay.set(settings.input.repeatDelay);
 		gamepadDeadzone.set(settings.input.gamepadDeadzone);
+		if (settings.player) playerSettings.set(settings.player);
 	} catch (error) {
 		console.error('[Settings] Error loading settings:', error);
 		if (options.throwOnError) throw error;
@@ -184,6 +194,11 @@ export async function loadSettings(options: { throwOnError?: boolean } = {}): Pr
 // Setters
 export function setAudioEnabled(enabled: boolean): void {
 	updateSetting(audioEnabled, 'audio.enabled', enabled);
+}
+
+/** Change one thing about how the app's player plays; it applies from the next file opened. */
+export function setPlayerSetting<K extends keyof PlayerSettings>(key: K, value: PlayerSettings[K]): void {
+	void updateSetting(playerSettings, 'player', { ...get(playerSettings), [key]: value });
 }
 
 export function setCursorSize(size: CursorSize): void {

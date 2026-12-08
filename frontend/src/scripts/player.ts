@@ -5,6 +5,7 @@ import { addNotification } from './notifications.ts';
 import { tt, translateError, translateErrorCode } from './language.ts';
 import { connected, getMediaURL, nativeBackend } from './ws-client.ts';
 import { formatDuration } from './utils.ts';
+import { playerSettings } from './settings.ts';
 
 /** What the player shows: the open session and the address its bytes are read from. */
 export interface PlayerState {
@@ -54,7 +55,7 @@ export interface NativePlayerState {
 	tracks: NativeTrack[] | null;
 }
 
-type NativeMessage = ({ type: 'state' } & NativePlayerState & { sessionID: string }) | { type: 'failed'; sessionID: string; reason: 'noSound' | 'file' };
+type NativeMessage = ({ type: 'state' } & NativePlayerState & { sessionID: string }) | { type: 'failed'; sessionID: string; reason: 'noSound' | 'file' } | { type: 'silent'; sessionID: string };
 
 interface NativeHost {
 	__TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
@@ -90,6 +91,32 @@ export function seekPlayer(seconds: number): void {
 /** Change one setting of the app's player. */
 export function setPlayer(name: 'pause' | 'volume' | 'mute' | 'aid' | 'sid', value: string): void {
 	void invoke('player_set', { name, value }).catch(() => {});
+}
+
+/** A sound output the app's player can play to: `name` is what the setting keeps, `description` what is shown. */
+export interface AudioDevice {
+	name: string;
+	description: string;
+}
+
+/** The sound outputs of this machine, empty until the app was asked for them. */
+export const audioDevices = writable<AudioDevice[]>([]);
+
+/** Ask the app which sound outputs it has. A browser plays to its own and has none to choose from. */
+export function loadAudioDevices(): void {
+	if (nativeBackend)
+		void invoke<AudioDevice[]>('player_audio_devices').then(
+			devices => audioDevices.set(devices),
+			() => {}
+		);
+}
+
+/** Have the app forget which ways of decoding by the graphics card failed, so that all are tried again. */
+export function forgetDecodingFailures(): void {
+	void invoke('player_forget_failures').then(
+		() => addNotification(tt('settings.player.forgotten'), 'success'),
+		() => {}
+	);
 }
 
 /** How often the place where playing stands is written down for the next time. */
@@ -129,6 +156,11 @@ function listen(): void {
 			if (!open?.native || open.session.sessionID !== message.sessionID) return;
 			if (message.type === 'state') {
 				nativeState.set(message);
+				return;
+			}
+			// A film with no sound output goes on without sound; the user is told why it is silent.
+			if (message.type === 'silent') {
+				addNotification(tt('player.noSound'), 'warning');
 				return;
 			}
 			addNotification(message.reason === 'noSound' ? tt('player.noSound') : tt('player.failed', { name: open.title }), 'error');
@@ -201,7 +233,7 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 		}
 		if (nativeBackend) {
 			try {
-				await invoke('player_open', { sessionId: session.sessionID, size: session.size, start: session.resume?.position ?? null, audio: session.resume?.audio ?? null, subtitles: session.resume?.subtitles ?? null });
+				await invoke('player_open', { sessionId: session.sessionID, size: session.size, start: session.resume?.position ?? null, audio: session.resume?.audio ?? null, subtitles: session.resume?.subtitles ?? null, options: get(playerSettings) });
 			} catch {
 				await api.media.close(session.sessionID).catch(() => {});
 				if (request === latestRequest) addNotification(tt('player.unavailable'), 'error');

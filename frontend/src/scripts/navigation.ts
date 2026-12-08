@@ -162,6 +162,7 @@ export function createNavigation(): Navigation {
 			return;
 		}
 		// Navigate into submenu - find selected item if any
+		item.onEnter?.();
 		dynamicProps.set(props ?? {});
 		pathIDs.update(p => [...p, id]);
 		scrollContentToTop();

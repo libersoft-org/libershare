@@ -728,6 +728,19 @@
 			"clock": "Clock"
 		},
 		"audio": "Sound effects",
+		"player": {
+			"title": "Player",
+			"hardwareDecoding": "Decode by the graphics card",
+			"forgetFailures": "Try again what failed",
+			"forgotten": "Every way of decoding by the graphics card will be tried again.",
+			"audioDevice": "Sound output",
+			"automatic": "Chosen by the system",
+			"speakers": "Speakers",
+			"byDevice": "As the output reports",
+			"passthrough": "Send to the receiver undecoded",
+			"audioLanguage": "Language of the sound",
+			"fileChoice": "As the file has it"
+		},
 		"cursorSize": {
 			"label": "Cursor size",
 			"sizes": {

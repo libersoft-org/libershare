@@ -728,6 +728,19 @@
 			"clock": "Hodiny"
 		},
 		"audio": "Zvukové efekty",
+		"player": {
+			"title": "Přehrávač",
+			"hardwareDecoding": "Dekódovat grafickou kartou",
+			"forgetFailures": "Zkusit znovu, co selhalo",
+			"forgotten": "Všechny způsoby dekódování grafickou kartou se zkusí znovu.",
+			"audioDevice": "Zvukový výstup",
+			"automatic": "Podle systému",
+			"speakers": "Reproduktory",
+			"byDevice": "Podle výstupu",
+			"passthrough": "Posílat přijímači nedekódované",
+			"audioLanguage": "Jazyk zvuku",
+			"fileChoice": "Podle souboru"
+		},
 		"cursorSize": {
 			"label": "Velikost kurzoru",
 			"sizes": {
