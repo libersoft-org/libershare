@@ -962,9 +962,20 @@ mod tests {
 
 	#[test]
 	fn frames_reject_short_large_and_truncated_bodies() {
-		for length in [0, 4, MAX_BODY + 1] {
+		// A piece is at most one fragment: anything longer is refused before its body is read.
+		for length in [0, 4, 5 + FRAGMENT + 1, MAX_BODY + 1] {
 			assert!(read_frame(&mut io::Cursor::new((length as u32).to_be_bytes())).is_err());
 		}
+		let mut largest = ((5 + FRAGMENT) as u32).to_be_bytes().to_vec();
+		largest.extend([TEXT, 0, 0, 0, 1]);
+		largest.resize(4 + 5 + FRAGMENT, b'x');
+		assert_eq!(
+			read_frame(&mut io::Cursor::new(largest))
+				.unwrap()
+				.unwrap()
+				.len(),
+			5 + FRAGMENT
+		);
 		assert!(read_frame(&mut io::Cursor::new([0, 0])).is_err());
 		assert!(read_frame(&mut io::Cursor::new([0, 0, 0, 5, TEXT])).is_err());
 		assert!(read_frame(&mut io::Cursor::new([])).unwrap().is_none());
