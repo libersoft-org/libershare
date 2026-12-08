@@ -11,7 +11,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { get } from 'svelte/store';
 import type { MediaSessionInfo } from '@shared';
 import { api } from '../../src/scripts/api.ts';
-import { closePlayer, player, playerPaused, playerStalled, playFile } from '../../src/scripts/player.ts';
+import { closePlayer, nativeState, player, playerPaused, playerStalled, playFile, saveProgress } from '../../src/scripts/player.ts';
 import { connected } from '../../src/scripts/ws-client.ts';
 import { notifications } from '../../src/scripts/notifications.ts';
 
@@ -23,7 +23,7 @@ afterEach(() => {
 	shared.on = original.on;
 });
 
-const session = (sessionID: string): MediaSessionInfo => ({ sessionID, lishID: 'lish-a', fileIndex: 0, mode: 'stream', path: 'film.mkv', size: 10, temporary: true, leaseMs: 3000 });
+const session = (sessionID: string): MediaSessionInfo => ({ sessionID, lishID: 'lish-a', fileIndex: 0, mode: 'stream', path: 'film.mkv', size: 10, temporary: true, leaseMs: 3000, resume: null });
 
 // First in the file: the player subscribes to its events once, on the first play request.
 test('a stall from a paused download is told apart, and cleared with the stall', async () => {
@@ -88,4 +88,44 @@ test('a play request that was overtaken closes its own session and keeps nothing
 	// One keepalive period (leaseMs / 3, at least a second): a leaked timer would have fired.
 	await Bun.sleep(1100);
 	expect(keptAlive).toEqual([]);
+});
+
+test('progress carries the position and the chosen tracks of the open session', async () => {
+	const reports: unknown[] = [];
+	shared.media = {
+		open: async () => ({ ...session('playing'), resume: { position: 30, audio: 2, subtitles: 0 } }),
+		close: async () => {},
+		keepalive: async () => {},
+		progress: async (request: unknown) => void reports.push(request),
+	};
+	await playFile('lish-a', 0, 'save');
+	// Going on from where the file was left is said, not silent.
+	expect(get(notifications)[get(notifications).length - 1]?.text).toContain('resumed');
+	// A browser's element has its own clock and no tracks to choose: the remembered ones stay.
+	await saveProgress(42, 600);
+	// The app's player reports the position and the tracks it plays; no subtitle chosen means off.
+	nativeState.set({
+		position: 77.5,
+		duration: 600,
+		paused: false,
+		buffering: false,
+		ended: false,
+		hwdec: null,
+		volume: 100,
+		muted: false,
+		tracks: [
+			{ id: 1, type: 'video', selected: true },
+			{ id: 1, type: 'audio' },
+			{ id: 3, type: 'audio', selected: true },
+			{ id: 1, type: 'sub' },
+		],
+	});
+	await closePlayer();
+	expect(reports).toEqual([
+		{ sessionID: 'playing', position: 42, duration: 600, audio: 2, subtitles: 0 },
+		{ sessionID: 'playing', position: 77.5, duration: 600, audio: 3, subtitles: 0 },
+	]);
+	// Nothing is open any more: nothing to write down.
+	await saveProgress(90, 600);
+	expect(reports).toHaveLength(2);
 });

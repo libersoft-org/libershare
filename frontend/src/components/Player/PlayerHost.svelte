@@ -7,7 +7,7 @@
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
 	import { addNotification } from '../../scripts/notifications.ts';
-	import { closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, seekPlayer, setPlayer, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
+	import { closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, saveProgress, seekPlayer, setPlayer, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
 	import { formatDuration } from '../../scripts/utils.ts';
 	import ProgressBar from '../ProgressBar/ProgressBar.svelte';
 	import ButtonBar from '../Buttons/ButtonBar.svelte';
@@ -99,6 +99,22 @@
 
 	// Set once the element has read the file's header: from then on it can play this format.
 	let loaded = false;
+
+	// The browser's element goes on where the file was left, and says where it is every few seconds.
+	const SAVE_EVERY_S = 5;
+	let savedAt = 0;
+	function handleLoaded(event: Event): void {
+		loaded = true;
+		const resume = state.session.resume?.position;
+		if (resume) (event.currentTarget as HTMLVideoElement).currentTime = savedAt = resume;
+	}
+
+	function handleTime(event: Event): void {
+		const video = event.currentTarget as HTMLVideoElement;
+		if (Math.abs(video.currentTime - savedAt) < SAVE_EVERY_S) return;
+		savedAt = video.currentTime;
+		void saveProgress(video.currentTime, video.duration);
+	}
 
 	// A format the element cannot decode means this browser does not play the file. Any error after
 	// the header was read, or a network error, means the bytes stopped coming (the backend went
@@ -200,7 +216,7 @@
 		<div class="stage"></div>
 	{:else}
 		<!-- svelte-ignore a11y_media_has_caption -->
-		<video src={state.url} controls autoplay onloadedmetadata={() => (loaded = true)} onerror={handleError}></video>
+		<video src={state.url} controls autoplay onloadedmetadata={handleLoaded} ontimeupdate={handleTime} onerror={handleError}></video>
 	{/if}
 	<div class="controls">
 		{#if state.native}

@@ -904,6 +904,7 @@
 		"louder": "Louder",
 		"fullscreen": "Full screen",
 		"buffering": "Loading…",
+		"resumed": "Playing goes on from {time}.",
 		"audioTrack": "Audio {number}/{count}",
 		"subtitles": "Subtitles {number}/{count}",
 		"subtitlesOff": "Subtitles off",

@@ -330,6 +330,8 @@ unsafe extern "C" fn open_fn(
 struct Playing {
 	session_id: String,
 	size: u64,
+	/// Where the first load of the file starts, in seconds: where it was left the last time.
+	start: Option<f64>,
 	reopens: u32,
 	/// mpv has started on this file: an end reported before that belongs to the file played before it.
 	started: bool,
@@ -477,13 +479,14 @@ impl Core {
 	}
 
 	fn load(&self, start: Option<f64>) {
-		let uri = {
+		let (uri, start) = {
 			let mut playing = self.playing.lock().unwrap();
 			let Some(playing) = playing.as_mut() else {
 				return;
 			};
 			playing.started = false;
-			playing.uri()
+			// The place the file was left at counts once; a later load says itself where it goes on.
+			(playing.uri(), start.or(playing.start.take()))
 		};
 		// The numbers of the seeks go on: an answer to a seek of the file before must not pass for
 		// an answer to one of this file.
@@ -861,19 +864,35 @@ impl Player {
 	}
 }
 
-/// Play a media session opened by the page. `size` is the file's size the session reported.
+/// What mpv is told for a track remembered from the last time: its number, `no` for 0 (subtitles
+/// off), or the file's own choice when nothing is remembered.
+fn track_choice(remembered: Option<u32>) -> String {
+	match remembered {
+		None => "auto".into(),
+		Some(0) => "no".into(),
+		Some(number) => number.to_string(),
+	}
+}
+
+/// Play a media session opened by the page. `size` is the file's size the session reported;
+/// `start`, `audio` and `subtitles` are what was remembered when the file was played before.
 #[tauri::command]
 pub fn player_open(
 	window: WebviewWindow,
 	player: tauri::State<'_, Player>,
 	session_id: String,
 	size: u64,
+	start: Option<f64>,
+	audio: Option<u32>,
+	subtitles: Option<u32>,
 ) -> Result<(), String> {
 	require_main(&window)?;
 	if session_id.is_empty()
 		|| !session_id
 			.bytes()
 			.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+		|| start.is_some_and(|start| !start.is_finite() || start < 0.0)
+		|| audio == Some(0)
 	{
 		return Err("INVALID_INPUT_TYPE".into());
 	}
@@ -881,6 +900,7 @@ pub fn player_open(
 	*core.playing.lock().unwrap() = Some(Playing {
 		session_id,
 		size,
+		start,
 		reopens: 0,
 		started: false,
 		no_picture_since: None,
@@ -888,6 +908,9 @@ pub fn player_open(
 		software: false,
 	});
 	core.set_property("pause", "no");
+	// Set for every file: a track chosen in the file before would otherwise be taken in this one too.
+	core.set_property("aid", &track_choice(audio));
+	core.set_property("sid", &track_choice(subtitles));
 	core.choose_decoding();
 	if core.ready.load(Ordering::SeqCst) {
 		core.load(None);
@@ -949,6 +972,14 @@ mod tests {
 
 	fn generation(seeking: &Seeking) -> u64 {
 		seeking.generation.load(Ordering::SeqCst)
+	}
+
+	#[test]
+	fn a_remembered_track_is_asked_for_by_number_and_nothing_remembered_leaves_the_choice_to_the_file()
+	{
+		assert_eq!(track_choice(None), "auto");
+		assert_eq!(track_choice(Some(0)), "no");
+		assert_eq!(track_choice(Some(3)), "3");
 	}
 
 	#[test]

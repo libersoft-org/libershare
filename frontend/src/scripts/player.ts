@@ -4,6 +4,7 @@ import { api } from './api.ts';
 import { addNotification } from './notifications.ts';
 import { tt, translateError, translateErrorCode } from './language.ts';
 import { connected, getMediaURL, nativeBackend } from './ws-client.ts';
+import { formatDuration } from './utils.ts';
 
 /** What the player shows: the open session and the address its bytes are read from. */
 export interface PlayerState {
@@ -91,7 +92,30 @@ export function setPlayer(name: 'pause' | 'volume' | 'mute' | 'aid' | 'sid', val
 	void invoke('player_set', { name, value }).catch(() => {});
 }
 
+/** How often the place where playing stands is written down for the next time. */
+const PROGRESS_INTERVAL_MS = 5000;
+
+/**
+ * Write down where the open session stands and which tracks are chosen, so the file goes on from
+ * there the next time. The app's player reports both itself; a browser's element gives `position`
+ * and `duration` and has no tracks to choose, so what was remembered for them stays.
+ */
+export function saveProgress(position?: number, duration?: number): Promise<void> {
+	const open = get(player);
+	const native = get(nativeState);
+	const at = position ?? native?.position;
+	const length = duration ?? native?.duration;
+	if (!open || at == null || !length || !Number.isFinite(at) || !Number.isFinite(length)) return Promise.resolve();
+	const selected = (type: NativeTrack['type']): number | undefined => native?.tracks?.find(track => track.type === type && track.selected)?.id;
+	const tracks = native?.tracks ? { audio: selected('audio') ?? null, subtitles: selected('sub') ?? 0 } : { audio: open.session.resume?.audio ?? null, subtitles: open.session.resume?.subtitles ?? null };
+	return api.media.progress({ sessionID: open.session.sessionID, position: at, duration: length, ...tracks }).then(
+		() => {},
+		() => {}
+	);
+}
+
 let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+let progressTimer: ReturnType<typeof setInterval> | undefined;
 let listening = false;
 /** Counts play requests; only the latest one may show its session. */
 let latestRequest = 0;
@@ -140,6 +164,8 @@ function listen(): void {
 function forget(): void {
 	clearInterval(keepaliveTimer);
 	keepaliveTimer = undefined;
+	clearInterval(progressTimer);
+	progressTimer = undefined;
 	if (get(player)?.native) void invoke('player_close').catch(() => {});
 	nativeState.set(null);
 	playerStalled.set(false);
@@ -175,7 +201,7 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 		}
 		if (nativeBackend) {
 			try {
-				await invoke('player_open', { sessionId: session.sessionID, size: session.size });
+				await invoke('player_open', { sessionId: session.sessionID, size: session.size, start: session.resume?.position ?? null, audio: session.resume?.audio ?? null, subtitles: session.resume?.subtitles ?? null });
 			} catch {
 				await api.media.close(session.sessionID).catch(() => {});
 				if (request === latestRequest) addNotification(tt('player.unavailable'), 'error');
@@ -184,7 +210,9 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 		}
 		// Well inside the lease, so one lost call does not end the session.
 		keepaliveTimer = setInterval(() => void api.media.keepalive(session.sessionID).catch(() => {}), Math.max(1000, Math.floor(session.leaseMs / 3)));
+		if (nativeBackend) progressTimer = setInterval(() => void saveProgress(), PROGRESS_INTERVAL_MS);
 		player.set({ session, url: nativeBackend ? '' : getMediaURL(session.sessionID), title: title ?? session.path, native: nativeBackend });
+		if (session.resume?.position) addNotification(tt('player.resumed', { time: formatDuration(session.resume.position) }), 'info');
 	} catch (error) {
 		if (request === latestRequest) addNotification(translateError(error), 'error');
 	}
@@ -194,7 +222,10 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 export async function closePlayer(): Promise<void> {
 	const open = get(player);
 	if (!open) return;
+	// Asked before the state is forgotten, and sent before the close on the same connection.
+	const saved = saveProgress();
 	forget();
+	await saved;
 	await api.media.close(open.session.sessionID).catch(() => {});
 }
 
