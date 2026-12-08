@@ -40,6 +40,20 @@ describe('ChunkDemand', () => {
 		expect(changes).toBe(3);
 	});
 
+	it('keeps a reader that wants nothing known, and tells listeners of it once', () => {
+		const demand = new ChunkDemand();
+		let changes = 0;
+		demand.onChange(() => changes++);
+		const reader = {};
+		demand.set(reader, []);
+		demand.set(reader, []);
+		expect(demand.active).toBe(true);
+		expect(changes).toBe(1);
+		demand.set(reader, [], [id('a')]);
+		demand.set(reader, []);
+		expect(changes).toBe(3);
+	});
+
 	it('wait() ends with the next change or with the abort, and leaves no listener behind', async () => {
 		const demand = new ChunkDemand();
 		const listeners = (demand as unknown as { listeners: Set<unknown> }).listeners;

@@ -101,6 +101,11 @@ describe('MediaSessions reads', () => {
 		await t.store(2);
 		expect(text(await t.sessions.read(s.sessionID, 8, 10))).toBe('cc');
 		expect(t.demand.ahead()).toEqual([]);
+		// With nothing left to ask for, the download still knows that something plays: that is what
+		// keeps its requests in flight few, so that the next seek does not wait behind them.
+		expect(t.demand.active).toBe(true);
+		await t.sessions.close(s.sessionID);
+		expect(t.demand.active).toBe(false);
 	});
 
 	// Leaving the last lishnet destroys a download started only for playing. Nothing brings that

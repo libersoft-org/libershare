@@ -484,9 +484,9 @@ export class MediaSessions {
 	/** Keep the chunks after the last read position coming, so that playing on does not wait at every chunk. */
 	private lookAhead(session: Session, chunkIndex: number): void {
 		if (!session.download) return;
-		const ahead = this.missingAfter(session, chunkIndex);
-		if (ahead.length > 0) session.download.demand.set(session.aheadKey, [], ahead);
-		else session.download.demand.clear(session.aheadKey);
+		// Set also when nothing ahead is missing: the session stays known to the download, which keeps
+		// few requests in flight while something plays. A seek would otherwise wait behind a full window.
+		session.download.demand.set(session.aheadKey, [], this.missingAfter(session, chunkIndex));
 	}
 
 	private setStalled(session: Session, stalled: boolean): void {

@@ -42,8 +42,11 @@ export class ChunkDemand {
 	set(reader: object, blocking: readonly ChunkID[], ahead: readonly ChunkID[] = []): void {
 		// Re-inserted, so the reader that asked last is served first: after a seek the player's
 		// new read matters, and the old one is about to be cancelled.
+		const before = this.readers.get(reader);
 		this.readers.delete(reader);
 		this.readers.set(reader, { blocking, ahead });
+		// A reader that wanted nothing and still wants nothing gives the download nothing new to do.
+		if (before && before.blocking.length + before.ahead.length + blocking.length + ahead.length === 0) return;
 		this.notify();
 	}
 
