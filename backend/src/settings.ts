@@ -219,6 +219,19 @@ export interface SettingsData {
 		repeatDelay: number;
 		gamepadDeadzone: number;
 	};
+	/** How the app's player plays. Read by the app when a file is opened; the backend only keeps it. */
+	player: {
+		/** `auto`: the graphics card decodes the picture where it can. `off`: the processor always does. */
+		hardwareDecoding: 'auto' | 'off';
+		/** The sound output as the player names it; `auto` for the system's own choice. */
+		audioDevice: string;
+		/** Speakers to play to; `auto` takes what the device reports. */
+		audioChannels: 'auto' | 'stereo' | '5.1' | '7.1';
+		/** Sound formats sent to the receiver undecoded, of `ac3`, `eac3`, `dts`, `dts-hd`, `truehd`. */
+		audioPassthrough: string[];
+		/** Language of the sound track to prefer, as a two-letter code; empty for the file's own choice. */
+		audioLanguage: string;
+	};
 }
 
 function storagePath(envName: string, defaultRelative: string, fallback: string): string {
@@ -322,6 +335,13 @@ const DEFAULT_SETTINGS: SettingsData = {
 		initialDelay: 400,
 		repeatDelay: 150,
 		gamepadDeadzone: 0.5,
+	},
+	player: {
+		hardwareDecoding: 'auto',
+		audioDevice: 'auto',
+		audioChannels: 'auto',
+		audioPassthrough: [],
+		audioLanguage: '',
 	},
 };
 
