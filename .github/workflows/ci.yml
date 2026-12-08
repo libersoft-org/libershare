@@ -261,7 +261,7 @@ jobs:
   #       include:
   #         - { name: linux-x64, runner: ubuntu-24.04, platform: linux, container: 'debian:bookworm' }
   #         - { name: linux-arm64, runner: ubuntu-24.04-arm, platform: linux, container: 'debian:bookworm' }
-  #         - { name: macos-arm64, runner: macos-15, platform: macos, container: '' }
+  #         - { name: macos-universal, runner: macos-15, platform: macos, container: '' }
   #   runs-on: ${{ matrix.runner }}
   #   # Debian 12 is the oldest system the app supports, so the Linux libraries are built on it.
   #   container: ${{ matrix.container }}
@@ -275,20 +275,36 @@ jobs:
   #         apt-get install -y --no-install-recommends ca-certificates git build-essential pkg-config nasm ninja-build python3 python3-pip patchelf hwdata \
   #           libdav1d-dev libass-dev libva-dev libdrm-dev libegl-dev libgl-dev libgbm-dev zlib1g-dev libasound2-dev libpulse-dev
   #         pip install --break-system-packages meson
-  #     - name: Build tools and libraries (macOS)
+  #     - name: Build tools (macOS)
   #       if: matrix.platform == 'macos'
-  #       run: brew install meson ninja pkgconf dav1d libass libplacebo
-  #     - name: Build FFmpeg and libmpv
-  #       run: sh app/media-libs/build-unix.sh ${{ matrix.platform }} "$PWD/media-out"
+  #       # meson from pip on the system's Python: Rosetta translates that one, so the Intel build sees an Intel machine.
+  #       run: |
+  #         brew install pkgconf nasm
+  #         /usr/bin/python3 -m venv "$RUNNER_TEMP/venv"
+  #         "$RUNNER_TEMP/venv/bin/pip" install meson ninja
+  #         echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+  #     - name: Build FFmpeg and libmpv (Linux)
+  #       if: matrix.platform == 'linux'
+  #       run: sh app/media-libs/build-unix.sh linux "$PWD/media-out"
   #     - name: Bundle the libraries with what they need (Linux)
   #       if: matrix.platform == 'linux'
   #       run: sh app/media-libs/bundle-linux.sh "$PWD/media-out"
+  #     # macOS: both processors on one machine (the Intel build runs under Rosetta), joined into
+  #     # media-out/universal, which is what the universal app is packaged with.
+  #     - name: Build and bundle for Apple silicon and Intel (macOS)
+  #       if: matrix.platform == 'macos'
+  #       run: |
+  #         arch -arm64 sh app/media-libs/build-unix.sh macos "$PWD/media-out"
+  #         arch -x86_64 sh app/media-libs/build-unix.sh macos "$PWD/media-out-x86_64"
+  #         sh app/media-libs/bundle-macos.sh "$PWD/media-out-x86_64"
+  #         sh app/media-libs/bundle-macos.sh "$PWD/media-out" "$PWD/media-out-x86_64"
   #     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
   #       with:
   #         name: media-libs-${{ matrix.name }}
   #         path: |
   #           media-out/prefix/lib
   #           media-out/bundle
+  #           media-out/universal
   #           media-out/*.log
   #
   # media-libs-windows:
