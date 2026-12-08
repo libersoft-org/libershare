@@ -10,6 +10,8 @@ struct PlayerApi {
 	mpv: Handle,
 	create: unsafe extern "C" fn(*mut *mut c_void, Handle, *mut RenderParam) -> c_int,
 	render: unsafe extern "C" fn(*mut c_void, *mut RenderParam) -> c_int,
+	on_update:
+		unsafe extern "C" fn(*mut c_void, Option<unsafe extern "C" fn(*mut c_void)>, *mut c_void),
 	update: unsafe extern "C" fn(*mut c_void) -> u64,
 	report_swap: unsafe extern "C" fn(*mut c_void),
 	ready: unsafe extern "C" fn(*mut c_void),
@@ -35,6 +37,7 @@ pub fn after_start(window: &WebviewWindow, core: &Arc<Core>) -> Result<(), Strin
 		mpv: core.mpv,
 		create: core.api.render_context_create,
 		render: core.api.render_context_render,
+		on_update: core.api.render_context_set_update_callback,
 		update: core.api.render_context_update,
 		report_swap: core.api.render_context_report_swap,
 		ready,

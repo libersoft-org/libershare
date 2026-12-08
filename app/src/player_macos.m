@@ -6,7 +6,6 @@
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/gl3.h>
 #include <dlfcn.h>
-#include <stdatomic.h>
 
 // mpv_render_param and the OpenGL structures of mpv/render_gl.h.
 typedef struct {
@@ -20,12 +19,13 @@ typedef struct {
 typedef struct {
 	int fbo, width, height, internal_format;
 } GlFbo;
-enum { PARAM_API_TYPE = 1, PARAM_OPENGL_INIT = 2, PARAM_OPENGL_FBO = 3, PARAM_FLIP_Y = 4, PARAM_BLOCK_FOR_TARGET_TIME = 12, UPDATE_FRAME = 1 };
+enum { PARAM_API_TYPE = 1, PARAM_OPENGL_INIT = 2, PARAM_OPENGL_FBO = 3, PARAM_FLIP_Y = 4, PARAM_BLOCK_FOR_TARGET_TIME = 12, PARAM_SKIP_RENDERING = 13, UPDATE_FRAME = 1 };
 
 typedef struct {
 	void *mpv;
 	int (*create)(void **context, void *mpv, RenderParam *parameters);
 	int (*render)(void *context, RenderParam *parameters);
+	void (*on_update)(void *context, void (*callback)(void *user), void *user);
 	uint64_t (*update)(void *context);
 	void (*report_swap)(void *context);
 	void (*ready)(void *user);
@@ -35,28 +35,10 @@ typedef struct {
 static PlayerApi g_api;
 static void *g_render;
 static CAOpenGLLayer *g_layer;
+static CGLContextObj g_context;
 static dispatch_queue_t g_queue;
-static CVDisplayLinkRef g_link;
-static atomic_bool g_busy;
-
-// One display of the layer on the serial render queue: canDraw and draw run there, so update and render share a thread.
-static void display_layer(void) {
-	dispatch_async(g_queue, ^{
-		[CATransaction begin];
-		[g_layer display];
-		[CATransaction commit];
-		[CATransaction flush];
-		atomic_store(&g_busy, false);
-	});
-}
-
-// Paced by the display: each refresh asks mpv whether a frame is due. At most one display is queued,
-// so a slow frame never builds a backlog.
-static CVReturn on_vsync(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output, CVOptionFlags in, CVOptionFlags *out, void *context) {
-	(void)link, (void)now, (void)output, (void)in, (void)out, (void)context;
-	if (!atomic_exchange(&g_busy, true)) display_layer();
-	return kCVReturnSuccess;
-}
+// Set by the draw of the layer; read on the same render queue.
+static bool g_drawn;
 
 static void *get_proc(void *context, const char *name) {
 	(void)context;
@@ -65,24 +47,57 @@ static void *get_proc(void *context, const char *name) {
 	return dlsym(library, name);
 }
 
-// With LIBERSHARE_PLAYER_TRACE: once a second, how many pictures were drawn and the colour in the middle of
-// the last one. It tells a real picture from an empty layer where no screenshot can be taken.
-static void trace_picture(int width, int height) {
-	static int traced = -1, drawn;
+// With LIBERSHARE_PLAYER_TRACE: once a second, how many pictures were drawn and how many taken undrawn, and the
+// size and the colour in the middle of the last one drawn. It tells a real picture from an empty layer where no
+// screenshot can be taken. A width of 0 stands for a picture that was not drawn; `fbo` is where a drawn one is.
+static void trace_picture(int fbo, int width, int height) {
+	static int traced = -1, drawn, skipped, size[2];
+	static unsigned char pixel[4];
 	static CFAbsoluteTime since;
 	if (traced < 0) {
 		traced = getenv("LIBERSHARE_PLAYER_TRACE") != NULL;
 		since = CFAbsoluteTimeGetCurrent();
 	}
 	if (!traced) return;
-	drawn++;
+	if (width) {
+		drawn++;
+		size[0] = width;
+		size[1] = height;
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+		glReadPixels(width / 2, height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	} else skipped++;
 	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
 	if (now - since < 1) return;
-	unsigned char pixel[4] = {0};
-	glReadPixels(width / 2, height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-	fprintf(stderr, "[player] drew %d pictures in %.1f s at %dx%d, the middle is rgb(%d, %d, %d)\n", drawn, now - since, width, height, pixel[0], pixel[1], pixel[2]);
-	drawn = 0;
+	fprintf(stderr, "[player] drew %d and skipped %d pictures in %.1f s at %dx%d, the middle is rgb(%d, %d, %d)\n", drawn, skipped, now - since, size[0], size[1], pixel[0], pixel[1], pixel[2]);
+	drawn = skipped = size[0] = size[1] = 0;
+	memset(pixel, 0, sizeof pixel);
 	since = now;
+}
+
+// Takes the frame that is due without drawing it.
+static void skip_picture(void) {
+	CGLSetCurrentContext(g_context);
+	int skip = 1, block = 0;
+	RenderParam parameters[] = {{PARAM_SKIP_RENDERING, &skip}, {PARAM_BLOCK_FOR_TARGET_TIME, &block}, {0, NULL}};
+	g_api.render(g_render, parameters);
+	g_api.report_swap(g_render);
+	trace_picture(0, 0, 0);
+}
+
+// mpv calls this from its own threads whenever a frame is due. The layer is displayed on the serial render
+// queue: canDraw and draw run there, so update and render share a thread.
+static void display_layer(void *user) {
+	(void)user;
+	dispatch_async(g_queue, ^{
+		g_drawn = false;
+		[CATransaction begin];
+		[g_layer display];
+		[CATransaction commit];
+		[CATransaction flush];
+		// macOS does not draw a layer nobody can see (locked screen, hidden window), and mpv holds the next
+		// frame back until this one is taken: take it undrawn, or the video backs up behind it.
+		if (!g_drawn && g_render && (g_api.update(g_render) & UPDATE_FRAME)) skip_picture();
+	});
 }
 
 @interface PlayerLayer : CAOpenGLLayer
@@ -99,15 +114,14 @@ static void trace_picture(int width, int height) {
 - (CGLContextObj)copyCGLContextForPixelFormat:(CGLPixelFormatObj)format {
 	CGLContextObj context = [super copyCGLContextForPixelFormat:format];
 	CGLSetCurrentContext(context);
+	g_context = context;
 	GlInit init = {get_proc, NULL};
 	RenderParam parameters[] = {{PARAM_API_TYPE, "opengl"}, {PARAM_OPENGL_INIT, &init}, {0, NULL}};
 	if (g_api.create(&g_render, g_api.mpv, parameters) < 0) {
 		g_render = NULL;
 		return context;
 	}
-	CVDisplayLinkCreateWithActiveCGDisplays(&g_link);
-	CVDisplayLinkSetOutputCallback(g_link, on_vsync, NULL);
-	CVDisplayLinkStart(g_link);
+	g_api.on_update(g_render, display_layer, NULL);
 	// mpv can draw from here on: a file opened earlier would have found no place for its picture.
 	g_api.ready(g_api.user);
 	return context;
@@ -120,11 +134,12 @@ static void trace_picture(int width, int height) {
 	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
 	glGetIntegerv(GL_VIEWPORT, viewport);
 	GlFbo target = {fbo, viewport[2], viewport[3], 0};
-	// The display link already paces the frames, so render does not wait for the frame's time itself.
+	// mpv asks for the frame when it is due, so render does not wait for the frame's time itself.
 	int flip = 1, block = 0;
 	RenderParam parameters[] = {{PARAM_OPENGL_FBO, &target}, {PARAM_FLIP_Y, &flip}, {PARAM_BLOCK_FOR_TARGET_TIME, &block}, {0, NULL}};
 	g_api.render(g_render, parameters);
-	trace_picture(viewport[2], viewport[3]);
+	g_drawn = true;
+	trace_picture(fbo, viewport[2], viewport[3]);
 	glFlush();
 	g_api.report_swap(g_render);
 }
@@ -159,8 +174,7 @@ int player_macos_attach(void *nswindow, const PlayerApi *api) {
 	video.layer = layer;
 	video.wantsLayer = YES;
 	[host addSubview:video positioned:NSWindowBelow relativeTo:web];
-	atomic_store(&g_busy, true);
 	// The first display creates the OpenGL context and, in it, mpv's render context.
-	display_layer();
+	display_layer(NULL);
 	return 0;
 }
