@@ -180,6 +180,8 @@ pub fn run() {
 				player::player_seek,
 				player::player_set,
 				player::player_close,
+				player::player_audio_devices,
+				player::player_forget_failures,
 				$($extra)*
 			]
 		};

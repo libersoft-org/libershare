@@ -94,9 +94,161 @@ macro_rules! trace {
 		}
 	};
 }
-/// How long playing may stand still with nothing to wait for before the processor decodes the file.
+/// How long playing may stand still with nothing to wait for before the next way of decoding is tried.
 const NO_PICTURE_WAIT: Duration = Duration::from_secs(4);
 const PICTURE_CHECK: Duration = Duration::from_millis(500);
+/// How long a file with a chosen sound track may play with no sound output before something is done.
+const NO_SOUND_WAIT: Duration = Duration::from_secs(3);
+/// A way of decoding that failed for a kind of video in this many files is not tried for it again.
+const FAILURES_TO_REMEMBER: u32 = 2;
+/// The ways a graphics card can decode the picture, in the order they are tried.
+const DECODING_WAYS: &[&str] = if cfg!(windows) {
+	&["d3d11va", "nvdec-copy", "d3d12va-copy", "vulkan-copy"]
+} else if cfg!(target_os = "macos") {
+	&["videotoolbox"]
+} else {
+	&[
+		"rkmpp",
+		"vaapi",
+		"nvdec",
+		"vaapi-copy",
+		"nvdec-copy",
+		"vulkan-copy",
+	]
+};
+
+/// How the user wants files played: set on the settings page and passed with every file. Whatever
+/// the page sends is reduced to the values listed here; nothing of it reaches mpv as it came.
+#[derive(PartialEq, Debug)]
+struct PlayOptions {
+	/// The processor decodes, whatever the graphics card can do.
+	software: bool,
+	audio_device: String,
+	audio_channels: &'static str,
+	audio_passthrough: String,
+	audio_language: &'static str,
+}
+
+impl PlayOptions {
+	fn from_page(options: &serde_json::Value) -> Self {
+		let text = |name: &str| {
+			options
+				.get(name)
+				.and_then(|value| value.as_str())
+				.unwrap_or("")
+		};
+		let chosen: Vec<&str> = options
+			.get("audioPassthrough")
+			.and_then(|formats| formats.as_array())
+			.map(|formats| {
+				formats
+					.iter()
+					.filter_map(|format| format.as_str())
+					.collect()
+			})
+			.unwrap_or_default();
+		Self {
+			software: text("hardwareDecoding") == "off",
+			audio_device: text("audioDevice").to_string(),
+			audio_channels: match text("audioChannels") {
+				"stereo" => "stereo",
+				"5.1" => "5.1",
+				"7.1" => "7.1",
+				_ => "auto-safe",
+			},
+			audio_passthrough: ["ac3", "eac3", "dts", "dts-hd", "truehd"]
+				.into_iter()
+				.filter(|format| chosen.contains(format))
+				.collect::<Vec<_>>()
+				.join(","),
+			// The code of a language and the three-letter ones files name it by.
+			audio_language: match text("audioLanguage") {
+				"cs" => "cs,cze,ces",
+				"en" => "en,eng",
+				"sk" => "sk,slo,slk",
+				"de" => "de,ger,deu",
+				"fr" => "fr,fre,fra",
+				"es" => "es,spa",
+				"it" => "it,ita",
+				"pl" => "pl,pol",
+				_ => "",
+			},
+		}
+	}
+}
+
+/// The ways of decoding left to try after `failed`, the way that was in use. A way mpv did not name
+/// (`no`, or one that is not on the list) leaves none: only the processor is left then.
+fn ways_after(ways: &[String], failed: &str) -> Vec<String> {
+	match ways.iter().position(|way| way == failed) {
+		Some(index) => ways[index + 1..].to_vec(),
+		None => Vec::new(),
+	}
+}
+
+/// What a failure of a way of decoding is remembered under: the way and the kind of video, as the
+/// track list names it. The profile tells the bit depths and chroma kinds apart where the codec has
+/// them (HEVC Main, Main 10, Rext; H.264 High, High 10; VP9 Profile 0, 2); mpv lists no pixel format
+/// of the stream before it is decoded.
+fn failure_key(way: &str, track: &serde_json::Value) -> String {
+	let field = |name: &str| {
+		track
+			.get(name)
+			.and_then(|value| value.as_str())
+			.unwrap_or("?")
+	};
+	format!("{way}|{}|{}", field("codec"), field("codec-profile"))
+}
+
+/// Ways of decoding that failed, by `failure_key`, with the number of files they failed in. Kept in
+/// the app's data folder, and forgotten with a new version of the app: its libraries may do better.
+#[derive(Default)]
+struct Failures {
+	file: Option<PathBuf>,
+	counts: std::collections::HashMap<String, u32>,
+}
+
+impl Failures {
+	fn load(file: PathBuf, version: &str) -> Self {
+		let stored = std::fs::read_to_string(&file)
+			.ok()
+			.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+			.filter(|stored| stored.get("version").and_then(|value| value.as_str()) == Some(version));
+		let counts = stored
+			.as_ref()
+			.and_then(|stored| stored.get("failed"))
+			.and_then(|failed| failed.as_object())
+			.map(|failed| {
+				failed
+					.iter()
+					.filter_map(|(key, count)| Some((key.clone(), count.as_u64()? as u32)))
+					.collect()
+			})
+			.unwrap_or_default();
+		Self {
+			file: Some(file),
+			counts,
+		}
+	}
+
+	fn save(&self, version: &str) {
+		let Some(file) = &self.file else {
+			return;
+		};
+		let text = serde_json::json!({ "version": version, "failed": self.counts }).to_string();
+		if let Err(error) = std::fs::write(file, text) {
+			eprintln!("[player] could not write {}: {error}", file.display());
+		}
+	}
+
+	/// Whether the way failed often enough for this kind of video not to be tried again.
+	fn known(&self, key: &str) -> bool {
+		self
+			.counts
+			.get(key)
+			.is_some_and(|count| *count >= FAILURES_TO_REMEMBER)
+	}
+}
 
 macro_rules! mpv_api {
 	($($name:ident: $symbol:literal => $type:ty),* $(,)?) => {
@@ -338,8 +490,17 @@ struct Playing {
 	/// Since when playing has stood still with nothing to wait for, and where.
 	no_picture_since: Option<Instant>,
 	stood_at: f64,
-	/// The graphics card gave no picture for this file and the processor decodes it.
-	software: bool,
+	/// The ways of decoding by the graphics card still to be tried for this file, in order. With
+	/// none left the processor decodes it.
+	ways: Vec<String>,
+	/// The way in use was looked up among the remembered failures.
+	checked: bool,
+	/// Since when a file with a chosen sound track has played with no sound output, and how far
+	/// the way back to sound has got: 0 nothing tried, 1 the system's own output tried, 2 said.
+	silent_since: Option<Instant>,
+	sound_step: u8,
+	/// The sound track asked for when the file was opened, as mpv is told it.
+	sound_track: String,
 }
 
 impl Playing {
@@ -433,6 +594,7 @@ pub struct Core {
 	ready: AtomicBool,
 	seeking: Arc<Seeking>,
 	seek: Mutex<SeekState>,
+	failures: Mutex<Failures>,
 }
 
 // libmpv's client API may be called from any thread.
@@ -673,6 +835,7 @@ impl Core {
 			if watched.elapsed() >= PICTURE_CHECK {
 				watched = Instant::now();
 				self.watch_picture();
+				self.watch_sound();
 			}
 			if changed && reported.elapsed() >= REPORT_INTERVAL {
 				changed = false;
@@ -682,22 +845,24 @@ impl Core {
 		}
 	}
 
-	/// The picture is decoded by the graphics card where it can be; each list is tried in order.
-	/// Set again for every file, because a file the card could not decode switches it off.
-	fn choose_decoding(&self) {
-		let ways = if cfg!(windows) {
-			"d3d11va,nvdec-copy,d3d12va-copy,vulkan-copy"
-		} else if cfg!(target_os = "macos") {
-			"videotoolbox"
-		} else {
-			"rkmpp,vaapi,nvdec,vaapi-copy,nvdec-copy,vulkan-copy"
-		};
-		self.set_property("hwdec", ways);
+	/// The picture is decoded by the graphics card where it can be: mpv takes the first of the ways
+	/// left for the file that starts. Set again for every file and after every way that failed.
+	fn choose_decoding(&self, ways: &[String]) {
+		self.set_property(
+			"hwdec",
+			&if ways.is_empty() {
+				"no".to_string()
+			} else {
+				ways.join(",")
+			},
+		);
 		// A Rockchip decoder hands over 10-bit frames the graphics driver cannot show (a black
 		// picture); its own converter between the two makes them showable and keeps the 10 bits.
-		let rockchip = self
-			.property("decoder-list")
-			.is_some_and(|decoders| decoders.contains("_rkmpp"));
+		// The converter takes frames of that decoder only, so it goes away with it.
+		let rockchip = ways.iter().any(|way| way == "rkmpp")
+			&& self
+				.property("decoder-list")
+				.is_some_and(|decoders| decoders.contains("_rkmpp"));
 		self.set_property(
 			"vf",
 			if rockchip {
@@ -708,11 +873,47 @@ impl Core {
 		);
 	}
 
+	/// The video track mpv plays, as its track list describes it.
+	fn video_track(&self) -> Option<serde_json::Value> {
+		let tracks: serde_json::Value = serde_json::from_str(&self.property("track-list")?).ok()?;
+		tracks.as_array()?.iter().cloned().find(|track| {
+			track.get("type").and_then(|kind| kind.as_str()) == Some("video")
+				&& track
+					.get("selected")
+					.and_then(|selected| selected.as_bool())
+					== Some(true)
+		})
+	}
+
+	/// The way of decoding in use does not work for this file: the ways after it are left, and the
+	/// file is opened again where it stands. `count` says whether the failure is a new one to remember.
+	fn next_way(&self, failed: &str, key: Option<String>, count: bool) {
+		let ways = {
+			let mut playing = self.playing.lock().unwrap();
+			let Some(playing) = playing.as_mut() else {
+				return;
+			};
+			playing.ways = ways_after(&playing.ways, failed);
+			playing.no_picture_since = None;
+			playing.checked = false;
+			playing.ways.clone()
+		};
+		if let (true, Some(key)) = (count, key) {
+			let mut failures = self.failures.lock().unwrap();
+			*failures.counts.entry(key).or_insert(0) += 1;
+			failures.save(&self.app.package_info().version.to_string());
+		}
+		trace!("decoding by {failed} gives no picture: what is left is {ways:?}");
+		self.choose_decoding(&ways);
+		self.load(Some(self.number("time-pos").unwrap_or(0.0)));
+	}
+
 	/// A hardware decoder that takes a stream it cannot decode gives neither a picture nor an error
 	/// (measured: 12-bit and 4:4:4 HEVC on RK3588): it swallows the whole file and playing stands
 	/// still. A file with a picture that stands still for a while although nothing is paused, nothing
-	/// is being waited for from the backend and the end was not reached is decoded by the processor
-	/// instead.
+	/// is being waited for from the backend and the end was not reached goes to the next way of
+	/// decoding, at last to the processor. A way that failed like that for the same kind of video
+	/// before is left at once, without the wait.
 	fn watch_picture(&self) {
 		let position = self.number("time-pos").unwrap_or(0.0);
 		let idle = self.property("vid").is_some_and(|track| track != "no")
@@ -720,30 +921,129 @@ impl Core {
 			&& !self.flag("paused-for-cache")
 			&& !self.flag("eof-reached")
 			&& self.seeking.reading.load(Ordering::SeqCst) == 0;
-		{
-			let mut playing = self.playing.lock().unwrap();
-			let Some(playing) = playing.as_mut().filter(|playing| !playing.software) else {
+		let way = self.property("hwdec-current").unwrap_or_default();
+		let key = self.video_track().map(|track| failure_key(&way, &track));
+		// Whether the way in use is given up, and whether that is a new failure to count.
+		let failed = {
+			let mut guard = self.playing.lock().unwrap();
+			let Some(playing) = guard.as_mut().filter(|playing| !playing.ways.is_empty()) else {
 				return;
 			};
-			if !idle || position != playing.stood_at {
+			let in_use = !way.is_empty() && way != "no" && key.is_some();
+			let known = in_use
+				&& !playing.checked
+				&& key
+					.as_ref()
+					.is_some_and(|key| self.failures.lock().unwrap().known(key));
+			playing.checked |= in_use;
+			if known {
+				Some(false)
+			} else if !idle || position != playing.stood_at {
 				playing.stood_at = position;
 				playing.no_picture_since = None;
+				None
+			} else {
+				let stood = playing
+					.no_picture_since
+					.get_or_insert_with(Instant::now)
+					.elapsed();
+				(stood >= NO_PICTURE_WAIT).then_some(true)
+			}
+		};
+		match failed {
+			Some(true) => trace!("playing stands still at {position:.1} s with nothing to wait for"),
+			Some(false) => trace!("decoding by {way} failed for this kind of video before"),
+			None => return,
+		}
+		self.next_way(&way, key, failed == Some(true));
+	}
+
+	/// A file with a sound track that plays for a while with no sound output: the output named in
+	/// the settings could not be opened, or the machine has none. mpv then drops the track and plays
+	/// on silent, so the track being chosen says nothing; the output being there does. The system's
+	/// own output is tried once, with everything decoded; if that gives no sound either, the page
+	/// says so and the film goes on silent. A file with sound only ends with an error instead and
+	/// is handled there.
+	fn watch_sound(&self) {
+		let silent = !self.flag("pause")
+			&& !self.flag("paused-for-cache")
+			&& !self.flag("eof-reached")
+			&& self.number("time-pos").is_some()
+			&& self
+				.property("track-list")
+				.is_some_and(|tracks| tracks.contains(r#""type":"audio""#))
+			&& self.property("current-ao").is_none();
+		let (step, session_id, sound_track) = {
+			let mut guard = self.playing.lock().unwrap();
+			let Some(playing) = guard.as_mut().filter(|playing| playing.sound_step < 2) else {
+				return;
+			};
+			if !silent {
+				playing.silent_since = None;
 				return;
 			}
 			if playing
-				.no_picture_since
+				.silent_since
 				.get_or_insert_with(Instant::now)
 				.elapsed()
-				< NO_PICTURE_WAIT
+				< NO_SOUND_WAIT
 			{
 				return;
 			}
-			playing.software = true;
+			playing.silent_since = None;
+			playing.sound_step += 1;
+			(
+				playing.sound_step,
+				playing.session_id.clone(),
+				playing.sound_track.clone(),
+			)
+		};
+		if step == 1 {
+			trace!("the file has sound and nothing plays it: the system's own output is tried");
+			self.choose_sound(&PlayOptions::from_page(&serde_json::Value::Null));
+			self.set_property("aid", &sound_track);
+			self.load(Some(self.number("time-pos").unwrap_or(0.0)));
+		} else {
+			self.emit(serde_json::json!({ "type": "silent", "sessionID": session_id }));
 		}
-		trace!("playing stands still at {position:.1} s with nothing to wait for: the processor decodes");
-		self.set_property("hwdec", "no");
-		self.set_property("vf", "");
-		self.load(Some(self.number("time-pos").unwrap_or(0.0)));
+	}
+
+	/// What the settings say about the sound, told to mpv before the file is loaded. A device the
+	/// machine no longer has is not passed on: the system's own choice plays then.
+	fn choose_sound(&self, options: &PlayOptions) {
+		// Listing the devices asks the system; with no device chosen there is nothing to look up.
+		let device = if options.audio_device.is_empty() || options.audio_device == "auto" {
+			"auto".to_string()
+		} else {
+			self
+				.audio_devices()
+				.into_iter()
+				.map(|(name, _)| name)
+				.find(|name| *name == options.audio_device)
+				.unwrap_or_else(|| "auto".into())
+		};
+		self.set_property("audio-device", &device);
+		self.set_property("audio-channels", options.audio_channels);
+		self.set_property("audio-spdif", &options.audio_passthrough);
+		self.set_property("alang", options.audio_language);
+	}
+
+	/// The sound outputs mpv can play to: the name mpv knows each by and the one to show.
+	fn audio_devices(&self) -> Vec<(String, String)> {
+		let text = |device: &serde_json::Value, name: &str| {
+			device
+				.get(name)
+				.and_then(|value| value.as_str())
+				.unwrap_or_default()
+				.to_string()
+		};
+		self
+			.property("audio-device-list")
+			.and_then(|list| serde_json::from_str::<Vec<serde_json::Value>>(&list).ok())
+			.unwrap_or_default()
+			.iter()
+			.map(|device| (text(device, "name"), text(device, "description")))
+			.collect()
 	}
 
 	fn create(
@@ -769,6 +1069,13 @@ impl Core {
 			ready: AtomicBool::new(false),
 			seeking: Arc::default(),
 			seek: Mutex::default(),
+			failures: Mutex::new(match app.path().app_data_dir() {
+				Ok(folder) => Failures::load(
+					folder.join("player-decoding.json"),
+					&app.package_info().version.to_string(),
+				),
+				Err(_) => Failures::default(),
+			}),
 		});
 		// Nothing but the opened stream: no configuration, scripts, network helpers, or files beside it.
 		for (name, value) in [
@@ -875,7 +1182,8 @@ fn track_choice(remembered: Option<u32>) -> String {
 }
 
 /// Play a media session opened by the page. `size` is the file's size the session reported;
-/// `start`, `audio` and `subtitles` are what was remembered when the file was played before.
+/// `start`, `audio` and `subtitles` are what was remembered when the file was played before,
+/// `options` what the settings say about decoding and sound.
 #[tauri::command]
 pub fn player_open(
 	window: WebviewWindow,
@@ -885,6 +1193,7 @@ pub fn player_open(
 	start: Option<f64>,
 	audio: Option<u32>,
 	subtitles: Option<u32>,
+	options: Option<serde_json::Value>,
 ) -> Result<(), String> {
 	require_main(&window)?;
 	if session_id.is_empty()
@@ -892,11 +1201,18 @@ pub fn player_open(
 			.bytes()
 			.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 		|| start.is_some_and(|start| !start.is_finite() || start < 0.0)
-		|| audio == Some(0)
 	{
 		return Err("INVALID_INPUT_TYPE".into());
 	}
+	// Sound cannot be "off" the way subtitles can: a remembered 0 is the file's own choice.
+	let audio = audio.filter(|track| *track > 0);
 	let core = player.core(&window)?;
+	let options = PlayOptions::from_page(&options.unwrap_or_default());
+	let ways: Vec<String> = if options.software {
+		Vec::new()
+	} else {
+		DECODING_WAYS.iter().map(|way| way.to_string()).collect()
+	};
 	*core.playing.lock().unwrap() = Some(Playing {
 		session_id,
 		size,
@@ -905,13 +1221,18 @@ pub fn player_open(
 		started: false,
 		no_picture_since: None,
 		stood_at: 0.0,
-		software: false,
+		ways: ways.clone(),
+		checked: false,
+		silent_since: None,
+		sound_step: 0,
+		sound_track: track_choice(audio),
 	});
 	core.set_property("pause", "no");
 	// Set for every file: a track chosen in the file before would otherwise be taken in this one too.
 	core.set_property("aid", &track_choice(audio));
 	core.set_property("sid", &track_choice(subtitles));
-	core.choose_decoding();
+	core.choose_sound(&options);
+	core.choose_decoding(&ways);
 	if core.ready.load(Ordering::SeqCst) {
 		core.load(None);
 	}
@@ -952,6 +1273,47 @@ pub fn player_set(
 	}
 }
 
+/// The sound outputs the player can play to, for the settings page: `name` is what the setting
+/// keeps, `description` what is shown.
+#[tauri::command]
+pub fn player_audio_devices(
+	window: WebviewWindow,
+	player: tauri::State<'_, Player>,
+) -> Result<Vec<serde_json::Value>, String> {
+	require_main(&window)?;
+	let devices = player.core(&window)?.audio_devices();
+	Ok(
+		devices
+			.into_iter()
+			.map(|(name, description)| serde_json::json!({ "name": name, "description": description }))
+			.collect(),
+	)
+}
+
+/// Forget which ways of decoding failed: all of them are tried again from the next file on.
+#[tauri::command]
+pub fn player_forget_failures(
+	window: WebviewWindow,
+	player: tauri::State<'_, Player>,
+) -> Result<(), String> {
+	require_main(&window)?;
+	let app = window.app_handle();
+	match player.started() {
+		Some(core) => {
+			let mut failures = core.failures.lock().unwrap();
+			failures.counts.clear();
+			failures.save(&app.package_info().version.to_string());
+		}
+		// Nothing was played since the app started: what an earlier run remembered is in its file.
+		None => {
+			if let Ok(folder) = app.path().app_data_dir() {
+				let _ = std::fs::remove_file(folder.join("player-decoding.json"));
+			}
+		}
+	}
+	Ok(())
+}
+
 #[tauri::command]
 pub fn player_close(window: WebviewWindow, player: tauri::State<'_, Player>) -> Result<(), String> {
 	require_main(&window)?;
@@ -972,6 +1334,80 @@ mod tests {
 
 	fn generation(seeking: &Seeking) -> u64 {
 		seeking.generation.load(Ordering::SeqCst)
+	}
+
+	#[test]
+	fn settings_from_the_page_reach_mpv_only_as_known_values() {
+		let options = PlayOptions::from_page(&serde_json::json!({
+			"hardwareDecoding": "off",
+			"audioDevice": "pulse/speakers",
+			"audioChannels": "5.1",
+			"audioPassthrough": ["dts", "ac3", "mp3", 7, "ac3,truehd"],
+			"audioLanguage": "cs",
+		}));
+		assert_eq!(
+			options,
+			PlayOptions {
+				software: true,
+				audio_device: "pulse/speakers".into(),
+				audio_channels: "5.1",
+				audio_passthrough: "ac3,dts".into(),
+				audio_language: "cs,cze,ces",
+			}
+		);
+		for nothing in [
+			serde_json::Value::Null,
+			serde_json::json!({ "audioChannels": "9.9,script", "audioLanguage": "xx;quit", "audioPassthrough": "ac3", "hardwareDecoding": 1 }),
+		] {
+			let options = PlayOptions::from_page(&nothing);
+			assert!(!options.software);
+			assert_eq!(
+				(
+					options.audio_channels,
+					options.audio_passthrough.as_str(),
+					options.audio_language
+				),
+				("auto-safe", "", "")
+			);
+		}
+	}
+
+	#[test]
+	fn the_ways_after_a_failed_one_are_left_and_none_after_one_mpv_did_not_name() {
+		let ways: Vec<String> = ["rkmpp", "vaapi", "vaapi-copy"].map(String::from).to_vec();
+		assert_eq!(ways_after(&ways, "rkmpp"), ["vaapi", "vaapi-copy"]);
+		assert_eq!(ways_after(&ways, "vaapi-copy"), Vec::<String>::new());
+		assert_eq!(ways_after(&ways, "no"), Vec::<String>::new());
+		assert_eq!(ways_after(&ways, ""), Vec::<String>::new());
+	}
+
+	#[test]
+	fn a_way_is_left_out_for_a_kind_of_video_once_it_failed_in_two_files_and_until_the_app_changes() {
+		let folder = std::env::temp_dir().join(format!("player-failures-{}", std::process::id()));
+		std::fs::create_dir_all(&folder).unwrap();
+		let file = folder.join("player-decoding.json");
+		let track = serde_json::json!({ "codec": "hevc", "codec-profile": "Rext", "demux-w": 1920 });
+		let key = failure_key("rkmpp", &track);
+		assert_eq!(key, "rkmpp|hevc|Rext");
+		assert_eq!(
+			failure_key("vaapi", &serde_json::json!({ "codec": "h264" })),
+			"vaapi|h264|?"
+		);
+
+		let mut failures = Failures::load(file.clone(), "1.0.0");
+		for _ in 0..FAILURES_TO_REMEMBER {
+			assert!(!failures.known(&key));
+			*failures.counts.entry(key.clone()).or_insert(0) += 1;
+			failures.save("1.0.0");
+		}
+		assert!(Failures::load(file.clone(), "1.0.0").known(&key));
+		assert!(!Failures::load(file.clone(), "1.0.0").known("vaapi|hevc|Rext|yuv420p12le"));
+		// A new version of the app brings its libraries along: what failed before is tried again.
+		assert!(!Failures::load(file.clone(), "1.0.1").known(&key));
+		// A file that is not what was written is nothing remembered, not an error.
+		std::fs::write(&file, "{ not json").unwrap();
+		assert!(!Failures::load(file, "1.0.0").known(&key));
+		std::fs::remove_dir_all(folder).unwrap();
 	}
 
 	#[test]
