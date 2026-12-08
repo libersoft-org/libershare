@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream';
 import { ErrorCodes } from '@shared';
-import { IPC_KIND, IPC_VERSION, IPC_MAX_PAYLOAD_SIZE, encodeIpcFrame, IpcFrameDecoder, type IpcFrame, type IpcKind } from '@shared/ipc-frame.ts';
+import { IPC_KIND, IPC_VERSION, IPC_MAX_PAYLOAD_SIZE, IPC_FRAGMENT_SIZE, encodeIpcFrame, IpcFrameDecoder, type IpcFrame, type IpcKind } from '@shared/ipc-frame.ts';
 import type { APIClient } from './client.ts';
 
 const MAX_SESSIONS = 16;
@@ -35,7 +35,8 @@ function unsent(message: string): Error {
 export class StdioTransport {
 	private readonly decoder = new IpcFrameDecoder();
 	private readonly sessions = new Map<number, Session>();
-	private readonly queue: Array<{ session: number; bytes: Uint8Array }> = [];
+	/** Frames to write; `offset` is how much of the payload is out, `owner` the window session a close removes it with. */
+	private readonly queue: Array<{ kind: IpcKind; session: number; owner: number; payload: Uint8Array; offset: number }> = [];
 	private queuedBytes = 0;
 	private writing = false;
 	private ended = false;
@@ -222,8 +223,10 @@ export class StdioTransport {
 		client.active = false;
 		this.sessions.delete(client.id);
 		for (let index = this.queue.length - 1; index >= 0; index--) {
-			if (this.queue[index]!.session !== client.id) continue;
-			this.queuedBytes -= this.queue[index]!.bytes.length;
+			const frame = this.queue[index]!;
+			// A frame partly written is finished: the app would otherwise keep its first pieces for good.
+			if (frame.owner !== client.id || frame.offset > 0) continue;
+			this.queuedBytes -= 9 + frame.payload.length;
 			this.queue.splice(index, 1);
 		}
 		this.callbacks.close(client);
@@ -233,34 +236,46 @@ export class StdioTransport {
 	private enqueue(kind: IpcKind, session: number, payload: Uint8Array = new Uint8Array(0)): boolean {
 		const size = 9 + payload.length;
 		if (this.ended || this.queue.length >= MAX_QUEUED_FRAMES || this.queuedBytes + size > MAX_QUEUED_BYTES) return false;
-		const bytes = encodeIpcFrame(kind, session, payload);
 		// Request and read ids share the field with window sessions but belong to none: closing a
 		// window that happens to carry the same number must not take their frames out of the queue.
-		this.queue.push({ session: kind === IPC_KIND.HostRequest || kind === IPC_KIND.MediaData ? 0 : session, bytes });
-		this.queuedBytes += bytes.length;
+		this.queue.push({ kind, session, owner: kind === IPC_KIND.HostRequest || kind === IPC_KIND.MediaData ? 0 : session, payload, offset: 0 });
+		this.queuedBytes += size;
 		this.pump();
 		return true;
 	}
 
+	/** Writes one piece: of the oldest answer to the player if one waits, of the oldest frame otherwise. */
 	private pump(): void {
 		if (this.writing || this.ended) return;
-		const next = this.queue.shift();
+		// A long frame for a window goes out in pieces, and what the player reads goes between them, not behind it.
+		const index = Math.max(
+			0,
+			this.queue.findIndex(frame => frame.kind === IPC_KIND.MediaData)
+		);
+		const next = this.queue[index];
 		if (!next) {
 			for (const resolve of this.idleWaiters) resolve();
 			this.idleWaiters.clear();
 			return;
 		}
+		let last = true;
+		const written = (): void => {
+			if (last) this.queuedBytes = Math.max(0, this.queuedBytes - 9 - next.payload.length);
+			this.writing = false;
+		};
 		this.writing = true;
 		try {
-			this.output.write(next.bytes, error => {
-				this.queuedBytes = Math.max(0, this.queuedBytes - next.bytes.length);
-				this.writing = false;
+			const piece = encodeIpcFrame(next.kind, next.session, next.payload, next.offset);
+			next.offset += IPC_FRAGMENT_SIZE;
+			last = next.offset >= next.payload.length;
+			if (last) this.queue.splice(index, 1);
+			this.output.write(piece, error => {
+				written();
 				if (error) this.finish(true);
 				else this.pump();
 			});
 		} catch {
-			this.queuedBytes = Math.max(0, this.queuedBytes - next.bytes.length);
-			this.writing = false;
+			written();
 			this.finish(true);
 		}
 	}

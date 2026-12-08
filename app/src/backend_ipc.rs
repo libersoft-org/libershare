@@ -8,6 +8,15 @@ use tauri::{Emitter, Manager, WebviewWindow};
 const MAX_PAYLOAD: usize = 128 * 1024 * 1024;
 const MAX_BODY: usize = MAX_PAYLOAD + 5;
 const MAX_QUEUED: usize = 32;
+/// Version of the pipe's framing, which the backend names when it is ready.
+const VERSION: u8 = 2;
+/// The most payload one piece on the pipe carries. A longer frame goes in several pieces, and
+/// pieces of other frames may come between them.
+const FRAGMENT: usize = 256 * 1024;
+/// Set in the kind byte of a piece that is not the last one of its frame.
+const MORE: u8 = 0x80;
+/// Frames that may be under way at once from the backend; it needs two.
+const MAX_UNFINISHED: usize = 4;
 const ACK_TIMEOUT: Duration = Duration::from_secs(15);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(35);
@@ -197,6 +206,27 @@ impl BridgeState {
 			}
 		}
 	}
+
+	/// The frame to write a piece of next, and how much of its payload is out. What the player
+	/// asks goes first: it passes between the pieces of the long frame under way (`current`)
+	/// instead of waiting behind all of it.
+	fn next_write(&mut self, current: &mut Option<(WriteJob, usize)>) -> Option<(WriteJob, usize)> {
+		let asked = |job: &WriteJob| matches!(job.body[0], MEDIA_READ | MEDIA_CANCEL);
+		if let Some(index) = self.queue.iter().position(asked) {
+			return self.queue.remove(index).map(|job| (job, 0));
+		}
+		if current.is_some() {
+			return current.take();
+		}
+		let job = self.queue.pop_front()?;
+		if job.body[0] == OPEN {
+			let id = frame_session(&job.body);
+			if let Some(session) = self.session.as_mut().filter(|s| s.id == id) {
+				session.open_sent = true;
+			}
+		}
+		Some((job, 0))
+	}
 }
 
 struct Inner {
@@ -225,7 +255,7 @@ fn read_frame(reader: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
 	}
 	reader.read_exact(&mut prefix[1..])?;
 	let length = u32::from_be_bytes(prefix) as usize;
-	if !(5..=MAX_BODY).contains(&length) {
+	if !(5..=5 + FRAGMENT).contains(&length) {
 		return Err(io::Error::new(
 			io::ErrorKind::InvalidData,
 			"invalid IPC frame length",
@@ -234,6 +264,49 @@ fn read_frame(reader: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
 	let mut body = vec![0; length];
 	reader.read_exact(&mut body)?;
 	Ok(Some(body))
+}
+
+/// Puts a piece read from the pipe to the frame it belongs to and gives the frame out once its
+/// last piece is in. Pieces of different frames may alternate.
+fn join_piece(
+	unfinished: &mut HashMap<(u8, u32), Vec<u8>>,
+	mut piece: Vec<u8>,
+) -> io::Result<Option<Vec<u8>>> {
+	let more = piece[0] & MORE != 0;
+	piece[0] &= !MORE;
+	let key = (piece[0], frame_session(&piece));
+	let body = match unfinished.remove(&key) {
+		Some(mut body) => {
+			body.extend_from_slice(&piece[5..]);
+			body
+		}
+		None => piece,
+	};
+	if body.len() > MAX_BODY || (more && unfinished.len() >= MAX_UNFINISHED) {
+		return Err(io::Error::new(
+			io::ErrorKind::InvalidData,
+			"invalid IPC frame pieces",
+		));
+	}
+	if more {
+		unfinished.insert(key, body);
+		return Ok(None);
+	}
+	Ok(Some(body))
+}
+
+/// Writes the piece of a frame that starts at `offset` of its payload and returns where the next
+/// piece starts: the length of the payload after the last one.
+fn write_piece(writer: &mut impl Write, body: &[u8], offset: usize) -> io::Result<usize> {
+	let payload = &body[5..];
+	let end = payload.len().min(offset + FRAGMENT);
+	let mut piece = Vec::with_capacity(9 + end - offset);
+	piece.extend_from_slice(&((5 + end - offset) as u32).to_be_bytes());
+	piece.push(body[0] | if end < payload.len() { MORE } else { 0 });
+	piece.extend_from_slice(&body[1..5]);
+	piece.extend_from_slice(&payload[offset..end]);
+	writer.write_all(&piece)?;
+	Ok(end)
 }
 
 pub fn is_app_url(url: &tauri::Url) -> bool {
@@ -386,51 +459,69 @@ impl BackendBridge {
 		let _ = self.0.child.lock().unwrap().kill();
 	}
 
+	/// The end of a frame's way out: its place in the queue's limits is free and its sender learns how it went.
+	fn written(&self, job: WriteJob, sent: bool) {
+		{
+			let mut state = self.0.state.lock().unwrap();
+			state.queued_bytes -= job.body.len();
+			state.queued_frames -= 1;
+		}
+		if let Some(done) = job.done {
+			let _ = done.send(if sent { Ok(()) } else { Err("BACKEND_FAILED") });
+		}
+		self.0.changed.notify_all();
+	}
+
 	fn write_loop(&self, mut stdin: std::process::ChildStdin) {
+		// The long frame whose pieces are being written, and how much of its payload is out.
+		let mut current: Option<(WriteJob, usize)> = None;
 		loop {
-			let job = {
+			let next = {
 				let mut state = self.0.state.lock().unwrap();
-				while state.queue.is_empty() && state.shutdown.is_none() && !state.exited && !state.failed {
+				while state.queue.is_empty()
+					&& current.is_none()
+					&& state.shutdown.is_none()
+					&& !state.exited
+					&& !state.failed
+				{
 					state = self.0.changed.wait(state).unwrap();
 				}
-				if state.exited || state.failed || state.queue.is_empty() {
+				if state.exited || state.failed {
+					None
+				} else {
+					state.next_write(&mut current)
+				}
+			};
+			let Some((job, offset)) = next else {
+				if let Some((job, _)) = current {
+					self.written(job, false);
+				}
+				return;
+			};
+			let length = job.body.len() - 5;
+			let mut end = write_piece(&mut stdin, &job.body, offset);
+			// Only a frame of the window is long, and one such frame is under way at a time. What the
+			// player asks is a single piece; were it ever longer, it goes out whole before anything else.
+			while current.is_some() && matches!(end, Ok(end) if end < length) {
+				end = end.and_then(|end| write_piece(&mut stdin, &job.body, end));
+			}
+			match end {
+				Ok(end) if end < length => current = Some((job, end)),
+				Ok(_) => self.written(job, true),
+				Err(_) => {
+					self.written(job, false);
+					self.fatal();
 					return;
 				}
-				let job = state.queue.pop_front().unwrap();
-				if job.body[0] == OPEN {
-					if let Some(session) = state
-						.session
-						.as_mut()
-						.filter(|s| s.id == frame_session(&job.body))
-					{
-						session.open_sent = true;
-					}
-				}
-				job
-			};
-			let result = stdin
-				.write_all(&(job.body.len() as u32).to_be_bytes())
-				.and_then(|_| stdin.write_all(&job.body));
-			{
-				let mut state = self.0.state.lock().unwrap();
-				state.queued_bytes -= job.body.len();
-				state.queued_frames -= 1;
-			}
-			if let Some(done) = job.done {
-				let _ = done.send(result.as_ref().map(|_| ()).map_err(|_| "BACKEND_FAILED"));
-			}
-			self.0.changed.notify_all();
-			if result.is_err() {
-				self.fatal();
-				return;
 			}
 		}
 	}
 
 	fn read_loop(&self, mut stdout: std::process::ChildStdout) {
+		let mut unfinished = HashMap::new();
 		loop {
-			let body = match read_frame(&mut stdout) {
-				Ok(Some(body)) => body,
+			let piece = match read_frame(&mut stdout) {
+				Ok(Some(piece)) => piece,
 				Ok(None) => {
 					if self.0.state.lock().unwrap().shutdown.is_none() {
 						self.fatal();
@@ -442,9 +533,17 @@ impl BackendBridge {
 					return;
 				}
 			};
+			let body = match join_piece(&mut unfinished, piece) {
+				Ok(Some(body)) => body,
+				Ok(None) => continue,
+				Err(_) => {
+					self.fatal();
+					return;
+				}
+			};
 			let session = frame_session(&body);
 			match body[0] {
-				READY if session == 0 && body[5..] == [1] => {
+				READY if session == 0 && body[5..] == [VERSION] => {
 					let mut state = self.0.state.lock().unwrap();
 					if state.ready {
 						drop(state);
@@ -869,6 +968,79 @@ mod tests {
 		assert!(read_frame(&mut io::Cursor::new([0, 0])).is_err());
 		assert!(read_frame(&mut io::Cursor::new([0, 0, 0, 5, TEXT])).is_err());
 		assert!(read_frame(&mut io::Cursor::new([])).unwrap().is_none());
+	}
+
+	#[test]
+	fn a_long_frame_goes_in_pieces_and_is_joined_with_another_frame_between_them() {
+		let mut long = vec![TEXT, 0, 0, 0, 4];
+		long.extend((0..2 * FRAGMENT + 3).map(|index| (index % 251) as u8));
+		let short = [MEDIA_DATA, 0, 0, 0, 4, 0, 7];
+		let mut pipe = Vec::new();
+		let first = write_piece(&mut pipe, &long, 0).unwrap();
+		assert_eq!(first, FRAGMENT);
+		assert_eq!(pipe[4], TEXT | MORE);
+		assert_eq!(write_piece(&mut pipe, &short, 0).unwrap(), 2);
+		let second = write_piece(&mut pipe, &long, first).unwrap();
+		assert_eq!(
+			write_piece(&mut pipe, &long, second).unwrap(),
+			long.len() - 5
+		);
+		assert_eq!(pipe.len(), long.len() + short.len() + 4 * 4 + 2 * 5);
+
+		let mut reader = io::Cursor::new(pipe);
+		let mut unfinished = HashMap::new();
+		let mut frames = Vec::new();
+		while let Some(piece) = read_frame(&mut reader).unwrap() {
+			assert!(piece.len() <= 5 + FRAGMENT);
+			frames.extend(join_piece(&mut unfinished, piece).unwrap());
+		}
+		assert!(unfinished.is_empty());
+		assert_eq!(frames.len(), 2);
+		assert_eq!(frames[0], short);
+		assert!(frames[1] == long);
+	}
+
+	#[test]
+	fn pieces_of_more_frames_than_the_backend_sends_at_once_are_refused() {
+		let mut unfinished = HashMap::new();
+		for session in 1..=MAX_UNFINISHED as u8 {
+			assert!(
+				join_piece(&mut unfinished, vec![TEXT | MORE, 0, 0, 0, session, b'x'])
+					.unwrap()
+					.is_none()
+			);
+		}
+		assert!(join_piece(&mut unfinished, vec![TEXT | MORE, 0, 0, 0, 9, b'x']).is_err());
+		// A piece of a frame that is already under way is still taken.
+		assert_eq!(
+			join_piece(&mut unfinished, vec![TEXT, 0, 0, 0, 1, b'y']).unwrap(),
+			Some(vec![TEXT, 0, 0, 0, 1, b'x', b'y'])
+		);
+	}
+
+	#[test]
+	fn what_the_player_asks_passes_the_long_frame_under_way() {
+		let mut state = active_state();
+		let (done, _receiver) = mpsc::channel();
+		let mut long = vec![TEXT, 0, 0, 0, 2];
+		long.resize(5 + 3 * FRAGMENT, b'a');
+		state.enqueue_data(&long, done).unwrap();
+		let mut current = None;
+		let (job, offset) = state.next_write(&mut current).unwrap();
+		assert_eq!((job.body[0], offset), (TEXT, 0));
+		// Its first piece is out; the player asks while the rest waits.
+		current = Some((job, FRAGMENT));
+		let read = state.start_read("{}").unwrap();
+		state.queue_media(MEDIA_CANCEL, read, &[]);
+		for kind in [MEDIA_READ, MEDIA_CANCEL] {
+			let (job, offset) = state.next_write(&mut current).unwrap();
+			assert_eq!((job.body[0], offset), (kind, 0));
+			assert!(current.is_some());
+		}
+		let (job, offset) = state.next_write(&mut current).unwrap();
+		assert_eq!((job.body[0], offset), (TEXT, FRAGMENT));
+		assert!(current.is_none());
+		assert!(state.next_write(&mut current).is_none());
 	}
 
 	#[test]

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { PassThrough, Writable } from 'node:stream';
 import { CodedError, ErrorCodes } from '@shared';
-import { IPC_KIND, IpcFrameDecoder, encodeIpcFrame, type IpcFrame } from '@shared/ipc-frame.ts';
+import { IPC_FRAGMENT_SIZE, IPC_KIND, IPC_MAX_PAYLOAD_SIZE, IpcFrameDecoder, encodeIpcFrame, type IpcFrame } from '@shared/ipc-frame.ts';
+import type { APIClient } from '../../../src/api/client.ts';
 import { StdioTransport } from '../../../src/api/stdio-transport.ts';
 
 type Read = (sessionID: string, offset: number, length: number, signal: AbortSignal) => Promise<Uint8Array>;
@@ -114,6 +115,81 @@ describe('media reads of the desktop app', () => {
 		const decoder = new IpcFrameDecoder();
 		const answers = written.flatMap(chunk => decoder.push(chunk)).filter(frame => frame.kind === IPC_KIND.MediaData);
 		expect(answers.map(frame => [frame.session, Buffer.from(frame.payload.subarray(1)).toString()])).toEqual([[5, 'kept']]);
+	});
+
+	/** A transport whose every write waits for the test, the way a slow app holds the pipe. */
+	function slowHarness() {
+		const input = new PassThrough();
+		const written: Buffer[] = [];
+		const waiting: Array<() => void> = [];
+		const output = new Writable({
+			write(chunk: Buffer, _encoding, done): void {
+				written.push(chunk);
+				waiting.push(done);
+			},
+		});
+		let window: APIClient | undefined;
+		const transport = new StdioTransport({ open: client => (window = client), close: () => {}, message: async () => {}, disconnect: () => {}, mediaRead: async () => Buffer.from('now') }, input, output);
+		transport.start();
+		transport.ready();
+		const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+		/** Lets the writes that wait finish, one at a time, until nothing more is written. */
+		const drain = async (): Promise<void> => {
+			while (waiting.length) {
+				waiting.shift()!();
+				await tick();
+			}
+		};
+		return { input, written, waiting, tick, drain, window: () => window! };
+	}
+
+	it('writes the answer of a read between the pieces of the longest frame a window can get', async () => {
+		const h = slowHarness();
+		h.input.write(encodeIpcFrame(IPC_KIND.Open, 1));
+		await h.tick();
+		await h.drain();
+		expect(h.window().send('a'.repeat(IPC_MAX_PAYLOAD_SIZE))).toBe(true);
+		await h.tick();
+		// The first piece of the long frame is under way when the player asks.
+		expect(h.waiting.length).toBe(1);
+		const before = h.written.length;
+		h.input.write(encodeIpcFrame(IPC_KIND.MediaRead, 9, Buffer.from(JSON.stringify({ sessionID: 's1', offset: 0, length: 3 }))));
+		await h.tick();
+		h.waiting.shift()!();
+		await h.tick();
+		const next = new IpcFrameDecoder().push(h.written[before]!);
+		expect(next.map(frame => [frame.kind, frame.session, Buffer.from(frame.payload.subarray(1)).toString()])).toEqual([[IPC_KIND.MediaData, 9, 'now']]);
+		await h.drain();
+		expect(Math.max(...h.written.map(chunk => chunk.length))).toBe(9 + IPC_FRAGMENT_SIZE);
+		const decoder = new IpcFrameDecoder();
+		const frames = h.written.flatMap(chunk => decoder.push(chunk));
+		decoder.finish();
+		expect(frames.map(frame => frame.kind)).toEqual([IPC_KIND.Ready, IPC_KIND.Opened, IPC_KIND.MediaData, IPC_KIND.Text]);
+		const long = frames[3]!.payload;
+		expect(long.length).toBe(IPC_MAX_PAYLOAD_SIZE);
+		expect(long.every(byte => byte === 97)).toBe(true);
+	});
+
+	it('finishes a frame that is partly written when its window closes', async () => {
+		const h = slowHarness();
+		h.input.write(encodeIpcFrame(IPC_KIND.Open, 1));
+		await h.tick();
+		await h.drain();
+		h.window().send('b'.repeat(3 * IPC_FRAGMENT_SIZE));
+		h.window().send('never sent');
+		await h.tick();
+		h.input.write(encodeIpcFrame(IPC_KIND.Close, 1));
+		await h.tick();
+		await h.drain();
+		const decoder = new IpcFrameDecoder();
+		const frames = h.written.flatMap(chunk => decoder.push(chunk));
+		decoder.finish();
+		expect(frames.map(frame => [frame.kind, frame.payload.length])).toEqual([
+			[IPC_KIND.Ready, 1],
+			[IPC_KIND.Opened, 0],
+			[IPC_KIND.Text, 3 * IPC_FRAGMENT_SIZE],
+			[IPC_KIND.Close, 0],
+		]);
 	});
 
 	for (const [name, payload] of [

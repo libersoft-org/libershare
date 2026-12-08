@@ -1,8 +1,17 @@
 import { MAX_API_MESSAGE_SIZE } from './product.ts';
 
-export const IPC_VERSION: number = 1;
+export const IPC_VERSION: number = 2;
 export const IPC_HEADER_SIZE: number = 5;
 export const IPC_MAX_PAYLOAD_SIZE: number = MAX_API_MESSAGE_SIZE;
+/**
+ * The most payload one piece on the pipe carries. A longer frame goes in several pieces, and pieces
+ * of other frames may come between them: a piece under way is all that a waiting frame waits for.
+ */
+export const IPC_FRAGMENT_SIZE: number = 256 * 1024;
+/** Set in the kind byte of a piece that is not the last one of its frame. */
+const MORE = 0x80;
+/** Frames that may be under way at once in one direction; a sender needs two. */
+const MAX_UNFINISHED_FRAMES = 4;
 /**
  * `HostRequest` goes from the backend to the desktop app and `HostReply` back, under the same
  * request id in the session field: work only the app process may do, such as macOS Wi-Fi, whose
@@ -62,11 +71,17 @@ export function encodeIpcBody(kind: IpcKind, session: number, payload: Uint8Arra
 	return body;
 }
 
-export function encodeIpcFrame(kind: IpcKind, session: number, payload: Uint8Array = new Uint8Array()): Uint8Array {
+/**
+ * One piece of a frame as it goes over the pipe: the payload from `offset`, at most IPC_FRAGMENT_SIZE
+ * of it. The next piece starts IPC_FRAGMENT_SIZE further; a frame that fits goes in this one piece.
+ */
+export function encodeIpcFrame(kind: IpcKind, session: number, payload: Uint8Array = new Uint8Array(), offset: number = 0): Uint8Array {
 	validateEnvelope(kind, session, payload);
-	const frame = new Uint8Array(4 + IPC_HEADER_SIZE + payload.byteLength);
+	const part = payload.subarray(offset, offset + IPC_FRAGMENT_SIZE);
+	const frame = new Uint8Array(4 + IPC_HEADER_SIZE + part.byteLength);
 	new DataView(frame.buffer).setUint32(0, frame.byteLength - 4);
-	writeBody(frame.subarray(4), kind, session, payload);
+	writeBody(frame.subarray(4), kind, session, part);
+	if (offset + part.byteLength < payload.byteLength) frame[4]! |= MORE;
 	return frame;
 }
 
@@ -81,12 +96,44 @@ export function decodeIpcBody(body: Uint8Array): IpcFrame {
 	};
 }
 
-/** Lengths are checked before allocation; partial reads never change frame boundaries. */
+/**
+ * Lengths are checked before allocation; partial reads never change frame boundaries. A frame sent
+ * in pieces is given out whole once its last piece is in.
+ */
 export class IpcFrameDecoder {
 	private readonly prefix = new Uint8Array(4);
 	private prefixBytes = 0;
 	private body: Uint8Array | null = null;
 	private bodyBytes = 0;
+	/** Payload pieces of the frames under way, by kind and session. */
+	private readonly unfinished = new Map<string, { pieces: Uint8Array[]; bytes: number }>();
+
+	/** The frame a piece completes, if it is the last one of its frame. */
+	private join(body: Uint8Array): IpcFrame | undefined {
+		const more = (body[0]! & MORE) !== 0;
+		body[0]! &= ~MORE;
+		const piece = decodeIpcBody(body);
+		const key = `${piece.kind}:${piece.session}`;
+		const frame = this.unfinished.get(key);
+		if (!frame) {
+			if (!more) return piece;
+			if (this.unfinished.size >= MAX_UNFINISHED_FRAMES) throw new Error('Too many unfinished IPC frames');
+			this.unfinished.set(key, { pieces: [piece.payload], bytes: piece.payload.byteLength });
+			return undefined;
+		}
+		frame.pieces.push(piece.payload);
+		frame.bytes += piece.payload.byteLength;
+		if (frame.bytes > IPC_MAX_PAYLOAD_SIZE) throw new RangeError('Invalid IPC frame length');
+		if (more) return undefined;
+		this.unfinished.delete(key);
+		const payload = new Uint8Array(frame.bytes);
+		let offset = 0;
+		for (const part of frame.pieces) {
+			payload.set(part, offset);
+			offset += part.byteLength;
+		}
+		return { kind: piece.kind, session: piece.session, payload };
+	}
 
 	push(chunk: Uint8Array): IpcFrame[] {
 		const frames: IpcFrame[] = [];
@@ -99,7 +146,7 @@ export class IpcFrameDecoder {
 				offset += count;
 				if (this.prefixBytes !== 4) continue;
 				const size = new DataView(this.prefix.buffer).getUint32(0);
-				validateBodySize(size);
+				if (size < IPC_HEADER_SIZE || size > IPC_HEADER_SIZE + IPC_FRAGMENT_SIZE) throw new RangeError('Invalid IPC frame length');
 				this.body = new Uint8Array(size);
 				this.bodyBytes = 0;
 			}
@@ -108,7 +155,8 @@ export class IpcFrameDecoder {
 			this.bodyBytes += count;
 			offset += count;
 			if (this.bodyBytes === this.body.byteLength) {
-				frames.push(decodeIpcBody(this.body));
+				const frame = this.join(this.body);
+				if (frame) frames.push(frame);
 				this.body = null;
 				this.bodyBytes = 0;
 				this.prefixBytes = 0;
@@ -118,6 +166,6 @@ export class IpcFrameDecoder {
 	}
 
 	finish(): void {
-		if (this.prefixBytes !== 0 || this.body !== null) throw new Error('Truncated IPC frame');
+		if (this.prefixBytes !== 0 || this.body !== null || this.unfinished.size > 0) throw new Error('Truncated IPC frame');
 	}
 }
