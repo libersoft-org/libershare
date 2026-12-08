@@ -331,8 +331,10 @@ LDDWRAPPER
 	MEDIA_DIR="media-libs/dist/$BUILD_OS-$BUILD_ARCH"
 	if [ -f "$MEDIA_DIR/LICENSES.txt" ]; then
 		if [ "$BUILD_OS" = "macos" ]; then
-			_media_files=$(for _lib in "$MEDIA_DIR"/*.dylib; do printf '"Frameworks/%s":"%s",' "$(basename "$_lib")" "$_lib"; done)
-			printf '{"bundle":{"macOS":{"files":{%s"Resources/media-libs/LICENSES.txt":"%s"}}}}\n' "$_media_files" "$MEDIA_DIR/LICENSES.txt" >tauri.media.conf.json
+			# As frameworks, not as plain files: Tauri signs those with the app's identity, and macOS
+			# loads no library into a signed app that another identity signed.
+			_media_files=$(for _lib in "$MEDIA_DIR"/*.dylib; do printf '"%s",' "$_lib"; done)
+			printf '{"bundle":{"macOS":{"frameworks":[%s],"files":{"Resources/media-libs/LICENSES.txt":"%s"}}}}\n' "${_media_files%,}" "$MEDIA_DIR/LICENSES.txt" >tauri.media.conf.json
 		else
 			printf '{"bundle":{"resources":{"%s/*":"media-libs/"}}}\n' "$MEDIA_DIR" >tauri.media.conf.json
 		fi
