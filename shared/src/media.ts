@@ -16,6 +16,27 @@ export interface MediaOpenRequest {
 	mode: MediaMode;
 }
 
+/**
+ * Where the user left a file and the tracks they chose for it. Kept on this node only: it is never
+ * part of what a node shares.
+ */
+export interface MediaProgress {
+	/** Seconds from the start; null to start from the beginning (never played, or played to the end). */
+	position: number | null;
+	/** The player's number of the chosen audio track; null for the file's own choice. */
+	audio: number | null;
+	/** The player's number of the chosen subtitle track, 0 for subtitles off; null for the file's own choice. */
+	subtitles: number | null;
+}
+
+/** Parameters of `media.progress`: what the player of a session reports while it plays. */
+export interface MediaProgressRequest extends MediaProgress {
+	sessionID: string;
+	position: number;
+	/** Length of the file in seconds; a position near it means the file was played to the end. */
+	duration: number;
+}
+
 /** A session as `media.open` returns it. */
 export interface MediaSessionInfo {
 	sessionID: string;
@@ -31,6 +52,8 @@ export interface MediaSessionInfo {
 	temporary: boolean;
 	/** The backend ends a session it has not heard from for this long. */
 	leaseMs: number;
+	/** What was remembered when this file was played before; null when nothing was. */
+	resume: MediaProgress | null;
 }
 
 /** Where a session's reads stand. `stalled`: a read has made no progress for a while, and keeps waiting. */

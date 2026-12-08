@@ -551,6 +551,7 @@ export class APIServer {
 			'media.keepalive': _media.keepalive,
 			'media.status': _media.status,
 			'media.close': _media.close,
+			'media.progress': _media.progress,
 			'media.setKeep': _media.setKeep,
 			// Datasets
 			'datasets.getDatasets': _datasets.getDatasets,

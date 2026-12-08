@@ -1,5 +1,5 @@
 import { type Database } from 'bun:sqlite';
-import { type LISHid } from '@shared';
+import { type LISHid, type MediaProgress } from '@shared';
 import { getInternalID } from './lishs-schema.ts';
 
 /**
@@ -50,4 +50,16 @@ export function getUnpreparedFiles(db: Database, lishID: LISHid): number[] {
 	if (internalID === null) return [];
 	const files = db.query<{ prepared: number }, [number]>('SELECT prepared FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
 	return files.flatMap((file, index) => (file.prepared ? [] : [index]));
+}
+
+/** Where playing of the file at `path` stopped and the tracks chosen for it; null when nothing is remembered. */
+export function getPlayProgress(db: Database, lishID: LISHid, path: string): MediaProgress | null {
+	return db.query<MediaProgress, [string, string]>('SELECT position, audio, subtitles FROM lishs_play_progress WHERE id_lishs = (SELECT id FROM lishs WHERE lish_id = ?) AND path = ?').get(lishID, path);
+}
+
+/** Remembers where playing of the file at `path` stopped and its tracks; a LISH that is not stored remembers nothing. */
+export function setPlayProgress(db: Database, lishID: LISHid, path: string, progress: MediaProgress): void {
+	const internalID = getInternalID(db, lishID);
+	if (internalID === null) return;
+	db.run('INSERT OR REPLACE INTO lishs_play_progress (id_lishs, path, position, audio, subtitles) VALUES (?, ?, ?, ?, ?)', [internalID, path, progress.position, progress.audio, progress.subtitles]);
 }

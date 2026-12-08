@@ -268,6 +268,51 @@ describe('MediaSessions life', () => {
 	});
 });
 
+describe('MediaSessions progress', () => {
+	it('hands the next session of a file the position and the tracks its player reported', async () => {
+		const t = await setup({}, true);
+		const first = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		expect(first.resume).toBeNull();
+		t.sessions.progress({ sessionID: first.sessionID, position: 754.5, duration: 5400, audio: 2, subtitles: 0 });
+		t.sessions.close(first.sessionID);
+		const second = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		expect(second.resume).toEqual({ position: 754.5, audio: 2, subtitles: 0 });
+	});
+
+	it('starts from the beginning after the first seconds or the end, and still keeps the tracks', async () => {
+		const t = await setup({}, true);
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		for (const position of [0, 4.9, 5391, 5400]) {
+			t.sessions.progress({ sessionID: s.sessionID, position: 300, duration: 5400, audio: null, subtitles: null });
+			t.sessions.progress({ sessionID: s.sessionID, position, duration: 5400, audio: 3, subtitles: null });
+			expect(t.data.getPlayProgress(ID, 'film.mkv')).toEqual({ position: null, audio: 3, subtitles: null });
+		}
+		t.sessions.progress({ sessionID: s.sessionID, position: 5390, duration: 5400, audio: null, subtitles: 1 });
+		expect(t.data.getPlayProgress(ID, 'film.mkv')).toEqual({ position: 5390, audio: null, subtitles: 1 });
+	});
+
+	it('counts as a sign of life of the session and refuses what is not a position or a track', async () => {
+		const t = await setup({ leaseMs: 80 }, true);
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		for (let report = 0; report < 4; report++) {
+			await Bun.sleep(40);
+			t.sessions.progress({ sessionID: s.sessionID, position: 60, duration: 600, audio: null, subtitles: null });
+		}
+		expect(t.sessions.has(s.sessionID)).toBe(true);
+		const bad = (request: object): unknown => {
+			try {
+				t.sessions.progress({ sessionID: s.sessionID, position: 60, duration: 600, audio: null, subtitles: null, ...request });
+			} catch (error) {
+				return (error as CodedError).code;
+			}
+			return 'accepted';
+		};
+		for (const request of [{ position: -1 }, { position: Number.NaN }, { duration: Number.POSITIVE_INFINITY }, { audio: 1.5 }, { audio: -1 }, { subtitles: 'no' }, { position: '60' }]) expect(bad(request)).toBe(ErrorCodes.INVALID_INPUT_TYPE);
+		expect(bad({ sessionID: 'no-such-session' })).toBe(ErrorCodes.MEDIA_SESSION_NOT_FOUND);
+		expect(t.data.getPlayProgress(ID, 'film.mkv')).toEqual({ position: 60, audio: null, subtitles: null });
+	});
+});
+
 describe('MediaSessions reset', () => {
 	it('ends every session with a reason, releases their downloads and takes new sessions afterwards', async () => {
 		const t = await setup();

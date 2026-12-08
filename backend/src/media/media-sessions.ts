@@ -1,4 +1,4 @@
-import { CodedError, ErrorCodes, MEDIA_MODES, type ChunkID, type ErrorCode, type IStoredLISH, type LISHid, type MediaEndedEvent, type MediaMode, type MediaOpenRequest, type MediaSessionInfo, type MediaSessionStatus, type MediaStalledEvent } from '@shared';
+import { CodedError, ErrorCodes, MEDIA_MODES, type ChunkID, type ErrorCode, type IStoredLISH, type LISHid, type MediaEndedEvent, type MediaMode, type MediaOpenRequest, type MediaProgressRequest, type MediaSessionInfo, type MediaSessionStatus, type MediaStalledEvent } from '@shared';
 import { useDataset, type DatasetUse } from '../api/busy.ts';
 import type { ChunkReader, DataServer } from '../lish/data-server.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
@@ -100,6 +100,9 @@ interface Session {
 }
 
 const EMPTY = new Uint8Array(0);
+/** Playing goes on where it stopped only from this many seconds in, and only this far before the end. */
+const RESUME_AFTER_S = 5;
+const RESUME_BEFORE_END_S = 10;
 
 /**
  * Media sessions: verified bytes of one file of a LISH for a player, while the file may still be
@@ -184,7 +187,8 @@ export class MediaSessions {
 				this.sessions.set(session.id, session);
 				use.signal.addEventListener('abort', () => this.end(session, ErrorCodes.MEDIA_SOURCE_CHANGED), { once: true });
 				const temporary = this.deps.dataServer.getMediaState(lishID as LISHid) === 'temporary';
-				return { sessionID: session.id, lishID, fileIndex, mode: session.mode, path: session.path, size: session.size, temporary, leaseMs: this.limits.leaseMs };
+				const resume = this.deps.dataServer.getPlayProgress(lishID as LISHid, session.path);
+				return { sessionID: session.id, lishID, fileIndex, mode: session.mode, path: session.path, size: session.size, temporary, leaseMs: this.limits.leaseMs, resume };
 			} catch (error) {
 				use.release();
 				if (!this.hasSession(lishID as LISHid)) {
@@ -278,6 +282,22 @@ export class MediaSessions {
 		const session = this.sessions.get(sessionID);
 		if (!session) throw new CodedError(ErrorCodes.MEDIA_SESSION_NOT_FOUND, sessionID);
 		session.lastSeen = Date.now();
+	}
+
+	/**
+	 * The player says where it is and which tracks are chosen; kept for the next time the file is
+	 * played. A position in the first seconds or the last ones means "from the beginning": nobody
+	 * wants to be put back to the closing titles or to the second before the first picture.
+	 */
+	progress(request: MediaProgressRequest): void {
+		const { sessionID, position, duration, audio, subtitles } = request;
+		const session = this.sessions.get(sessionID);
+		if (!session) throw new CodedError(ErrorCodes.MEDIA_SESSION_NOT_FOUND, sessionID);
+		const track = (value: unknown): value is number | null => value === null || (Number.isSafeInteger(value) && (value as number) >= 0);
+		if (!Number.isFinite(position) || position < 0 || !Number.isFinite(duration) || duration < 0 || !track(audio) || !track(subtitles)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'media.progress');
+		session.lastSeen = Date.now();
+		const resumable = position >= RESUME_AFTER_S && position <= duration - RESUME_BEFORE_END_S;
+		this.deps.dataServer.setPlayProgress(session.lishID, session.path, { position: resumable ? position : null, audio, subtitles });
 	}
 
 	status(sessionID: string): MediaSessionStatus {

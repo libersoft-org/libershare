@@ -111,6 +111,19 @@ function createLISHsSchema(db: Database): void {
 		)
 	`);
 
+	// Where playing of a file stopped and the tracks chosen for it. Private to this node, never part of
+	// what is shared. Keyed by path, so it outlives the file rows, which are rewritten with the manifest.
+	db.run(`
+		CREATE TABLE IF NOT EXISTS lishs_play_progress (
+			id_lishs        INTEGER NOT NULL REFERENCES lishs(id) ON DELETE CASCADE,
+			path            TEXT NOT NULL,
+			position        REAL,
+			audio           INTEGER,
+			subtitles       INTEGER,
+			PRIMARY KEY (id_lishs, path)
+		)
+	`);
+
 	db.run('CREATE INDEX IF NOT EXISTS idx_lishs_files_id_lishs ON lishs_files(id_lishs)');
 	db.run('CREATE INDEX IF NOT EXISTS idx_lishs_chunks_id_lishs_files ON lishs_chunks(id_lishs_files)');
 	db.run('CREATE INDEX IF NOT EXISTS idx_lishs_chunks_checksum ON lishs_chunks(checksum)');

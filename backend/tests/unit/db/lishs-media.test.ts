@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { addLISH, changeMediaState, getLishsInMediaState, getMediaState, getUnpreparedFiles, setAllFilesPrepared, setFilePrepared } from '../../../src/db/lishs.ts';
+import { addLISH, changeMediaState, deleteLISH, getLishsInMediaState, getMediaState, getPlayProgress, getUnpreparedFiles, setAllFilesPrepared, setFilePrepared, setPlayProgress } from '../../../src/db/lishs.ts';
 import { initLISHsTables } from '../../../src/db/lishs-schema.ts';
 import { createTestDB, createTestLISH } from '../helpers/fixtures.ts';
 import type { ChunkID, LISHid } from '@shared';
@@ -49,6 +49,33 @@ function addLISHWithoutPrepared(db: Database): void {
 	db.run("INSERT INTO lishs (lish_id, name, chunk_size, checksum_algo) VALUES (?, 'old', 1024, 'sha256')", [ID]);
 	db.run("INSERT INTO lishs_files (id_lishs, path, size) VALUES (1, 'one.mkv', 10)");
 }
+
+describe('where playing of a file stopped', () => {
+	let db: Database;
+	beforeEach(() => {
+		db = createTestDB();
+		addLISH(db, createTestLISH({ id: ID, files }));
+	});
+
+	it('is remembered per file, replaced by the next report, and outlives the manifest being stored again', () => {
+		expect(getPlayProgress(db, ID, 'one.mkv')).toBeNull();
+		setPlayProgress(db, ID, 'one.mkv', { position: 12.5, audio: 2, subtitles: 0 });
+		setPlayProgress(db, ID, 'two.mkv', { position: null, audio: null, subtitles: 3 });
+		setPlayProgress(db, ID, 'one.mkv', { position: 80, audio: 2, subtitles: null });
+		expect(getPlayProgress(db, ID, 'one.mkv')).toEqual({ position: 80, audio: 2, subtitles: null });
+		expect(getPlayProgress(db, ID, 'two.mkv')).toEqual({ position: null, audio: null, subtitles: 3 });
+		addLISH(db, createTestLISH({ id: ID, files }));
+		expect(getPlayProgress(db, ID, 'one.mkv')).toEqual({ position: 80, audio: 2, subtitles: null });
+	});
+
+	it('goes with its LISH, and nothing is remembered for a LISH that is not stored', () => {
+		setPlayProgress(db, ID, 'one.mkv', { position: 5, audio: null, subtitles: null });
+		setPlayProgress(db, 'not-stored' as LISHid, 'one.mkv', { position: 5, audio: null, subtitles: null });
+		expect(getPlayProgress(db, 'not-stored' as LISHid, 'one.mkv')).toBeNull();
+		deleteLISH(db, ID);
+		expect(db.query<{ rows: number }, []>('SELECT COUNT(*) AS rows FROM lishs_play_progress').get()).toEqual({ rows: 0 });
+	});
+});
 
 describe('files left out of a partial download', () => {
 	let db: Database;

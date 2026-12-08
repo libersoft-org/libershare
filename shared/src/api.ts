@@ -1,6 +1,6 @@
 import { type NetworkStatus, type NetworkNodeInfo, type NetworkInfo, type PeerListEntry, type PeerLishEntry, type IPeerLishDetail, type ILISHFileInspectionResult, type LishSearchResult, type Dataset, type FsInfo, type FsListResult, type IPathExistsResult, type IWriteResult, type ILISHListResult, type ISettingsImportResult, type SuccessResponse, type SetLISHNetworkEnabledResponse, type CreateLISHResponse, type ImportLISHResponse, type DownloadResponse, type FactoryResetResponse, type LISHNetworkConfig, type LISHNetworkDefinition, type IStoredLISH, type ILISHDetail, type ILISH, type LISHSortField, type SortOrder, type CompressionAlgorithm, type BootstrapStatus } from './index.ts';
 import { CodedError, ErrorCodes } from './errors.ts';
-import type { MediaMode, MediaOpenRequest, MediaSessionInfo, MediaSessionStatus } from './media.ts';
+import type { MediaMode, MediaOpenRequest, MediaProgressRequest, MediaSessionInfo, MediaSessionStatus } from './media.ts';
 import { toNetworkMutationResponse, type NetworkMutationResponse } from './network-mutation.ts';
 
 type EventCallback = (data: any) => void;
@@ -627,6 +627,11 @@ class MediaAPI {
 	/** Keep data that was fetched only for playing: it becomes an ordinary download. */
 	setKeep(lishID: string): Promise<SuccessResponse> {
 		return this.client.call<SuccessResponse>('media.setKeep', { lishID });
+	}
+
+	/** Remember where playing stands and the chosen tracks, for the next time the file is played. */
+	progress(request: MediaProgressRequest): Promise<SuccessResponse> {
+		return this.client.call<SuccessResponse>('media.progress', request);
 	}
 }
 

@@ -1,4 +1,4 @@
-import { type LISHid, type MediaOpenRequest, type MediaSessionInfo, type MediaSessionStatus, type SuccessResponse } from '@shared';
+import { type LISHid, type MediaOpenRequest, type MediaProgressRequest, type MediaSessionInfo, type MediaSessionStatus, type SuccessResponse } from '@shared';
 import type { DataServer } from '../lish/data-server.ts';
 import { MediaSessions, type MediaLimits, type MediaSource } from '../media/media-sessions.ts';
 import { Utils } from '../utils.ts';
@@ -12,6 +12,8 @@ export interface MediaHandlers {
 	keepalive: (p: { sessionID: string }) => SuccessResponse;
 	status: (p: { sessionID: string }) => MediaSessionStatus;
 	close: (p: { sessionID: string }) => SuccessResponse;
+	/** Where the player of a session is and which tracks are chosen, remembered for the next time. */
+	progress: (p: MediaProgressRequest) => SuccessResponse;
 	/** Keep data that was fetched only for playing: it becomes an ordinary download. */
 	setKeep: (p: { lishID: string }) => Promise<SuccessResponse>;
 	/** The sessions themselves, for the byte transport and for shutdown. Not a WS endpoint. */
@@ -53,5 +55,11 @@ export function initMediaHandlers(dataServer: DataServer, source: MediaSource, b
 		return { success: true };
 	}
 
-	return { open, keepalive, status, close, setKeep, sessions };
+	function progress(p: MediaProgressRequest): SuccessResponse {
+		assert(p, ['sessionID', 'position', 'duration']);
+		sessions.progress({ sessionID: p.sessionID, position: p.position, duration: p.duration, audio: p.audio ?? null, subtitles: p.subtitles ?? null });
+		return { success: true };
+	}
+
+	return { open, keepalive, status, close, progress, setKeep, sessions };
 }
