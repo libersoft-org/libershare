@@ -1056,20 +1056,7 @@ impl Core {
 
 	/// The sound outputs mpv can play to: the name mpv knows each by and the one to show.
 	fn audio_devices(&self) -> Vec<(String, String)> {
-		let text = |device: &serde_json::Value, name: &str| {
-			device
-				.get(name)
-				.and_then(|value| value.as_str())
-				.unwrap_or_default()
-				.to_string()
-		};
-		self
-			.property("audio-device-list")
-			.and_then(|list| serde_json::from_str::<Vec<serde_json::Value>>(&list).ok())
-			.unwrap_or_default()
-			.iter()
-			.map(|device| (text(device, "name"), text(device, "description")))
-			.collect()
+		parse_audio_devices(self.property("audio-device-list").as_deref())
 	}
 
 	fn create(
@@ -1295,21 +1282,103 @@ pub fn player_set(
 	if !["pause", "volume", "mute", "aid", "sid"].contains(&name.as_str()) {
 		return Err("INVALID_INPUT_TYPE".into());
 	}
-	match player.started() {
-		Some(core) if core.set_property(&name, &value) < 0 => Err("INVALID_INPUT_TYPE".into()),
-		_ => Ok(()),
+	let Some(core) = player.started() else {
+		return Ok(());
+	};
+	if core.set_property(&name, &value) < 0 {
+		return Err("INVALID_INPUT_TYPE".into());
 	}
+	if name == "aid" {
+		if let Some(playing) = core.playing.lock().unwrap().as_mut() {
+			playing.sound_track = value;
+		}
+	}
+	Ok(())
+}
+
+/// The sound outputs of this machine as a libmpv of its own lists them, for a settings page opened
+/// before anything was played: the player itself (and its picture under the page) is not started for it.
+fn list_audio_devices(app: &tauri::AppHandle) -> Result<Vec<(String, String)>, String> {
+	// Never unloaded: FFmpeg and the sound libraries mpv pulled in may leave threads and exit
+	// handlers behind, and the player loads the same library when it starts anyway.
+	let api = std::mem::ManuallyDrop::new(load_api(app)?);
+	let mpv = unsafe { (api.create)() };
+	if mpv.is_null() {
+		return Err("mpv_create failed".into());
+	}
+	let set = |name: &str, value: &str| unsafe {
+		(api.set_option_string)(mpv, text(name).as_ptr(), text(value).as_ptr());
+	};
+	for (name, value) in [
+		("config", "no"),
+		("terminal", "no"),
+		("idle", "yes"),
+		("vo", "null"),
+	] {
+		set(name, value);
+	}
+	let list = unsafe {
+		if (api.initialize)(mpv) < 0 {
+			(api.terminate_destroy)(mpv);
+			return Err("mpv_initialize failed".into());
+		}
+		let value = (api.get_property_string)(mpv, text("audio-device-list").as_ptr());
+		let owned = (!value.is_null()).then(|| CStr::from_ptr(value).to_string_lossy().into_owned());
+		if !value.is_null() {
+			(api.free)(value as *mut c_void);
+		}
+		(api.terminate_destroy)(mpv);
+		owned
+	};
+	Ok(parse_audio_devices(list.as_deref()))
+}
+
+/// The devices of mpv's `audio-device-list`: the name mpv knows each by and the one to show.
+fn parse_audio_devices(list: Option<&str>) -> Vec<(String, String)> {
+	let text = |device: &serde_json::Value, name: &str| {
+		device
+			.get(name)
+			.and_then(|value| value.as_str())
+			.unwrap_or_default()
+			.to_string()
+	};
+	list
+		.and_then(|list| serde_json::from_str::<Vec<serde_json::Value>>(list).ok())
+		.unwrap_or_default()
+		.iter()
+		.map(|device| (text(device, "name"), text(device, "description")))
+		.collect()
+}
+
+/// The devices as the settings page lists them. mpv on macOS lists each output twice, through Core
+/// Audio and through AVFoundation, under the same description; the user could not tell the two
+/// apart, so an output is shown once, by the way listed first.
+fn shown_devices(devices: Vec<(String, String)>) -> Vec<(String, String)> {
+	let mut seen = std::collections::HashSet::new();
+	devices
+		.into_iter()
+		.filter(|(name, description)| {
+			seen.insert(if description.is_empty() {
+				name.clone()
+			} else {
+				description.clone()
+			})
+		})
+		.collect()
 }
 
 /// The sound outputs the player can play to, for the settings page: `name` is what the setting
-/// keeps, `description` what is shown.
-#[tauri::command]
+/// keeps, `description` what is shown. Not on the window's thread: asking the system takes a while.
+#[tauri::command(async)]
 pub fn player_audio_devices(
 	window: WebviewWindow,
 	player: tauri::State<'_, Player>,
 ) -> Result<Vec<serde_json::Value>, String> {
 	require_main(&window)?;
-	let devices = player.core(&window)?.audio_devices();
+	let devices = shown_devices(match player.started() {
+		Some(core) => core.audio_devices(),
+		None => list_audio_devices(window.app_handle())?,
+	});
 	Ok(
 		devices
 			.into_iter()
@@ -1407,6 +1476,44 @@ mod tests {
 		assert_eq!(ways_after(&ways, "vaapi-copy"), Vec::<String>::new());
 		assert_eq!(ways_after(&ways, "no"), Vec::<String>::new());
 		assert_eq!(ways_after(&ways, ""), Vec::<String>::new());
+	}
+
+	#[test]
+	fn the_devices_mpv_lists_are_read_by_name_and_description_and_nothing_else_breaks_it() {
+		let list = r#"[{"name":"auto","description":"Autoselect device"},{"name":"pulse/hdmi","description":"HDMI"},{"description":"no name"}]"#;
+		assert_eq!(
+			parse_audio_devices(Some(list)),
+			[
+				("auto".to_string(), "Autoselect device".to_string()),
+				("pulse/hdmi".into(), "HDMI".into()),
+				("".into(), "no name".into())
+			]
+		);
+		assert!(parse_audio_devices(None).is_empty());
+		assert!(parse_audio_devices(Some("not json")).is_empty());
+	}
+
+	#[test]
+	fn an_output_mpv_reaches_two_ways_is_shown_once() {
+		let device = |name: &str, description: &str| (name.to_string(), description.to_string());
+		assert_eq!(
+			shown_devices(vec![
+				device("auto", "Autoselect device"),
+				device("coreaudio/BuiltInSpeakerDevice", "MacBook Pro Speakers"),
+				device("coreaudio/Display", "Display"),
+				device("avfoundation/BuiltInSpeakerDevice", "MacBook Pro Speakers"),
+				device("avfoundation/Display", "Display"),
+				device("alsa/hw:0", ""),
+				device("alsa/hw:1", ""),
+			]),
+			[
+				device("auto", "Autoselect device"),
+				device("coreaudio/BuiltInSpeakerDevice", "MacBook Pro Speakers"),
+				device("coreaudio/Display", "Display"),
+				device("alsa/hw:0", ""),
+				device("alsa/hw:1", ""),
+			]
+		);
 	}
 
 	#[test]
