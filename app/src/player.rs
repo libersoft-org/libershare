@@ -495,11 +495,18 @@ struct Playing {
 	ways: Vec<String>,
 	/// The way in use was looked up among the remembered failures.
 	checked: bool,
-	/// Since when a file with a chosen sound track has played with no sound output, and how far
-	/// the way back to sound has got: 0 nothing tried, 1 the system's own output tried, 2 said.
+	/// A way that was left because playing stood still with it, remembered as failed only once the
+	/// next way plays: a picture that stood still for another reason must not cost the card a codec.
+	/// With where playing stood: it counts once playing has got a second past that point.
+	unconfirmed_failure: Option<(String, f64)>,
+	/// Since when a file with a sound track has played with no sound output, and how far the way back
+	/// to sound has got: 0 nothing tried, 1 the system's own output tried, 2 said.
 	silent_since: Option<Instant>,
 	sound_step: u8,
-	/// The sound track asked for when the file was opened, as mpv is told it.
+	/// The settings named a sound output of their own: one more try, with the system's, makes sense.
+	own_sound_output: bool,
+	/// The sound track the user wants, as mpv is told it: the one the file was opened with, or the
+	/// one picked in the controls since. mpv's own `aid` says "no" after the output failed.
 	sound_track: String,
 }
 
@@ -896,13 +903,9 @@ impl Core {
 			playing.ways = ways_after(&playing.ways, failed);
 			playing.no_picture_since = None;
 			playing.checked = false;
+			playing.unconfirmed_failure = key.filter(|_| count).map(|key| (key, playing.stood_at));
 			playing.ways.clone()
 		};
-		if let (true, Some(key)) = (count, key) {
-			let mut failures = self.failures.lock().unwrap();
-			*failures.counts.entry(key).or_insert(0) += 1;
-			failures.save(&self.app.package_info().version.to_string());
-		}
 		trace!("decoding by {failed} gives no picture: what is left is {ways:?}");
 		self.choose_decoding(&ways);
 		self.load(Some(self.number("time-pos").unwrap_or(0.0)));
@@ -924,21 +927,31 @@ impl Core {
 		let way = self.property("hwdec-current").unwrap_or_default();
 		let key = self.video_track().map(|track| failure_key(&way, &track));
 		// Whether the way in use is given up, and whether that is a new failure to count.
-		let failed = {
+		let (failed, confirmed) = {
 			let mut guard = self.playing.lock().unwrap();
-			let Some(playing) = guard.as_mut().filter(|playing| !playing.ways.is_empty()) else {
+			let Some(playing) = guard.as_mut() else {
 				return;
 			};
-			let in_use = !way.is_empty() && way != "no" && key.is_some();
+			// Playing moves on after a way was left: that way really was what held it.
+			// A reload starts at a key frame before that point, so only moving past it shows playing.
+			let confirmed = match playing.unconfirmed_failure {
+				Some((_, at)) if idle && position > at + 1.0 => {
+					playing.unconfirmed_failure.take().map(|(key, _)| key)
+				}
+				_ => None,
+			};
+			// Only a way of the list can be left: with none in use (mpv decodes on the processor by
+			// itself) a picture that stands still has another cause, which no other way would mend.
+			let in_use = playing.ways.iter().any(|candidate| *candidate == way) && key.is_some();
 			let known = in_use
 				&& !playing.checked
 				&& key
 					.as_ref()
 					.is_some_and(|key| self.failures.lock().unwrap().known(key));
 			playing.checked |= in_use;
-			if known {
+			let failed = if known {
 				Some(false)
-			} else if !idle || position != playing.stood_at {
+			} else if !in_use || !idle || position != playing.stood_at {
 				playing.stood_at = position;
 				playing.no_picture_since = None;
 				None
@@ -948,8 +961,15 @@ impl Core {
 					.get_or_insert_with(Instant::now)
 					.elapsed();
 				(stood >= NO_PICTURE_WAIT).then_some(true)
-			}
+			};
+			(failed, confirmed)
 		};
+		if let Some(key) = confirmed {
+			trace!("playing moves with the next way: {key} is remembered as failed");
+			let mut failures = self.failures.lock().unwrap();
+			*failures.counts.entry(key).or_insert(0) += 1;
+			failures.save(&self.app.package_info().version.to_string());
+		}
 		match failed {
 			Some(true) => trace!("playing stands still at {position:.1} s with nothing to wait for"),
 			Some(false) => trace!("decoding by {way} failed for this kind of video before"),
@@ -973,12 +993,13 @@ impl Core {
 				.property("track-list")
 				.is_some_and(|tracks| tracks.contains(r#""type":"audio""#))
 			&& self.property("current-ao").is_none();
-		let (step, session_id, sound_track) = {
+		let (step, session_id, track) = {
 			let mut guard = self.playing.lock().unwrap();
 			let Some(playing) = guard.as_mut().filter(|playing| playing.sound_step < 2) else {
 				return;
 			};
-			if !silent {
+			// A film the user turned the sound off for is silent on purpose.
+			if !silent || playing.sound_track == "no" {
 				playing.silent_since = None;
 				return;
 			}
@@ -991,7 +1012,12 @@ impl Core {
 				return;
 			}
 			playing.silent_since = None;
-			playing.sound_step += 1;
+			// With the system's own output chosen already there is nothing else to try.
+			playing.sound_step = if playing.own_sound_output && playing.sound_step == 0 {
+				1
+			} else {
+				2
+			};
 			(
 				playing.sound_step,
 				playing.session_id.clone(),
@@ -999,9 +1025,9 @@ impl Core {
 			)
 		};
 		if step == 1 {
-			trace!("the file has sound and nothing plays it: the system's own output is tried");
+			trace!("the file has sound and its output plays nothing: the system's own output is tried");
 			self.choose_sound(&PlayOptions::from_page(&serde_json::Value::Null));
-			self.set_property("aid", &sound_track);
+			self.set_property("aid", &track);
 			self.load(Some(self.number("time-pos").unwrap_or(0.0)));
 		} else {
 			self.emit(serde_json::json!({ "type": "silent", "sessionID": session_id }));
@@ -1223,8 +1249,10 @@ pub fn player_open(
 		stood_at: 0.0,
 		ways: ways.clone(),
 		checked: false,
+		unconfirmed_failure: None,
 		silent_since: None,
 		sound_step: 0,
+		own_sound_output: !options.audio_device.is_empty() && options.audio_device != "auto",
 		sound_track: track_choice(audio),
 	});
 	core.set_property("pause", "no");
