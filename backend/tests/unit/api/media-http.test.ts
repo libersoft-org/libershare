@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtemp, mkdir, writeFile, rm, rename, symlink } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -192,6 +193,34 @@ describe('media bytes over HTTP', () => {
 		await rename(path!, `${path}.real`);
 		await symlink(`${path}.real`, path!);
 		expect(await t.sessions.storedPath(t.session.sessionID, 0)).toBeNull();
+	});
+
+	// What goes over the wire, through Bun.serve itself: it drops a Content-Length set on a body read
+	// part by part and sends that chunked, so only an answer read whole or sent as a file has a length.
+	it.skipIf(process.platform === 'win32')('puts the length on the wire for a stored rest and a range with an end', async () => {
+		const t = await setup(1);
+		const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: req => mediaResponse(req, t.session.sessionID, t.sessions) });
+		cleanups.push(async () => void server.stop(true));
+		const wire = (range: string): Promise<string[]> =>
+			new Promise(resolve => {
+				let head = '';
+				const socket = connect(server.port!, '127.0.0.1', () => socket.write(`GET /media/x HTTP/1.1\r\nHost: x\r\nRange: ${range}\r\n\r\n`));
+				socket.on('data', chunk => {
+					head += chunk.toString('latin1');
+					if (!head.includes('\r\n\r\n')) return;
+					socket.destroy();
+					resolve(head.split('\r\n\r\n')[0]!.toLowerCase().split('\r\n'));
+				});
+			});
+		expect(await wire('bytes=0-3')).toContain('content-length: 4');
+		// The rest is not all stored: read part by part, without a length.
+		expect(await wire('bytes=2-')).toContain('transfer-encoding: chunked');
+		await t.store(1);
+		await t.store(2);
+		const stored = await wire('bytes=2-');
+		expect(stored).toContain('content-length: 8');
+		expect(stored).toContain('content-range: bytes 2-9/10');
+		expect(stored.some(line => line.startsWith('transfer-encoding'))).toBe(false);
 	});
 
 	it.skipIf(process.platform === 'win32')('keeps a session alive while its file is being sent, but not for ever', async () => {
