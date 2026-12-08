@@ -74,10 +74,17 @@ describe('requests kept with a peer while something plays', () => {
 		for (let chunk = 1; chunk <= 4; chunk++) speed.arrived(MiB, chunk * 2);
 		expect(speed.bytesPerSecond).toBe(0);
 		expect(playingDepth(16, speed.bytesPerSecond, MiB)).toBe(2);
-		steady(speed, 8, 12);
-		expect(speed.bytesPerSecond).toBeGreaterThan(1.4 * MiB);
-		expect(speed.bytesPerSecond).toBeLessThan(1.6 * MiB);
-		expect(playingDepth(16, speed.bytesPerSecond, MiB)).toBeLessThanOrEqual(3);
+		// The burst never shows: every measure from the first one on is the steady speed.
+		let now = 8;
+		for (let chunk = 0; chunk < 12; chunk++) {
+			speed.arrived(MiB, (now += 667));
+			if (speed.bytesPerSecond > 0) {
+				expect(speed.bytesPerSecond).toBeGreaterThan(1.4 * MiB);
+				expect(speed.bytesPerSecond).toBeLessThan(1.6 * MiB);
+				expect(playingDepth(16, speed.bytesPerSecond, MiB)).toBeLessThanOrEqual(3);
+			}
+		}
+		expect(speed.bytesPerSecond).toBeGreaterThan(0);
 	});
 
 	it('follows a peer that slows down within a few seconds', () => {

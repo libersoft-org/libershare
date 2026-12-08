@@ -44,13 +44,15 @@ export function pipelineDepth(chunkSize: number): number {
 export class PeerSpeed {
 	private since = 0;
 	private bytes = 0;
+	/** The current window is the first after requests started again; it holds the burst and is not used. */
+	private warming = true;
 	/** The last measure; 0 until there is one. */
 	bytesPerSecond = 0;
 
 	/** A request goes to a peer that had none outstanding: the measure starts over from here. */
 	start(now: number): void {
-		this.since = now;
-		this.bytes = 0;
+		this.restart(now);
+		this.warming = true;
 	}
 
 	/** A chunk of `bytes` arrived. */
@@ -58,8 +60,14 @@ export class PeerSpeed {
 		this.bytes += bytes;
 		const elapsed = now - this.since;
 		if (elapsed < 1000) return;
-		this.bytesPerSecond = (this.bytes * 1000) / elapsed;
-		this.start(now);
+		if (!this.warming) this.bytesPerSecond = (this.bytes * 1000) / elapsed;
+		this.warming = false;
+		this.restart(now);
+	}
+
+	private restart(now: number): void {
+		this.since = now;
+		this.bytes = 0;
 	}
 }
 
