@@ -296,8 +296,11 @@ export class MediaSessions {
 		const session = this.sessions.get(sessionID);
 		if (!session || session.endReason) return null;
 		const { dataServer } = this.deps;
-		for (let index = Math.floor(offset / session.chunkSize); index < session.checksums.length; index++) {
-			if (!dataServer.isChunkDownloaded(session.lishID, session.checksums[index] as ChunkID)) return null;
+		// One query for a LISH that has every chunk; one per chunk of the rest only while it downloads.
+		if (!dataServer.isComplete(session.lishID)) {
+			for (let index = Math.floor(offset / session.chunkSize); index < session.checksums.length; index++) {
+				if (!dataServer.isChunkDownloaded(session.lishID, session.checksums[index] as ChunkID)) return null;
+			}
 		}
 		return dataServer.filePath(session.lishID, session.path, session.size);
 	}
