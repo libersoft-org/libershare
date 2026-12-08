@@ -631,7 +631,18 @@ call :get_timestamp _tauri_start
 echo === Building Tauri app ^(target: !RUST_TARGET!^) ===
 cd /d "!SCRIPT_DIR!"
 set "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=%NUMBER_OF_PROCESSORS%"
-cargo tauri build --target !RUST_TARGET! --config tauri.windows.conf.json !BUNDLE_ARGS!
+rem The player's libraries (the output of media-libs\bundle-win.sh, copied to
+rem media-libs\dist\windows-<arch>\) go into the package when they are there.
+set "MEDIA_DIR=media-libs/dist/!_os!-!_arch!"
+set "MEDIA_CONFIG="
+if exist "!SCRIPT_DIR!media-libs\dist\!_os!-!_arch!\LICENSES.txt" (
+    >tauri.media.conf.json echo {"bundle":{"resources":{"!MEDIA_DIR!/*":"media-libs/"}}}
+    set "MEDIA_CONFIG=--config tauri.media.conf.json"
+    echo === Player libraries: !MEDIA_DIR! ===
+) else (
+    echo === No player libraries in !MEDIA_DIR!: this build cannot play media ===
+)
+cargo tauri build --target !RUST_TARGET! --config tauri.windows.conf.json !MEDIA_CONFIG! !BUNDLE_ARGS!
 if errorlevel 1 (
     rem Tauri build failed - mark ALL expected formats as FAIL
     for %%f in (!_all_expected!) do echo FAIL %%f>>"!BUILD_RESULTS_FILE!"
@@ -807,6 +818,10 @@ if exist "!ZIP_STAGING!" rmdir /s /q "!ZIP_STAGING!"
 mkdir "!ZIP_STAGING!"
 copy /y "!BUILD_RELEASE_DIR!\!PRODUCT_NAME!.exe" "!ZIP_STAGING!\!PRODUCT_NAME!.exe" >nul
 copy /y "!ROOT_DIR!\backend\build\lish-backend.exe" "!ZIP_STAGING!\lish-backend.exe" >nul
+if exist "!SCRIPT_DIR!media-libs\dist\windows-!_arch!\LICENSES.txt" (
+    mkdir "!ZIP_STAGING!\media-libs"
+    copy /y "!SCRIPT_DIR!media-libs\dist\windows-!_arch!\*" "!ZIP_STAGING!\media-libs\" >nul
+)
 rem No network helper here on purpose: it may only elevate from an administrator-
 rem owned directory (Program Files), and a portable ZIP runs from wherever it was
 rem extracted. Host network settings are read-only in this bundle.
