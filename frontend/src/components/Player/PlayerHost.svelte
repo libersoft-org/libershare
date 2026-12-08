@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { get } from 'svelte/store';
-	import { activateArea, activeArea } from '../../scripts/areas.ts';
+	import { get, writable } from 'svelte/store';
+	import { activateArea, activeArea, inputCount } from '../../scripts/areas.ts';
+	import { toggleFullscreen } from '../../scripts/fullscreen.ts';
 	import { t } from '../../scripts/language.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
@@ -35,16 +36,40 @@
 		return () => document.documentElement.classList.remove('native-player');
 	});
 
-	// The picture is drawn under the whole page; the player is told how much of the bottom the controls cover.
-	function reportCovered(area: HTMLElement): { destroy: () => void } {
-		const observer = new ResizeObserver(() => setPlayer('video-margin-ratio-bottom', Math.max(0, 1 - area.offsetHeight / window.innerHeight).toFixed(4)));
-		observer.observe(area);
-		return { destroy: () => observer.disconnect() };
+	// The controls lie over the picture. While it plays they go away after a moment without input and
+	// come back with any: a key, a gamepad button, the mouse.
+	const HIDE_AFTER_MS = 3000;
+	const idle = writable(false);
+	let hideTimer: ReturnType<typeof setTimeout> | undefined;
+	function wake(): void {
+		idle.set(false);
+		clearTimeout(hideTimer);
+		hideTimer = setTimeout(() => idle.set(true), HIDE_AFTER_MS);
 	}
+	// A page that changes under a mouse lying still also reports a move; only a real one counts.
+	let pointer = '';
+	function wakeByMouse(event: MouseEvent): void {
+		const at = `${event.screenX},${event.screenY}`;
+		if (event.type === 'mousemove' && at === pointer) return;
+		pointer = at;
+		wake();
+	}
+	$effect(() => {
+		$inputCount;
+		wake();
+	});
+	onDestroy(() => clearTimeout(hideTimer));
+	let hidden = $derived(state.native && $idle && !!$nativeState && !$nativeState.paused && !$nativeState.ended && !$nativeState.buffering && !$playerStalled);
 
 	const SEEK_STEP = 10;
+	const VOLUME_STEP = 10;
 	let position = $derived($nativeState?.position ?? 0);
 	let duration = $derived($nativeState?.duration ?? 0);
+	let volume = $derived(Math.round($nativeState?.volume ?? 100));
+
+	function changeVolume(step: number): void {
+		setPlayer('volume', String(Math.max(0, Math.min(100, volume + step))));
+	}
 	let audioTracks = $derived(($nativeState?.tracks ?? []).filter(track => track.type === 'audio'));
 	let subtitleTracks = $derived(($nativeState?.tracks ?? []).filter(track => track.type === 'sub'));
 
@@ -111,6 +136,19 @@
 		background-color: #000;
 	}
 
+	.player.native .controls {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		transition: opacity 0.3s;
+	}
+
+	.player.native.idle .controls {
+		opacity: 0;
+		pointer-events: none;
+	}
+
 	.seek {
 		display: flex;
 		align-items: center;
@@ -155,49 +193,58 @@
 	}
 </style>
 
-<div class="player" class:native={state.native}>
+<svelte:window onmousemove={wakeByMouse} onmousedown={wakeByMouse} ontouchstart={wake} />
+
+<div class="player" class:native={state.native} class:idle={hidden}>
 	{#if state.native}
-		<div class="stage" use:reportCovered></div>
-		<div class="seek">
-			<div class="time">{formatDuration(position)}</div>
-			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-			<div class="track" onclick={seekToPointer}>
-				<ProgressBar progress={duration > 0 ? (position / duration) * 100 : 0} showText={false} height="1.2vh" />
-			</div>
-			<div class="time">{formatDuration(duration)}</div>
-		</div>
+		<div class="stage"></div>
 	{:else}
 		<!-- svelte-ignore a11y_media_has_caption -->
 		<video src={state.url} controls autoplay onloadedmetadata={() => (loaded = true)} onerror={handleError}></video>
 	{/if}
-	<div class="bar">
-		<div class="title">{state.title}</div>
-		{#if $playerStalled}
-			<div class="notice">{$t($playerPaused ? 'player.paused' : 'player.stalled')}</div>
-		{:else if state.native && $nativeState?.buffering}
-			<div class="notice">{$t('player.buffering')}</div>
-		{:else if state.session.temporary}
-			<div class="notice">{$t('player.temporary')}</div>
-		{:else if state.native && $nativeState?.hwdec}
-			<div class="notice">{$nativeState.hwdec === 'no' ? $t('player.softwareDecoding') : $t('player.hardwareDecoding', { name: $nativeState.hwdec })}</div>
+	<div class="controls">
+		{#if state.native}
+			<div class="seek">
+				<div class="time">{formatDuration(position)}</div>
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+				<div class="track" onclick={seekToPointer}>
+					<ProgressBar progress={duration > 0 ? (position / duration) * 100 : 0} showText={false} height="1.2vh" />
+				</div>
+				<div class="time">{formatDuration(duration)}</div>
+			</div>
 		{/if}
-		<ButtonBar justify="flex-end" basePosition={[0, 0]}>
-			{#if state.session.temporary}
-				<Button icon="/img/download.svg" label={$t('player.keep')} onConfirm={() => void keepPlayedData()} />
+		<div class="bar">
+			<div class="title">{state.title}</div>
+			{#if $playerStalled}
+				<div class="notice">{$t($playerPaused ? 'player.paused' : 'player.stalled')}</div>
+			{:else if state.native && $nativeState?.buffering}
+				<div class="notice">{$t('player.buffering')}</div>
+			{:else if state.session.temporary}
+				<div class="notice">{$t('player.temporary')}</div>
+			{:else if state.native && $nativeState?.hwdec}
+				<div class="notice">{$nativeState.hwdec === 'no' ? $t('player.softwareDecoding') : $t('player.hardwareDecoding', { name: $nativeState.hwdec })}</div>
 			{/if}
-			{#if state.native}
-				<Button icon={$nativeState?.paused ? '/img/play.svg' : '/img/pause.svg'} label={$nativeState?.paused ? $t('player.play') : $t('player.pause')} onConfirm={() => setPlayer('pause', $nativeState?.paused ? 'no' : 'yes')} />
-				<Button icon="/img/back.svg" label="{SEEK_STEP} s" onConfirm={() => seekBy(-SEEK_STEP)} />
-				<Button icon="/img/caret-right.svg" label="{SEEK_STEP} s" onConfirm={() => seekBy(SEEK_STEP)} />
-				<Button icon={$nativeState?.muted ? '/img/volumeOff.svg' : '/img/volume2.svg'} label={$nativeState?.muted ? $t('player.unmute') : $t('player.mute')} onConfirm={() => setPlayer('mute', $nativeState?.muted ? 'no' : 'yes')} />
-				{#if audioTracks.length > 1}
-					<Button label={$t('player.audioTrack', { number: String(selectedIndex(audioTracks) + 1), count: String(audioTracks.length) })} onConfirm={nextAudio} />
+			<ButtonBar justify="flex-end" basePosition={[0, 0]}>
+				{#if state.session.temporary}
+					<Button icon="/img/download.svg" label={$t('player.keep')} onConfirm={() => void keepPlayedData()} />
 				{/if}
-				{#if subtitleTracks.length > 0}
-					<Button label={selectedIndex(subtitleTracks) < 0 ? $t('player.subtitlesOff') : $t('player.subtitles', { number: String(selectedIndex(subtitleTracks) + 1), count: String(subtitleTracks.length) })} onConfirm={nextSubtitles} />
+				{#if state.native}
+					<Button icon={$nativeState?.paused ? '/img/play.svg' : '/img/pause.svg'} label={$nativeState?.paused ? $t('player.play') : $t('player.pause')} onConfirm={() => setPlayer('pause', $nativeState?.paused ? 'no' : 'yes')} />
+					<Button icon="/img/back.svg" label="{SEEK_STEP} s" onConfirm={() => seekBy(-SEEK_STEP)} />
+					<Button icon="/img/caret-right.svg" label="{SEEK_STEP} s" onConfirm={() => seekBy(SEEK_STEP)} />
+					<Button icon="/img/volume1.svg" label={$t('player.quieter')} onConfirm={() => changeVolume(-VOLUME_STEP)} />
+					<Button icon={$nativeState?.muted ? '/img/volumeOff.svg' : '/img/volume2.svg'} label="{$nativeState?.muted ? $t('player.unmute') : $t('player.mute')} ({volume} %)" onConfirm={() => setPlayer('mute', $nativeState?.muted ? 'no' : 'yes')} />
+					<Button icon="/img/volume3.svg" label={$t('player.louder')} onConfirm={() => changeVolume(VOLUME_STEP)} />
+					{#if audioTracks.length > 1}
+						<Button label={$t('player.audioTrack', { number: String(selectedIndex(audioTracks) + 1), count: String(audioTracks.length) })} onConfirm={nextAudio} />
+					{/if}
+					{#if subtitleTracks.length > 0}
+						<Button label={selectedIndex(subtitleTracks) < 0 ? $t('player.subtitlesOff') : $t('player.subtitles', { number: String(selectedIndex(subtitleTracks) + 1), count: String(subtitleTracks.length) })} onConfirm={nextSubtitles} />
+					{/if}
+					<Button icon="/img/fullscreen.svg" label={$t('player.fullscreen')} onConfirm={toggleFullscreen} />
 				{/if}
-			{/if}
-			<Button icon="/img/cross.svg" label={$t('common.back')} onConfirm={() => void closePlayer()} />
-		</ButtonBar>
+				<Button icon="/img/cross.svg" label={$t('common.back')} onConfirm={() => void closePlayer()} />
+			</ButtonBar>
+		</div>
 	</div>
 </div>
