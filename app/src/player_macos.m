@@ -65,6 +65,26 @@ static void *get_proc(void *context, const char *name) {
 	return dlsym(library, name);
 }
 
+// With LIBERSHARE_PLAYER_TRACE: once a second, how many pictures were drawn and the colour in the middle of
+// the last one. It tells a real picture from an empty layer where no screenshot can be taken.
+static void trace_picture(int width, int height) {
+	static int traced = -1, drawn;
+	static CFAbsoluteTime since;
+	if (traced < 0) {
+		traced = getenv("LIBERSHARE_PLAYER_TRACE") != NULL;
+		since = CFAbsoluteTimeGetCurrent();
+	}
+	if (!traced) return;
+	drawn++;
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	if (now - since < 1) return;
+	unsigned char pixel[4] = {0};
+	glReadPixels(width / 2, height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	fprintf(stderr, "[player] drew %d pictures in %.1f s at %dx%d, the middle is rgb(%d, %d, %d)\n", drawn, now - since, width, height, pixel[0], pixel[1], pixel[2]);
+	drawn = 0;
+	since = now;
+}
+
 @interface PlayerLayer : CAOpenGLLayer
 @end
 
@@ -104,6 +124,7 @@ static void *get_proc(void *context, const char *name) {
 	int flip = 1, block = 0;
 	RenderParam parameters[] = {{PARAM_OPENGL_FBO, &target}, {PARAM_FLIP_Y, &flip}, {PARAM_BLOCK_FOR_TARGET_TIME, &block}, {0, NULL}};
 	g_api.render(g_render, parameters);
+	trace_picture(viewport[2], viewport[3]);
 	glFlush();
 	g_api.report_swap(g_render);
 }
