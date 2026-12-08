@@ -36,6 +36,42 @@ export function pipelineDepth(chunkSize: number): number {
 	return Math.max(1, Math.min(CHUNK_WINDOW_MAX_REQUESTS, Math.floor(windowBytes / Math.max(1, chunkSize))));
 }
 
+/**
+ * How fast one peer delivers, measured over a second or more at a time while it has requests
+ * outstanding. A single arrival says little: the first chunks of a stream come at once, whatever
+ * the speed that follows, and one such arrival taken at its word would pass for a very fast peer.
+ */
+export class PeerSpeed {
+	private since = 0;
+	private bytes = 0;
+	/** The last measure; 0 until there is one. */
+	bytesPerSecond = 0;
+
+	/** A request goes to a peer that had none outstanding: the measure starts over from here. */
+	start(now: number): void {
+		this.since = now;
+		this.bytes = 0;
+	}
+
+	/** A chunk of `bytes` arrived. */
+	arrived(bytes: number, now: number): void {
+		this.bytes += bytes;
+		const elapsed = now - this.since;
+		if (elapsed < 1000) return;
+		this.bytesPerSecond = (this.bytes * 1000) / elapsed;
+		this.start(now);
+	}
+}
+
+/**
+ * Chunk requests to keep with one peer while something is played from the download: about two
+ * seconds of the peer's speed, two requests until it is known, never more than `configured`.
+ * A chunk asked for after a seek arrives behind everything already requested on the stream.
+ */
+export function playingDepth(configured: number, bytesPerSecond: number, chunkSize: number): number {
+	return Math.max(1, Math.min(configured, bytesPerSecond > 0 ? Math.floor((2 * bytesPerSecond) / chunkSize) : 2));
+}
+
 export interface RetryInfo {
 	errorCode: string;
 	errorDetail?: string;
@@ -540,24 +576,11 @@ export class ChunkDownloader {
 			};
 			// Requests pipelined to this peer: enough to keep chunkWindowBytes in flight, at least one.
 			// Read at every decision, so a settings change applies to running downloads.
-			// This peer's speed while it has requests outstanding, smoothed; 0 until its first chunk.
-			let peerBytesPerSecond = 0;
-			let lastArrival = 0;
+			const speed = new PeerSpeed();
 			let outstanding = 0;
-			const noteArrival = (bytes: number): void => {
-				const now = Date.now();
-				if (lastArrival > 0 && now > lastArrival) {
-					const rate = (bytes * 1000) / (now - lastArrival);
-					peerBytesPerSecond = peerBytesPerSecond > 0 ? peerBytesPerSecond * 0.7 + rate * 0.3 : rate;
-				}
-				lastArrival = now;
-			};
 			const depth = (): number => {
 				const configured = pipelineDepth(lish.chunkSize);
-				if (!demand?.active) return configured;
-				// While something is played, a chunk asked for after a seek arrives behind everything
-				// already requested on this stream: keep about two seconds of the peer's speed in flight.
-				return Math.max(1, Math.min(configured, peerBytesPerSecond > 0 ? Math.floor((2 * peerBytesPerSecond) / lish.chunkSize) : 2));
+				return demand?.active ? playingDepth(configured, speed.bytesPerSecond, lish.chunkSize) : configured;
 			};
 			// Ends every wait of this run: the download stopping (disable, error, destroy, a refused chunk) or this peer being stopped.
 			const waitSignal = AbortSignal.any([this.deps.abortSignal, pauseController.stopSignal(), peerAbort.signal, refused.signal]);
@@ -752,14 +775,14 @@ export class ChunkDownloader {
 							if (blocked) setTimeout(() => requeueVersion++, BLOCKED_CHUNK_SECOND_ASK_MS).unref?.();
 						}
 						outstanding++;
-						if (outstanding === 1) lastArrival = Date.now();
+						if (outstanding === 1) speed.start(Date.now());
 						let result: Awaited<ReturnType<typeof this.downloadChunk>>;
 						try {
 							result = await this.downloadChunk(client, chunk.chunkID, peerID, () => !answered, chunkBytes);
 						} finally {
 							outstanding--;
 						}
-						if (typeof result !== 'string') noteArrival(result.data.length);
+						if (typeof result !== 'string') speed.arrived(result.data.length, Date.now());
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 						if (result !== 'peer-lost' && result !== 'drop-peer') answered = true;
 						// A sibling stopped the peer while this request was in flight: a non-data answer, or

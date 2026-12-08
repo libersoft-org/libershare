@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir, totalmem } from 'os';
-import { pipelineDepth } from '../../../src/protocol/chunk-downloader.ts';
+import { PeerSpeed, pipelineDepth, playingDepth } from '../../../src/protocol/chunk-downloader.ts';
 import { ByteBudget } from '../../../src/protocol/inflight-budget.ts';
 import { CHUNK_WINDOW_MAX_REQUESTS } from '../../../src/protocol/constants.ts';
 import { Settings, chunkInflightBudgetFor, defaultChunkInflightBudgetBytes, usableMemoryBytes, useMemorySource, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
@@ -49,6 +49,43 @@ describe('pipelineDepth', () => {
 		expect(pipelineDepth(4 * MiB)).toBe(8);
 		withNetwork({ chunkWindowBytes: 4 * MiB });
 		expect(pipelineDepth(4 * MiB)).toBe(1);
+	});
+});
+
+describe('requests kept with a peer while something plays', () => {
+	// A peer that uploads 1.5 MiB a second in 1 MiB chunks, one every 667 ms.
+	const steady = (speed: PeerSpeed, from: number, chunks: number): number => {
+		let now = from;
+		for (let chunk = 0; chunk < chunks; chunk++) speed.arrived(MiB, (now += 667));
+		return now;
+	};
+
+	it('keeps two requests until the speed is known, then about two seconds of it', () => {
+		expect(playingDepth(16, 0, MiB)).toBe(2);
+		expect(playingDepth(16, 1.5 * MiB, MiB)).toBe(3);
+		expect(playingDepth(16, 100 * MiB, MiB)).toBe(16);
+		expect(playingDepth(16, 1000, MiB)).toBe(1);
+	});
+
+	it('does not take a peer for fast because its first chunks came at once', () => {
+		const speed = new PeerSpeed();
+		speed.start(0);
+		// Four chunks within a few milliseconds, the way a fresh stream delivers what the peer had ready.
+		for (let chunk = 1; chunk <= 4; chunk++) speed.arrived(MiB, chunk * 2);
+		expect(speed.bytesPerSecond).toBe(0);
+		expect(playingDepth(16, speed.bytesPerSecond, MiB)).toBe(2);
+		steady(speed, 8, 12);
+		expect(speed.bytesPerSecond).toBeGreaterThan(1.4 * MiB);
+		expect(speed.bytesPerSecond).toBeLessThan(1.6 * MiB);
+		expect(playingDepth(16, speed.bytesPerSecond, MiB)).toBeLessThanOrEqual(3);
+	});
+
+	it('follows a peer that slows down within a few seconds', () => {
+		const speed = new PeerSpeed();
+		speed.start(0);
+		let now = steady(speed, 0, 6);
+		for (let chunk = 0; chunk < 2; chunk++) speed.arrived(MiB, (now += 4000));
+		expect(speed.bytesPerSecond).toBeCloseTo(MiB / 4, -3);
 	});
 });
 
