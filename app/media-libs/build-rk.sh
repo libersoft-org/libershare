@@ -48,7 +48,8 @@ cd ffmpeg
 make -j$J > $O/ffmpeg-make.log 2>&1 || { tail -60 $O/ffmpeg-make.log; exit 1; }
 make install > $O/ffmpeg-install.log 2>&1
 cd ../mpv
-git apply --check "$HERE/mpv-drmprime-rkmpp.patch" 2>/dev/null && git apply "$HERE/mpv-drmprime-rkmpp.patch"
+# Applied once; a patch that no longer applies stops the build instead of leaving mpv unpatched.
+git apply --check --reverse "$HERE/mpv-drmprime-rkmpp.patch" 2>/dev/null || git apply "$HERE/mpv-drmprime-rkmpp.patch"
 git diff --stat > $O/mpv-patch.txt
 meson setup build --prefix=$PREFIX --libdir=lib -Dgpl=false -Dlibmpv=true -Dcplayer=false \
 	-Dlua=disabled -Djavascript=disabled -Drubberband=disabled -Duchardet=disabled -Dlibarchive=disabled -Dlibbluray=disabled -Dvapoursynth=disabled \
