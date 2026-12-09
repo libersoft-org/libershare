@@ -99,8 +99,9 @@ const NO_PICTURE_WAIT: Duration = Duration::from_secs(4);
 const PICTURE_CHECK: Duration = Duration::from_millis(500);
 /// How long a file with a chosen sound track may play with no sound output before something is done.
 const NO_SOUND_WAIT: Duration = Duration::from_secs(3);
-/// A way of decoding that failed for a kind of video in this many files is not tried for it again.
-const FAILURES_TO_REMEMBER: u32 = 2;
+/// A way of decoding that failed for a file this many times is not tried for it again. A failure
+/// counts only once the next way played, so one is enough.
+const FAILURES_TO_REMEMBER: u32 = 1;
 /// The ways a graphics card can decode the picture, in the order they are tried.
 const DECODING_WAYS: &[&str] = if cfg!(windows) {
 	&["d3d11va", "nvdec-copy", "d3d12va-copy", "vulkan-copy"]
@@ -186,21 +187,32 @@ fn ways_after(ways: &[String], failed: &str) -> Vec<String> {
 	}
 }
 
-/// What a failure of a way of decoding is remembered under: the way and the kind of video, as the
-/// track list names it. The profile tells the bit depths and chroma kinds apart where the codec has
-/// them (HEVC Main, Main 10, Rext; H.264 High, High 10; VP9 Profile 0, 2); mpv lists no pixel format
-/// of the stream before it is decoded.
-fn failure_key(way: &str, track: &serde_json::Value) -> String {
-	let field = |name: &str| {
+/// What a failure of a way of decoding is remembered under: the way and the file, by its codec, size
+/// of picture and length in bytes. Not by the kind of video: before anything is decoded libmpv 0.41
+/// names neither the profile nor the pixel format (measured: `codec-profile` and `format-name` are
+/// empty for MKV and MP4 alike), and HEVC Main plays on a way where HEVC 4:4:4 stands still.
+fn failure_key(way: &str, track: &serde_json::Value, size: u64) -> String {
+	let text = |name: &str| {
 		track
 			.get(name)
 			.and_then(|value| value.as_str())
 			.unwrap_or("?")
 	};
-	format!("{way}|{}|{}", field("codec"), field("codec-profile"))
+	let number = |name: &str| {
+		track
+			.get(name)
+			.and_then(|value| value.as_u64())
+			.unwrap_or(0)
+	};
+	format!(
+		"{way}|{}|{}x{}|{size}",
+		text("codec"),
+		number("demux-w"),
+		number("demux-h")
+	)
 }
 
-/// Ways of decoding that failed, by `failure_key`, with the number of files they failed in. Kept in
+/// Ways of decoding that failed, by `failure_key`, with how often they failed for the file. Kept in
 /// the app's data folder, and forgotten with a new version of the app: its libraries may do better.
 #[derive(Default)]
 struct Failures {
@@ -241,7 +253,7 @@ impl Failures {
 		}
 	}
 
-	/// Whether the way failed often enough for this kind of video not to be tried again.
+	/// Whether the way failed often enough for this file not to be tried again.
 	fn known(&self, key: &str) -> bool {
 		self
 			.counts
@@ -915,8 +927,8 @@ impl Core {
 	/// (measured: 12-bit and 4:4:4 HEVC on RK3588): it swallows the whole file and playing stands
 	/// still. A file with a picture that stands still for a while although nothing is paused, nothing
 	/// is being waited for from the backend and the end was not reached goes to the next way of
-	/// decoding, at last to the processor. A way that failed like that for the same kind of video
-	/// before is left at once, without the wait.
+	/// decoding, at last to the processor. A way that failed like that for the same file before is
+	/// left at once, without the wait.
 	fn watch_picture(&self) {
 		let position = self.number("time-pos").unwrap_or(0.0);
 		let idle = self.property("vid").is_some_and(|track| track != "no")
@@ -924,14 +936,24 @@ impl Core {
 			&& !self.flag("paused-for-cache")
 			&& !self.flag("eof-reached")
 			&& self.seeking.reading.load(Ordering::SeqCst) == 0;
-		let way = self.property("hwdec-current").unwrap_or_default();
-		let key = self.video_track().map(|track| failure_key(&way, &track));
+		let current = self.property("hwdec-current").unwrap_or_default();
+		let track = self.video_track();
 		// Whether the way in use is given up, and whether that is a new failure to count.
-		let (failed, confirmed) = {
+		let (failed, confirmed, way, key) = {
 			let mut guard = self.playing.lock().unwrap();
 			let Some(playing) = guard.as_mut() else {
 				return;
 			};
+			// mpv names the way only once it gives a picture. One that takes the stream and gives
+			// nothing (12-bit HEVC on RK3588, measured) stays unnamed: it is the first one mpv was given.
+			let way = if current.is_empty() {
+				playing.ways.first().cloned().unwrap_or_default()
+			} else {
+				current.clone()
+			};
+			let key = track
+				.as_ref()
+				.map(|track| failure_key(&way, track, playing.size));
 			// Playing moves on after a way was left: that way really was what held it.
 			// A reload starts at a key frame before that point, so only moving past it shows playing.
 			let confirmed = match playing.unconfirmed_failure {
@@ -962,7 +984,7 @@ impl Core {
 					.elapsed();
 				(stood >= NO_PICTURE_WAIT).then_some(true)
 			};
-			(failed, confirmed)
+			(failed, confirmed, way, key)
 		};
 		if let Some(key) = confirmed {
 			trace!("playing moves with the next way: {key} is remembered as failed");
@@ -972,7 +994,7 @@ impl Core {
 		}
 		match failed {
 			Some(true) => trace!("playing stands still at {position:.1} s with nothing to wait for"),
-			Some(false) => trace!("decoding by {way} failed for this kind of video before"),
+			Some(false) => trace!("decoding by {way} failed for this file before"),
 			None => return,
 		}
 		self.next_way(&way, key, failed == Some(true));
@@ -1517,16 +1539,20 @@ mod tests {
 	}
 
 	#[test]
-	fn a_way_is_left_out_for_a_kind_of_video_once_it_failed_in_two_files_and_until_the_app_changes() {
+	fn a_way_is_left_out_for_a_file_once_it_failed_there_and_until_the_app_changes() {
 		let folder = std::env::temp_dir().join(format!("player-failures-{}", std::process::id()));
 		std::fs::create_dir_all(&folder).unwrap();
 		let file = folder.join("player-decoding.json");
-		let track = serde_json::json!({ "codec": "hevc", "codec-profile": "Rext", "demux-w": 1920 });
-		let key = failure_key("rkmpp", &track);
-		assert_eq!(key, "rkmpp|hevc|Rext");
+		// What libmpv 0.41 lists for a 12-bit HEVC file before decoding: no profile, no pixel format.
+		let track =
+			serde_json::json!({ "codec": "hevc", "codec-profile": null, "demux-w": 1920, "demux-h": 1080 });
+		let key = failure_key("rkmpp", &track, 4_242_000);
+		assert_eq!(key, "rkmpp|hevc|1920x1080|4242000");
+		// Another HEVC file of the same size of picture is not the failed one.
+		assert_ne!(failure_key("rkmpp", &track, 5_000_000), key);
 		assert_eq!(
-			failure_key("vaapi", &serde_json::json!({ "codec": "h264" })),
-			"vaapi|h264|?"
+			failure_key("vaapi", &serde_json::json!({ "codec": "h264" }), 7),
+			"vaapi|h264|0x0|7"
 		);
 
 		let mut failures = Failures::load(file.clone(), "1.0.0");
@@ -1536,7 +1562,7 @@ mod tests {
 			failures.save("1.0.0");
 		}
 		assert!(Failures::load(file.clone(), "1.0.0").known(&key));
-		assert!(!Failures::load(file.clone(), "1.0.0").known("vaapi|hevc|Rext|yuv420p12le"));
+		assert!(!Failures::load(file.clone(), "1.0.0").known("vaapi|hevc|1920x1080|4242000"));
 		// A new version of the app brings its libraries along: what failed before is tried again.
 		assert!(!Failures::load(file.clone(), "1.0.1").known(&key));
 		// A file that is not what was written is nothing remembered, not an error.
