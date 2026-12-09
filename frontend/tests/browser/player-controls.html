@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Player controls</title>
+	<pre id="results">Running...</pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import { currentLanguage, translations, t } from '/src/scripts/language.ts';
+		import { emit } from '/src/scripts/areas.ts';
+		import { wsClient } from '/src/scripts/ws-client.ts';
+		import { player, nativeState } from '/src/scripts/player.ts';
+		import PlayerHost from '/src/components/Player/PlayerHost.svelte';
+
+		const root = document.querySelector('#page');
+		const results = [];
+		// What the page asks of the app's player, in the order it asks.
+		const asked = [];
+		window.__TAURI__ = { core: { invoke: async (command, args) => void asked.push({ command, ...args }) } };
+		const originalCall = wsClient.call;
+		wsClient.call = async () => true;
+		const session = { sessionID: 'session-1', lishID: 'example-lish-id', path: 'Example/episode-01.mkv', size: 1000, leaseMs: 30000, temporary: false };
+		const tracks = [
+			{ id: 1, type: 'video', selected: true },
+			{ id: 1, type: 'audio', selected: true, lang: 'eng' },
+			{ id: 1, type: 'sub', lang: 'eng', title: 'Full' },
+			{ id: 2, type: 'sub', selected: true, lang: 'cze' },
+			{ id: 3, type: 'sub' },
+		];
+		const playing = { position: 100, duration: 1200, paused: false, buffering: false, ended: false, hwdec: 'no', volume: 50, muted: false, tracks };
+		async function settle() {
+			await tick();
+			await new Promise(resolve => setTimeout(resolve, 0));
+			await tick();
+		}
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		function selected() {
+			return root.querySelector('.seek.selected') ? 'timeline' : (root.querySelector('.player .button.selected')?.getAttribute('aria-label') ?? root.querySelector('.player .button.selected')?.textContent.trim());
+		}
+		// The last thing asked of the player; where subtitles stand is asked on its own and looked up by name.
+		function last(command, name) {
+			return asked.findLast(entry => entry.command === command && (name ? entry.name === name : entry.name !== 'sub-pos'));
+		}
+		function report(changes) {
+			nativeState.set({ ...get(nativeState), ...changes });
+		}
+		async function press(...actions) {
+			for (const action of actions) {
+				emit(action);
+				await settle();
+			}
+		}
+		async function click(element, at = {}) {
+			element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, ...at }));
+			await settle();
+		}
+		async function test(name, action) {
+			try {
+				await action();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			}
+		}
+		let component;
+		try {
+			await new Promise(resolve => {
+				const unsubscribe = translations.subscribe(value => {
+					if (value.player?.skipBack)
+						queueMicrotask(() => {
+							unsubscribe();
+							resolve();
+						});
+				});
+			});
+			const label = (key, vars) => get(t)(key, vars);
+			// A language as the interface names it, from the code `Intl` knows it by.
+			const language = code => {
+				const name = new Intl.DisplayNames([get(currentLanguage)], { type: 'language' }).of(code);
+				return name.charAt(0).toLocaleUpperCase(get(currentLanguage)) + name.slice(1);
+			};
+			const state = { session, url: '', native: true, title: 'Episode 1' };
+			player.set(state);
+			nativeState.set(playing);
+			component = mount(PlayerHost, { target: root, props: { state } });
+			await settle();
+
+			await test('opens on pause, and the buttons beside it skip ten seconds', async () => {
+				assert(selected() === label('player.pause'), `Selected on open: ${selected()}`);
+				await press('right');
+				assert(selected() === label('player.skipForward', { seconds: '10' }), `Right selected ${selected()}`);
+				await press('confirmDown', 'confirmUp');
+				assert(last('player_seek')?.seconds === 110, `Forward asked for ${JSON.stringify(last('player_seek'))}`);
+				await press('left', 'left', 'confirmDown', 'confirmUp');
+				assert(last('player_seek')?.seconds === 100, `Back asked for ${JSON.stringify(last('player_seek'))}`);
+				report({ position: 100 });
+				await press('right', 'confirmDown', 'confirmUp');
+				assert(last('player_set')?.name === 'pause' && last('player_set').value === 'yes', `Pause asked for ${JSON.stringify(last('player_set'))}`);
+				report({ paused: true });
+				await settle();
+				assert(selected() === label('player.play'), `The paused player offers ${selected()}`);
+				report({ paused: false });
+				await settle();
+			});
+			await test('on the time line left and right move through the file, faster than the player reports', async () => {
+				await press('up');
+				assert(selected() === 'timeline', `Up selected ${selected()}`);
+				await press('right', 'right', 'right');
+				assert(last('player_seek')?.seconds === 130, `Three steps asked for ${JSON.stringify(last('player_seek'))}`);
+				assert(root.querySelector('.seek .time').textContent === '02:10', `The time shows ${root.querySelector('.seek .time').textContent}`);
+				await press('left');
+				assert(last('player_seek')?.seconds === 120, `A step back asked for ${JSON.stringify(last('player_seek'))}`);
+				report({ position: 120.4 });
+				await press('down');
+				assert(selected() === label('player.pause'), `Down from the time line selected ${selected()}`);
+			});
+			await test('a click on the time line goes there, a click on the picture pauses', async () => {
+				const track = root.querySelector('.seek .track');
+				const box = track.getBoundingClientRect();
+				await click(track, { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 });
+				assert(Math.abs(last('player_seek').seconds - 600) < 1, `The middle asked for ${JSON.stringify(last('player_seek'))}`);
+				const sets = asked.length;
+				await click(root.querySelector('.middle'));
+				assert(asked.length === sets + 1 && last('player_set').name === 'pause' && last('player_set').value === 'yes', `The picture asked for ${JSON.stringify(asked.slice(sets))}`);
+				report({ position: 600 });
+				await settle();
+			});
+			await test('up and down on the volume change the level, its button mutes', async () => {
+				await press('left', 'left');
+				assert(selected() === label('player.mute'), `Left selected ${selected()}`);
+				await press('up', 'up');
+				assert(selected() === label('player.mute'), `Up left the volume for ${selected()}`);
+				assert(last('player_set').name === 'volume' && last('player_set').value === '60', `Two steps up asked for ${JSON.stringify(last('player_set'))}`);
+				await press('down');
+				assert(last('player_set').value === '55', `A step down asked for ${JSON.stringify(last('player_set'))}`);
+				const level = root.querySelector('.level');
+				const box = level.getBoundingClientRect();
+				await click(level, { clientX: box.left + box.width / 2, clientY: box.top + box.height * 0.2 });
+				assert(last('player_set').value === '80', `A press at four fifths asked for ${JSON.stringify(last('player_set'))}`);
+				await press('confirmDown', 'confirmUp');
+				assert(last('player_set').name === 'mute' && last('player_set').value === 'yes', `The button asked for ${JSON.stringify(last('player_set'))}`);
+				report({ muted: true, volume: 80 });
+				await settle();
+				assert(selected() === label('player.unmute'), `The muted player offers ${selected()}`);
+				report({ muted: false });
+			});
+			await test('one sound track has nothing to choose from; subtitles open a list on the one that plays', async () => {
+				for (let step = 0; step < 8; step++) await press('right');
+				assert(selected() === label('player.fullscreen'), `The last button is ${selected()}`);
+				await press('left');
+				assert(selected() === label('player.subtitles'), `Left of full screen is ${selected()}`);
+				await press('left');
+				assert(selected() === label('player.skipForward', { seconds: '10' }), `With one sound track, left of subtitles is ${selected()}`);
+				await press('right', 'confirmDown', 'confirmUp');
+				const rows = [...root.querySelectorAll('.menu .button')].map(row => row.textContent.trim());
+				assert(rows.join('|') === `${label('player.subtitlesOff')}|Full (${language('en')})|${language('cs')}|${label('player.track', { number: '3' })}`, `The list offers ${rows.join('|')}`);
+				assert(selected() === language('cs'), `The list opened on ${selected()}`);
+				await press('left', 'right');
+				assert(selected() === language('cs'), `Left and right moved to ${selected()}`);
+				await press('up', 'up', 'confirmDown', 'confirmUp');
+				assert(last('player_set').name === 'sid' && last('player_set').value === 'no', `Off asked for ${JSON.stringify(last('player_set'))}`);
+				assert(!root.querySelector('.menu'), 'The list stayed open after a choice');
+				assert(selected() === label('player.subtitles'), `After the choice the selection is on ${selected()}`);
+			});
+			await test('back closes an open list first, and the list goes when the selection leaves it', async () => {
+				await press('confirmDown', 'confirmUp');
+				assert(root.querySelector('.menu'), 'The list did not open');
+				await press('back');
+				assert(!root.querySelector('.menu') && get(player), 'Back did not close just the list');
+				assert(selected() === label('player.subtitles'), `After back the selection is on ${selected()}`);
+				await press('confirmDown', 'confirmUp', 'down', 'down', 'down', 'down');
+				assert(selected() === label('player.subtitles') && root.querySelector('.menu'), `Down through the list ended on ${selected()}`);
+				await press('right');
+				assert(!root.querySelector('.menu'), 'The list stayed open with the selection elsewhere');
+			});
+			await test('a second sound track brings its list, and a click chooses from it', async () => {
+				report({ tracks: [...tracks, { id: 2, type: 'audio', lang: 'ger', title: 'Commentary' }] });
+				await settle();
+				await click(root.querySelector(`.player .button[aria-label="${label('player.audio')}"]`));
+				const row = [...root.querySelectorAll('.menu .button')].find(item => item.textContent.trim() === `Commentary (${language('de')})`);
+				assert(row, `The list offers ${[...root.querySelectorAll('.menu .button')].map(item => item.textContent.trim()).join('|')}`);
+				await click(row);
+				assert(last('player_set').name === 'aid' && last('player_set').value === '2', `The click asked for ${JSON.stringify(last('player_set'))}`);
+				assert(!root.querySelector('.menu'), 'The list stayed open after the click');
+			});
+			await test('subtitles stand above the controls while they show, and at the bottom once they hide', async () => {
+				assert(last('player_set', 'sub-pos')?.value === '80', `With the controls shown: ${JSON.stringify(last('player_set', 'sub-pos'))}`);
+				await new Promise(resolve => setTimeout(resolve, 3300));
+				await settle();
+				assert(root.querySelector('.player.idle'), 'The controls did not hide');
+				assert(last('player_set', 'sub-pos').value === '100', `With the controls hidden: ${JSON.stringify(last('player_set', 'sub-pos'))}`);
+				await press('left');
+				assert(!root.querySelector('.player.idle') && last('player_set', 'sub-pos').value === '80', `After a key: ${JSON.stringify(last('player_set', 'sub-pos'))}`);
+			});
+			await test('back closes the player', async () => {
+				await press('back');
+				assert(get(player) === null, 'The player stayed open');
+				assert(last('player_close'), 'The app was not told to close its player');
+			});
+		} finally {
+			if (component) await unmount(component);
+			wsClient.call = originalCall;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 9 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>
