@@ -5,7 +5,7 @@
 	import { createNavArea, navItem, type NavPos } from '../../scripts/navArea.svelte.ts';
 	import SearchBar from '../../components/Search/SearchBar.svelte';
 	import ProductsList, { type LibraryListItem } from './ProductsList.svelte';
-	import { catalogRevision, catalogSync, followCatalogEvents, LIBRARY_PAGE, libraryItems, libraryStatuses, releaseCatalogImages } from '../../scripts/catalog.ts';
+	import { catalogRevision, catalogSync, followCatalogEvents, LIBRARY_PAGE, libraryItems, libraryStatuses, holdCatalogImages } from '../../scripts/catalog.ts';
 	import { api } from '../../scripts/api.ts';
 	import { type ICatalogSyncStatus } from '@shared';
 	import { t, tt, translateError } from '../../scripts/language.ts';
@@ -135,6 +135,7 @@
 
 	onMount(() => {
 		followCatalogEvents();
+		const releaseImages = holdCatalogImages();
 		const unregister = searchNavHandle.controller.register(
 			navItem(
 				() => [0, 0] as NavPos,
@@ -144,7 +145,7 @@
 		);
 		return () => {
 			unregister();
-			releaseCatalogImages();
+			releaseImages();
 		};
 	});
 </script>

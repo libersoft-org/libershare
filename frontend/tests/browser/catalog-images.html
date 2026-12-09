@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Library images</title>
+	<pre id="results">Running...</pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import '/src/scripts/language.ts';
+		import { wsClient } from '/src/scripts/ws-client.ts';
+		import { catalogImageURL, holdCatalogImages } from '/src/scripts/catalog.ts';
+		import ProductsItem from '/src/pages/Products/ProductsItem.svelte';
+
+		const root = document.querySelector('#page');
+		const results = [];
+		// A 1×1 PNG, as a peer would send it.
+		const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+		const image = { hash: 'sha256:example', mime: 'image/png', size: 70, width: 1, height: 1 };
+		const originalCall = wsClient.call;
+		wsClient.call = async method => {
+			if (method === 'catalog.image') return { hash: image.hash, mime: image.mime, size: image.size, data: PNG };
+			throw new Error(`Unexpected API: ${method}`);
+		};
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		async function test(name, action) {
+			try {
+				await action();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			}
+		}
+		const loads = url =>
+			fetch(url).then(
+				() => true,
+				() => false
+			);
+		try {
+			await test('a page left after the next one opened does not free the images the open page shows', async () => {
+				const left = holdCatalogImages();
+				const opened = holdCatalogImages();
+				const url = await catalogImageURL('network', image, 'lish');
+				left();
+				assert(await loads(url), 'The image of the open page was freed when the other page closed');
+				left();
+				assert(await loads(url), 'Releasing twice freed the image of the open page');
+				opened();
+				// Freed once the URL promise settles, a moment later.
+				await new Promise(resolve => setTimeout(resolve, 0));
+				assert(!(await loads(url)), 'The image stayed after the last page closed');
+				const again = holdCatalogImages();
+				const fresh = await catalogImageURL('network', image, 'lish');
+				assert(fresh !== url && (await loads(fresh)), 'A page opened later did not get the image anew');
+				again();
+			});
+			await test('a tile without an image shows a file icon in the middle, not a black picture', async () => {
+				const item = { networkID: 'network', lishID: 'lish', name: 'Item', totalSize: 1, fileCount: 1, images: [] };
+				const component = mount(ProductsItem, { target: root, props: { title: 'Item', item } });
+				await tick();
+				const tile = root.querySelector('.item');
+				assert(!tile.style.backgroundImage, `Background: ${tile.style.backgroundImage}`);
+				const icon = tile.querySelector('.placeholder .icon-img');
+				assert(icon && icon.style.backgroundColor.includes('--disabled-foreground'), `Icon: ${icon?.outerHTML}`);
+				await unmount(component);
+			});
+		} finally {
+			wsClient.call = originalCall;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 2 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>

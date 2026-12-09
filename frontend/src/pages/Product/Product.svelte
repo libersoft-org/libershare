@@ -7,7 +7,7 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { api } from '../../scripts/api.ts';
 	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type IImageRef } from '@shared';
-	import { catalogImageURL, catalogRevision, IMAGE_ACCEPT, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
+	import { catalogImageURL, catalogRevision, holdCatalogImages, IMAGE_ACCEPT, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
 	import { unverifiedOffer, type UnverifiedOffer } from '../../scripts/lishVerification.ts';
 	import { answerUnverifiedOffers } from '../../scripts/lishUnverifiedAnswer.ts';
 	import UnverifiedLISHDialog from '../../components/Dialog/UnverifiedLISHDialog.svelte';
@@ -220,13 +220,18 @@
 	let imageSelected = $derived(navHandle.controller.isSelected([0, 0]));
 
 	onMount(() => {
-		return navHandle.controller.register({
+		const releaseImages = holdCatalogImages();
+		const unregister = navHandle.controller.register({
 			pos: [0, 0],
 			get el(): HTMLElement | undefined {
 				return imageElement;
 			},
 			onConfirm: nextImage,
 		});
+		return () => {
+			unregister();
+			releaseImages();
+		};
 	});
 </script>
 

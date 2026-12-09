@@ -41,7 +41,7 @@ function safeImageMime(mime: string): string {
 
 /**
  * Object URL of an item image: the original bytes as a Blob of their own MIME type, never inserted
- * as HTML. Fetched once per page visit; {@link releaseCatalogImages} frees them all.
+ * as HTML. Fetched once while pages hold them; see {@link holdCatalogImages}.
  */
 export function catalogImageURL(networkID: string, image: IImageRef, lishID?: string): Promise<string> {
 	const id = `${networkID}|${image.hash}`;
@@ -56,10 +56,24 @@ export function catalogImageURL(networkID: string, image: IImageRef, lishID?: st
 	return url;
 }
 
-/** Free every image object URL, e.g. when the library is left. */
-export function releaseCatalogImages(): void {
-	for (const url of imageURLs.values()) url.then(URL.revokeObjectURL, () => {});
-	imageURLs.clear();
+let imageHolders = 0;
+
+/**
+ * Called by a page that shows item images, for as long as it is open; the returned function ends
+ * the hold. The image object URLs are freed when the last page lets go: a page still open (the one
+ * navigated to may open before the one left closes) keeps showing its images.
+ */
+export function holdCatalogImages(): () => void {
+	imageHolders++;
+	let held = true;
+	return () => {
+		if (!held) return;
+		held = false;
+		imageHolders--;
+		if (imageHolders > 0) return;
+		for (const url of imageURLs.values()) url.then(URL.revokeObjectURL, () => {});
+		imageURLs.clear();
+	};
 }
 
 /** `accept` of an image file picker: the types an upload may have. */
