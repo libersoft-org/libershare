@@ -81,6 +81,11 @@
 	});
 	let hidden = $derived(player.native && $idle && !menu && !!$nativeState && !$nativeState.paused && !$nativeState.ended && !$nativeState.buffering && !$playerStalled);
 
+	// The player draws subtitles at the bottom of the picture, where the controls lie: while they show, subtitles stand above them.
+	const SUBTITLES_ABOVE_CONTROLS = '80';
+	let raised = $derived(player.native && !!$nativeState && !hidden);
+	$effect(() => setPlayer('sub-pos', raised ? SUBTITLES_ABOVE_CONTROLS : '100'));
+
 	// What the user asked for is shown at once: the player says where it stands four times a second,
 	// and a held key or a drag asks faster than that. Its own report takes over when it agrees, or
 	// after a moment when it never will (a seek lands on the nearest picture it can start from).

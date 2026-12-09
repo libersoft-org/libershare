@@ -1322,7 +1322,7 @@ pub fn player_set(
 	value: String,
 ) -> Result<(), String> {
 	require_main(&window)?;
-	if !["pause", "volume", "mute", "aid", "sid"].contains(&name.as_str()) {
+	if !["pause", "volume", "mute", "aid", "sid", "sub-pos"].contains(&name.as_str()) {
 		return Err("INVALID_INPUT_TYPE".into());
 	}
 	let Some(core) = player.started() else {

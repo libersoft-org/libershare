@@ -111,7 +111,7 @@ export function seekPlayer(seconds: number): void {
 }
 
 /** Change one setting of the app's player. */
-export function setPlayer(name: 'pause' | 'volume' | 'mute' | 'aid' | 'sid', value: string): void {
+export function setPlayer(name: 'pause' | 'volume' | 'mute' | 'aid' | 'sid' | 'sub-pos', value: string): void {
 	void invoke('player_set', { name, value }).catch(() => {});
 }
 
