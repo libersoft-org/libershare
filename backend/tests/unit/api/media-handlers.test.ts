@@ -50,7 +50,7 @@ test('media.* opens, reports, keeps alive and closes a session', async () => {
 	const session = await t.handlers.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
 	expect(session).toMatchObject({ lishID: ID, fileIndex: 0, path: 'film.mkv', size: 10, temporary: false });
 	expect(t.handlers.keepalive({ sessionID: session.sessionID })).toEqual({ success: true });
-	expect(t.handlers.status({ sessionID: session.sessionID })).toEqual({ sessionID: session.sessionID, state: 'ready', bytesRead: 0 });
+	expect(t.handlers.status({ sessionID: session.sessionID })).toEqual({ sessionID: session.sessionID, state: 'ready', bytesRead: 0, stored: [[0, 10]], canFetch: false });
 	expect(t.handlers.close({ sessionID: session.sessionID })).toEqual({ success: true });
 	// Closing again is fine; anything else on a closed session says it is gone.
 	expect(t.handlers.close({ sessionID: session.sessionID })).toEqual({ success: true });

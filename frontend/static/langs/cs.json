@@ -900,6 +900,7 @@
 		"playWithoutSaving": "Přehrát bez uložení",
 		"nothingToPlay": "Tato položka nemá žádný soubor, který přehrávač umí přehrát.",
 		"stalled": "Čekám na zdroj…",
+		"notStored": "Tahle část ještě není stažená a teď ji nemá kdo poslat.",
 		"paused": "Čekám: stahování je pozastavené. Obnovte ho a přehrávání bude pokračovat.",
 		"temporary": "Neukládá se: data se po přehrání smažou",
 		"keep": "Ponechat a stáhnout",

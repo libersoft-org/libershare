@@ -29,7 +29,7 @@ async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}) 
 	data.addDataset({ id: ID, name: 'film', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'film.mkv', size: 10, checksums: CHUNKS.map(hash) }] }, { kind: 'explicit', path: dir });
 	for (const chunk of CHUNKS.slice(0, stored)) data.markChunkDownloaded(ID, hash(chunk));
 	const demand = new ChunkDemand();
-	const source: MediaSource = { acquire: async (_id, mode) => ({ mode, download: { demand, prepareFile: async () => {}, findPeersNow: () => {}, isDestroyed: () => false, isDisabled: () => false } }), release: async () => {}, keep: async () => {}, removeData: async () => {} };
+	const source: MediaSource = { acquire: async (_id, mode) => ({ mode, download: { demand, prepareFile: async () => {}, findPeersNow: () => {}, isDestroyed: () => false, isDisabled: () => false, getPeerCount: () => 1 } }), release: async () => {}, keep: async () => {}, removeData: async () => {} };
 	const sessions = new MediaSessions({ dataServer: data, source, emit: () => {}, limits });
 	const session = await sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
 	const store = async (index: number): Promise<void> => {

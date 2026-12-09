@@ -900,6 +900,7 @@
 		"playWithoutSaving": "Play without saving",
 		"nothingToPlay": "This item has no file the player can play.",
 		"stalled": "Waiting for a source…",
+		"notStored": "This part is not downloaded yet and no peer can send it now.",
 		"paused": "Waiting: this download is paused. Resume it to go on playing.",
 		"temporary": "Not saved: the data is removed after playing",
 		"keep": "Keep and download",

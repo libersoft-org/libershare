@@ -65,6 +65,10 @@ export interface MediaSessionStatus {
 	state: MediaSessionState;
 	/** Bytes handed to readers since the session opened. */
 	bytesRead: number;
+	/** Byte ranges of the file stored on this node, `[start, end)` in order. */
+	stored: Array<[number, number]>;
+	/** Whether a part not stored yet can be fetched now: the session's download runs and has a peer. */
+	canFetch: boolean;
 }
 
 /** Event `media:stalled`: a session started or stopped waiting for a source. */

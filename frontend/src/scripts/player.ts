@@ -24,6 +24,8 @@ export const player = writable<PlayerState | null>(null);
 export const playerStalled = writable(false);
 /** The stall comes from a download the user paused; it waits for them, not for a peer. */
 export const playerPaused = writable(false);
+/** What of the played file this node holds (byte ranges `[start, end)`), and whether the rest can be fetched now; `null` until known. */
+export const playerStored = writable<{ ranges: Array<[number, number]>; canFetch: boolean } | null>(null);
 
 // Containers and codecs differ by browser; this is the list of what is worth trying, not a promise.
 const PLAYABLE = new Set(['mp4', 'm4v', 'webm', 'mkv', 'mov', 'ogv', 'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus']);
@@ -143,6 +145,8 @@ export function forgetDecodingFailures(): void {
 
 /** How often the place where playing stands is written down for the next time. */
 const PROGRESS_INTERVAL_MS = 5000;
+/** How often the player asks what of the file is stored, for the time line. */
+const STORED_INTERVAL_MS = 2000;
 
 /**
  * Write down where the open session stands and which tracks are chosen, so the file goes on from
@@ -165,6 +169,7 @@ export function saveProgress(position?: number, duration?: number): Promise<void
 
 let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
 let progressTimer: ReturnType<typeof setInterval> | undefined;
+let storedTimer: ReturnType<typeof setInterval> | undefined;
 let listening = false;
 /** Counts play requests; only the latest one may show its session. */
 let latestRequest = 0;
@@ -220,6 +225,9 @@ function forget(): void {
 	keepaliveTimer = undefined;
 	clearInterval(progressTimer);
 	progressTimer = undefined;
+	clearInterval(storedTimer);
+	storedTimer = undefined;
+	playerStored.set(null);
 	if (get(player)?.native) void invoke('player_close').catch(() => {});
 	nativeState.set(null);
 	playerStalled.set(false);
@@ -265,6 +273,17 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 		// Well inside the lease, so one lost call does not end the session.
 		keepaliveTimer = setInterval(() => void api.media.keepalive(session.sessionID).catch(() => {}), Math.max(1000, Math.floor(session.leaseMs / 3)));
 		if (nativeBackend) progressTimer = setInterval(() => void saveProgress(), PROGRESS_INTERVAL_MS);
+		if (nativeBackend) {
+			const refreshStored = (): void =>
+				void api.media.status(session.sessionID).then(
+					status => {
+						if (get(player)?.session.sessionID === session.sessionID) playerStored.set({ ranges: status.stored, canFetch: status.canFetch });
+					},
+					() => {}
+				);
+			refreshStored();
+			storedTimer = setInterval(refreshStored, STORED_INTERVAL_MS);
+		}
 		player.set({ session, url: nativeBackend ? '' : getMediaURL(session.sessionID), title: title ?? session.path, native: nativeBackend });
 		if (session.resume?.position) addNotification(tt('player.resumed', { time: formatDuration(session.resume.position) }), 'info');
 	} catch (error) {

@@ -18,6 +18,8 @@ export interface MediaDownload {
 	isDestroyed(): boolean;
 	/** Paused by the user: it fetches nothing until it is resumed, and playing does not resume it. */
 	isDisabled(): boolean;
+	/** Peers it is connected to and can ask for chunks. */
+	getPeerCount(): number;
 }
 
 /** What the transfer manager does for media sessions; it stays the only owner of downloads. */
@@ -358,7 +360,25 @@ export class MediaSessions {
 	status(sessionID: string): MediaSessionStatus {
 		const session = this.sessions.get(sessionID);
 		if (!session) throw new CodedError(ErrorCodes.MEDIA_SESSION_NOT_FOUND, sessionID);
-		return { sessionID, state: session.stalled ? 'stalled' : session.waitingReads > 0 ? 'waiting' : 'ready', bytesRead: session.bytesRead };
+		const download = session.download;
+		const canFetch = !!download && !download.isDestroyed() && !download.isDisabled() && download.getPeerCount() > 0;
+		return { sessionID, state: session.stalled ? 'stalled' : session.waitingReads > 0 ? 'waiting' : 'ready', bytesRead: session.bytesRead, stored: this.storedRanges(session), canFetch };
+	}
+
+	/** Byte ranges of the session's file stored on this node, adjacent chunks joined. */
+	private storedRanges(session: Session): Array<[number, number]> {
+		const have = this.deps.dataServer.getHaveChunks(session.lishID);
+		if (have === 'all') return session.size > 0 ? [[0, session.size]] : [];
+		const ranges: Array<[number, number]> = [];
+		session.checksums.forEach((checksum, index) => {
+			if (!have.has(checksum as ChunkID)) return;
+			const start = index * session.chunkSize;
+			const end = Math.min(session.size, start + session.chunkSize);
+			const last = ranges[ranges.length - 1];
+			if (last && last[1] === start) last[1] = end;
+			else ranges.push([start, end]);
+		});
+		return ranges;
 	}
 
 	/** Close a session on the player's request. Its reads end; no event is sent. Closing twice is fine. */

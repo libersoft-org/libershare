@@ -11,7 +11,8 @@
 		import { currentLanguage, translations, t } from '/src/scripts/language.ts';
 		import { emit } from '/src/scripts/areas.ts';
 		import { wsClient } from '/src/scripts/ws-client.ts';
-		import { player, nativeState } from '/src/scripts/player.ts';
+		import { player, nativeState, playerStored } from '/src/scripts/player.ts';
+		import { notifications } from '/src/scripts/notifications.ts';
 		import PlayerHost from '/src/components/Player/PlayerHost.svelte';
 
 		const root = document.querySelector('#page');
@@ -213,6 +214,51 @@
 				await settle();
 				assert(background() !== black, `Back over the picture: ${background()}`);
 			});
+			await test('the time line shows what is stored; with nobody to fetch from, a seek past it is refused', async () => {
+				const track = root.querySelector('.seek .track');
+				const box = track.getBoundingClientRect();
+				const clickAt = fraction => click(track, { clientX: box.left + box.width * fraction, clientY: box.top + box.height / 2 });
+				playerStored.set({
+					ranges: [
+						[0, 250],
+						[750, 1000],
+					],
+					canFetch: true,
+				});
+				await settle();
+				const parts = [...root.querySelectorAll('.seek .stored')].map(part => [part.style.left, part.style.width]);
+				assert(
+					JSON.stringify(parts) ===
+						JSON.stringify([
+							['0%', '25%'],
+							['75%', '25%'],
+						]),
+					`Stored parts: ${JSON.stringify(parts)}`
+				);
+				const seeks = asked.filter(entry => entry.command === 'player_seek').length;
+				await clickAt(0.5);
+				assert(asked.filter(entry => entry.command === 'player_seek').length === seeks + 1, 'A part a peer can send was not sought');
+				playerStored.set({
+					ranges: [
+						[0, 250],
+						[750, 1000],
+					],
+					canFetch: false,
+				});
+				await settle();
+				notifications.set([]);
+				await clickAt(0.5);
+				assert(asked.filter(entry => entry.command === 'player_seek').length === seeks + 1, `A part nobody can send was sought: ${JSON.stringify(last('player_seek'))}`);
+				assert(
+					get(notifications).some(notice => notice.text === label('player.notStored')),
+					`No notice: ${JSON.stringify(get(notifications))}`
+				);
+				await clickAt(0.9);
+				assert(asked.filter(entry => entry.command === 'player_seek').length === seeks + 2, 'A stored part was not sought');
+				playerStored.set(null);
+				report({ position: 100 });
+				await settle();
+			});
 			await test('back closes the player', async () => {
 				await press('back');
 				assert(get(player) === null, 'The player stayed open');
@@ -222,7 +268,7 @@
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 10 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 11 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

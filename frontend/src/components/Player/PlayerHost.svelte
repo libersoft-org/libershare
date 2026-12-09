@@ -7,7 +7,7 @@
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea, type NavAction, type NavPos } from '../../scripts/navArea.svelte.ts';
 	import { addNotification } from '../../scripts/notifications.ts';
-	import { closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, saveProgress, seekPlayer, setPlayer, trackName, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
+	import { closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, playerStored, saveProgress, seekPlayer, setPlayer, trackName, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
 	import { formatDuration } from '../../scripts/utils.ts';
 	import Button from '../Buttons/Button.svelte';
 	import Spinner from '../Spinner/Spinner.svelte';
@@ -104,6 +104,8 @@
 	let paused = $derived($nativeState?.paused ?? false);
 	let muted = $derived($nativeState?.muted ?? false);
 	let progress = $derived(duration > 0 ? Math.min(100, (position / duration) * 100) : 0);
+	// What of the file is stored here, as parts of the time line. A part is placed by its bytes, which follow time only on average.
+	let storedParts = $derived(($playerStored?.ranges ?? []).map(([start, end]) => ({ left: (start / player.session.size) * 100, width: ((end - start) / player.session.size) * 100 })));
 	$effect(() => {
 		const reported = $nativeState;
 		if (sought !== null && reported?.position != null && Math.abs(reported.position - sought) < 1) sought = null;
@@ -115,8 +117,20 @@
 		clearTimeout(volumeTimer);
 	});
 
+	// A part not stored here is fetched first when a peer can send it. With nobody to ask, the picture would only stop, so playing stays where it is.
+	function canReach(seconds: number): boolean {
+		const known = $playerStored;
+		if (!known || known.canFetch || duration <= 0) return true;
+		const at = (Math.max(0, Math.min(duration, seconds)) / duration) * player.session.size;
+		return known.ranges.some(([start, end]) => at >= start && at < end);
+	}
+
 	function seekTo(seconds: number): void {
 		if (duration <= 0) return;
+		if (!canReach(seconds)) {
+			addNotification($t('player.notStored'), 'warning');
+			return;
+		}
 		sought = Math.max(0, Math.min(duration, seconds));
 		seekPlayer(sought);
 		clearTimeout(soughtTimer);
@@ -448,7 +462,15 @@
 	}
 
 	.track .fill {
+		position: relative;
 		height: 100%;
+	}
+
+	.stored {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		background-color: color-mix(in srgb, var(--secondary-foreground) 60%, transparent);
 	}
 
 	.track .thumb {
@@ -710,7 +732,12 @@
 					<div class="time">{clock(position)}</div>
 					<!-- svelte-ignore a11y_click_events_have_key_events -- the keys come through the navigation area -->
 					<div class="track" bind:this={track} role="slider" tabindex="-1" aria-label={$t('player.timeline')} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(position)} aria-valuetext={clock(position)} onclick={seekToPointer} onpointerdown={holdPointer} onpointermove={moveOverTrack} onpointerleave={() => (preview = null)}>
-						<div class="rail"><div class="fill" style:width="{progress}%"></div></div>
+						<div class="rail">
+							{#each storedParts as part (part.left)}
+								<div class="stored" style:left="{part.left}%" style:width="{part.width}%"></div>
+							{/each}
+							<div class="fill" style:width="{progress}%"></div>
+						</div>
 						<div class="thumb" style:left="{progress}%"></div>
 						{#if preview !== null && duration > 0}
 							<div class="at" style:left="{preview * 100}%">{clock(preview * duration)}</div>

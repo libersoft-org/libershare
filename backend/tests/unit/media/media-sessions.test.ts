@@ -33,12 +33,12 @@ async function setup(limits: Partial<MediaLimits> = {}, complete = false) {
 	data.addDataset(lish, { kind: 'explicit', path: dir });
 	for (const chunk of complete ? CHUNKS : CHUNKS.slice(0, 1)) data.markChunkDownloaded(ID, hash(chunk));
 	const demand = new ChunkDemand();
-	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0, stuckSearches: 0, destroyed: false, paused: false };
+	const calls = { acquired: [] as MediaMode[], released: 0, prepared: [] as number[], peerSearches: 0, stuckSearches: 0, destroyed: false, paused: false, peers: 1 };
 	const source: MediaSource = {
 		acquire: async (_lishID, mode) => {
 			calls.acquired.push(mode);
 			if (complete) return { mode: 'save' };
-			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: (stuck?: boolean) => void (stuck ? calls.stuckSearches++ : calls.peerSearches++), isDestroyed: () => calls.destroyed, isDisabled: () => calls.paused } };
+			return { mode, download: { demand, prepareFile: async index => void calls.prepared.push(index), findPeersNow: (stuck?: boolean) => void (stuck ? calls.stuckSearches++ : calls.peerSearches++), isDestroyed: () => calls.destroyed, isDisabled: () => calls.paused, getPeerCount: () => calls.peers } };
 		},
 		release: async () => void calls.released++,
 		keep: async () => {},
@@ -76,7 +76,23 @@ describe('MediaSessions reads', () => {
 		expect((await t.sessions.read(s.sessionID, 10, 5)).length).toBe(0);
 		expect(await code(t.sessions.read(s.sessionID, -1, 5))).toBe(ErrorCodes.INVALID_INPUT_TYPE);
 		expect(await code(t.sessions.read('no-such-session', 0, 5))).toBe(ErrorCodes.MEDIA_SESSION_NOT_FOUND);
-		expect(t.sessions.status(s.sessionID)).toEqual({ sessionID: s.sessionID, state: 'ready', bytesRead: 4 });
+		expect(t.sessions.status(s.sessionID)).toEqual({ sessionID: s.sessionID, state: 'ready', bytesRead: 4, stored: [[0, 4]], canFetch: true });
+	});
+
+	// The player's time line shows what is stored, and refuses a seek past it only when nothing can be fetched.
+	it('reports the stored byte ranges and whether the rest can be fetched', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		expect(t.sessions.status(s.sessionID)).toMatchObject({ stored: [[0, 4]], canFetch: true });
+		await t.store(2);
+		expect(t.sessions.status(s.sessionID)).toMatchObject({ stored: [[0, 4], [8, 10]] });
+		await t.store(1);
+		expect(t.sessions.status(s.sessionID)).toMatchObject({ stored: [[0, 10]] });
+		t.calls.peers = 0;
+		expect(t.sessions.status(s.sessionID).canFetch).toBe(false);
+		t.calls.peers = 1;
+		t.calls.paused = true;
+		expect(t.sessions.status(s.sessionID).canFetch).toBe(false);
 	});
 
 	// A player's first request comes a moment after the open, and many files keep their index at the
