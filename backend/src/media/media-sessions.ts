@@ -4,7 +4,7 @@ import type { ChunkReader, DataServer } from '../lish/data-server.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import type { SafeDataset } from '../lish/safe-dataset-files.ts';
 import type { ChunkDemand } from '../protocol/chunk-demand.ts';
-import { BLOCKED_CHUNK_SECOND_ASK_MS } from '../protocol/constants.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS, EDGE_BYTES } from '../protocol/constants.ts';
 
 /** The download that feeds the sessions of one LISH, as far as they need it. */
 export interface MediaDownload {
@@ -65,7 +65,7 @@ export interface MediaLimits {
 	readonly edgeBytes: number;
 }
 
-export const MEDIA_LIMITS: MediaLimits = { leaseMs: 10_000, stallMs: 5000, maxSessions: 4, maxReadBytes: 1024 * 1024, readAhead: 2, cleanupGraceMs: 120_000, sendingLeaseMs: 300_000, edgeBytes: 2 * 1024 * 1024 };
+export const MEDIA_LIMITS: MediaLimits = { leaseMs: 10_000, stallMs: 5000, maxSessions: 4, maxReadBytes: 1024 * 1024, readAhead: 2, cleanupGraceMs: 120_000, sendingLeaseMs: 300_000, edgeBytes: EDGE_BYTES };
 
 export interface MediaSessionsDeps {
 	readonly dataServer: DataServer;

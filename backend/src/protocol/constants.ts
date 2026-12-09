@@ -105,3 +105,10 @@ export const CHUNK_WINDOW_MAX_REQUESTS = 32;
  * otherwise hold the player until the request timeout, though another holder is idle.
  */
 export const BLOCKED_CHUNK_SECOND_ASK_MS = 3000;
+
+/**
+ * Bytes at the start and at the end of each file that a download fetches before the rest. A player
+ * reads both before the first picture (the index of an MP4 written in one pass, the cues and tags
+ * of a Matroska file), so a peer still downloading can already serve the opening of a file.
+ */
+export const EDGE_BYTES: number = 2 * 1024 * 1024;

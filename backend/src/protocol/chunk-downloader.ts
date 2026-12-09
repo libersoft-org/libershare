@@ -4,7 +4,7 @@ import { DataServer, type MissingChunk } from '../lish/data-server.ts';
 import { LISHClient, type HaveChunks } from './lish-protocol.ts';
 import { downloadLimiter } from './speed-limiter.ts';
 import { ByteBudget, chunkInflightBudget } from './inflight-budget.ts';
-import { BLOCKED_CHUNK_SECOND_ASK_MS, CHUNK_WINDOW_MAX_REQUESTS } from './constants.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS, CHUNK_WINDOW_MAX_REQUESTS, EDGE_BYTES } from './constants.ts';
 import { DEFAULT_CHUNK_WINDOW_BYTES, networkSetting } from '../settings.ts';
 import { recordDownloadBytes, touchPeer } from './peer-tracker.ts';
 import { trace } from '../logger.ts';
@@ -24,6 +24,20 @@ import type { ChunkDemand } from './chunk-demand.ts';
 function reservedLength(lish: IStoredLISH, chunk: MissingChunk): number {
 	const length = expectedChunkLength(lish, chunk.fileIndex, chunk.chunkIndex);
 	return length >= 0 ? length : lish.chunkSize;
+}
+
+/**
+ * The order a download fetches missing chunks in: first the start and the end of every file
+ * ({@link EDGE_BYTES} of each), then the rest from the start. Whoever downloads a video, and
+ * whoever downloads from them before they have it all, can then play it from the first chunks on.
+ */
+export function edgesFirst(lish: Pick<IStoredLISH, 'chunkSize' | 'files'>, missing: readonly MissingChunk[]): MissingChunk[] {
+	const edge = Math.max(1, Math.ceil(EDGE_BYTES / lish.chunkSize));
+	const isEdge = (chunk: MissingChunk): boolean => {
+		const count = lish.files?.[chunk.fileIndex]?.checksums.length ?? 0;
+		return chunk.chunkIndex < edge || chunk.chunkIndex >= count - edge;
+	};
+	return [...missing.filter(isEdge), ...missing.filter(chunk => !isEdge(chunk))];
 }
 
 /**
@@ -232,7 +246,7 @@ export class ChunkDownloader {
 		if (peerManager.size() === 0) return;
 
 		// Shared queue \u2014 peers pull chunks concurrently
-		const queue = [...missingChunks];
+		const queue = edgesFirst(lish, missingChunks);
 		let queueIdx = 0;
 		const demand = this.deps.demand;
 		// The slot each wanted chunk goes to, so that one a reader waits for is found without a scan.
@@ -383,7 +397,7 @@ export class ChunkDownloader {
 		listDupTargets();
 		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets`);
 		this.refreshRun = (): void => {
-			for (const wanted of dataServer.getMissingChunks(lishID, true)) {
+			for (const wanted of edgesFirst(lish, dataServer.getMissingChunks(lishID, true))) {
 				if (wantedByID.has(wanted.chunkID)) continue;
 				wantedByID.set(wanted.chunkID, wanted);
 				queue.push(wanted);
@@ -1006,7 +1020,7 @@ export class ChunkDownloader {
 									await lock.runExclusive(() => {
 										releaseClaim(abandoned, claim);
 										queue.length = queueIdx;
-										for (const mc of allMissing) queue.push(mc);
+										for (const mc of edgesFirst(lish, allMissing)) queue.push(mc);
 										requeueVersion++;
 									});
 									progressReporter.emit({ downloadedChunks: downloadedCount, totalChunks: allTotal, peers: peerManager.size(), bytesPerSecond: 0 });
