@@ -39,6 +39,28 @@ export interface NativeTrack {
 	lang?: string;
 }
 
+// Matroska writes the bibliographic code of a language; `Intl` knows it by the other one.
+const BIBLIOGRAPHIC: Record<string, string> = { alb: 'sq', arm: 'hy', baq: 'eu', bur: 'my', chi: 'zh', cze: 'cs', dut: 'nl', fre: 'fr', geo: 'ka', ger: 'de', gre: 'el', ice: 'is', mac: 'mk', mao: 'mi', may: 'ms', per: 'fa', rum: 'ro', slo: 'sk', tib: 'bo', wel: 'cy' };
+
+/**
+ * What a track is called in a list: its title and the name of its language in the language of
+ * the interface, `null` when the file says neither. A code nobody knows is shown as it is.
+ */
+export function trackName(track: NativeTrack, locale: string): string | null {
+	let language: string | undefined;
+	if (track.lang && track.lang !== 'und') {
+		language = track.lang;
+		try {
+			const name = new Intl.DisplayNames([locale], { type: 'language' }).of(BIBLIOGRAPHIC[language] ?? language);
+			if (name) language = name.charAt(0).toLocaleUpperCase(locale) + name.slice(1);
+		} catch {
+			// Not a language code at all: the file's own text stays.
+		}
+	}
+	if (track.title && language) return `${track.title} (${language})`;
+	return track.title ?? language ?? null;
+}
+
 /** What the app's player reports about the file it plays. */
 export interface NativePlayerState {
 	position: number | null;

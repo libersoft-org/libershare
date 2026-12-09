@@ -920,9 +920,10 @@
 		"fullscreen": "Celá obrazovka",
 		"buffering": "Načítám…",
 		"resumed": "Přehrávání pokračuje od {time}.",
-		"audioTrack": "Zvuk {number}/{count}",
-		"subtitles": "Titulky {number}/{count}",
-		"subtitlesOff": "Titulky vypnuté",
+		"audio": "Zvuk",
+		"track": "Stopa {number}",
+		"subtitles": "Titulky",
+		"subtitlesOff": "Vypnuté",
 		"hardwareDecoding": "Dekóduje grafická karta ({name})",
 		"softwareDecoding": "Dekóduje procesor",
 		"error": {

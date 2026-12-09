@@ -1,13 +1,13 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { get, writable } from 'svelte/store';
 	import { activateArea, activeArea, inputCount } from '../../scripts/areas.ts';
 	import { toggleFullscreen } from '../../scripts/fullscreen.ts';
-	import { t } from '../../scripts/language.ts';
+	import { currentLanguage, t } from '../../scripts/language.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea, type NavAction, type NavPos } from '../../scripts/navArea.svelte.ts';
 	import { addNotification } from '../../scripts/notifications.ts';
-	import { closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, saveProgress, seekPlayer, setPlayer, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
+	import { closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, saveProgress, seekPlayer, setPlayer, trackName, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
 	import { formatDuration } from '../../scripts/utils.ts';
 	import Button from '../Buttons/Button.svelte';
 	import Spinner from '../Spinner/Spinner.svelte';
@@ -32,6 +32,8 @@
 	const COLUMN = { volume: 0, back: 1, play: 2, forward: 3, audio: 4, subtitles: 5, fullscreen: 6 };
 	const SEEK: NavPos = [COLUMN.play, ROW.seek];
 	const VOLUME: NavPos = [COLUMN.volume, ROW.bar];
+	type Menu = 'audio' | 'subtitles';
+	let menu = $state<Menu | null>(null);
 
 	// Focus starts on what is pressed most: play and pause in the app, the way back in a browser (the element has its own controls).
 	const nav = createNavArea(() => ({
@@ -39,7 +41,11 @@
 		position: LAYOUT.content,
 		activate: true,
 		trap: true,
-		onBack: () => void closePlayer(),
+		onBack: () => void (menu ? closeMenu() : closePlayer()),
+		// A list of tracks is open only while the selection is in it.
+		onSelect: at => {
+			if (menu && !(at[0] === COLUMN[menu] && at[1] > ROW.seek)) menu = null;
+		},
 		initialPosition: player.native ? [COLUMN.play, ROW.bar] : [0, ROW.top],
 	}));
 
@@ -67,12 +73,13 @@
 		if (event.type === 'mousemove' && at === pointer) return;
 		pointer = at;
 		wake();
+		if (event.type === 'mousedown' && menu && !(event.target as Element).closest?.('.control.open')) void closeMenu();
 	}
 	$effect(() => {
 		$inputCount;
 		wake();
 	});
-	let hidden = $derived(player.native && $idle && !!$nativeState && !$nativeState.paused && !$nativeState.ended && !$nativeState.buffering && !$playerStalled);
+	let hidden = $derived(player.native && $idle && !menu && !!$nativeState && !$nativeState.paused && !$nativeState.ended && !$nativeState.buffering && !$playerStalled);
 
 	// What the user asked for is shown at once: the player says where it stands four times a second,
 	// and a held key or a drag asks faster than that. Its own report takes over when it agrees, or
@@ -206,22 +213,44 @@
 		setVolume(volume + (event.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP));
 	}
 
+	// The tracks of the file: sound when there is a choice, subtitles with "off" before them.
 	let audioTracks = $derived(($nativeState?.tracks ?? []).filter(item => item.type === 'audio'));
 	let subtitleTracks = $derived(($nativeState?.tracks ?? []).filter(item => item.type === 'sub'));
 
-	function selectedIndex(tracks: NativeTrack[]): number {
-		return tracks.findIndex(item => item.selected);
+	function menuRow(index: number, count: number): number {
+		return ROW.seek + (index + 1) / (count + 1);
 	}
 
-	// Audio goes round its tracks; subtitles go round theirs and "off".
-	function nextAudio(): void {
-		const next = audioTracks[(selectedIndex(audioTracks) + 1) % audioTracks.length];
-		if (next) setPlayer('aid', String(next.id));
+	// The row that plays; with nothing chosen it is the first one, which is "off" in the list of subtitles.
+	function playingRow(rows: (NativeTrack | null)[]): number {
+		const row = rows.findIndex(item => item?.selected);
+		return row < 0 ? 0 : row;
 	}
 
-	function nextSubtitles(): void {
-		const next = subtitleTracks[selectedIndex(subtitleTracks) + 1];
-		setPlayer('sid', next ? String(next.id) : 'no');
+	async function toggleMenu(kind: Menu, rows: (NativeTrack | null)[]): Promise<void> {
+		if (menu === kind) return closeMenu();
+		menu = kind;
+		// The rows take their places first; the selection then goes to the one that plays.
+		await tick();
+		nav.controller.select([COLUMN[kind], menuRow(playingRow(rows), rows.length)]);
+	}
+
+	async function closeMenu(): Promise<void> {
+		const open = menu;
+		if (!open) return;
+		const at = nav.controller.selectedPosition;
+		if (at && at[1] > ROW.seek && at[1] < ROW.bar) {
+			// Back to the button the list hangs on, one update before its rows go: taken away in the same
+			// update, each row still sees the selection on itself and hands it to a neighbour.
+			nav.controller.select([COLUMN[open], ROW.bar]);
+			await tick();
+		}
+		if (menu === open) menu = null;
+	}
+
+	function chooseTrack(kind: Menu, chosen: NativeTrack | null): void {
+		setPlayer(kind === 'audio' ? 'aid' : 'sid', chosen ? String(chosen.id) : 'no');
+		void closeMenu();
 	}
 
 	let waiting = $derived($playerStalled ? $t($playerPaused ? 'player.paused' : 'player.stalled') : player.native && (!$nativeState || $nativeState.buffering) ? $t('player.buffering') : null);
@@ -516,8 +545,9 @@
 		pointer-events: none;
 	}
 
-	/* The level stands clear of the time line, above it. */
-	.popover {
+	/* Both stand clear of the time line, above it. */
+	.popover,
+	.menu {
 		position: absolute;
 		bottom: calc(100% + 5.4vh);
 		display: flex;
@@ -525,6 +555,9 @@
 		border: 0.2vh solid var(--secondary-softer-background);
 		text-shadow: none;
 		background-color: var(--secondary-hard-background);
+	}
+
+	.popover {
 		left: 0;
 		width: 6vh;
 		box-sizing: border-box;
@@ -588,6 +621,16 @@
 		background-color: var(--disabled-foreground);
 	}
 
+	.menu {
+		right: 0;
+		gap: 0.8vh;
+		min-width: 28vh;
+		max-height: 50vh;
+		overflow-y: auto;
+		padding: 1.2vh;
+		border-radius: 2vh;
+	}
+
 	@media (prefers-reduced-motion: reduce) {
 		.player.native .controls,
 		.rail,
@@ -604,6 +647,22 @@
 	{@const size = place === 'primary' ? '7.5vh' : '6vh'}
 	<div class="control {place}" class:selected={nav.controller.isSelected(at)}>
 		<Button {icon} alt={label} position={at} {onConfirm} width={size} height={size} padding="0" {iconSize} borderRadius="50%" />
+		<div class="caption">{label}</div>
+	</div>
+{/snippet}
+
+{#snippet tracks(kind: Menu, icon: string, label: string, rows: (NativeTrack | null)[])}
+	{@const at = [COLUMN[kind], ROW.bar] as NavPos}
+	{@const playing = playingRow(rows)}
+	<div class="control" class:selected={nav.controller.isSelected(at)} class:open={menu === kind}>
+		{#if menu === kind}
+			<div class="menu">
+				{#each rows as item, index (item?.id ?? 0)}
+					<Button label={item ? (trackName(item, $currentLanguage) ?? $t('player.track', { number: String(index + (rows[0] ? 1 : 0)) })) : $t('player.subtitlesOff')} icon={index === playing ? '/img/check.svg' : undefined} position={[COLUMN[kind], menuRow(index, rows.length)]} onConfirm={() => chooseTrack(kind, item)} width="100%" padding="1vh 2vh" fontSize="1.8vh" borderRadius="1.2vh" />
+				{/each}
+			</div>
+		{/if}
+		<Button {icon} alt={label} position={at} onConfirm={() => void toggleMenu(kind, rows)} width="6vh" height="6vh" padding="0" iconSize="2.6vh" borderRadius="50%" />
 		<div class="caption">{label}</div>
 	</div>
 {/snippet}
@@ -675,10 +734,10 @@
 					</div>
 					<div class="group end">
 						{#if audioTracks.length > 1}
-							{@render control([COLUMN.audio, ROW.bar], '/img/audio-track.svg', $t('player.audioTrack', { number: String(selectedIndex(audioTracks) + 1), count: String(audioTracks.length) }), nextAudio)}
+							{@render tracks('audio', '/img/audio-track.svg', $t('player.audio'), audioTracks)}
 						{/if}
 						{#if subtitleTracks.length > 0}
-							{@render control([COLUMN.subtitles, ROW.bar], '/img/subtitles.svg', selectedIndex(subtitleTracks) < 0 ? $t('player.subtitlesOff') : $t('player.subtitles', { number: String(selectedIndex(subtitleTracks) + 1), count: String(subtitleTracks.length) }), nextSubtitles)}
+							{@render tracks('subtitles', '/img/subtitles.svg', $t('player.subtitles'), [null, ...subtitleTracks])}
 						{/if}
 						{@render control([COLUMN.fullscreen, ROW.bar], '/img/fullscreen.svg', $t('player.fullscreen'), toggleFullscreen, 'end')}
 					</div>

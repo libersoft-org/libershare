@@ -920,9 +920,10 @@
 		"fullscreen": "Full screen",
 		"buffering": "Loading…",
 		"resumed": "Playing goes on from {time}.",
-		"audioTrack": "Audio {number}/{count}",
-		"subtitles": "Subtitles {number}/{count}",
-		"subtitlesOff": "Subtitles off",
+		"audio": "Audio",
+		"track": "Track {number}",
+		"subtitles": "Subtitles",
+		"subtitlesOff": "Off",
 		"hardwareDecoding": "Decoded by the graphics card ({name})",
 		"softwareDecoding": "Decoded by the processor",
 		"error": {
