@@ -94,6 +94,51 @@ describe('catalog service against hostile peers', () => {
 		expect(catalogLogStats(db, KEY).events).toBe(0);
 	});
 
+	it('compares as soon as a member subscribes when the first round found nobody to ask', async () => {
+		const db = database();
+		const source = database();
+		const sourceStore = new CatalogStore({ db: source, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
+		await sourceStore.admit(KEY, [await signedEvent(founder, { kind: 'put', body: putBody('early') })], { sourcePeer: 's', allowPending: false });
+		const topicPeers: string[] = [];
+		let subscribed: ((peer: string, topic: string) => void) | undefined;
+		const member = peerFrom('member', source);
+		const svc = new CatalogService({
+			db,
+			getNetwork: () => ({
+				signAsNode: founder.signer.signAsNode,
+				unsealAsNode: founder.unsealAsNode,
+				getRecentTopicMembers: () => [],
+				getNodeInfo: () => ({ peerID: 'self' }),
+				broadcast: async () => {},
+				getTopicPeers: () => topicPeers,
+				dialProtocolByPeerId: async () => Promise.reject(new Error('not used')),
+				onPeerSubscribe: handler => {
+					subscribed = handler;
+					return () => (subscribed = undefined);
+				},
+			}),
+			networks: { trustedOwnerOf: () => founder.peerID, joinedNetworkIDs: () => [NETWORK_A], addMembershipListener: () => () => {} },
+			freeDiskBytes: async () => 1e12,
+			emit: () => {},
+			openClient: async peer => (peer === 'member' ? member : Promise.reject(new Error(`no client for ${peer}`))),
+		});
+		services.push(svc);
+		svc.start();
+		await svc.compare(NETWORK_A);
+		expect(member.calls).toEqual([]);
+		topicPeers.push('member');
+		// A subscription to another network's topic leaves this catalog waiting.
+		subscribed!('member', 'lish/another-network');
+		await Bun.sleep(50);
+		expect(member.calls).toEqual([]);
+		subscribed!('member', `lish/${NETWORK_A}`);
+		// Loaded within two seconds, not on the membership check 30 s later.
+		for (let waited = 0; waited < 100 && catalogLogStats(db, KEY).events === 0; waited++) await Bun.sleep(20);
+		expect(catalogLogStats(db, KEY).events).toBe(1);
+		await svc.stop();
+		expect(subscribed).toBeUndefined();
+	});
+
 	it('stores the parents a forwarder returns when they are exactly what was asked for', async () => {
 		const db = database();
 		const source = database();

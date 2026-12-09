@@ -11,7 +11,7 @@ import { catalogRolesNow, catalogTrialValid, CatalogLogDag, updateCatalogState }
 import { CatalogStore } from './catalog-store.ts';
 import { CatalogStreamClient, serveCatalogStream } from './catalog-stream.ts';
 import { syncCatalogFromPeer, type CatalogPeerClient, type CatalogSessionResult } from './catalog-sync.ts';
-import { CATALOG_PROTOCOL, lishTopic } from '../protocol/constants.ts';
+import { CATALOG_PROTOCOL, LISH_TOPIC_PREFIX, lishTopic } from '../protocol/constants.ts';
 import { CATALOG_IMAGE_LIMITS, CATALOG_STORE_LIMITS, type CatalogLimitsProvider } from './catalog-limits.ts';
 import { CatalogReportService } from './catalog-report-service.ts';
 import { type ReportOpener } from './catalog-report.ts';
@@ -52,6 +52,8 @@ export interface CatalogServiceNetwork extends CatalogEventSigner, ReportOpener 
 	getRecentTopicMembers(networkID: string): string[];
 	broadcast(topic: string, data: Record<string, any>): Promise<void>;
 	getNodeInfo(): { peerID: string } | null;
+	/** Called when a peer subscribes to the topic of a network this node is in; returns the remover. */
+	onPeerSubscribe?(handler: (peerID: string, topic: string) => void): () => void;
 }
 
 /** What the catalog service needs from the network list. */
@@ -146,6 +148,7 @@ export class CatalogService {
 	private readonly streamWindows = new Map<string, Window>();
 	private membershipTimer: ReturnType<typeof setInterval> | null = null;
 	private removeListener: (() => void) | null = null;
+	private removeSubscribeListener: (() => void) | null = null;
 	private stopped = true;
 
 	constructor(deps: CatalogServiceDeps) {
@@ -168,6 +171,7 @@ export class CatalogService {
 		if (!this.stopped) return;
 		this.stopped = false;
 		this.removeListener = this.deps.networks.addMembershipListener({ joined: id => this.track(id), left: id => this.untrack(id) });
+		this.removeSubscribeListener = this.deps.getNetwork().onPeerSubscribe?.((_peer, topic) => this.onTopicSubscribe(topic)) ?? null;
 		this.membershipTimer = setInterval(() => this.reconcileMemberships(), CATALOG_SERVICE_TIMING.membershipCheckMs);
 		this.reconcileMemberships();
 		this.reports.start();
@@ -181,6 +185,8 @@ export class CatalogService {
 		this.stopped = true;
 		this.removeListener?.();
 		this.removeListener = null;
+		this.removeSubscribeListener?.();
+		this.removeSubscribeListener = null;
 		if (this.membershipTimer) clearInterval(this.membershipTimer);
 		this.membershipTimer = null;
 		const running = [...this.tracked.values()].flatMap(entry => (entry.comparing ? [entry.comparing] : []));
@@ -197,6 +203,17 @@ export class CatalogService {
 		// A catalog that cannot be written yet, or whose last round had nobody to ask (a restarted
 		// node that missed events while down), retries soon instead of after the full interval.
 		for (const [id, entry] of this.tracked) if (entry.waitingForPeers || !this.writable(id)) void this.compare(id);
+	}
+
+	/**
+	 * A peer subscribed to a network's topic. A catalog whose last round found nobody to ask compares
+	 * now: right after joining, the members' subscriptions often arrive a moment after the first round,
+	 * and the membership check would otherwise leave the library unloaded for up to its whole interval.
+	 */
+	private onTopicSubscribe(topic: string): void {
+		if (this.stopped || !topic.startsWith(LISH_TOPIC_PREFIX)) return;
+		const networkID = topic.slice(LISH_TOPIC_PREFIX.length);
+		if (this.tracked.get(networkID)?.waitingForPeers) void this.compare(networkID);
 	}
 
 	private track(networkID: string): void {
