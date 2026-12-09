@@ -855,6 +855,7 @@ impl Core {
 				watched = Instant::now();
 				self.watch_picture();
 				self.watch_sound();
+				self.trace_pictures();
 			}
 			if changed && reported.elapsed() >= REPORT_INTERVAL {
 				changed = false;
@@ -998,6 +999,26 @@ impl Core {
 			None => return,
 		}
 		self.next_way(&way, key, failed == Some(true));
+	}
+
+	/// With LIBERSHARE_PLAYER_TRACE: mpv's own count of the pictures it left out, with the rates it
+	/// plays and shows at. The pictures the window draws tell how many came; this tells where the
+	/// others went (dropped before they were handed over, or handed over late).
+	fn trace_pictures(&self) {
+		if !TRACE.load(Ordering::Relaxed) || self.flag("pause") || self.number("time-pos").is_none() {
+			return;
+		}
+		let value = |name: &str| self.property(name).unwrap_or_else(|| "-".into());
+		eprintln!(
+			"[player] mpv at {}: dropped {} by the decoder and {} before showing, {} shown late; plays {} of {} pictures a second, the display shows {}",
+			value("time-pos"),
+			value("decoder-frame-drop-count"),
+			value("frame-drop-count"),
+			value("vo-delayed-frame-count"),
+			value("estimated-vf-fps"),
+			value("container-fps"),
+			value("display-fps"),
+		);
 	}
 
 	/// A file with a sound track that plays for a while with no sound output: the output named in
