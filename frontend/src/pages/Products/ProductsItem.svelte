@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { type ICatalogItem } from '@shared';
 	import { catalogImageURL } from '../../scripts/catalog.ts';
+	import Icon from '../../components/Icon/Icon.svelte';
 	interface Props {
 		title?: string;
 		item?: ICatalogItem | undefined;
@@ -9,7 +10,8 @@
 		el?: HTMLElement | undefined;
 	}
 	let { title = '', item, isGamepadHovered = false, isAPressed = false, el = $bindable() }: Props = $props();
-	let image = $state('/img/file.svg');
+	// Until the item's first image is here (or when it has none) the tile shows a file icon in the middle.
+	let image = $state<string | null>(null);
 
 	// The first image is fetched only once the tile scrolls into view.
 	$effect(() => {
@@ -55,6 +57,14 @@
 		transform: scale(1);
 	}
 
+	.placeholder {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+
 	.title {
 		position: relative;
 		color: var(--secondary-foreground);
@@ -66,6 +76,9 @@
 	}
 </style>
 
-<div bind:this={el} class="item" class:hover={isGamepadHovered} class:pressed={isAPressed} style="background-image: url('{image}')">
+<div bind:this={el} class="item" class:hover={isGamepadHovered} class:pressed={isAPressed} style:background-image={image ? `url('${image}')` : undefined}>
+	{#if !image}
+		<div class="placeholder"><Icon img="/img/file.svg" size="5vh" padding="0" colorVariable="--disabled-foreground" /></div>
+	{/if}
 	<div class="title">{title}</div>
 </div>
