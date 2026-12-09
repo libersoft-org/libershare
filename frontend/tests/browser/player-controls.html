@@ -253,6 +253,10 @@
 					get(notifications).some(notice => notice.text === label('player.notStored')),
 					`No notice: ${JSON.stringify(get(notifications))}`
 				);
+				await clickAt(0.55);
+				await clickAt(0.6);
+				const notices = get(notifications).filter(notice => notice.text === label('player.notStored')).length;
+				assert(notices === 1, `Refused seeks in a row gave ${notices} notices`);
 				await clickAt(0.9);
 				assert(asked.filter(entry => entry.command === 'player_seek').length === seeks + 2, 'A stored part was not sought');
 				playerStored.set(null);

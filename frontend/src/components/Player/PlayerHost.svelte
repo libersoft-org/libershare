@@ -117,6 +117,10 @@
 		clearTimeout(volumeTimer);
 	});
 
+	// Clicks and held keys refused in a row say why once, not once each.
+	const REFUSED_NOTICE_GAP_MS = 4000;
+	let refusedNoticeAt = 0;
+
 	// A part not stored here is fetched first when a peer can send it. With nobody to ask, the picture would only stop, so playing stays where it is.
 	function canReach(seconds: number): boolean {
 		const known = $playerStored;
@@ -128,7 +132,10 @@
 	function seekTo(seconds: number): void {
 		if (duration <= 0) return;
 		if (!canReach(seconds)) {
-			addNotification($t('player.notStored'), 'warning');
+			if (Date.now() - refusedNoticeAt >= REFUSED_NOTICE_GAP_MS) {
+				refusedNoticeAt = Date.now();
+				addNotification($t('player.notStored'), 'warning');
+			}
 			return;
 		}
 		sought = Math.max(0, Math.min(duration, seconds));
