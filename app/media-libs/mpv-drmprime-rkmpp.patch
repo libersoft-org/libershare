@@ -45,3 +45,29 @@ index 7869eb1..b19647c 100644
      return 0;
  }
  
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index 399e1d5..7893b64 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -941,6 +941,21 @@ static int init_generic_hwaccel(struct AVCodecContext *avctx, enum AVPixelFormat
+     if (avcodec_get_hw_frames_parameters(avctx,
+                                 ctx->hwdec_dev, hw_fmt, &new_frames_ctx) < 0)
+     {
++        /*
++         * The rkmpp decoders of the ffmpeg-rockchip fork list the hw_frames_ctx
++         * method, but they are full decoders: libavcodec has no hwaccel to ask
++         * for the frame parameters, and the decoder allocates its own frames
++         * whatever it is given. It asks for the format when it is opened if
++         * the demuxer already knew the stream's pixel format (MPEG-TS, MPEG-PS,
++         * AVI); refusing here sent every such stream to software decoding.
++         */
++        enum AVHWDeviceType rkmpp_type = av_hwdevice_find_type_by_name("rkmpp");
++        if (rkmpp_type != AV_HWDEVICE_TYPE_NONE &&
++            ctx->hwdec.lavc_device == rkmpp_type)
++        {
++            MP_VERBOSE(ctx, "The rkmpp decoder allocates its own frames.\n");
++            return 0;
++        }
+         MP_VERBOSE(ctx, "Hardware decoding of this stream is unsupported?\n");
+         goto error;
+     }

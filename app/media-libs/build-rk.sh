@@ -14,7 +14,9 @@ RGA_SHA=1d330cc28551943bed3380261a5a9c6fbd58ff53   # gitee nyanmisaka/rga jellyf
 # master d90e3a1c (8.1.2) puts rkmpp decoders and rkrga filters on an AV_HWDEVICE_TYPE_RKMPP device
 # (frames stay DRM_PRIME). Mainline mpv's drmprime interop only offers a DRM device, so mpv is built with
 # mpv-drmprime-rkmpp.patch, which also registers an "rkmpp" device. (69dcc2b4 had DRM decoders but
-# already-RKMPP rkrga: 10-bit through RGA crashed.)
+# already-RKMPP rkrga: 10-bit through RGA crashed.) The same patch lets mpv take the format from an rkmpp
+# decoder that asks for it when it is opened: mpv wanted frame parameters no full decoder can give, so every
+# stream whose pixel format the demuxer knew beforehand (MPEG-TS, MPEG-PS, AVI) was decoded by the processor.
 FFR_SHA=${FFR_SHA:-d90e3a1c18d7929383cf88c1b3da2e2d1c966cbf}
 HERE=$(cd "$(dirname "$0")" && pwd)
 MPV_TAG=v0.41.0
