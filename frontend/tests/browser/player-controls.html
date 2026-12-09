@@ -196,6 +196,23 @@
 				await press('left');
 				assert(!root.querySelector('.player.idle') && last('player_set', 'sub-pos').value === '80', `After a key: ${JSON.stringify(last('player_set', 'sub-pos'))}`);
 			});
+			await test('the player is black until it shows a picture: while the file opens and for sound only', async () => {
+				const background = () => getComputedStyle(root.querySelector('.player')).backgroundColor;
+				const black = 'rgb(0, 0, 0)';
+				assert(background() !== black, `Over a playing picture: ${background()}`);
+				nativeState.set(null);
+				await settle();
+				assert(background() === black, `Before the player reports: ${background()}`);
+				report({ ...playing, position: null });
+				await settle();
+				assert(background() === black, `While the file opens: ${background()}`);
+				report({ position: 5, tracks: tracks.filter(track => track.type === 'audio') });
+				await settle();
+				assert(background() === black, `For sound only: ${background()}`);
+				report(playing);
+				await settle();
+				assert(background() !== black, `Back over the picture: ${background()}`);
+			});
 			await test('back closes the player', async () => {
 				await press('back');
 				assert(get(player) === null, 'The player stayed open');
@@ -205,7 +222,7 @@
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 9 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 10 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

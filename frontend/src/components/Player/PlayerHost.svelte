@@ -80,6 +80,8 @@
 		wake();
 	});
 	let hidden = $derived(player.native && $idle && !menu && !!$nativeState && !$nativeState.paused && !$nativeState.ended && !$nativeState.buffering && !$playerStalled);
+	// The window is see-through where the player draws: until it has a picture (while the file opens, or a file of sound only) the page paints black there.
+	let picture = $derived(player.native && $nativeState?.position != null && !!$nativeState.tracks?.some(track => track.type === 'video' && track.selected));
 
 	// The player draws subtitles at the bottom of the picture, where the controls lie: while they show, subtitles stand above them.
 	const SUBTITLES_ABOVE_CONTROLS = '80';
@@ -302,7 +304,7 @@
 		background-color: #000;
 	}
 
-	.player.native {
+	.player.native.picture {
 		background-color: transparent;
 	}
 
@@ -673,7 +675,7 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -- the keyboard and a gamepad reach play and full screen through their buttons -->
-<div class="player" class:native={player.native} class:idle={hidden} onclick={clickPicture}>
+<div class="player" class:native={player.native} class:picture class:idle={hidden} onclick={clickPicture}>
 	{#if player.native}
 		<div class="stage"></div>
 	{:else}
