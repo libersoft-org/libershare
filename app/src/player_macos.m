@@ -59,15 +59,18 @@ static void trace_picture(int fbo, int width, int height) {
 		since = CFAbsoluteTimeGetCurrent();
 	}
 	if (!traced) return;
+	if (width) drawn++;
+	else skipped++;
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	if (now - since < 1) return;
+	// Read once a second, from the picture drawn just now: reading back every picture waits for the
+	// graphics card each time and by itself costs pictures at 60 a second.
 	if (width) {
-		drawn++;
 		size[0] = width;
 		size[1] = height;
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
 		glReadPixels(width / 2, height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-	} else skipped++;
-	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-	if (now - since < 1) return;
+	}
 	fprintf(stderr, "[player] drew %d and skipped %d pictures in %.1f s at %dx%d, the middle is rgb(%d, %d, %d)\n", drawn, skipped, now - since, size[0], size[1], pixel[0], pixel[1], pixel[2]);
 	drawn = skipped = size[0] = size[1] = 0;
 	memset(pixel, 0, sizeof pixel);
