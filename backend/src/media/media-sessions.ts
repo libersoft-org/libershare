@@ -58,9 +58,14 @@ export interface MediaLimits {
 	 * its end is not told, so the session lives this long after the last sign of life, not for ever.
 	 */
 	readonly sendingLeaseMs: number;
+	/**
+	 * How much of the start and of the end of a file a session asks for when it opens; see
+	 * wantEdges(). Always at least the first and the last chunk.
+	 */
+	readonly edgeBytes: number;
 }
 
-export const MEDIA_LIMITS: MediaLimits = { leaseMs: 10_000, stallMs: 5000, maxSessions: 4, maxReadBytes: 1024 * 1024, readAhead: 2, cleanupGraceMs: 120_000, sendingLeaseMs: 300_000 };
+export const MEDIA_LIMITS: MediaLimits = { leaseMs: 10_000, stallMs: 5000, maxSessions: 4, maxReadBytes: 1024 * 1024, readAhead: 2, cleanupGraceMs: 120_000, sendingLeaseMs: 300_000, edgeBytes: 2 * 1024 * 1024 };
 
 export interface MediaSessionsDeps {
 	readonly dataServer: DataServer;
@@ -552,7 +557,7 @@ export class MediaSessions {
 	}
 
 	/**
-	 * Ask the download for the first and the last chunk of the file as soon as the session opens. A
+	 * Ask the download for the start and the end of the file (`edgeBytes` of each) as soon as the session opens. A
 	 * player reads the start, and for many files the end right after it (the index of an MP4 written
 	 * in one pass, the cues of a Matroska file); its first request comes a second or two after the
 	 * open, and a download of the whole LISH has by then sent a full window of other requests that
@@ -567,10 +572,11 @@ export class MediaSessions {
 		session.download.findPeersNow();
 	}
 
-	/** The first and the last chunk of the session's file, as far as they are not stored yet. */
+	/** The chunks at the start and at the end of the session's file (`edgeBytes` of each) that are not stored yet. */
 	private missingEdges(session: Session): ChunkID[] {
-		const edges = [...new Set([session.checksums[0], session.checksums[session.checksums.length - 1]])] as ChunkID[];
-		return edges.filter(id => id !== undefined && !this.deps.dataServer.isChunkDownloaded(session.lishID, id));
+		const count = Math.max(1, Math.ceil(this.limits.edgeBytes / session.chunkSize));
+		const edges = new Set([...session.checksums.slice(0, count), ...session.checksums.slice(-count)] as ChunkID[]);
+		return [...edges].filter(id => !this.deps.dataServer.isChunkDownloaded(session.lishID, id));
 	}
 
 	/** Keep the chunks after the last read position coming, so that playing on does not wait at every chunk. */

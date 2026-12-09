@@ -45,7 +45,7 @@ async function setup(limits: Partial<MediaLimits> = {}, complete = false) {
 		removeData: async () => {},
 	};
 	const events: Array<{ event: string; data: unknown }> = [];
-	const sessions = new MediaSessions({ dataServer: data, source, emit: (event, payload) => events.push({ event, data: payload }), limits });
+	const sessions = new MediaSessions({ dataServer: data, source, emit: (event, payload) => events.push({ event, data: payload }), limits: { edgeBytes: 1, ...limits } });
 	/** What a peer does: put the chunk on disk, then record it. */
 	const store = async (index: number): Promise<void> => {
 		await data.writeChunk({ kind: 'explicit', path: dir }, data.get(ID)!, 0, index, new TextEncoder().encode(CHUNKS[index]!));
@@ -96,6 +96,10 @@ describe('MediaSessions reads', () => {
 		expect(t.demand.ahead()).toEqual([hash('bbbb')]);
 		await t.sessions.close(s.sessionID);
 		expect(t.demand.active).toBe(false);
+		// The edges are measured in bytes: five of them at each end are two chunks of four.
+		const wide = await setup({ edgeBytes: 5 });
+		await wide.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		expect(wide.demand.ahead()).toEqual([hash('bbbb'), hash('cc')]);
 	});
 
 	it('waits for a missing chunk, tells the download which one, and returns it once it is stored', async () => {
