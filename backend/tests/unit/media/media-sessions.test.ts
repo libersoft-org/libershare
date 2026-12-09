@@ -79,6 +79,25 @@ describe('MediaSessions reads', () => {
 		expect(t.sessions.status(s.sessionID)).toEqual({ sessionID: s.sessionID, state: 'ready', bytesRead: 4 });
 	});
 
+	// A player's first request comes a moment after the open, and many files keep their index at the
+	// end: the download is told about both edges at once, before it fills its window with other chunks.
+	it('asks the download for the start and the end of the file as soon as it opens', async () => {
+		const t = await setup();
+		expect(t.demand.active).toBe(false);
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
+		// The first chunk is stored already; the last one is what is missing of the two.
+		expect(t.demand.active).toBe(true);
+		expect(t.demand.blocking()).toEqual([]);
+		expect(t.demand.ahead()).toEqual([hash('cc')]);
+		expect(t.calls.peerSearches).toBe(1);
+		await t.store(2);
+		// The next read finds both edges stored and takes them out of the demand.
+		expect(text(await t.sessions.read(s.sessionID, 0, 2))).toBe('aa');
+		expect(t.demand.ahead()).toEqual([hash('bbbb')]);
+		await t.sessions.close(s.sessionID);
+		expect(t.demand.active).toBe(false);
+	});
+
 	it('waits for a missing chunk, tells the download which one, and returns it once it is stored', async () => {
 		const t = await setup();
 		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
@@ -90,14 +109,15 @@ describe('MediaSessions reads', () => {
 		await Bun.sleep(20);
 		expect(done).toBe(false);
 		expect(t.demand.blocking()).toEqual([hash('bbbb')]);
-		expect(t.demand.ahead()).toEqual([hash('cc')]);
+		// Asked for twice: as what follows the read, and as the end of the file since the open.
+		expect(new Set(t.demand.ahead())).toEqual(new Set([hash('cc')]));
 		expect(t.calls.peerSearches).toBeGreaterThan(0);
 		expect(t.sessions.status(s.sessionID).state).toBe('waiting');
 		await t.store(1);
 		expect(text(await reading)).toBe('bb');
 		// The read is served; what stays asked for is the read-ahead after its position.
 		expect(t.demand.blocking()).toEqual([]);
-		expect(t.demand.ahead()).toEqual([hash('cc')]);
+		expect(new Set(t.demand.ahead())).toEqual(new Set([hash('cc')]));
 		await t.store(2);
 		expect(text(await t.sessions.read(s.sessionID, 8, 10))).toBe('cc');
 		expect(t.demand.ahead()).toEqual([]);
