@@ -4,7 +4,7 @@ import { api } from './api.ts';
 import { formatSize } from './utils.ts';
 import { navigateBack } from './navigation.ts';
 import { addNotification } from './notifications.ts';
-import { tt } from './language.ts';
+import { tt, translateErrorCode } from './language.ts';
 export type DownloadStatus = 'downloading' | 'uploading' | 'downloading-uploading' | 'idling' | 'verifying' | 'pending-verification' | 'moving' | 'allocating' | 'error' | 'retrying';
 export type EnabledMode = 'disabled' | 'download' | 'upload' | 'both';
 // Download Data Types
@@ -81,6 +81,12 @@ export function computeEnabledMode(downloadEnabled: boolean, uploadEnabled: bool
 	return 'disabled';
 }
 
+/** Overall progress in percent. A LISH that lists entries but has no chunk (folders, empty files) has nothing left to fetch. */
+function overallProgress(doneChunks: number, totalChunks: number, entries: number): number {
+	if (totalChunks > 0) return Math.round((doneChunks / totalChunks) * 10000) / 100;
+	return entries > 0 ? 100 : 0;
+}
+
 //Convert a backend ILISHDetail to frontend DownloadData.
 function detailToDownload(detail: ILISHDetail): DownloadData {
 	let nextID = 0;
@@ -103,7 +109,7 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 	});
 	for (const d of detail.directories) files.push({ id: nextID++, name: d.path, type: 'directory', progress: 100, size: '-', rawSize: 0, totalChunks: 0, verifiedChunks: 0 });
 	files.sort((a, b) => a.name.localeCompare(b.name));
-	const progress = detail.totalChunks > 0 ? Math.round((detail.verifiedChunks / detail.totalChunks) * 10000) / 100 : 0;
+	const progress = overallProgress(detail.verifiedChunks, detail.totalChunks, files.length);
 	const downloadedSize = detail.totalSize > 0 && detail.verifiedChunks > 0 ? formatSize(Math.round((detail.totalSize * detail.verifiedChunks) / detail.totalChunks)) : '0 B';
 	return {
 		id: detail.id,
@@ -175,6 +181,14 @@ const lastUploadedChunks = new Map<string, number>();
 
 export function setCurrentDetailLISHID(lishID: string | null): void {
 	currentDetailLISHID = lishID;
+}
+
+/**
+ * The reason a failure notification ends with. The notification already says that the download
+ * failed, so the generic failure adds only its detail; its own translation would say it twice.
+ */
+function failureReason(code: string, detail?: string): string {
+	return code === 'DOWNLOAD_ERROR' ? detail || code : translateErrorCode(code, detail);
 }
 
 /**
@@ -369,7 +383,7 @@ export async function initDownloads(): Promise<void> {
 							return { ...f, verifiedChunks: fVerified, progress: fileProgress, downloadedSize };
 						});
 						const status: DownloadStatus = overallVerified === d.totalChunks ? 'idling' : 'verifying';
-						const progress = d.totalChunks > 0 ? Math.round((overallVerified / d.totalChunks) * 10000) / 100 : 0;
+						const progress = overallProgress(overallVerified, d.totalChunks, files.length);
 						const downloadedSize = d.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * overallVerified) / d.totalChunks)) : '0 B';
 						return { ...d, verifiedChunks: overallVerified, status, progress, files, downloadedSize };
 					})
@@ -495,7 +509,7 @@ export async function initDownloads(): Promise<void> {
 					// Skip updates when status is locked — except allocating→downloading transition
 					// (allocating ends when backend sends normal progress without __allocating__ filePath)
 					if (isStatusLocked(d.status) && !(d.status === 'allocating' && data.filePath !== '__allocating__')) return d;
-					const progress = data.totalChunks > 0 ? Math.round((data.downloadedChunks / data.totalChunks) * 10000) / 100 : 0;
+					const progress = overallProgress(data.downloadedChunks, data.totalChunks, d.files.length);
 					const downloadedSize = d.rawTotalSize > 0 && data.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * data.downloadedChunks) / data.totalChunks)) : '?';
 					const downloadSpeed = data.bytesPerSecond ? formatSize(data.bytesPerSecond) + '/s' : data.peers === 0 ? '0 B/s' : d.downloadSpeed;
 					const status = computeStatus(hasPeers, activeUploadLishs.has(data.lishID));
@@ -606,7 +620,7 @@ export async function initDownloads(): Promise<void> {
 		// transfer.download:error
 		api.on('transfer.download:error', (data: { error: string; errorDetail?: string; lishID: string }) => {
 			const lish = get(downloads).find(d => d.id === data.lishID);
-			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: data.errorDetail || data.error }), 'error');
+			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
 			disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
 			downloads.update(list =>
@@ -692,7 +706,7 @@ export async function initDownloads(): Promise<void> {
 		// transfer.upload:error — I/O error during upload (e.g. source directory missing)
 		api.on('transfer.upload:error', (data: { lishID: string; error: string; errorDetail?: string }) => {
 			const lish = get(downloads).find(d => d.id === data.lishID);
-			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: data.errorDetail || data.error }), 'error');
+			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
 			activeUploadLishs.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {

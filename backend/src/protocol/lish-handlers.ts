@@ -1,4 +1,5 @@
 import { existsSync } from 'fs';
+import { isMetadataOnly } from '@shared';
 import { trace } from '../logger.ts';
 import { type DataServer } from '../lish/data-server.ts';
 import { LISH_PROTOCOL, LISHClient, type HaveChunks, isUploadEnabled, isUploadAdvertisable } from './lish-protocol.ts';
@@ -72,6 +73,8 @@ export class LISHServingHandlers {
 	 * send nor write anything.
 	 */
 	private run = { abort: new AbortController(), replies: new Set<Promise<void>>() };
+	/** `peer:lish` keys of the `want` replies under way, so one asker holds one reply per LISH. */
+	private readonly wantsInFlight = new Set<string>();
 
 	constructor(deps: LISHHandlersDeps) {
 		this.deps = deps;
@@ -116,6 +119,16 @@ export class LISHServingHandlers {
 			trace(`[NET] want ignored: no verified sender peerID`);
 			return;
 		}
+		// The reply says which chunks we hold and where we can be dialed, so it is owed to the
+		// same peers the search reply is: gossipsub delivers a `want` because WE are subscribed,
+		// whoever published it. A peer we are connected to must share a joined lishnet, which
+		// the chunk requests after a HAVE demand of it anyway. A peer reached only through
+		// others cannot be judged from here: it is refused only on a leave or a revoked
+		// listing right we hold against it, and answered otherwise.
+		if (!this.deps.canServePubsubRequestTo(fromPeerID)) {
+			trace(`[NET] want from ${fromPeerID.slice(0, 12)} refused: no shared joined lishnet`);
+			return;
+		}
 		if (!isUploadEnabled(data.lishID)) {
 			trace(`[NET] want ignored: upload disabled for ${data.lishID.slice(0, 8)}`);
 			return;
@@ -133,6 +146,23 @@ export class LISHServingHandlers {
 			return;
 		}
 		void networkID;
+		// The cooldown is written only once a reply has gone out, so on its own it stops nothing
+		// that arrives while the first reply is still dialing or waiting for its ACK: every such
+		// message would copy the chunk list and open a stream of its own.
+		if (this.wantsInFlight.has(key)) {
+			trace(`[NET] want ignored: ${fromPeerID.slice(0, 12)} already being answered for ${data.lishID.slice(0, 8)}`);
+			return;
+		}
+		this.wantsInFlight.add(key);
+		try {
+			await this.sendHave(data, fromPeerID, key, signal);
+		} finally {
+			this.wantsInFlight.delete(key);
+		}
+	}
+
+	/** Answer an admitted `want` with a unicast HAVE, and start its cooldown once that is sent. */
+	private async sendHave(data: WantMessage, fromPeerID: string, key: string, signal?: AbortSignal): Promise<void> {
 		const lish = this.deps.dataServer.get(data.lishID);
 		if (!lish) return;
 		// Verify data directory exists on disk — prevents false-positive "have"
@@ -142,14 +172,16 @@ export class LISHServingHandlers {
 			return;
 		}
 		const haveChunks = this.deps.dataServer.getHaveChunks(data.lishID);
-		if (haveChunks !== 'all' && haveChunks.size === 0) {
+		// A real manifest without a single chunk (folders only) is all there is to give; a placeholder holds nothing.
+		const wholeWithoutChunks = haveChunks !== 'all' && haveChunks.size === 0 && !isMetadataOnly(lish) && this.deps.dataServer.getAllChunkCount(data.lishID) === 0;
+		if (haveChunks !== 'all' && haveChunks.size === 0 && !wholeWithoutChunks) {
 			trace(`[NET] no chunks for ${data.lishID.slice(0, 8)}`);
 			return;
 		}
 		const node = this.deps.getNode();
 		if (!node) return;
 		const myAddrs = node.getMultiaddrs().map(ma => ma.toString());
-		const chunksPayload: HaveChunks = haveChunks === 'all' ? 'all' : Array.from(haveChunks);
+		const chunksPayload: HaveChunks = haveChunks === 'all' || wholeWithoutChunks ? 'all' : Array.from(haveChunks);
 		console.debug(`[NET] sending unicast HAVE to ${fromPeerID.slice(0, 12)} for ${data.lishID.slice(0, 8)}, chunks=${chunksPayload === 'all' ? 'ALL' : chunksPayload.length}`);
 		// Open a fresh LISH protocol stream to the requester and send the HAVE announcement.
 		// Errors are traced (not thrown) — a single unreachable requester mustn't break our own subscription.

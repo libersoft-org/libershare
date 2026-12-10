@@ -1,10 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
+import { defaultChunkInflightBudgetBytes } from '../../../src/settings.ts';
 import type { HaveAnnouncement } from '../../../src/protocol/lish-protocol.ts';
 import type { IStoredLISH, LISHid, ChunkID } from '@shared';
 import { CodedError, ErrorCodes } from '@shared';
 import type { MissingChunk } from '../../../src/lish/data-server.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
+import { encode as codecEncode } from '../../../src/protocol/codec.ts';
+import { encode as lpEncode } from 'it-length-prefixed';
 import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv, settled, shortHaveGrace } from './downloader-test-helpers.ts';
 
 shortHaveGrace();
@@ -608,6 +615,7 @@ describe('Downloader – network peer:disconnect handling', () => {
 		expect(net.peerDisconnectHandlers.size).toBe(1);
 		// needsManifest path parks download() on its internal completion promise
 		// without touching the filesystem; resolve it to simulate a finished download.
+		priv(downloader)['needsManifest'] = true;
 		const done = downloader.download();
 		while (!priv(downloader)['downloadResolve']) await new Promise(r => setTimeout(r, 0));
 		priv(downloader)['state'] = 'downloaded';
@@ -833,6 +841,190 @@ describe('Downloader – oversized manifest across peers', () => {
 
 		// A manifest asked for again later must not fail over what a dropped peer once claimed.
 		expect(priv(dl)['manifestRefusal']).toBeNull();
+	});
+});
+
+describe('Downloader – manifest without files', () => {
+	it('takes a manifest that lists only folders, creates them and finishes without a chunk', async () => {
+		const root = await mkdtemp(join(tmpdir(), 'dl-folders-only-'));
+		try {
+			const ds = new MockDataServer();
+			const dl = new Downloader(join(root, 'download'), new MockNetwork() as never, ds as never, 'net-001');
+			const p = priv(dl);
+			p['state'] = 'awaiting-manifest';
+			p['needsManifest'] = true;
+			p['lish'] = null;
+			p['lishID'] = 'test-folders-only-lish';
+			const peers = (p['peerManager'] as { peers: Map<string, MockLISHClient> }).peers;
+			const seeder = new MockLISHClient();
+			const { files: _files, ...withoutFiles } = makeLISH();
+			seeder.requestManifestResult = { ...withoutFiles, directories: [{ path: 'Saves' }, { path: 'Mods/Maps' }] };
+			peers.set('peer-folders-0001', seeder);
+
+			await dl.doWork();
+
+			expect(ds.addedLishs.length).toBe(1);
+			expect(p['needsManifest']).toBe(false);
+			expect(p['state']).toBe('downloaded');
+			expect(existsSync(join(root, 'download', 'Saves'))).toBe(true);
+			expect(existsSync(join(root, 'download', 'Mods', 'Maps'))).toBe(true);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it('starts a stored LISH that lists only folders without asking for a manifest, a placeholder still waits', async () => {
+		const { files: _files, ...withoutFiles } = makeLISH();
+		const stored = new Downloader('/tmp/dl-folders-stored', new MockNetwork() as never, new MockDataServer() as never, 'net-001');
+		await stored.initFromManifest({ ...withoutFiles, directories: [{ path: 'Saves' }] });
+		expect(priv(stored)['needsManifest']).toBe(false);
+		const placeholder = new Downloader('/tmp/dl-placeholder', new MockNetwork() as never, new MockDataServer() as never, 'net-001');
+		await placeholder.initFromManifest(withoutFiles);
+		expect(priv(placeholder)['needsManifest']).toBe(true);
+	});
+
+	it('does not take a stored LISH with chunks on record for a placeholder, even when it lists nothing', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'dl-chunks-on-record-'));
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-1' as ChunkID, 0, 1)];
+		ds.allChunkCount = 2;
+		const dl = new Downloader(join(root, 'data'), new MockNetwork() as never, ds as never, 'net-001');
+		try {
+			// A download with a stored chunk has its directory already.
+			mkdirSync(join(root, 'data'));
+			priv(dl)['fileAllocator'] = { findMissingFiles: async (): Promise<number[]> => [], hasMissingDirectories: async (): Promise<boolean> => false, allocateStructure: async (): Promise<void> => {} };
+			const { files: _files, ...withoutFiles } = makeLISH();
+			await dl.initFromManifest(withoutFiles);
+			priv(dl)['state'] = 'preparing';
+
+			await dl.doWork();
+
+			expect(priv(dl)['needsManifest']).toBe(false);
+			expect(priv(dl)['state']).not.toBe('awaiting-manifest');
+		} finally {
+			await dl.destroy();
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 10000);
+
+	it('drops a peer that holds only a placeholder instead of asking it again on every pass, and takes the manifest from the next one', async () => {
+		const ds = new MockDataServer();
+		const dl = new Downloader('/tmp/dl-no-files', new MockNetwork() as never, ds as never, 'net-001');
+		const p = priv(dl);
+		p['state'] = 'awaiting-manifest';
+		p['needsManifest'] = true;
+		p['lish'] = null;
+		p['lishID'] = 'test-no-files-lish';
+		const peers = (priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient> }).peers;
+		const empty = new MockLISHClient();
+		const { files: _files, ...withoutFiles } = makeLISH();
+		empty.requestManifestResult = withoutFiles;
+		const good = new MockLISHClient();
+		good.requestManifestResult = makeLISH();
+		peers.set('peer-no-files-01', empty);
+		peers.set('peer-valid-00001', good);
+
+		await dl.doWork();
+
+		expect(peers.has('peer-no-files-01')).toBe(false);
+		expect(ds.addedLishs.length).toBe(1);
+	});
+
+	it('drops a probed peer that holds only a placeholder instead of opening a download stream to it', async () => {
+		const { files: _files, ...withoutFiles } = makeLISH();
+		const frame = lpEncode.single(codecEncode({ manifest: withoutFiles })).subarray();
+		const dials: string[] = [];
+		const net = Object.assign(new MockNetwork(), {
+			getTopicPeers: () => ['peer-no-files-02'],
+			dialProtocolByPeerId: async (peerID: string) => {
+				dials.push(peerID);
+				const stream = {
+					status: 'open',
+					send() {},
+					close: async () => {},
+					abort() {},
+					async *[Symbol.asyncIterator]() {
+						yield frame;
+					},
+				};
+				return { stream, connectionType: 'direct' };
+			},
+		});
+		const dl = new Downloader('/tmp/dl-no-files-probe', net as never, new MockDataServer() as never, 'net-001');
+		const p = priv(dl);
+		p['needsManifest'] = true;
+		p['lishID'] = withoutFiles.id;
+		const peerManager = p['peerManager'] as { has(peerID: string): boolean; isDropped(peerID: string): boolean; hasCapacity(): boolean };
+		// The per-LISH peer cap comes from the live network settings, which other test files replace; it is not under test here.
+		peerManager.hasCapacity = () => true;
+
+		await (p['probeTopicPeers'] as () => Promise<void>).call(dl);
+
+		expect(peerManager.isDropped('peer-no-files-02')).toBe(true);
+		expect(peerManager.has('peer-no-files-02')).toBe(false);
+		// Only the manifest request: a second dial would open a chunk stream to a peer with nothing to give.
+		expect(dials).toEqual(['peer-no-files-02']);
+	});
+});
+
+describe('Downloader – chunk larger than the in-flight budget', () => {
+	// One chunk above the default budget, whatever this machine's memory makes it, and a 100 B tail. Sizes only: no data is moved.
+	const HUGE = 2 * defaultChunkInflightBudgetBytes();
+	const big = makeMissingChunk('big-chunk' as ChunkID, 0, 0);
+	const tail = makeMissingChunk('tail-chunk' as ChunkID, 0, 1);
+	let dir: string;
+	let wants = 0;
+	let allocations = 0;
+	let dl: Downloader;
+	let ds: MockDataServer;
+
+	beforeEach(async () => {
+		dir = mkdtempSync(join(tmpdir(), 'dl-budget-'));
+		wants = 0;
+		allocations = 0;
+		const net = new MockNetwork();
+		net.broadcast = async (): Promise<void> => {
+			wants++;
+		};
+		ds = new MockDataServer();
+		ds.missingChunks = [big, tail];
+		ds.allChunkCount = 2;
+		dl = new Downloader(join(dir, 'data'), net as never, ds as never, 'net-001');
+		priv(dl)['fileAllocator'] = {
+			findMissingFiles: async (): Promise<number[]> => [0],
+			allocateStructure: async (): Promise<void> => {
+				allocations++;
+			},
+		};
+		await dl.initFromManifest(makeLISH({ chunkSize: HUGE, files: [{ path: 'file.bin', size: HUGE + 100, checksums: ['big-chunk', 'tail-chunk'] }] }));
+	});
+
+	afterEach(async () => {
+		await dl.destroy();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('goes on when the oversized chunk is already stored and only a small one is missing', async () => {
+		// A download with a stored chunk has its directory already.
+		mkdirSync(join(dir, 'data'));
+		ds.missingChunks = [tail];
+		priv(dl)['state'] = 'preparing';
+
+		await dl.doWork();
+
+		expect(dl.getError()).toBeNull();
+		expect(allocations).toBe(1);
+		expect(wants).toBe(1);
+	}, 10000);
+
+	it('fails before any file is prepared', async () => {
+		priv(dl)['state'] = 'preparing';
+
+		await dl.doWork();
+
+		expect(dl.getError()).toMatchObject({ code: ErrorCodes.DOWNLOAD_CHUNK_EXCEEDS_BUDGET });
+		expect(allocations).toBe(0);
+		expect(wants).toBe(0);
 	});
 });
 

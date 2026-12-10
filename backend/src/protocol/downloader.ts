@@ -1,6 +1,6 @@
 import { access, constants } from 'fs/promises';
 import { dirname } from 'path';
-import { type IStoredLISH, type LISHid, CodedError, ErrorCodes, signedManifestBytes } from '@shared';
+import { type IStoredLISH, type LISHid, CodedError, ErrorCodes, isMetadataOnly, signedManifestBytes } from '@shared';
 import { describePublisher } from '../db/lishs.ts';
 import type { ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { readLocalDownload, bindSignedDataset } from './local-download.ts';
@@ -605,9 +605,10 @@ export class Downloader {
 		this.lishID = this.lish.id as LISHid;
 		this.peerManager.setLishID(this.lishID);
 		this.chunkDownloader = this.createChunkDownloader();
-		// Check if we already have the full manifest in DB
+		// Check if we already have the full manifest in DB: chunks on record, or anything listed at
+		// all — a LISH with folders only has no chunk and is still the whole manifest.
 		const existingChunks = this.dataServer.getMissingChunks(this.lishID);
-		if (existingChunks.length > 0 || this.dataServer.isCompleteLISH(lish)) {
+		if (existingChunks.length > 0 || !isMetadataOnly(lish) || this.dataServer.isCompleteLISH(lish)) {
 			this.missingChunks = existingChunks;
 			console.log(`[DL] Loading LISH: ${this.lish.name} (${this.lishID.slice(0, 8)}), ${this.missingChunks.length} chunks to download`);
 		} else {
@@ -744,7 +745,12 @@ export class Downloader {
 						console.warn(`[DL] Manifest request failed: ${error.message?.slice(0, 120) ?? error}`);
 					}
 					if (this.destroyed) return;
-					if (manifest && manifest.files && manifest.files.length > 0) {
+					if (manifest && isMetadataOnly(manifest)) {
+						// The peer holds a placeholder itself; asking it again on every pass never ends.
+						this.peerManager.remove(peerID, 'drop');
+						continue;
+					}
+					if (manifest) {
 						// Refused only when destroyed or when an import stored another publisher meanwhile;
 						// that import disables this download (forceDisableDownload → destroy), so the peer is not dropped.
 						if (!(await this.storeManifest(manifest))) return;
@@ -752,7 +758,7 @@ export class Downloader {
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
 						this.manifestRefusal = null;
-						console.log(`[DL] Got manifest: ${manifest.files.length} files, ${this.missingChunks.length} chunks`);
+						console.log(`[DL] Got manifest: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 						this.transitionTo('preparing', 'doWork() got manifest');
 						break;
 					}
@@ -777,11 +783,11 @@ export class Downloader {
 					return;
 				}
 				if (this.destroyed) return;
-				// Empty-manifest recovery: if the LISH has no file metadata and the DB has no chunks,
-				// we need a manifest re-fetch before we can do anything else. (Was the side-effect
-				// inside the former needsFileAllocation() — kept here to preserve control flow.)
-				if ((!this.lish.files || this.lish.files.length === 0) && this.dataServer.getAllChunkCount(this.lishID) === 0) {
-					console.warn(`[DL] ${this.lishID.slice(0, 8)}: no files in manifest or DB, requesting manifest from peers`);
+				// Empty-manifest recovery: a LISH that lists nothing and has no chunk on record is a
+				// placeholder, so we need a manifest re-fetch before we can do anything else. (Was the
+				// side-effect inside the former needsFileAllocation() — kept here to preserve control flow.)
+				if (isMetadataOnly(this.lish) && this.dataServer.getAllChunkCount(this.lishID) === 0) {
+					console.warn(`[DL] ${this.lishID.slice(0, 8)}: nothing listed in the manifest, requesting manifest from peers`);
 					this.needsManifest = true;
 					this.transitionTo('awaiting-manifest', 'doWork phase 2: empty manifest, re-fetch');
 				}
@@ -791,10 +797,21 @@ export class Downloader {
 					for (const index of missingBeforeAlloc) this.dataServer.resetFileChunks(this.lishID, index);
 					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 				}
+				// A chunk no in-flight budget can hold would be refused at its first request anyway.
+				// Checked here so that its files do not take up the disk first, and after the reset
+				// above, which can make a stored chunk missing again.
+				const oversized = this.chunkDownloader?.oversizedChunk();
+				if (oversized) {
+					this.setError(oversized.code, oversized.detail);
+					return;
+				}
 				const totalChunksForProgress = this.dataServer.getAllChunkCount(this.lishID) || this.missingChunks.length;
 				const downloadedForProgress = totalChunksForProgress - this.missingChunks.length;
 				console.debug(`[DL] preparing ${this.lishID.slice(0, 8)}: ${downloadedForProgress}/${totalChunksForProgress}, missing=${this.missingChunks.length}`);
-				if (missingBeforeAlloc.length > 0) {
+				// Folders are created only by an allocation, so a missing one calls for it as a missing file does.
+				const allocate = missingBeforeAlloc.length > 0 || (!this.needsManifest && (await this.fileAllocator.hasMissingDirectories(this.lish)));
+				if (this.destroyed) return;
+				if (allocate) {
 					console.debug(`[DL] allocating files for ${this.lishID.slice(0, 8)}`);
 					this.progressReporter.emit({ downloadedChunks: 0, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0, filePath: '__allocating__' });
 					await this.fileAllocator.allocateStructure(this.lish, (p: AllocationProgress) => this.emitAllocProgress(p, totalChunksForProgress), this.abortController.signal);
@@ -968,12 +985,13 @@ export class Downloader {
 				}
 				if (this.destroyed) return;
 
-				if (!manifest) {
+				// A peer holding only a placeholder has nothing to give; probing it again never ends.
+				if (!manifest || isMetadataOnly(manifest)) {
 					this.peerManager.remove(peerID, 'drop');
 					continue;
 				}
 
-				if (this.needsManifest && manifest.files && manifest.files.length > 0) {
+				if (this.needsManifest) {
 					// Protect manifest import with workMutex to prevent race with doWork()
 					await this.workMutex.runExclusive(async () => {
 						if (this.destroyed || !this.needsManifest) return; // double-check after acquiring lock
