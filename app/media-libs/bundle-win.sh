@@ -10,7 +10,8 @@ mkdir -p "$B"
 export PATH="$P:$PATH"
 cp "$P"/*.dll "$B/"
 : > "$B/LICENSES.txt"
-ldd "$P/libmpv-2.dll" | grep '=>' | grep -viE '/c/windows/' | cut -d' ' -f3 | sort -u | while read -r lib; do
+# libmpv itself first: ldd lists only what it needs.
+{ echo "$P/libmpv-2.dll"; ldd "$P/libmpv-2.dll" | grep '=>' | grep -viE '/c/windows/' | cut -d' ' -f3; } | sort -u | while read -r lib; do
 	name=$(basename "$lib")
 	case "$lib" in
 	"$P"/*)
