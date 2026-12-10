@@ -205,4 +205,11 @@ describe('shouldDenyDial', () => {
 		expect(shouldDenyDial(mkMA('100.64.5.5'), publicOnly)).toBe(true);
 		expect(shouldDenyDial(mkMA('100.64.5.5'), ['100.64.0.0/10'])).toBe(false);
 	});
+
+	it('denies IPv6 addresses that are the dialing machine itself', () => {
+		// Values as the multiaddr library reports them: it compresses, and writes mapped IPv4 in hex.
+		const ip6 = (value: string): { getComponents: () => { code: number; value: string }[] } => ({ getComponents: () => [{ code: 41, value }] });
+		for (const self of ['::1', '::', '::ffff:7f00:1', '::ffff:127.0.0.1']) expect(shouldDenyDial(ip6(self), publicOnly)).toBe(true);
+		for (const other of ['2001:db8::1', 'fe80::1', 'fd00::1', '::ffff:c000:201']) expect(shouldDenyDial(ip6(other), publicOnly)).toBe(false);
+	});
 });

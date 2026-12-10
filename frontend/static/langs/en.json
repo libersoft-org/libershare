@@ -966,6 +966,7 @@
 			"volumeUp": "Increase volume",
 			"volumeDown": "Decrease volume",
 			"reload": "Reload page",
+			"fullscreen": "Turn fullscreen on / off",
 			"typeAhead": "Type-ahead search in lists"
 		},
 		"footerWidgets": {
@@ -995,12 +996,12 @@
 	"exit": {
 		"title": "Exit",
 		"restart": {
-			"title": "Restart",
+			"title": "Restart device",
 			"message": "Are you sure you want to restart the device?",
 			"exiting": "Restarting device ..."
 		},
 		"shutdown": {
-			"title": "Shutdown",
+			"title": "Shut down device",
 			"message": "Are you sure you want to shutdown the device?",
 			"exiting": "Shutting down device ..."
 		},

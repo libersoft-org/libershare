@@ -123,24 +123,41 @@ APPRUN_EOF
 	cp "$AI_APPDIR/usr/share/icons/hicolor/256x256/apps/${PRODUCT_NAME_LOWER}.png" "$AI_APPDIR/${PRODUCT_NAME_LOWER}.png"
 	ln -sf "${PRODUCT_NAME_LOWER}.png" "$AI_APPDIR/.DirIcon"
 
-	SQUASHFS_BCJ=""
-	case "$BUILD_ARCH" in
-	x86_64) SQUASHFS_BCJ="-Xbcj x86" ;;
-	esac
+	# zstd, not xz: the AppImage runtime opens only zlib and zstd images and refuses to start on xz.
 	mksquashfs "$AI_APPDIR" "$WORK/app.squashfs" \
 		-root-owned -noappend \
-		-comp xz $SQUASHFS_BCJ -Xdict-size 100% \
+		-comp zstd -Xcompression-level 19 \
 		-processors $(nproc)
 
-	AI_RUNTIME_CACHE="/tmp/appimage-runtime-${BUILD_ARCH}"
+	# The runtime is the first code every AppImage runs, so it comes from a fixed release and
+	# must match the digest recorded here. Bump the release and both digests together.
+	AI_RUNTIME_RELEASE="20251108"
+	case "$BUILD_ARCH" in
+	x86_64) AI_RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d" ;;
+	aarch64) AI_RUNTIME_SHA256="00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444" ;;
+	*)
+		echo "No pinned AppImage runtime for $BUILD_ARCH" >&2
+		return 1
+		;;
+	esac
+	AI_RUNTIME_CACHE="/tmp/appimage-runtime-${AI_RUNTIME_RELEASE}-${BUILD_ARCH}"
 	if [ ! -f "$AI_RUNTIME_CACHE" ]; then
-		echo "Downloading AppImage runtime for $BUILD_ARCH..."
+		echo "Downloading AppImage runtime $AI_RUNTIME_RELEASE for $BUILD_ARCH..."
 		curl -fsSL -o "$AI_RUNTIME_CACHE" \
-			"https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${BUILD_ARCH}"
+			"https://github.com/AppImage/type2-runtime/releases/download/${AI_RUNTIME_RELEASE}/runtime-${BUILD_ARCH}"
+	fi
+	# Checked on every build: a cached file is trusted no more than a fresh download. What is
+	# checked and then used is a copy private to this build, because a file in /tmp that
+	# another account can write could be swapped between the check and the build.
+	AI_RUNTIME="$WORK/appimage-runtime"
+	if ! cp "$AI_RUNTIME_CACHE" "$AI_RUNTIME" || ! echo "${AI_RUNTIME_SHA256}  ${AI_RUNTIME}" | sha256sum -c - >/dev/null; then
+		echo "AppImage runtime $AI_RUNTIME_CACHE does not match its pinned SHA-256" >&2
+		rm -f "$AI_RUNTIME_CACHE"
+		return 1
 	fi
 
 	AI_OUTPUT="$FINAL_DIR/${PRODUCT_NAME}_${VERSION}_${OS_LABEL}_${ARCH}.AppImage"
-	cat "$AI_RUNTIME_CACHE" "$WORK/app.squashfs" >"$AI_OUTPUT"
+	cat "$AI_RUNTIME" "$WORK/app.squashfs" >"$AI_OUTPUT"
 	chmod +x "$AI_OUTPUT"
 }
 
@@ -208,7 +225,7 @@ build_linux_packages() {
 	[ "$MAKE_DEB" = "1" ] && run_pkg_job "DEB package (xz $XZ_FLAGS)" _build_deb deb
 	[ "$MAKE_RPM" = "1" ] && run_pkg_job "RPM package (xz, $RPM_PAYLOAD)" _build_rpm rpm
 	[ "$MAKE_PACMAN" = "1" ] && run_pkg_job "Pacman package (xz $XZ_FLAGS)" _build_pacman pacman
-	[ "$MAKE_APPIMAGE" = "1" ] && run_pkg_job "AppImage (xz, $(nproc) cores)" _build_appimage appimage
+	[ "$MAKE_APPIMAGE" = "1" ] && run_pkg_job "AppImage (zstd, $(nproc) cores)" _build_appimage appimage
 
 	for _job in $PKG_JOBS; do
 		_fmt="${_job%%:*}"
