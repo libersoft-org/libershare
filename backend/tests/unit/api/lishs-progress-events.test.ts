@@ -70,6 +70,50 @@ test('creating and verifying a many-chunk file sends a few progress messages, en
 	expect(verifyEvents[verifyEvents.length - 1]).toMatchObject({ done: true });
 }, 60_000);
 
+test('a verification stopped while values are held back sends no progress after its "done"', async () => {
+	const CHUNKS = 8192;
+	const CHUNK_SIZE = 256;
+	const base = await mkdtemp(join(tmpdir(), 'lish-progress-'));
+	const source = join(base, 'source');
+	await mkdir(source);
+	await writeFile(join(source, 'big.bin'), Buffer.alloc(CHUNKS * CHUNK_SIZE, 7));
+	const db = openDatabase(base);
+	const data = new DataServer(db);
+	const verified: any[] = [];
+	let stopping: Promise<unknown> | undefined;
+	const handlers = initLISHsHandlers(
+		data,
+		() => {},
+		(event, payload) => {
+			if (event !== 'lishs:verify') return;
+			verified.push(payload);
+			// Stop shortly after the first value went out, while the next ones are held back.
+			const first = ([] as any[]).concat(payload).find(item => item.filePath === 'big.bin');
+			if (first && !stopping) stopping = Bun.sleep(20).then(() => handlers.stopVerify({ lishID: first.lishID }));
+		},
+		await Settings.create(base)
+	);
+	try {
+		await handlers.create({ dataPath: source, chunkSize: CHUNK_SIZE, addToSharing: true }, {});
+		const deadline = Date.now() + 20_000;
+		while (!verified.flat().some(event => event.done) && Date.now() < deadline) await Bun.sleep(10);
+		await stopping;
+		// Longer than the interval a held value waits for its timer.
+		await Bun.sleep(300);
+		const events = verified.flat();
+		const done = events.findIndex(event => event.done);
+		expect(done).toBeGreaterThan(0);
+		// The run was cut short, so values were still to come when it stopped.
+		const values = events.filter(event => event.filePath === 'big.bin');
+		expect(values[values.length - 1].verifiedChunks).toBeLessThan(CHUNKS);
+		expect(events.slice(done + 1).filter(event => event.filePath)).toEqual([]);
+	} finally {
+		await handlers.stopVerifyAll();
+		db.close();
+		await rm(base, { recursive: true, force: true });
+	}
+}, 60_000);
+
 test('creating and verifying a folder of small files sends far fewer messages than files, and still ends every file', async () => {
 	const FILES = 300;
 	const names = Array.from({ length: FILES }, (_, index) => `f${String(index).padStart(3, '0')}.bin`);

@@ -711,7 +711,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, started: true });
 		let unsafe = false;
 		let failed = false;
-		run.promise = runVerification(dataServer, lishID, verifyProgress(), ac.signal)
+		// What the sink holds leaves when the run ends, before the "done" an interrupted run is closed with below.
+		run.promise = withProgress(verifyProgress(), progress => runVerification(dataServer, lishID, progress, ac.signal))
 			.catch(async error => {
 				if (currentVerification !== run || ac.signal.aborted) return;
 				console.error(`[Verify] ${lishID.slice(0, 8)} failed:`, error);
