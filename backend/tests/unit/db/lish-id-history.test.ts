@@ -86,6 +86,53 @@ describe('LISH ID is bound to one manifest', () => {
 	});
 });
 
+describe('a placeholder waiting for its manifest', () => {
+	const placeholder = (): IStoredLISH => ({ id: TEST_LISH_ID, name: 'Known by ID only', created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256' });
+	const foldersOnly = (): IStoredLISH => ({ ...placeholder(), name: 'Folders only', files: [], directories: [{ path: 'Saves' }] });
+
+	it('binds nothing, so the real manifest replaces it, and that one binds the ID', () => {
+		const db = fixture();
+		addLISH(db, placeholder());
+		expect(knownManifestHash(db, TEST_LISH_ID)).toBeNull();
+		expect(storedManifestHash(db, TEST_LISH_ID)).toBeNull();
+		// The same placeholder again changes nothing.
+		addLISH(db, placeholder());
+
+		addLISH(db, foldersOnly());
+		expect(getLISH(db, TEST_LISH_ID)?.directories?.map(d => d.path)).toEqual(['Saves']);
+		expect(knownManifestHash(db, TEST_LISH_ID)).toBe(catalogManifestHash(foldersOnly()));
+		expect(() => addLISH(db, renamed())).toThrow(storedConflict);
+	});
+
+	it('never replaces content stored under its ID', () => {
+		const db = fixture();
+		addLISH(db, createTestLISH(TEST_LISH_ID));
+		const before = getLISH(db, TEST_LISH_ID)!;
+		expect(() => addLISH(db, placeholder())).toThrow(storedConflict);
+		expect(getLISH(db, TEST_LISH_ID)).toEqual(before);
+	});
+
+	it('takes only the manifest the ID was bound to before a delete', () => {
+		const db = fixture();
+		addLISH(db, createTestLISH(TEST_LISH_ID));
+		deleteLISH(db, TEST_LISH_ID);
+		addLISH(db, placeholder());
+		expect(() => addLISH(db, renamed())).toThrow(conflict);
+		addLISH(db, createTestLISH(TEST_LISH_ID));
+		expect(storedManifestHash(db, TEST_LISH_ID)).toBe(catalogManifestHash(createTestLISH(TEST_LISH_ID)));
+	});
+
+	it('is skipped by the backfill at start', () => {
+		const db = fixture();
+		addLISH(db, placeholder());
+		db.run('UPDATE lishs SET manifest_hash = NULL');
+		backfillLishIDHistory(db);
+		expect(knownManifestHash(db, TEST_LISH_ID)).toBeNull();
+		addLISH(db, foldersOnly());
+		expect(getLISH(db, TEST_LISH_ID)?.name).toBe('Folders only');
+	});
+});
+
 describe('the history of each network library is its own', () => {
 	const poisoned = (): IStoredLISH => createTestLISH({ id: TEST_LISH_ID, name: 'Fake offered by another network' });
 	const genuine = (): IStoredLISH => createTestLISH(TEST_LISH_ID);

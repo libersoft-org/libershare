@@ -1,5 +1,5 @@
 import { type Database } from 'bun:sqlite';
-import { CodedError, ErrorCodes, isVerifiedLISH, type IStoredLISH, type LISHChecks, type LISHid } from '@shared';
+import { CodedError, ErrorCodes, isMetadataOnly, isVerifiedLISH, type IStoredLISH, type LISHChecks, type LISHid } from '@shared';
 import { getInternalID } from './lishs-schema.ts';
 import { getLISH } from './lishs-queries.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
@@ -31,7 +31,8 @@ export function backfillLishIDHistory(db: Database): number {
 	const missing = db.query<{ lish_id: string }, []>('SELECT lish_id FROM lishs WHERE manifest_hash IS NULL').all();
 	for (const { lish_id } of missing) {
 		const lish = getLISH(db, lish_id as LISHid);
-		if (!lish) continue;
+		// A placeholder names an ID without content, so there is nothing to bind it to.
+		if (!lish || isMetadataOnly(lish)) continue;
 		let hash: string;
 		try {
 			hash = catalogManifestHash(lish);
@@ -55,11 +56,13 @@ export function knownManifestHash(db: Database, lishID: LISHid, scope: string = 
 	return db.query<{ manifest_hash: string }, [string, string]>('SELECT manifest_hash FROM lish_id_history WHERE scope = ? AND lish_id = ?').get(scope, lishID)?.manifest_hash ?? null;
 }
 
-/** Manifest hash of the LISH stored under `lishID`, or null when none is stored. */
+/** Manifest hash of the LISH stored under `lishID`, or null when none is stored or only a placeholder waits for its manifest. */
 export function storedManifestHash(db: Database, lishID: LISHid): string | null {
 	const row = db.query<{ manifest_hash: string | null }, [string]>('SELECT manifest_hash FROM lishs WHERE lish_id = ?').get(lishID);
 	if (!row) return null;
-	return row.manifest_hash ?? catalogManifestHash(getLISH(db, lishID)!);
+	if (row.manifest_hash !== null) return row.manifest_hash;
+	const stored = getLISH(db, lishID)!;
+	return isMetadataOnly(stored) ? null : catalogManifestHash(stored);
 }
 
 /**
@@ -126,8 +129,11 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 		// Only a signed manifest has a nonce, and only there is its shape checked: whatever an unsigned
 		// one carries under that name is not stored.
 		const nonce = publisher !== null ? (lish.nonce ?? null) : null;
-		const manifestHash = catalogManifestHash(lish);
-		recordLishID(db, lish.id as LISHid, manifestHash, options.scope ?? LOCAL_LISH_SCOPE);
+		// A placeholder (an ID with neither files nor folders) binds nothing: the manifest it waits for
+		// is checked against the history when it arrives. It never replaces content stored under the ID.
+		const manifestHash = isMetadataOnly(lish) ? null : catalogManifestHash(lish);
+		if (manifestHash !== null) recordLishID(db, lish.id as LISHid, manifestHash, options.scope ?? LOCAL_LISH_SCOPE);
+		else if (storedManifestHash(db, lish.id as LISHid) !== null) throw new CodedError(ErrorCodes.LISH_ID_STORED_CONFLICT, lish.id);
 		// Upsert main record — preserves upload_enabled/download_enabled on conflict
 		db.run(
 			`INSERT INTO lishs (lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature, version, nonce, manifest_hash)
