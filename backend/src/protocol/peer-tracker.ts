@@ -163,6 +163,8 @@ export function recordDownloadBytes(lishID: string, peerID: string, bytes: numbe
 	entry.totalBytes += bytes;
 	cumulativeBytes.set(k, entry.totalBytes);
 	entry.lastActivity = now;
+	// Pruned here, not only when a client watches this LISH: an unwatched transfer would keep a sample per chunk for as long as it runs.
+	pruneSamples(entry.speedSamples, now);
 	entry.speedSamples.push({ time: now, bytes });
 	if (currentFile !== undefined) entry.currentFile = currentFile;
 }
@@ -178,6 +180,7 @@ export function recordUploadBytes(lishID: string, peerID: string, bytes: number,
 	entry.totalBytes += bytes;
 	cumulativeBytes.set(k, entry.totalBytes);
 	entry.lastActivity = now;
+	pruneSamples(entry.speedSamples, now);
 	entry.speedSamples.push({ time: now, bytes });
 	if (currentFile !== undefined) entry.currentFile = currentFile;
 }

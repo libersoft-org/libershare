@@ -19,6 +19,7 @@
  * without needing a node restart.
  */
 import { networkInterfaces } from 'os';
+import { BlockList } from 'node:net';
 
 const LOCAL_CIDR_CACHE_TTL_MS = 10_000;
 
@@ -151,6 +152,23 @@ export function extractFirstIPv4(ma: any): string | null {
 	return null;
 }
 
+/** IPv6 destinations that are this machine whoever dials them: unspecified, loopback, and IPv4 loopback written as IPv6. */
+const IPV6_SELF = new BlockList();
+IPV6_SELF.addAddress('::', 'ipv6');
+IPV6_SELF.addAddress('::1', 'ipv6');
+IPV6_SELF.addSubnet('127.0.0.0', 8, 'ipv4');
+
+/** True when the first /ip6/ value of a multiaddr points back at the dialing machine itself. */
+function isSelfIPv6(ma: any): boolean {
+	try {
+		const components: Array<{ code: number; value?: string }> = ma?.getComponents?.() ?? [];
+		const ip6 = components.find(c => c.code === 41 && typeof c.value === 'string');
+		return ip6 !== undefined && IPV6_SELF.check(ip6.value!, 'ipv6');
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Decide whether libp2p should skip dialing this multiaddr. Returns:
  *   - true  → libp2p will NOT attempt the dial (denied)
@@ -161,7 +179,8 @@ export function extractFirstIPv4(ma: any): string | null {
  */
 export function shouldDenyDial(ma: any, localCidrs: string[]): boolean {
 	const ip = extractFirstIPv4(ma);
-	if (!ip) return false; // DNS / circuit-relay / unknown — passthrough
+	// No IPv4: DNS, circuit-relay and other IPv6 pass through; IPv6 loopback is as useless as 127.x.
+	if (!ip) return isSelfIPv6(ma);
 	if (isLoopback(ip)) return true; // remote peers advertising 127.x are useless
 	if (isPublic(ip)) return false; // globally routable — always worth trying
 	// Private IP: accept only if in one of our own local subnets.

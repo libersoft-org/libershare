@@ -483,6 +483,24 @@ export function getActiveUploads(): Map<string, { chunks: number; startTime: num
 	return activeUploads;
 }
 
+/**
+ * Gives back one upload slot of a LISH. With the last slot the upload is over, wherever
+ * the slot was given back, so its progress entry goes and the UI is told.
+ */
+function releaseUploadSlot(lishID: string): void {
+	const count = (activeStreamCount.get(lishID) ?? 1) - 1;
+	if (count > 0) {
+		activeStreamCount.set(lishID, count);
+		const info = activeUploads.get(lishID);
+		if (info) info.peers = count;
+		return;
+	}
+	activeStreamCount.delete(lishID);
+	// Only an upload that reported progress has anything to stop: a peer that asks for chunks we
+	// do not have must not be able to make the backend broadcast.
+	if (activeUploads.delete(lishID)) broadcastFn?.('transfer.upload:stopped', { lishID });
+}
+
 /** Reset all module-level upload state. For use in tests only. */
 export function resetUploadState(): void {
 	activeUploads.clear();
@@ -730,16 +748,29 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 				// Per-LISH upload peer cap — check BEFORE the disk read so a cap-reached stream
 				// doesn't fan out into expensive I/O. Transient PEER_BUSY so the remote retries later.
 				const uploadPeerCap = maxUploadPeersPerLISH();
-				if (!servedLishIDs.has(chunkReq.lishID) && uploadPeerCap > 0 && (activeStreamCount.get(chunkReq.lishID) ?? 0) >= uploadPeerCap) {
-					const busyResponse: LISHGetChunkResponse = { error: ErrorCodes.PEER_BUSY };
-					await reply(codecEncode(busyResponse));
-					continue;
+				// The slot is taken here, in the same turn as the check. Taking it after the disk read
+				// let every stream that asked while one read was pending pass the same count.
+				const slotTakenNow = !servedLishIDs.has(chunkReq.lishID);
+				if (slotTakenNow) {
+					if (uploadPeerCap > 0 && (activeStreamCount.get(chunkReq.lishID) ?? 0) >= uploadPeerCap) {
+						const busyResponse: LISHGetChunkResponse = { error: ErrorCodes.PEER_BUSY };
+						await reply(codecEncode(busyResponse));
+						continue;
+					}
+					servedLishIDs.add(chunkReq.lishID);
+					activeStreamCount.set(chunkReq.lishID, (activeStreamCount.get(chunkReq.lishID) ?? 0) + 1);
 				}
 				const chunkResult = await (reader ? reader.getChunk(chunkReq.lishID, chunkReq.chunkID) : dataServer.getChunk(chunkReq.lishID, chunkReq.chunkID));
 				// A factory-reset barrier may have closed and aborted this stream while
 				// the filesystem read was pending. Nothing from the old runtime may be
 				// sent or registered after that boundary.
 				if (abortSignal?.aborted) break;
+				// A first request that produced no chunk gives its slot back: a stream that only
+				// asks for what we do not have must not count as an upload.
+				if (slotTakenNow && typeof chunkResult === 'string') {
+					servedLishIDs.delete(chunkReq.lishID);
+					releaseUploadSlot(chunkReq.lishID);
+				}
 				if (chunkResult === 'lish_not_found') {
 					// Same privacy rationale as getLish: don't leak whether we have it.
 					const response: LISHGetChunkResponse = { error: ErrorCodes.PEER_LISH_NOT_SHARED };
@@ -784,13 +815,8 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 					continue;
 				}
 				const chunkData = chunkResult;
-				// Register upload peer on first chunk request for this LISH, regardless of chunk availability.
-				// This ensures peers appear in the tracker even if the first requested chunk is missing.
-				if (!servedLishIDs.has(chunkReq.lishID)) {
-					servedLishIDs.add(chunkReq.lishID);
-					activeStreamCount.set(chunkReq.lishID, (activeStreamCount.get(chunkReq.lishID) ?? 0) + 1);
-					if (remotePeerID) registerUploadPeer(chunkReq.lishID, fullRemotePeer, connType);
-				}
+				// Register the upload peer with the first chunk this stream is served for the LISH.
+				if (slotTakenNow && remotePeerID) registerUploadPeer(chunkReq.lishID, fullRemotePeer, connType);
 				// Send raw binary chunk — msgpack native bin type, no base64.
 				const response: LISHGetChunkResponse = { data: chunkData };
 				if (!(await reply(codecEncode(response)))) break;
@@ -876,16 +902,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 		// Unregister upload peer + decrement stream count per LISH
 		for (const lishID of servedLishIDs) {
 			unregisterUploadPeer(lishID, fullRemotePeer);
-			const count = (activeStreamCount.get(lishID) ?? 1) - 1;
-			if (count <= 0) {
-				activeStreamCount.delete(lishID);
-				activeUploads.delete(lishID);
-				broadcastFn?.('transfer.upload:stopped', { lishID });
-			} else {
-				activeStreamCount.set(lishID, count);
-				const info = activeUploads.get(lishID);
-				if (info) info.peers = count;
-			}
+			releaseUploadSlot(lishID);
 		}
 	}
 }
