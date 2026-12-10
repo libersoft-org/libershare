@@ -832,6 +832,7 @@
 			"volumeUp": "Zvýšit hlasitost",
 			"volumeDown": "Snížit hlasitost",
 			"reload": "Obnovit stránku",
+			"fullscreen": "Zapnout / vypnout celou obrazovku",
 			"typeAhead": "Rychlé vyhledávání v seznamu"
 		},
 		"footerWidgets": {
