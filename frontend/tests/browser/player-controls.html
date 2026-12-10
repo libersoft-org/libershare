@@ -140,8 +140,11 @@
 				assert(last('player_set').value === '55', `A step down asked for ${JSON.stringify(last('player_set'))}`);
 				const level = root.querySelector('.level');
 				const box = level.getBoundingClientRect();
-				await click(level, { clientX: box.left + box.width / 2, clientY: box.top + box.height * 0.2 });
-				assert(last('player_set').value === '80', `A press at four fifths asked for ${JSON.stringify(last('player_set'))}`);
+				// Chrome keeps a click position in whole pixels, so press the pixel nearest four fifths and expect its level.
+				const y = Math.round(box.top + box.height * 0.2);
+				await click(level, { clientX: box.left + box.width / 2, clientY: y });
+				const fourFifths = String(Math.round(((box.bottom - y) / box.height) * 100));
+				assert(Math.abs(Number(fourFifths) - 80) <= 2 && last('player_set').value === fourFifths, `A press at four fifths (${fourFifths}) asked for ${JSON.stringify(last('player_set'))}`);
 				await press('confirmDown', 'confirmUp');
 				assert(last('player_set').name === 'mute' && last('player_set').value === 'yes', `The button asked for ${JSON.stringify(last('player_set'))}`);
 				report({ muted: true, volume: 80 });
