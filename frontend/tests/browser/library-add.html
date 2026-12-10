@@ -50,8 +50,14 @@
 		}
 		const label = key => get(t)(key);
 		const buttons = () => [...root.querySelectorAll('.button')];
-		const categoryButton = () => buttons().find(button => button.textContent.includes('Home'));
 		const buttonNamed = text => buttons().find(button => button.textContent.trim() === text);
+		const picker = () => root.querySelector('select');
+		/** Pick a category in the list the way a user does: the value changes and the list says so. */
+		async function pick(value) {
+			picker().value = value;
+			picker().dispatchEvent(new Event('change', { bubbles: true }));
+			await tick();
+		}
 		const mounted = [];
 		/** Open the dialog alone: one left by a failed test must not answer for the next. */
 		async function opened() {
@@ -59,23 +65,19 @@
 			let closed = false;
 			const component = mount(DownloadDetailAddToLibrary, { target: root, props: { lishID: 'lish', position: { x: 0, y: 0 }, onBack: () => (closed = true) } });
 			mounted.push(component);
-			for (let i = 0; i < 100 && !categoryButton(); i++) await new Promise(resolve => setTimeout(resolve, 20));
-			assert(
-				categoryButton(),
-				`No category to choose: ${buttons()
-					.map(button => button.textContent.trim())
-					.join('|')}`
-			);
+			for (let i = 0; i < 100 && !picker(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+			assert(picker(), `No category list: ${root.textContent}`);
 			return { component, closed: () => closed };
 		}
 		try {
 			await test('the category suggested from the files is preselected, another one can be picked before adding', async () => {
 				added = [];
 				const dialog = await opened();
-				assert(categoryButton().textContent.includes(label('library.category.video')), `Preselected: ${categoryButton().textContent}`);
-				categoryButton().click();
-				await tick();
-				assert(categoryButton().textContent.includes(label('library.category.audio')), `After one press: ${categoryButton().textContent}`);
+				assert(root.textContent.includes('Home'), `The list does not name the library: ${root.textContent}`);
+				const offered = [...picker().options].map(option => option.value);
+				assert(offered.join(',') === `video,audio,image,document,archive,software,other,${FILMS}`, `Offered: ${offered.join(',')}`);
+				assert(picker().value === 'video' && picker().selectedOptions[0].textContent === label('library.category.video'), `Preselected: ${picker().value}`);
+				await pick('audio');
 				buttonNamed(label('library.addToLibrary')).click();
 				for (let i = 0; i < 100 && !dialog.closed(); i++) await new Promise(resolve => setTimeout(resolve, 20));
 				assert(dialog.closed(), 'The dialog stayed open after adding');
@@ -84,12 +86,8 @@
 			await test('a custom category of the library can be picked, and cancel adds nothing', async () => {
 				added = [];
 				const dialog = await opened();
-				// Seven automatic categories, then the custom ones of this library.
-				for (let i = 0; i < 7 && !categoryButton().textContent.includes('Films'); i++) {
-					categoryButton().click();
-					await tick();
-				}
-				assert(categoryButton().textContent.includes('Films'), `Never offered the custom category: ${categoryButton().textContent}`);
+				await pick(FILMS);
+				assert(picker().selectedOptions[0].textContent === 'Films', `Picked: ${picker().selectedOptions[0]?.textContent}`);
 				buttonNamed(label('library.addToLibrary')).click();
 				for (let i = 0; i < 100 && !dialog.closed(); i++) await new Promise(resolve => setTimeout(resolve, 20));
 				assert(added.length === 1 && added[0].metadata.category === FILMS && added[0].metadata.contentType === undefined, `Added: ${JSON.stringify(added)}`);
