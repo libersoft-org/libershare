@@ -9,7 +9,7 @@
 		import { mount, unmount, tick } from 'svelte';
 		import '/src/scripts/language.ts';
 		import { wsClient } from '/src/scripts/ws-client.ts';
-		import { catalogImageURL, holdCatalogImages } from '/src/scripts/catalog.ts';
+		import { catalogImageURL, holdCatalogImages, itemCategory } from '/src/scripts/catalog.ts';
 		import ProductsItem from '/src/pages/Products/ProductsItem.svelte';
 
 		const root = document.querySelector('#page');
@@ -66,10 +66,16 @@
 				assert(icon && icon.style.backgroundColor.includes('--disabled-foreground'), `Icon: ${icon?.outerHTML}`);
 				await unmount(component);
 			});
+			await test('an item of a content type this version does not know is filed under "other"', async () => {
+				assert(itemCategory({ contentType: 'hologram' }) === 'other', 'An unknown content type was not filed under other');
+				assert(itemCategory({ contentType: 'video' }) === 'video', 'A known content type was not kept');
+				assert(itemCategory({ category: 'c'.repeat(32), contentType: 'video' }) === 'c'.repeat(32), 'A live custom category was not preferred');
+				assert(itemCategory({}) === 'other', 'An item without a content type was not filed under other');
+			});
 		} finally {
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 2 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 3 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

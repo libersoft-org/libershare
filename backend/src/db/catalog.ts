@@ -1,5 +1,6 @@
 import { type Database } from 'bun:sqlite';
 import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
+import { CATALOG_CONTENT_TYPES } from '../catalog/catalog-content-type.ts';
 import { createHash } from 'node:crypto';
 import { CATALOG_DOMAIN } from '@shared';
 import { CATALOG_REPORT_TABLES, initCatalogReportTables } from './catalog-reports.ts';
@@ -746,9 +747,11 @@ export function countCatalogEntries(db: Database, key: CatalogKey): number {
  */
 export function searchCatalogEntries(db: Database, key: CatalogKey, query: string, offset: number, limit: number, category?: string): { entries: CatalogEntryRow[]; total: number } {
 	const words = query.split(/\s+/).filter(Boolean);
-	// The category an item is filed under: its custom one while that exists, else its automatic one.
+	// The category an item is filed under: its custom one while that exists, else its automatic one,
+	// `other` for a content type this version does not know.
 	// Filtered here, before the page is cut: filtering a page afterwards hides everything past it.
-	const filed = category === undefined ? '' : " AND COALESCE(e.category, e.content_type, 'other') = ?";
+	const known = CATALOG_CONTENT_TYPES.map(type => `'${type}'`).join(', ');
+	const filed = category === undefined ? '' : ` AND COALESCE(e.category, CASE WHEN e.content_type IN (${known}) THEN e.content_type END, 'other') = ?`;
 	const filedBy = category === undefined ? [] : [category];
 	if (words.length === 0) {
 		const where = `FROM catalog_entries e WHERE e.network_id = ? AND e.genesis = ? AND e.deleted = 0${filed}`;

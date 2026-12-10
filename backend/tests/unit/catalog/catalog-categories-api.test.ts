@@ -111,6 +111,16 @@ describe('custom categories over the API', () => {
 		expect(api.list({ networkID: NETWORK_A, category: 'video' }).total).toBe(4);
 	});
 
+	it('files an item whose content type this version does not know under "other"', async () => {
+		const db = new Database(':memory:');
+		initCatalogTables(db);
+		const api = handlersFor(founder, db);
+		await api.add({ networkID: NETWORK_A, lishID: 'odd', metadata: { contentType: 'hologram' } });
+		await api.add({ networkID: NETWORK_A, lishID: 'plain', metadata: { contentType: 'other' } });
+		expect(api.list({ networkID: NETWORK_A, category: 'other' }).items.map(item => item.lishID)).toEqual(['odd', 'plain']);
+		expect(api.list({ networkID: NETWORK_A, category: 'hologram' }).total).toBe(0);
+	});
+
 	it('refuses category management to a publisher before signing', async () => {
 		const db = new Database(':memory:');
 		initCatalogTables(db);

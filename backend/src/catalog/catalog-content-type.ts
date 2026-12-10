@@ -3,6 +3,9 @@ import { type ILISH } from '@shared';
 /** Category of a library item when the publisher gives none; anything unknown is `other`. */
 export type CatalogContentType = 'video' | 'audio' | 'image' | 'document' | 'archive' | 'software' | 'other';
 
+/** Every automatic category; a content type outside it (from another client) is filed under `other`. */
+export const CATALOG_CONTENT_TYPES: readonly CatalogContentType[] = ['video', 'audio', 'image', 'document', 'archive', 'software', 'other'];
+
 const BY_EXTENSION: Readonly<Record<string, CatalogContentType>> = Object.fromEntries(
 	(
 		[

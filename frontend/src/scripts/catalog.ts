@@ -146,9 +146,9 @@ export const libraryCategories: Readable<LibraryCategory[]> = readable<LibraryCa
 	};
 });
 
-/** Category an item is filed under: its custom category while that exists, else its automatic one. */
+/** Category an item is filed under: its custom category while that exists, else its automatic one, `other` when unknown. */
 export function itemCategory(item: ICatalogItem): string {
-	return item.category ?? item.contentType ?? 'other';
+	return item.category ?? (item.contentType && LIBRARY_CATEGORIES.includes(item.contentType) ? item.contentType : 'other');
 }
 
 /**
