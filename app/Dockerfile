@@ -105,10 +105,30 @@ RUN --mount=type=cache,target=/var/cache/apt \
 	sed -i 's/^Requires\.private:.*$/Requires.private:/' \
 		/usr/lib/${CROSS_MULTIARCH}/pkgconfig/*.pc 2>/dev/null || true
 
+# The build tools below are fetched at fixed versions and checked against the digests recorded
+# here, so the image does not depend on what a download URL serves on the day it is built.
+# To update a tool, bump its version and both of its digests together.
+ARG RUST_VERSION=1.100.1
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_SHA256_AMD64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUSTUP_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+ARG BINSTALL_VERSION=1.29.0
+ARG BINSTALL_SHA256_AMD64=c8e8f2b51819b8b58603d38419898a610b9e571182a3344afe5e728004c62609
+ARG BINSTALL_SHA256_ARM64=0c68315ba8b896fdcade22d1b570466a5c0f042bf16f7ca7f45a1cec6b47157f
+ARG TAURI_CLI_VERSION=2.13.0
+ARG CARGO_XWIN_VERSION=0.24.2
+ARG BUN_VERSION=1.4.2
+ARG BUN_SHA256_AMD64=36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913
+ARG BUN_SHA256_ARM64=54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7
+
 # Install Rust with both Linux targets
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh \
-	&& sh /tmp/rustup-init.sh -y --default-toolchain stable \
-	&& rm /tmp/rustup-init.sh
+RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then TRIPLE=aarch64-unknown-linux-gnu; SUM="$RUSTUP_SHA256_ARM64"; \
+	else TRIPLE=x86_64-unknown-linux-gnu; SUM="$RUSTUP_SHA256_AMD64"; fi \
+	&& curl --proto '=https' --tlsv1.2 -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${TRIPLE}/rustup-init" -o /tmp/rustup-init \
+	&& echo "${SUM}  /tmp/rustup-init" | sha256sum -c - \
+	&& chmod +x /tmp/rustup-init \
+	&& /tmp/rustup-init -y --default-toolchain "$RUST_VERSION" \
+	&& rm /tmp/rustup-init
 ENV PATH="/root/.cargo/bin:${PATH}"
 RUN rustup target add aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu
 
@@ -117,21 +137,29 @@ RUN printf '[target.aarch64-unknown-linux-gnu]\nlinker = "aarch64-linux-gnu-gcc"
 	>> /root/.cargo/config.toml
 
 # Install cargo-binstall (downloads pre-built binaries, avoids compiling from source)
-RUN curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh -o /tmp/binstall.sh \
-	&& bash /tmp/binstall.sh \
-	&& rm /tmp/binstall.sh
+RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then TRIPLE=aarch64-unknown-linux-musl; SUM="$BINSTALL_SHA256_ARM64"; \
+	else TRIPLE=x86_64-unknown-linux-musl; SUM="$BINSTALL_SHA256_AMD64"; fi \
+	&& curl -fsSL "https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/cargo-binstall-${TRIPLE}.tgz" -o /tmp/binstall.tgz \
+	&& echo "${SUM}  /tmp/binstall.tgz" | sha256sum -c - \
+	&& tar -xzf /tmp/binstall.tgz -C /root/.cargo/bin cargo-binstall \
+	&& rm /tmp/binstall.tgz
 
 # Install Tauri CLI (pre-built binary via binstall)
-RUN cargo binstall tauri-cli --no-confirm
+RUN cargo binstall "tauri-cli@${TAURI_CLI_VERSION}" --no-confirm
 
 # Install cargo-xwin for Windows cross-compilation
-RUN cargo binstall cargo-xwin --no-confirm
+RUN cargo binstall "cargo-xwin@${CARGO_XWIN_VERSION}" --no-confirm
 RUN rustup target add x86_64-pc-windows-msvc
 
 # Install Bun
-RUN curl -fsSL https://bun.sh/install -o /tmp/bun-install.sh \
-	&& bash /tmp/bun-install.sh bun-v1.4.2 \
-	&& rm /tmp/bun-install.sh
+RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then BUN_ARCH=aarch64; SUM="$BUN_SHA256_ARM64"; \
+	else BUN_ARCH=x64; SUM="$BUN_SHA256_AMD64"; fi \
+	&& curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${BUN_ARCH}.zip" -o /tmp/bun.zip \
+	&& echo "${SUM}  /tmp/bun.zip" | sha256sum -c - \
+	&& unzip -q /tmp/bun.zip -d /tmp/bun \
+	&& install -D -m 0755 "/tmp/bun/bun-linux-${BUN_ARCH}/bun" /root/.bun/bin/bun \
+	&& ln -s bun /root/.bun/bin/bunx \
+	&& rm -r /tmp/bun /tmp/bun.zip
 ENV PATH="/root/.bun/bin:${PATH}"
 
 # AppImage: disable FUSE requirement (not available in Docker)

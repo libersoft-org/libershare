@@ -13,10 +13,10 @@ PASS=$(<"$ROOT/.secret_git")
 
 if [ ! -d "./.git/" ]; then
 	git init
-	git config --global --add safe.directory '*'
-	git remote add origin https://$USER:$PASS@github.com/$USER/$REPO
+	git config --global --add safe.directory "$ROOT"
+	git remote add origin https://github.com/$USER/$REPO
 else
-	git remote set-url origin https://$USER:$PASS@github.com/$USER/$REPO
+	git remote set-url origin https://github.com/$USER/$REPO
 fi
 
 bun i -g prettier
@@ -106,5 +106,7 @@ else
 fi
 
 git commit -m "$COMMIT_MESSAGE"
-git push
+# The token is handed to git through the environment for this one push. In the remote URL it
+# would be written to .git/config and shown in the process list.
+GIT_PUSH_USER="$USER" GIT_PUSH_PASS="$PASS" git -c credential.helper= -c 'credential.helper=!f() { echo "username=$GIT_PUSH_USER"; echo "password=$GIT_PUSH_PASS"; }; f' push
 git status
