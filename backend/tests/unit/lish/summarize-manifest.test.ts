@@ -59,6 +59,11 @@ describe('summarizeManifest', () => {
 		}
 	});
 
+	it('names the format version, the first one for a manifest made before the field existed', () => {
+		expect(summarizeManifest(manifest(), UNSIGNED).version).toBe(1);
+		expect(summarizeManifest({ ...manifest(), version: 2 }, UNSIGNED).version).toBe(2);
+	});
+
 	it('summarizes a manifest without files as empty', () => {
 		const { files: _files, directories: _directories, ...bare } = manifest();
 		const detail = summarizeManifest(bare, UNSIGNED);

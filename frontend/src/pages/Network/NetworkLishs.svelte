@@ -2,7 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import { t } from '../../scripts/language.ts';
 	import { type LishSearchResult } from '@shared';
-	import { formatSize, shortenPeerID } from '../../scripts/utils.ts';
+	import { formatSize } from '../../scripts/utils.ts';
 	import { searchResultKey, type LishSearchSession } from '../../scripts/lishSearch.svelte.ts';
 	import { networkSummary } from '../../scripts/networks.ts';
 	import { searchTimeout } from '../../scripts/settings.ts';
@@ -80,15 +80,6 @@
 	.lish-id {
 		font-family: var(--font-mono);
 		font-size: 1.4vh;
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.lish-publisher {
-		font-size: 1.3vh;
-		color: var(--secondary-foreground);
 		display: block;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -183,12 +174,7 @@
 			{#each search.results as row, i (searchResultKey(row))}
 				<TableRow position={[0, baseY + 1 + i]} onConfirm={makeOpenHandler(row)}>
 					<TableCell desktopOnly>{i + 1}</TableCell>
-					<TableCell>
-						<span class="lish-id">{row.id}</span>
-						{#if row.publisher}
-							<span class="lish-publisher">{$t('lish.reportedPublisher')}: {shortenPeerID(row.publisher)}</span>
-						{/if}
-					</TableCell>
+					<TableCell><span class="lish-id">{row.id}</span></TableCell>
 					<TableCell><span class="lish-name">{row.name ?? $t('network.unnamed')}</span></TableCell>
 					<TableCell align="center">{row.totalSize !== undefined ? formatSize(row.totalSize) : '—'}</TableCell>
 					<TableCell align="center">{row.peers.length}</TableCell>

@@ -580,6 +580,13 @@ describe('getLISHDetail', () => {
 		expect(getLISHDetail(db, 'ghost-lish' as LISHid)).toBeNull();
 	});
 
+	it('names the format version, the first one for a manifest stored without it', () => {
+		populateTestDB(db);
+		addLISH(db, createTestLISH({ id: TEST_LISH_ID_2, version: 2 }));
+		expect(getLISHDetail(db, TEST_LISH_ID)?.version).toBe(1);
+		expect(getLISHDetail(db, TEST_LISH_ID_2)?.version).toBe(2);
+	});
+
 	it('returns correct file and chunk counts', () => {
 		populateTestDB(db);
 		const detail = getLISHDetail(db, TEST_LISH_ID);
