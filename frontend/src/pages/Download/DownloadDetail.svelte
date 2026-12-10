@@ -3,9 +3,7 @@
 	import { activateArea, activeArea } from '../../scripts/areas.ts';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
-	import { t, tt, translateError, translateErrorCode } from '../../scripts/language.ts';
-	import { addNotification } from '../../scripts/notifications.ts';
-	import { libraryNetworks } from '../../scripts/catalog.ts';
+	import { t, translateErrorCode } from '../../scripts/language.ts';
 	import { checkRows, verificationKey } from '../../scripts/lishVerification.ts';
 	import { downloads, peerDetails, peerSnapshotReceived, resetVerifyState, setCurrentDetailLISHID, DOWNLOAD_TOOLBAR_ACTIONS, handleDownloadToolbarAction, type DownloadToolbarActionID, type PeerDetail, type DownloadFileData, computeEnabledMode } from '../../scripts/downloads.ts';
 	import { copyToClipboard } from '../../scripts/clipboard.ts';
@@ -28,6 +26,7 @@
 	import DownloadFile from './DownloadFile.svelte';
 	import Alert from '../../components/Alert/Alert.svelte';
 	import DownloadDetailDelete from './DownloadDetailDelete.svelte';
+	import DownloadDetailAddToLibrary from './DownloadDetailAddToLibrary.svelte';
 	import DownloadDetailPeer from './DownloadDetailPeer.svelte';
 	import DownloadLISHExport from './DownloadLISHExport.svelte';
 	import DownloadDetailMove from './DownloadDetailMove.svelte';
@@ -114,6 +113,7 @@
 	// Delete dialog state
 	let now = $state(Date.now());
 	let showDeleteDialog = $state(false);
+	let showAddToLibrary = $state(false);
 	let deleteError = $state('');
 	// Peer detail dialog state
 	let showPeerDialog = $state(false);
@@ -285,7 +285,7 @@
 			return;
 		}
 		if (actionID === 'add-to-library' && download) {
-			void addToLibraries(download.id);
+			showAddToLibrary = true;
 			return;
 		}
 		if (actionID === 'copy-lish-id' && download) {
@@ -317,22 +317,9 @@
 		}
 	}
 
-	/** Add the LISH to the library of every followed network; each network answers on its own. */
-	async function addToLibraries(lishID: string): Promise<void> {
-		const networks = await libraryNetworks();
-		if (networks.length === 0) {
-			addNotification($t('library.noNetwork'), 'warning');
-			return;
-		}
-		const names = new Map((await api.lishnets.list()).map(n => [n.networkID, n.name]));
-		for (const networkID of networks) {
-			try {
-				await api.catalog.add(networkID, lishID);
-				addNotification(tt('library.added', { network: names.get(networkID) ?? networkID }), 'success');
-			} catch (error) {
-				addNotification(`${names.get(networkID) ?? networkID}: ${translateError(error)}`, 'error');
-			}
-		}
+	function handleAddToLibraryClose(): void {
+		showAddToLibrary = false;
+		activateArea(toolbarAreaID);
 	}
 
 	function handleDeleteCancel(): void {
@@ -733,6 +720,9 @@
 			</div>
 		{/if}
 	</div>
+	{#if showAddToLibrary && download}
+		<DownloadDetailAddToLibrary lishID={download.id} {position} onBack={handleAddToLibraryClose} />
+	{/if}
 	{#if showDeleteDialog && download}
 		<DownloadDetailDelete lishID={download.id} lishName={download.name} {position} onResult={handleDeleteResult} onBack={handleDeleteCancel} />
 	{/if}

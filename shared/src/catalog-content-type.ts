@@ -21,9 +21,10 @@ const BY_EXTENSION: Readonly<Record<string, CatalogContentType>> = Object.fromEn
 
 /**
  * Suggest a category from the names and extensions of the manifest's files: the type holding most
- * of the bytes wins, so a film with its subtitles is a video. The user can correct it later.
+ * of the bytes wins, so a film with its subtitles is a video. The UI preselects it when an item is
+ * added, and the user can pick another one then or later.
  */
-export function suggestContentType(lish: Pick<ILISH, 'files'>): CatalogContentType {
+export function suggestContentType(lish: { readonly files?: ReadonlyArray<Pick<NonNullable<ILISH['files']>[number], 'path' | 'size'>> | undefined }): CatalogContentType {
 	const bytes = new Map<CatalogContentType, number>();
 	for (const file of lish.files ?? []) {
 		const ext = /\.([^./]+)$/.exec(file.path)?.[1]?.toLowerCase() ?? '';

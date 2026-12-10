@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Add to library</title>
+	<pre id="results">Running...</pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import { t } from '/src/scripts/language.ts';
+		import { wsClient } from '/src/scripts/ws-client.ts';
+		import DownloadDetailAddToLibrary from '/src/pages/Download/DownloadDetailAddToLibrary.svelte';
+
+		const root = document.querySelector('#page');
+		const results = [];
+		const FILMS = 'c'.repeat(32);
+		let added = [];
+		const originalCall = wsClient.call;
+		wsClient.call = async (method, params) => {
+			if (method === 'lishnets.list') return [{ networkID: 'net', name: 'Home', enabled: true }];
+			if (method === 'catalog.status') return { networkID: 'net', locked: false };
+			// A film with its subtitles and a poster: the video holds most of the bytes.
+			if (method === 'lishs.get')
+				return {
+					id: 'lish',
+					files: [
+						{ path: 'film.mkv', size: 4e9 },
+						{ path: 'film.srt', size: 5e4 },
+						{ path: 'poster.jpg', size: 2e5 },
+					],
+				};
+			if (method === 'catalog.categories') return [{ id: FILMS, name: 'Films' }];
+			if (method === 'catalog.add') {
+				added.push(params);
+				return {};
+			}
+			throw new Error(`Unexpected API: ${method}`);
+		};
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		async function test(name, action) {
+			try {
+				await action();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			}
+		}
+		const label = key => get(t)(key);
+		const buttons = () => [...root.querySelectorAll('.button')];
+		const categoryButton = () => buttons().find(button => button.textContent.includes('Home'));
+		const buttonNamed = text => buttons().find(button => button.textContent.trim() === text);
+		const mounted = [];
+		/** Open the dialog alone: one left by a failed test must not answer for the next. */
+		async function opened() {
+			for (const left of mounted.splice(0)) await unmount(left);
+			let closed = false;
+			const component = mount(DownloadDetailAddToLibrary, { target: root, props: { lishID: 'lish', position: { x: 0, y: 0 }, onBack: () => (closed = true) } });
+			mounted.push(component);
+			for (let i = 0; i < 100 && !categoryButton(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+			assert(
+				categoryButton(),
+				`No category to choose: ${buttons()
+					.map(button => button.textContent.trim())
+					.join('|')}`
+			);
+			return { component, closed: () => closed };
+		}
+		try {
+			await test('the category suggested from the files is preselected, another one can be picked before adding', async () => {
+				added = [];
+				const dialog = await opened();
+				assert(categoryButton().textContent.includes(label('library.category.video')), `Preselected: ${categoryButton().textContent}`);
+				categoryButton().click();
+				await tick();
+				assert(categoryButton().textContent.includes(label('library.category.audio')), `After one press: ${categoryButton().textContent}`);
+				buttonNamed(label('library.addToLibrary')).click();
+				for (let i = 0; i < 100 && !dialog.closed(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+				assert(dialog.closed(), 'The dialog stayed open after adding');
+				assert(added.length === 1 && added[0].networkID === 'net' && added[0].lishID === 'lish' && added[0].metadata.contentType === 'audio' && added[0].metadata.category === undefined, `Added: ${JSON.stringify(added)}`);
+			});
+			await test('a custom category of the library can be picked, and cancel adds nothing', async () => {
+				added = [];
+				const dialog = await opened();
+				// Seven automatic categories, then the custom ones of this library.
+				for (let i = 0; i < 7 && !categoryButton().textContent.includes('Films'); i++) {
+					categoryButton().click();
+					await tick();
+				}
+				assert(categoryButton().textContent.includes('Films'), `Never offered the custom category: ${categoryButton().textContent}`);
+				buttonNamed(label('library.addToLibrary')).click();
+				for (let i = 0; i < 100 && !dialog.closed(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+				assert(added.length === 1 && added[0].metadata.category === FILMS && added[0].metadata.contentType === undefined, `Added: ${JSON.stringify(added)}`);
+				added = [];
+				const cancelled = await opened();
+				buttonNamed(label('common.cancel')).click();
+				assert(cancelled.closed() && added.length === 0, `Cancel: closed ${cancelled.closed()}, added ${JSON.stringify(added)}`);
+			});
+		} finally {
+			wsClient.call = originalCall;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 2 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>

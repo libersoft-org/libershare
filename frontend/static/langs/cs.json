@@ -156,6 +156,8 @@
 		"loaded": "Knihovna načtena · položky: {entries} · srovnáno s uzly: {peers} · před {minutes} min",
 		"addToLibrary": "Přidat do knihovny",
 		"added": "Přidáno do knihovny sítě {network}",
+		"addCategory": "Kategorie v síti {network}: {category}",
+		"addHint": "Kategorie je předvolená podle souborů. Stiskem ji změníte.",
 		"locked": {
 			"cap": "Knihovna sítě {network} přesáhla limit nastavený v tomto zařízení. Zařízení proto nemůže zaručit, že zná všechny změny oprávnění, a knihovnu nezobrazí.",
 			"disk": "Knihovna sítě {network} se přestala načítat, protože na disku dochází místo. Zobrazí se znovu sama, jakmile bude místa dost.",
