@@ -861,12 +861,12 @@
 	"exit": {
 		"title": "Ukončit",
 		"restart": {
-			"title": "Restartovat",
+			"title": "Restartovat zařízení",
 			"message": "Opravdu chcete restartovat zařízení?",
 			"exiting": "Restartuji zařízení ..."
 		},
 		"shutdown": {
-			"title": "Vypnout",
+			"title": "Vypnout zařízení",
 			"message": "Opravdu chcete vypnout zařízení?",
 			"exiting": "Vypínám zařízení ..."
 		},
