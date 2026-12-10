@@ -56,8 +56,8 @@ export function setContentElement(element: HTMLElement): void {
 }
 
 function getContentElement(): HTMLElement | null {
-	// Fallback to DOM query if reference was lost (e.g. after HMR)
-	if (!contentElement) contentElement = document.querySelector('[data-content-scroll]') as HTMLElement | null;
+	// Fallback to DOM query if reference was lost or went stale (e.g. after HMR, or a reconnect that rendered the content area anew)
+	if (!contentElement?.isConnected) contentElement = document.querySelector('[data-content-scroll]') as HTMLElement | null;
 	return contentElement;
 }
 

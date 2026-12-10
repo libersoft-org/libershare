@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Content scroll reset after a reconnect</title>
+	<pre id="results">Running...</pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { translations } from '/src/scripts/language.ts';
+		import { wsClient, connected } from '/src/scripts/ws-client.ts';
+		import { navigateTo, navigateBack } from '/src/scripts/navigation.ts';
+		import { stopInput } from '/src/scripts/input/input.ts';
+		import Page from '/src/routes/+page.svelte';
+
+		const root = document.querySelector('#page');
+		const results = [];
+		const originalCall = wsClient.call;
+		// The real socket must not report its own connection changes while the test drives `connected`.
+		wsClient.stopReconnect();
+		// Startup loads stay pending: the menus under test need no backend data.
+		wsClient.call = () => new Promise(() => {});
+		async function settle() {
+			await tick();
+			await new Promise(resolve => setTimeout(resolve, 50));
+			await tick();
+		}
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		async function test(name, action) {
+			try {
+				await action();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			}
+		}
+		/** Scroll the content area down, open a submenu and report where the content area ends up. */
+		async function scrollThenNavigate() {
+			const content = root.querySelector('[data-content-scroll]');
+			const filler = document.createElement('div');
+			filler.style.height = '5000px';
+			content.appendChild(filler);
+			content.scrollTop = 1000;
+			assert(content.scrollTop === 1000, `The content area did not scroll: ${content.scrollTop}`);
+			navigateTo('settings');
+			const scrollTop = content.scrollTop;
+			filler.remove();
+			navigateBack();
+			await settle();
+			return scrollTop;
+		}
+		let page;
+		try {
+			await new Promise(resolve => {
+				const unsubscribe = translations.subscribe(value => {
+					if (value.settings)
+						queueMicrotask(() => {
+							unsubscribe();
+							resolve();
+						});
+				});
+			});
+			page = mount(Page, { target: root });
+			connected.set(true);
+			await settle();
+
+			await test('opening a submenu scrolls the content area to the top', async () => {
+				const scrollTop = await scrollThenNavigate();
+				assert(scrollTop === 0, `The content area stayed at ${scrollTop}`);
+			});
+			await test('after a reconnect a submenu still scrolls the new content area to the top', async () => {
+				connected.set(false);
+				await settle();
+				connected.set(true);
+				await settle();
+				const scrollTop = await scrollThenNavigate();
+				assert(scrollTop === 0, `The content area stayed at ${scrollTop}`);
+			});
+		} finally {
+			if (page) await unmount(page);
+			stopInput();
+			wsClient.call = originalCall;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 2 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>
