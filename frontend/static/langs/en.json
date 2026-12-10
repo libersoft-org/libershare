@@ -157,7 +157,7 @@
 		"addToLibrary": "Add to library",
 		"added": "Added to the library of {network}",
 		"addCategory": "Category in {network}",
-		"addHint": "The category is preselected from the files. You can pick another one.",
+		"addHint": "The name and description come from the LISH and the category from its files. You can change all of them.",
 		"locked": {
 			"cap": "The library of {network} went over the limit set on this node. This node cannot be sure it knows every change of rights, so it does not show the library.",
 			"disk": "The library of {network} stopped loading because the disk is almost full. It shows again by itself once there is enough free space.",

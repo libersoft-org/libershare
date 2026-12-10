@@ -157,7 +157,7 @@
 		"addToLibrary": "Přidat do knihovny",
 		"added": "Přidáno do knihovny sítě {network}",
 		"addCategory": "Kategorie v síti {network}",
-		"addHint": "Kategorie je předvolená podle souborů. Můžete vybrat jinou.",
+		"addHint": "Název a popis jsou předvyplněné z LISHe a kategorie podle souborů. Všechno můžete změnit.",
 		"locked": {
 			"cap": "Knihovna sítě {network} přesáhla limit nastavený v tomto zařízení. Zařízení proto nemůže zaručit, že zná všechny změny oprávnění, a knihovnu nezobrazí.",
 			"disk": "Knihovna sítě {network} se přestala načítat, protože na disku dochází místo. Zobrazí se znovu sama, jakmile bude místa dost.",

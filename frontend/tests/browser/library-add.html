@@ -18,7 +18,10 @@
 		const FILMS = 'c'.repeat(32);
 		let added = [];
 		let updated = [];
+		let addedImages = [];
 		let stored = null;
+		// A 1×1 PNG, as a user would pick it.
+		const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
 		const originalCall = wsClient.call;
 		wsClient.call = async (method, params) => {
 			if (method === 'events.subscribe') return true;
@@ -31,9 +34,15 @@
 			if (method === 'lishnets.list') return [{ networkID: 'net', name: 'Home', enabled: true }];
 			if (method === 'catalog.status') return { networkID: 'net', locked: false };
 			// A film with its subtitles and a poster: the video holds most of the bytes.
+			if (method === 'catalog.addImage') {
+				addedImages.push(params);
+				return { hash: `sha256:${'1'.repeat(64)}`, mime: params.mime, size: 70, width: params.width, height: params.height };
+			}
 			if (method === 'lishs.get')
 				return {
 					id: 'lish',
+					name: 'Santa Claus 2',
+					description: 'Vánoční film',
 					files: [
 						{ path: 'film.mkv', size: 4e9 },
 						{ path: 'film.srt', size: 5e4 },
@@ -68,6 +77,13 @@
 			picker().dispatchEvent(new Event('change', { bubbles: true }));
 			await tick();
 		}
+		const field = key => [...root.querySelectorAll('.input-field')].find(found => found.querySelector('.label')?.textContent.trim() === `${label(key)}:`)?.querySelector('input, textarea');
+		/** Type into a form field the way a user does. */
+		async function type(key, value) {
+			field(key).value = value;
+			field(key).dispatchEvent(new Event('input', { bubbles: true }));
+			await tick();
+		}
 		const mounted = [];
 		/** Open the dialog alone: one left by a failed test must not answer for the next. */
 		async function opened() {
@@ -82,18 +98,38 @@
 		try {
 			// The texts load from the language file: wait for them, or labels stay keys on a cold start.
 			for (let i = 0; i < 250 && label('common.cancel') === '{common.cancel}'; i++) await new Promise(resolve => setTimeout(resolve, 20));
-			await test('the category suggested from the files is preselected, another one can be picked before adding', async () => {
+			await test('the form starts from the LISH with the category preselected, and name, description, tags, category and images can be set before adding', async () => {
 				added = [];
+				addedImages = [];
 				const dialog = await opened();
+				assert(field('library.product.name')?.value === 'Santa Claus 2', `Name: ${field('library.product.name')?.value}`);
+				assert(field('library.product.description')?.value === 'Vánoční film', `Description: ${field('library.product.description')?.value}`);
 				assert(root.textContent.includes('Home'), `The list does not name the library: ${root.textContent}`);
 				const offered = [...picker().options].map(option => option.value);
 				assert(offered.join(',') === `video,audio,image,document,archive,software,other,${FILMS}`, `Offered: ${offered.join(',')}`);
 				assert(picker().value === 'video' && picker().selectedOptions[0].textContent === label('library.category.video'), `Preselected: ${picker().value}`);
+				await type('library.product.name', 'Santa 2');
+				await type('library.product.tags', 'vánoce, rodina');
 				await pick('audio');
+				const files = new DataTransfer();
+				files.items.add(new File([PNG], 'plakat.png', { type: 'image/png' }));
+				const picked = root.querySelector('input[type=file]');
+				picked.files = files.files;
+				picked.dispatchEvent(new Event('change', { bubbles: true }));
+				for (let i = 0; i < 100 && !buttonNamed('plakat.png'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+				assert(
+					buttonNamed('plakat.png'),
+					`The picked image is not listed: ${buttons()
+						.map(button => button.textContent.trim())
+						.join('|')}`
+				);
 				buttonNamed(label('library.addToLibrary')).click();
 				for (let i = 0; i < 100 && !dialog.closed(); i++) await new Promise(resolve => setTimeout(resolve, 20));
 				assert(dialog.closed(), 'The dialog stayed open after adding');
-				assert(added.length === 1 && added[0].networkID === 'net' && added[0].lishID === 'lish' && added[0].metadata.contentType === 'audio' && added[0].metadata.category === undefined, `Added: ${JSON.stringify(added)}`);
+				assert(addedImages.length === 1 && addedImages[0].networkID === 'net' && addedImages[0].mime === 'image/png' && addedImages[0].width === 1, `Images uploaded: ${JSON.stringify(addedImages)}`);
+				const sent = added[0]?.metadata ?? {};
+				assert(added.length === 1 && added[0].networkID === 'net' && added[0].lishID === 'lish', `Added: ${JSON.stringify(added)}`);
+				assert(sent.name === 'Santa 2' && sent.description === 'Vánoční film' && sent.tags.join('|') === 'vánoce|rodina' && sent.contentType === 'audio' && sent.category === undefined && sent.images?.length === 1, `Metadata: ${JSON.stringify(sent)}`);
 			});
 			await test('a custom category of the library can be picked, and cancel adds nothing', async () => {
 				added = [];
