@@ -22,11 +22,14 @@ export type ProgressSink<T> = ((event: T) => void) & { flush(): void };
  *
  * What is held back leaves at the end of its interval even when no further event comes: a
  * slow disk or a large chunk can keep the work quiet for seconds after a burst.
+ *
+ * `now` is a monotonic clock: the system clock can be set back, and an interval measured on it
+ * would then last until the clock caught up again.
  */
-export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (event: T) => string | undefined, waits: (event: T) => boolean = () => false, intervalMs: number = PROGRESS_EVENT_INTERVAL_MS): ProgressSink<T> {
+export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (event: T) => string | undefined, waits: (event: T) => boolean = () => false, intervalMs: number = PROGRESS_EVENT_INTERVAL_MS, now: () => number = () => performance.now()): ProgressSink<T> {
 	let held: T[] = [];
 	const slots = new Map<string, number>();
-	let lastSent = 0;
+	let lastSent = -Infinity;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const flush = (): void => {
 		if (timer !== undefined) {
@@ -37,7 +40,7 @@ export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (ev
 		const events = held;
 		held = [];
 		slots.clear();
-		lastSent = Date.now();
+		lastSent = now();
 		send(events.length === 1 ? events[0]! : events);
 	};
 	const push = (event: T): void => {
@@ -53,9 +56,10 @@ export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (ev
 			if (item !== undefined) slots.set(item, held.length);
 			held.push(event);
 		}
-		const waited = Date.now() - lastSent;
+		const waited = now() - lastSent;
 		if (held.length >= PROGRESS_BATCH_MAX || waited >= intervalMs) flush();
-		else timer ??= setTimeout(flush, intervalMs - waited);
+		// Never longer than one interval, whatever the clock says.
+		else timer ??= setTimeout(flush, Math.min(intervalMs, Math.max(0, intervalMs - waited)));
 	};
 	return Object.assign(push, { flush });
 }

@@ -3,23 +3,24 @@ import { coalesceProgress, withProgress, PROGRESS_BATCH_MAX, PROGRESS_EVENT_INTE
 
 type Event = { type: 'list' } | { type: 'start'; path: string } | { type: 'chunk'; path: string; current: number } | { type: 'file'; path: string };
 
-/** A sink set up as the LISH handlers set theirs: chunk values per file, file marks that may wait. */
+/** A sink set up as the LISH handlers set theirs (chunk values per file, file marks that may wait), on a clock the test moves. */
 function recorder() {
 	const sent: Array<Event | Event[]> = [];
+	let time = 1_000;
 	const sink = coalesceProgress<Event>(
 		events => sent.push(events),
 		event => (event.type === 'chunk' ? event.path : undefined),
-		event => event.type === 'start' || event.type === 'file'
+		event => event.type === 'start' || event.type === 'file',
+		PROGRESS_EVENT_INTERVAL_MS,
+		() => time
 	);
-	return { sent, sink };
+	return { sent, sink, advance: (ms: number) => (time += ms) };
 }
 
 describe('coalesced progress events', () => {
-	const START = new Date('2026-01-01T00:00:00Z').getTime();
 	afterEach(() => setSystemTime());
 
 	it('send the first value of a file at once and its last value with the end of the file, and nothing between', () => {
-		setSystemTime(new Date(START));
 		const { sent, sink } = recorder();
 		sink({ type: 'list' });
 		for (let current = 1; current <= 3000; current++) sink({ type: 'chunk', path: 'big.bin', current });
@@ -36,11 +37,10 @@ describe('coalesced progress events', () => {
 	});
 
 	it('let a value through again once the interval has passed', () => {
-		setSystemTime(new Date(START));
-		const { sent, sink } = recorder();
+		const { sent, sink, advance } = recorder();
 		sink({ type: 'chunk', path: 'a', current: 1 });
 		sink({ type: 'chunk', path: 'a', current: 2 });
-		setSystemTime(new Date(START + PROGRESS_EVENT_INTERVAL_MS));
+		advance(PROGRESS_EVENT_INTERVAL_MS);
 		sink({ type: 'chunk', path: 'a', current: 3 });
 		// The value overtaken by a newer one is gone for good: it must not come out later.
 		sink.flush();
@@ -51,7 +51,6 @@ describe('coalesced progress events', () => {
 	});
 
 	it('send the events of many small files as one message, each file with its last value and its end, in order', () => {
-		setSystemTime(new Date(START));
 		const { sent, sink } = recorder();
 		sink({ type: 'list' });
 		const paths = Array.from({ length: 100 }, (_, index) => `f${index}`);
@@ -74,7 +73,6 @@ describe('coalesced progress events', () => {
 	});
 
 	it('send what was held back before an event that cannot wait', () => {
-		setSystemTime(new Date(START));
 		const { sent, sink } = recorder();
 		for (const path of ['a', 'b']) for (let current = 1; current <= 5; current++) sink({ type: 'chunk', path, current });
 		sink({ type: 'list' });
@@ -89,7 +87,6 @@ describe('coalesced progress events', () => {
 	});
 
 	it('keep one message within the batch limit', () => {
-		setSystemTime(new Date(START));
 		const { sent, sink } = recorder();
 		for (let index = 0; index <= PROGRESS_BATCH_MAX * 2; index++) sink({ type: 'file', path: `f${index}` });
 		expect(sent.map(events => (Array.isArray(events) ? events.length : 1))).toEqual([1, PROGRESS_BATCH_MAX, PROGRESS_BATCH_MAX]);
@@ -132,8 +129,40 @@ describe('coalesced progress events', () => {
 		expect(sent).toHaveLength(2);
 	});
 
+	// The default clock: a system clock set back an hour must not hold a value for that hour.
+	it('send a held value at the end of its interval after the system clock was set back', async () => {
+		const sent: Event[][] = [];
+		const sink = coalesceProgress<Event>(
+			events => sent.push(([] as Event[]).concat(events)),
+			event => (event.type === 'chunk' ? event.path : undefined),
+			undefined,
+			40
+		);
+		sink({ type: 'chunk', path: 'a', current: 1 });
+		setSystemTime(new Date(Date.now() - 60 * 60 * 1000));
+		sink({ type: 'chunk', path: 'a', current: 2 });
+		await Bun.sleep(150);
+		expect(sent).toEqual([[{ type: 'chunk', path: 'a', current: 1 }], [{ type: 'chunk', path: 'a', current: 2 }]]);
+	});
+
+	it('wait at most one interval whatever the clock it is given says', async () => {
+		const sent: Event[][] = [];
+		let time = 10_000;
+		const sink = coalesceProgress<Event>(
+			events => sent.push(([] as Event[]).concat(events)),
+			event => (event.type === 'chunk' ? event.path : undefined),
+			undefined,
+			40,
+			() => time
+		);
+		sink({ type: 'chunk', path: 'a', current: 1 });
+		time -= 60 * 60 * 1000;
+		sink({ type: 'chunk', path: 'a', current: 2 });
+		await Bun.sleep(150);
+		expect(sent).toEqual([[{ type: 'chunk', path: 'a', current: 1 }], [{ type: 'chunk', path: 'a', current: 2 }]]);
+	});
+
 	it('pass on what is still held back when the work ends, also when it fails', async () => {
-		setSystemTime(new Date(START));
 		for (const fails of [false, true]) {
 			const { sent, sink } = recorder();
 			const work = withProgress(sink, async progress => {
