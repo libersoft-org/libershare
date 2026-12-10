@@ -6,7 +6,7 @@ import { type DownloadResponse, CodedError, ErrorCodes, isMetadataOnly } from '@
 import { Downloader } from '../protocol/downloader.ts';
 import { conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
-import { getActiveUploads, disableUpload, enableUpload, getEnabledUploads, setUploadRecoveryHooks, clearAllUploads } from '../protocol/lish-protocol.ts';
+import { getActiveUploads, uploadBytesPerSecond, disableUpload, enableUpload, getEnabledUploads, setUploadRecoveryHooks, clearAllUploads } from '../protocol/lish-protocol.ts';
 import { join, dirname } from 'path';
 import { access, constants } from 'fs/promises';
 import { isBusy, getBusyReason } from './busy.ts';
@@ -1003,16 +1003,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (!enabled.has(lishID)) {
 				transfers.push({ lishID, type: 'upload-disabled', peers: 0, bytesPerSecond: 0 });
 			} else {
-				const now = Date.now();
-				const cutoff = now - 10000;
-				let pruneIdx = 0;
-				while (pruneIdx < info.speedSamples.length && info.speedSamples[pruneIdx]!.time <= cutoff) pruneIdx++;
-				if (pruneIdx > 0) info.speedSamples.splice(0, pruneIdx);
-				const windowBytes = info.speedSamples.reduce((sum: number, s: any) => sum + s.bytes, 0);
-				const oldestTime = info.speedSamples.length > 1 ? info.speedSamples[0]!.time : now;
-				const elapsed = (now - oldestTime) / 1000;
-				const bytesPerSecond = elapsed >= 0.5 ? Math.round(windowBytes / elapsed) : 0;
-				transfers.push({ lishID, type: 'uploading', peers: info.peers, bytesPerSecond });
+				transfers.push({ lishID, type: 'uploading', peers: info.peers, bytesPerSecond: uploadBytesPerSecond(info) });
 			}
 		}
 		// Enabled uploads not actively uploading

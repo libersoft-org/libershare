@@ -1,7 +1,7 @@
 import { afterAll, describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { disableUpload, enableUpload, isUploadDisabled, getEnabledUploads, getActiveUploads, setUploadBroadcast, setMaxUploadSpeed, resetUploadState, registerHaveAnnouncementHandler, LISHClient, toManifest, handleLISHProtocol, type LISHGetChunkResponse } from '../../../src/protocol/lish-protocol.ts';
+import { disableUpload, enableUpload, isUploadDisabled, getEnabledUploads, getActiveUploads, uploadBytesPerSecond, setUploadBroadcast, setMaxUploadSpeed, resetUploadState, registerHaveAnnouncementHandler, LISHClient, toManifest, handleLISHProtocol, type ActiveUpload, type LISHGetChunkResponse } from '../../../src/protocol/lish-protocol.ts';
 import { encode as codecEncode, decode as codecDecode } from '../../../src/protocol/codec.ts';
 import { encode as lpEncode } from 'it-length-prefixed';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
@@ -40,7 +40,13 @@ function seedActiveUpload(lishID: string, chunks: number, bytes: number): void {
 		startTime: Date.now() - 1000,
 		peers: 1,
 		speedSamples: [],
+		windowBytes: 0,
 	});
+}
+
+/** An upload entry holding `samples`, with their byte sum. */
+function uploadWith(samples: Array<{ time: number; bytes: number }>): ActiveUpload {
+	return { chunks: samples.length, bytes: 0, startTime: 0, peers: 1, speedSamples: samples, windowBytes: samples.reduce((sum, s) => sum + s.bytes, 0) };
 }
 
 describe('lish-protocol – reset cancellation', () => {
@@ -216,73 +222,77 @@ describe('lish-protocol – upload state', () => {
 		expect(isUploadDisabled('lish-will-reset')).toBe(true); // no longer enabled = paused
 	});
 
-	// ---- speed rolling window calculation (unit math) --------------------
+	// ---- upload speed over the last 10 s ------------------------------------
 
-	it('speed rolling window: only samples within 10s count', () => {
-		const now = Date.now();
-		const uploads = getActiveUploads();
-		uploads.set('lish-speed', {
-			chunks: 0,
-			bytes: 0,
-			startTime: now - 15000,
-			peers: 1,
-			speedSamples: [
-				{ time: now - 12000, bytes: 100000 }, // older than 10s — should be filtered
-				{ time: now - 5000, bytes: 50000 },
-				{ time: now - 1000, bytes: 50000 },
-			],
-		});
-
-		const info = uploads.get('lish-speed')!;
-		// Simulate the same filter logic used by handleLISHProtocol
-		info.speedSamples = info.speedSamples.filter(s => s.time > now - 10000);
-		const windowBytes = info.speedSamples.reduce((sum, s) => sum + s.bytes, 0);
-		// Only the 2 recent samples remain (100000 each)
+	it('upload speed counts only the samples of the last 10 s and drops the older ones', () => {
+		const now = 100_000;
+		const info = uploadWith([
+			{ time: now - 12000, bytes: 100000 },
+			{ time: now - 5000, bytes: 50000 },
+			{ time: now - 1000, bytes: 50000 },
+		]);
+		// 100 000 B since the oldest kept sample, 5 s ago.
+		expect(uploadBytesPerSecond(info, now)).toBe(20000);
 		expect(info.speedSamples).toHaveLength(2);
-		expect(windowBytes).toBe(100000);
+		expect(info.windowBytes).toBe(100000);
 	});
 
-	it('speed rolling window: bytes per second calculation', () => {
-		const now = Date.now();
-		const uploads = getActiveUploads();
-		uploads.set('lish-bps', {
-			chunks: 0,
-			bytes: 0,
-			startTime: now - 5000,
-			peers: 1,
-			speedSamples: [
-				{ time: now - 4000, bytes: 20000 },
-				{ time: now - 2000, bytes: 20000 },
-			],
-		});
-
-		const info = uploads.get('lish-bps')!;
-		const windowBytes = info.speedSamples.reduce((sum, s) => sum + s.bytes, 0);
-		const windowSec = (now - info.speedSamples[0]!.time) / 1000; // ~4s
-		const bytesPerSecond = windowSec > 0.1 ? Math.round(windowBytes / windowSec) : 0;
-
-		// 40000 bytes over ~4 sec ≈ 10000 B/s
-		expect(bytesPerSecond).toBeGreaterThan(5000);
-		expect(bytesPerSecond).toBeLessThan(20000);
+	it('upload speed divides the window bytes by the time since the oldest sample', () => {
+		const now = 100_000;
+		const info = uploadWith([
+			{ time: now - 4000, bytes: 20000 },
+			{ time: now - 2000, bytes: 20000 },
+		]);
+		expect(uploadBytesPerSecond(info, now)).toBe(10000);
 	});
 
-	it('speed returns 0 when window is shorter than 0.1s', () => {
-		const now = Date.now();
-		const uploads = getActiveUploads();
-		uploads.set('lish-tiny', {
-			chunks: 0,
-			bytes: 0,
-			startTime: now,
-			peers: 1,
-			speedSamples: [{ time: now, bytes: 9999 }],
-		});
+	it('upload speed is 0 while the samples span less than half a second', () => {
+		const now = 100_000;
+		expect(uploadBytesPerSecond(uploadWith([{ time: now, bytes: 9999 }]), now)).toBe(0);
+		expect(
+			uploadBytesPerSecond(
+				uploadWith([
+					{ time: now - 400, bytes: 9999 },
+					{ time: now, bytes: 1 },
+				]),
+				now
+			)
+		).toBe(0);
+		expect(uploadBytesPerSecond(uploadWith([]), now)).toBe(0);
+	});
 
-		const info = uploads.get('lish-tiny')!;
-		const windowBytes = info.speedSamples.reduce((sum, s) => sum + s.bytes, 0);
-		const windowSec = info.speedSamples.length > 1 ? (now - info.speedSamples[0]!.time) / 1000 : 0;
-		const bytesPerSecond = windowSec > 0.1 ? Math.round(windowBytes / windowSec) : 0;
-
-		expect(bytesPerSecond).toBe(0);
+	it('upload speed from the running sum equals the sum over the whole window at every step', () => {
+		/** The speed as computed before the running sum: prune, then add up every sample left. */
+		const reference = (samples: Array<{ time: number; bytes: number }>, now: number): number => {
+			while (samples.length > 0 && samples[0]!.time <= now - 10000) samples.shift();
+			const windowBytes = samples.reduce((sum, s) => sum + s.bytes, 0);
+			const oldestTime = samples.length > 1 ? samples[0]!.time : now;
+			const elapsed = (now - oldestTime) / 1000;
+			return elapsed >= 0.5 ? Math.round(windowBytes / elapsed) : 0;
+		};
+		let seed = 42;
+		const random = (max: number): number => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return (seed >>> 8) % max;
+		};
+		const info = uploadWith([]);
+		const samples: Array<{ time: number; bytes: number }> = [];
+		let now = 1_000_000;
+		for (let step = 0; step < 20_000; step++) {
+			// Mostly chunks a few ms apart, now and then a pause longer than the window.
+			now += random(100) === 0 ? 10_000 + random(5_000) : random(20);
+			if (random(10) === 0) {
+				// A read of the transfer list between chunks.
+				expect(uploadBytesPerSecond(info, now)).toBe(reference(samples, now));
+				continue;
+			}
+			const bytes = 1 + random(4 * 1024 * 1024);
+			info.speedSamples.push({ time: now, bytes });
+			info.windowBytes += bytes;
+			samples.push({ time: now, bytes });
+			expect(uploadBytesPerSecond(info, now)).toBe(reference(samples, now));
+		}
+		expect(info.windowBytes).toBe(samples.reduce((sum, s) => sum + s.bytes, 0));
 	});
 
 	// ---- setMaxUploadSpeed -----------------------------------------------
@@ -321,7 +331,7 @@ describe('lish-protocol – upload state', () => {
 	it('manually incrementing activeUploads entry works correctly', () => {
 		const lishID = 'lish-incr';
 		const uploads = getActiveUploads();
-		uploads.set(lishID, { chunks: 0, bytes: 0, startTime: Date.now(), peers: 0, speedSamples: [] });
+		uploads.set(lishID, { chunks: 0, bytes: 0, startTime: Date.now(), peers: 0, speedSamples: [], windowBytes: 0 });
 
 		const info = uploads.get(lishID)!;
 		const chunkBytes = makeChunkData(1024).length;
@@ -335,7 +345,7 @@ describe('lish-protocol – upload state', () => {
 	it('peers count in activeUploads reflects stream count', () => {
 		const lishID = 'lish-peers';
 		const uploads = getActiveUploads();
-		uploads.set(lishID, { chunks: 0, bytes: 0, startTime: Date.now(), peers: 0, speedSamples: [] });
+		uploads.set(lishID, { chunks: 0, bytes: 0, startTime: Date.now(), peers: 0, speedSamples: [], windowBytes: 0 });
 
 		const info = uploads.get(lishID)!;
 		info.peers = 3;

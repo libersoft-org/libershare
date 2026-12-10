@@ -476,8 +476,23 @@ type Clock = () => number;
 const monotonicClock: Clock = () => performance.now();
 let broadcastFn: BroadcastFn | null = null;
 let uploadClock: Clock = monotonicClock;
+/** How far back the upload speed looks. */
+const UPLOAD_SPEED_WINDOW_MS = 10_000;
+
+/** Upload of one LISH while peers take chunks of it. */
+export interface ActiveUpload {
+	chunks: number;
+	startTime: number;
+	bytes: number;
+	peers: number;
+	/** Chunks sent in the last {@link UPLOAD_SPEED_WINDOW_MS}, oldest first. */
+	speedSamples: { time: number; bytes: number }[];
+	/** Sum of `bytes` over `speedSamples`, kept as samples come and go. */
+	windowBytes: number;
+}
+
 // Per-LISH upload tracking
-const activeUploads = new Map<string, { chunks: number; startTime: number; bytes: number; peers: number; speedSamples: { time: number; bytes: number }[] }>();
+const activeUploads = new Map<string, ActiveUpload>();
 // Per-LISH active stream count
 const activeStreamCount = new Map<string, number>();
 
@@ -504,8 +519,23 @@ export function setUploadBroadcast(fn: BroadcastFn, clock: Clock = monotonicCloc
 	broadcastFn = fn;
 	uploadClock = clock;
 }
-export function getActiveUploads(): Map<string, { chunks: number; startTime: number; bytes: number; peers: number; speedSamples: { time: number; bytes: number }[] }> {
+export function getActiveUploads(): Map<string, ActiveUpload> {
 	return activeUploads;
+}
+
+/**
+ * Upload speed in bytes per second over the samples of the last 10 s; drops the older samples
+ * from `info`. 0 until the samples span half a second. Costs only the samples it drops: the
+ * byte sum of the window is kept as samples come and go.
+ */
+export function uploadBytesPerSecond(info: ActiveUpload, now: number = Date.now()): number {
+	const cutoff = now - UPLOAD_SPEED_WINDOW_MS;
+	let expired = 0;
+	while (expired < info.speedSamples.length && info.speedSamples[expired]!.time <= cutoff) info.windowBytes -= info.speedSamples[expired++]!.bytes;
+	if (expired > 0) info.speedSamples.splice(0, expired);
+	const oldestTime = info.speedSamples.length > 1 ? info.speedSamples[0]!.time : now;
+	const elapsed = (now - oldestTime) / 1000;
+	return elapsed >= 0.5 ? Math.round(info.windowBytes / elapsed) : 0;
 }
 
 /**
@@ -860,7 +890,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 				if (broadcastFn) {
 					let info = activeUploads.get(chunkReq.lishID);
 					if (!info) {
-						info = { chunks: 0, startTime: Date.now(), bytes: 0, peers: 0, speedSamples: [] };
+						info = { chunks: 0, startTime: Date.now(), bytes: 0, peers: 0, speedSamples: [], windowBytes: 0 };
 						activeUploads.set(chunkReq.lishID, info);
 					}
 					info.chunks++;
@@ -868,15 +898,8 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 					info.peers = activeStreamCount.get(chunkReq.lishID) ?? 1;
 					const now = Date.now();
 					info.speedSamples.push({ time: now, bytes: chunkData.length });
-					// Prune samples older than 10s
-					const cutoff = now - 10000;
-					let pruneIdx = 0;
-					while (pruneIdx < info.speedSamples.length && info.speedSamples[pruneIdx]!.time <= cutoff) pruneIdx++;
-					if (pruneIdx > 0) info.speedSamples.splice(0, pruneIdx);
-					const windowBytes = info.speedSamples.reduce((sum: number, s: any) => sum + s.bytes, 0);
-					const oldestTime = info.speedSamples.length > 1 ? info.speedSamples[0]!.time : now;
-					const elapsed = (now - oldestTime) / 1000;
-					const bytesPerSecond = elapsed >= 0.5 ? Math.round(windowBytes / elapsed) : 0;
+					info.windowBytes += chunkData.length;
+					const bytesPerSecond = uploadBytesPerSecond(info, now);
 					uploadProgress.push(chunkReq.lishID, { lishID: chunkReq.lishID, uploadedChunks: info.chunks, bytesPerSecond, peers: info.peers });
 				}
 			} else if (request.type === 'announceHave') {

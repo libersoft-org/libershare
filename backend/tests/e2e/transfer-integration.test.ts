@@ -957,6 +957,7 @@ describe('Transfer handlers — disableUpload/enableUpload integration', () => {
 				{ time: Date.now() - 2000, bytes: 5120 },
 				{ time: Date.now() - 1000, bytes: 5120 },
 			],
+			windowBytes: 10240,
 		});
 
 		const networks = new MockNetworks();
@@ -1036,7 +1037,7 @@ describe('resetUploadState — full cleanup', () => {
 
 	it('clears active uploads map', () => {
 		const uploads = getActiveUploads();
-		uploads.set('lish-active', { chunks: 5, bytes: 5000, startTime: Date.now(), peers: 1, speedSamples: [] });
+		uploads.set('lish-active', { chunks: 5, bytes: 5000, startTime: Date.now(), peers: 1, speedSamples: [], windowBytes: 0 });
 		expect(uploads.size).toBe(1);
 
 		resetUploadState();
