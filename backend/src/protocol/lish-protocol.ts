@@ -7,6 +7,7 @@ import { DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_MAX_CHUNK_SIZE, networkSetting } from
 import { type DataServer } from '../lish/data-server.ts';
 import { Uint8ArrayList } from 'uint8arraylist';
 import { uploadLimiter } from './speed-limiter.ts';
+import { ProgressThrottle } from './progress-throttle.ts';
 import { isBusy } from '../api/busy.ts';
 import { trace } from '../logger.ts';
 import { registerUploadPeer, unregisterUploadPeer, recordUploadBytes, type ConnectionType } from './peer-tracker.ts';
@@ -470,14 +471,38 @@ function maxUploadPeersPerLISH(): number {
 }
 
 type BroadcastFn = (event: string, data: any) => void;
+/** Milliseconds on a clock that does not go backwards. */
+type Clock = () => number;
+const monotonicClock: Clock = () => performance.now();
 let broadcastFn: BroadcastFn | null = null;
+let uploadClock: Clock = monotonicClock;
 // Per-LISH upload tracking
 const activeUploads = new Map<string, { chunks: number; startTime: number; bytes: number; peers: number; speedSamples: { time: number; bytes: number }[] }>();
 // Per-LISH active stream count
 const activeStreamCount = new Map<string, number>();
 
-export function setUploadBroadcast(fn: BroadcastFn): void {
+/** Payload of `transfer.upload:progress`. */
+interface UploadProgress {
+	lishID: string;
+	uploadedChunks: number;
+	bytesPerSecond: number;
+	peers: number;
+}
+
+// The UI takes events over the same ordered pipe as the replies to its requests, and a fast
+// upload sends hundreds of chunks a second: one event per chunk would fill that pipe.
+const uploadProgress = new ProgressThrottle<UploadProgress>(
+	progress => broadcastFn?.('transfer.upload:progress', progress),
+	() => uploadClock()
+);
+
+/**
+ * Sets where upload events go. `clock` paces the progress events and must not go backwards,
+ * hence `performance.now()` by default; tests pass their own.
+ */
+export function setUploadBroadcast(fn: BroadcastFn, clock: Clock = monotonicClock): void {
 	broadcastFn = fn;
+	uploadClock = clock;
 }
 export function getActiveUploads(): Map<string, { chunks: number; startTime: number; bytes: number; peers: number; speedSamples: { time: number; bytes: number }[] }> {
 	return activeUploads;
@@ -496,6 +521,8 @@ function releaseUploadSlot(lishID: string): void {
 		return;
 	}
 	activeStreamCount.delete(lishID);
+	// The progress held back goes out before the stop: after it, the UI would show the upload running again.
+	uploadProgress.flush(lishID);
 	// Only an upload that reported progress has anything to stop: a peer that asks for chunks we
 	// do not have must not be able to make the backend broadcast.
 	if (activeUploads.delete(lishID)) broadcastFn?.('transfer.upload:stopped', { lishID });
@@ -505,10 +532,12 @@ function releaseUploadSlot(lishID: string): void {
 export function resetUploadState(): void {
 	activeUploads.clear();
 	activeStreamCount.clear();
+	uploadProgress.clear();
 	uploadEnabled.clear();
 	uploadLimiter.setLimit(0);
 	uploadLimiter.reset();
 	broadcastFn = null;
+	uploadClock = monotonicClock;
 }
 
 // Per-LISH upload enabled/paused — persisted to DB, default=paused
@@ -566,6 +595,7 @@ export function clearAllUploads(): void {
 	uploadEnabled.clear();
 	activeUploads.clear();
 	activeStreamCount.clear();
+	uploadProgress.clear();
 	uploadLimiter.reset();
 }
 
@@ -826,7 +856,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 				dataServer.incrementUploadedBytes(chunkReq.lishID as import('@shared').LISHid, chunkData.length);
 				await uploadLimiter.throttle(chunkData.length, abortSignal);
 				if (abortSignal?.aborted) break;
-				// Upload progress tracking (sliding window speed, 1s polling)
+				// Upload progress tracking (sliding window speed, events paced per LISH)
 				if (broadcastFn) {
 					let info = activeUploads.get(chunkReq.lishID);
 					if (!info) {
@@ -847,7 +877,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 					const oldestTime = info.speedSamples.length > 1 ? info.speedSamples[0]!.time : now;
 					const elapsed = (now - oldestTime) / 1000;
 					const bytesPerSecond = elapsed >= 0.5 ? Math.round(windowBytes / elapsed) : 0;
-					broadcastFn('transfer.upload:progress', { lishID: chunkReq.lishID, uploadedChunks: info.chunks, bytesPerSecond, peers: info.peers });
+					uploadProgress.push(chunkReq.lishID, { lishID: chunkReq.lishID, uploadedChunks: info.chunks, bytesPerSecond, peers: info.peers });
 				}
 			} else if (request.type === 'announceHave') {
 				// Unicast HAVE announcement from a seeder in response to our pubsub WANT.
