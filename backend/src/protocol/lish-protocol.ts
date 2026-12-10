@@ -476,6 +476,7 @@ type Clock = () => number;
 const monotonicClock: Clock = () => performance.now();
 let broadcastFn: BroadcastFn | null = null;
 let uploadClock: Clock = monotonicClock;
+
 /** How far back the upload speed looks. */
 const UPLOAD_SPEED_WINDOW_MS = 10_000;
 
@@ -485,7 +486,7 @@ export interface ActiveUpload {
 	startTime: number;
 	bytes: number;
 	peers: number;
-	/** Chunks sent in the last {@link UPLOAD_SPEED_WINDOW_MS}, oldest first. */
+	/** Chunks sent in the last {@link UPLOAD_SPEED_WINDOW_MS}, oldest first, timed by the upload clock. */
 	speedSamples: { time: number; bytes: number }[];
 	/** Sum of `bytes` over `speedSamples`, kept as samples come and go. */
 	windowBytes: number;
@@ -512,8 +513,8 @@ const uploadProgress = new ProgressThrottle<UploadProgress>(
 );
 
 /**
- * Sets where upload events go. `clock` paces the progress events and must not go backwards,
- * hence `performance.now()` by default; tests pass their own.
+ * Sets where upload events go. `clock` paces the progress events and times the speed samples.
+ * It must not go backwards, hence `performance.now()` by default; tests pass their own.
  */
 export function setUploadBroadcast(fn: BroadcastFn, clock: Clock = monotonicClock): void {
 	broadcastFn = fn;
@@ -528,7 +529,7 @@ export function getActiveUploads(): Map<string, ActiveUpload> {
  * from `info`. 0 until the samples span half a second. Costs only the samples it drops: the
  * byte sum of the window is kept as samples come and go.
  */
-export function uploadBytesPerSecond(info: ActiveUpload, now: number = Date.now()): number {
+export function uploadBytesPerSecond(info: ActiveUpload, now: number = uploadClock()): number {
 	const cutoff = now - UPLOAD_SPEED_WINDOW_MS;
 	let expired = 0;
 	while (expired < info.speedSamples.length && info.speedSamples[expired]!.time <= cutoff) info.windowBytes -= info.speedSamples[expired++]!.bytes;
@@ -896,7 +897,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 					info.chunks++;
 					info.bytes += chunkData.length;
 					info.peers = activeStreamCount.get(chunkReq.lishID) ?? 1;
-					const now = Date.now();
+					const now = uploadClock();
 					info.speedSamples.push({ time: now, bytes: chunkData.length });
 					info.windowBytes += chunkData.length;
 					const bytesPerSecond = uploadBytesPerSecond(info, now);

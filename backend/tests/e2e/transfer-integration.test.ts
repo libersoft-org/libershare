@@ -954,8 +954,8 @@ describe('Transfer handlers — disableUpload/enableUpload integration', () => {
 			startTime: Date.now() - 5000,
 			peers: 2,
 			speedSamples: [
-				{ time: Date.now() - 2000, bytes: 5120 },
-				{ time: Date.now() - 1000, bytes: 5120 },
+				{ time: performance.now() - 2000, bytes: 5120 },
+				{ time: performance.now() - 1000, bytes: 5120 },
 			],
 			windowBytes: 10240,
 		});

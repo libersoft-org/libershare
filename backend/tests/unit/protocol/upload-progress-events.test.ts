@@ -187,6 +187,27 @@ describe('upload progress events', () => {
 		await handler;
 	});
 
+	it('keeps reporting the upload speed when the system clock is set back', async () => {
+		const events = collect();
+		const { server } = dataServer();
+		const stream = new OpenStream();
+		const handler = handleLISHProtocol(stream, server);
+		stream.receive(...requests(1));
+		expect(await until(() => counted() === 1)).toBe(true);
+		// The speed needs samples that span half a second.
+		await Bun.sleep(600);
+		stream.receive(...requests(1));
+		expect(await until(() => last(progress(events))?.uploadedChunks === 2)).toBe(true);
+		expect(last(progress(events))!.bytesPerSecond).toBeGreaterThan(0);
+		setSystemTime(new Date(Date.now() - 3_600_000));
+		await Bun.sleep(PAST_INTERVAL_MS);
+		stream.receive(...requests(1));
+		expect(await until(() => last(progress(events))?.uploadedChunks === 3)).toBe(true);
+		expect(last(progress(events))!.bytesPerSecond).toBeGreaterThan(0);
+		stream.abort(new Error('test done'));
+		await handler;
+	});
+
 	it('survives a broadcast that throws, from the timer too', async () => {
 		const errors = spyOn(console, 'error').mockImplementation(() => {});
 		let failing = true;
