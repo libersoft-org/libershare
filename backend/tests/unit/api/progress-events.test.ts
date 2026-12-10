@@ -95,6 +95,43 @@ describe('coalesced progress events', () => {
 		expect(sent.map(events => (Array.isArray(events) ? events.length : 1))).toEqual([1, PROGRESS_BATCH_MAX, PROGRESS_BATCH_MAX]);
 	});
 
+	// Real time from here on: the held value has to leave by a timer, with no further event to carry it.
+	it('send a held value at the end of its interval when no further event comes', async () => {
+		const sent: Event[][] = [];
+		const sink = coalesceProgress<Event>(
+			events => sent.push(([] as Event[]).concat(events)),
+			event => (event.type === 'chunk' ? event.path : undefined),
+			event => event.type === 'start' || event.type === 'file',
+			40
+		);
+		sink({ type: 'chunk', path: 'a', current: 1 });
+		sink({ type: 'chunk', path: 'a', current: 2 });
+		sink({ type: 'chunk', path: 'a', current: 3 });
+		expect(sent).toEqual([[{ type: 'chunk', path: 'a', current: 1 }]]);
+		await Bun.sleep(120);
+		expect(sent).toEqual([[{ type: 'chunk', path: 'a', current: 1 }], [{ type: 'chunk', path: 'a', current: 3 }]]);
+	});
+
+	it('send nothing more after a flush, also once its interval would have ended', async () => {
+		const sent: Array<Event | Event[]> = [];
+		const sink = coalesceProgress<Event>(
+			events => sent.push(events),
+			event => (event.type === 'chunk' ? event.path : undefined),
+			event => event.type === 'start' || event.type === 'file',
+			40
+		);
+		await withProgress(sink, async progress => {
+			progress({ type: 'chunk', path: 'a', current: 1 });
+			progress({ type: 'chunk', path: 'a', current: 2 });
+		});
+		expect(sent).toEqual([
+			{ type: 'chunk', path: 'a', current: 1 },
+			{ type: 'chunk', path: 'a', current: 2 },
+		]);
+		await Bun.sleep(120);
+		expect(sent).toHaveLength(2);
+	});
+
 	it('pass on what is still held back when the work ends, also when it fails', async () => {
 		setSystemTime(new Date(START));
 		for (const fails of [false, true]) {

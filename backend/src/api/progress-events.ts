@@ -3,7 +3,7 @@ export const PROGRESS_EVENT_INTERVAL_MS = 100;
 /** Most events one message carries, so a message stays small whatever paths are in it. */
 export const PROGRESS_BATCH_MAX = 500;
 
-/** Takes progress events. `flush` passes on what is still held back; call it when the work ends. */
+/** Takes progress events. `flush` passes on what is still held back and stops the pending send; call it when the work ends. */
 export type ProgressSink<T> = ((event: T) => void) & { flush(): void };
 
 /**
@@ -19,12 +19,20 @@ export type ProgressSink<T> = ((event: T) => void) & { flush(): void };
  * the one held back: the values in between are not needed. `waits` tells which other events may
  * wait with them (a file started, a file done). Any other event (a list, an end) goes out at
  * once, after everything held back, so events always arrive in the order they were made.
+ *
+ * What is held back leaves at the end of its interval even when no further event comes: a
+ * slow disk or a large chunk can keep the work quiet for seconds after a burst.
  */
 export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (event: T) => string | undefined, waits: (event: T) => boolean = () => false, intervalMs: number = PROGRESS_EVENT_INTERVAL_MS): ProgressSink<T> {
 	let held: T[] = [];
 	const slots = new Map<string, number>();
 	let lastSent = 0;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	const flush = (): void => {
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			timer = undefined;
+		}
 		if (held.length === 0) return;
 		const events = held;
 		held = [];
@@ -45,7 +53,9 @@ export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (ev
 			if (item !== undefined) slots.set(item, held.length);
 			held.push(event);
 		}
-		if (held.length >= PROGRESS_BATCH_MAX || Date.now() - lastSent >= intervalMs) flush();
+		const waited = Date.now() - lastSent;
+		if (held.length >= PROGRESS_BATCH_MAX || waited >= intervalMs) flush();
+		else timer ??= setTimeout(flush, intervalMs - waited);
 	};
 	return Object.assign(push, { flush });
 }
