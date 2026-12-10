@@ -308,7 +308,7 @@ class LISHnetsAPI {
 		return this.client.call<boolean>('lishnets.add', { network });
 	}
 
-	/** Found a new network owned by this node; the backend makes its ID, salt and signature. */
+	/** Found a new network owned by this node; the backend makes its ID and salt. */
 	create(network: LISHNetworkDraft, enabled: boolean = false): Promise<LISHNetworkConfig> {
 		return this.client.call<LISHNetworkConfig>('lishnets.create', { network, enabled });
 	}

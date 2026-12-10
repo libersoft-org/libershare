@@ -637,10 +637,6 @@
 			"errorNotRunning": "Síť LISH neběží",
 			"errorInvalid": "Neplatná síť LISH: {detail}",
 			"errorIDMismatch": "ID sítě neodpovídá jejímu vlastníkovi a soli, soubor je upravený nebo poškozený",
-			"errorSignatureInvalid": "Síť není podepsaná svým vlastníkem nebo byla po podpisu změněna",
-			"errorNotOwner": "Název, popis a sdílené bootstrap servery může měnit jen vlastník sítě",
-			"errorDefinitionConflict": "Vlastník vydal jinou verzi této sítě se stejným číslem verze",
-			"errorDefinitionOlder": "Tato definice sítě je starší než ta, kterou už máte",
 			"errorNoValidNetworks": "Nebyly nalezeny žádné platné sítě LISH",
 			"errorNotStarted": "Síť LISH nebyla spuštěna",
 			"errorPortInUse": "Nepodařilo se spustit síť LISH: port {detail} je pravděpodobně již obsazen",
@@ -717,9 +713,7 @@
 				"colActions": "Akce",
 				"showMore": "Zobrazit dalších {count} ({total} skrytých)"
 			},
-			"signedBootstrapServers": "Bootstrap servery podepsané vlastníkem",
-			"localBootstrapServers": "Vaše vlastní bootstrap servery",
-			"invalidLegacy": "Tato síť pochází ze starší verze: nemá vlastníka ani podpis, takže se k ní uzel nikdy nepřipojí. Smažte ji a importujte podepsanou definici od vlastníka."
+			"invalidLegacy": "Tato síť pochází ze starší verze: nemá vlastníka, takže se k ní uzel nikdy nepřipojí. Smažte ji a importujte definici sítě znovu."
 		},
 		"lishNetworkImport": {
 			"fromJSON": "Z LISHNET JSON",

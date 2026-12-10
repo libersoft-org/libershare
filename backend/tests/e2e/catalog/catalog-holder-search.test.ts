@@ -56,7 +56,7 @@ beforeAll(async () => {
 	networkID = definition.networkID;
 	const bootstrap = await dialableAddress(FOUNDER);
 	for (const i of [HOLDER, DOWNLOADER]) {
-		await nodes[i]!.call('lishnets.add', { network: { ...definition, enabled: true, localBootstrapPeers: [bootstrap] } });
+		await nodes[i]!.call('lishnets.add', { network: { ...definition, enabled: true, bootstrapPeers: [bootstrap] } });
 		await waitFor(
 			`node${i} membership`,
 			() => nodes[i]!.call('lishnets.getStatus', { networkID }),

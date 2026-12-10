@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { Mutex } from 'async-mutex';
 import { initLISHnetsTables, addLISHnet, deleteLISHnet, setLISHnetEnabled } from '../../../src/db/lishnets.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
-import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID, testOwnerSignAsNode } from '../helpers/test-network.ts';
+import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID } from '../helpers/test-network.ts';
 
 /**
  * Startup used to snapshot the enabled networks BEFORE the (slow) node start and then
@@ -31,7 +31,6 @@ function makeMockNet(startGate: Promise<void>) {
 	// it overtook, which is the one ordering the real node cannot produce.
 	const lifecycle = new Mutex();
 	return {
-		signAsNode: testOwnerSignAsNode,
 		getNodeInfo: () => ({ peerID: TEST_OWNER_PEER_ID }),
 		subscribed: [] as string[],
 		unsubscribed: [] as string[],
@@ -320,8 +319,7 @@ describe('Networks.startEnabledNetworks — coordinated with concurrent changes'
 		} finally {
 			console.warn = realWarn;
 		}
-		// The stopped node cannot sign, so the list lands as this node's local addition.
-		expect(updated?.localBootstrapPeers).toEqual([BOOTSTRAP]);
+		expect(updated?.bootstrapPeers).toEqual([BOOTSTRAP]);
 		expect(net.bootstrapDials.length).toBe(dialsBefore);
 		expect(warnings.some(w => w.includes(NET) && w.includes('not applied'))).toBe(true);
 

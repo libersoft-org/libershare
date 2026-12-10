@@ -5,25 +5,25 @@ import { ErrorCodes, toLISHNetworkFile, type LISHNetworkConfig } from '@shared';
 import { getLISHnet, initLISHnetsTables } from '../../../src/db/lishnets.ts';
 import { deriveNetworkID } from '../../../src/lishnet/lishnet-definition.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
-import { TEST_OWNER_PEER_ID, testNetwork, testOwnerSignAsNode } from '../helpers/test-network.ts';
+import { TEST_OWNER_PEER_ID, testNetwork } from '../helpers/test-network.ts';
 import { identity } from '../catalog/helpers.ts';
 
 const stranger = await identity(40);
 const PEER = '/ip4/192.0.2.7/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
-const LOCAL = '/ip4/198.51.100.7/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
+const OTHER = '/ip4/198.51.100.7/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 const code = (value: string) => expect.objectContaining({ code: value });
 
 let db: Database;
 let networks: Networks;
 let nodePeerID: string;
+let running: boolean;
 
-/** Networks over an in-memory database and a node stub that signs as `nodePeerID`. */
+/** Networks over an in-memory database and a node stub whose identity is `nodePeerID`. */
 function make(): Networks {
 	const instance = new Networks(db, '.', {} as never, {} as never);
 	const node = {
-		isRunning: () => true,
-		getNodeInfo: () => ({ peerID: nodePeerID, addresses: [] }),
-		signAsNode: async (bytesFor: (author: string) => Uint8Array) => (nodePeerID === TEST_OWNER_PEER_ID ? testOwnerSignAsNode(bytesFor) : stranger.signer.signAsNode(bytesFor)),
+		isRunning: () => running,
+		getNodeInfo: () => (running ? { peerID: nodePeerID, addresses: [] } : null),
 		clearRedialSuppressionForNetwork: () => {},
 	};
 	Object.assign(instance as any, { network: node, networkOperations: new Map<string, Mutex>(), catalogMutex: new Mutex(), activeReconciles: new Set(), announcedJoined: new Map(), appliedBootstrap: new Map(), joinedNetworks: new Set() });
@@ -34,6 +34,7 @@ beforeEach(() => {
 	db = new Database(':memory:');
 	initLISHnetsTables(db);
 	nodePeerID = TEST_OWNER_PEER_ID;
+	running = true;
 	networks = make();
 });
 
@@ -44,80 +45,80 @@ describe('network ownership', () => {
 		expect(created.networkID).toBe(deriveNetworkID(created.owner, created.salt));
 		const second = await networks.create({ name: 'Lab', description: '', bootstrapPeers: [PEER] });
 		expect(second.networkID).not.toBe(created.networkID);
-		expect(getLISHnet(db, created.networkID)?.sig).toBe(created.sig);
+		expect(getLISHnet(db, created.networkID)).toMatchObject({ owner: created.owner, salt: created.salt, bootstrapPeers: [PEER] });
 	});
 
-	it('refuses an unsigned, re-signed or edited definition on every way in', async () => {
-		const file = toLISHNetworkFile(testNetwork({ networkID: 'net', bootstrapPeers: [PEER] }));
-		const edited = { ...file, name: 'Edited' };
-		const { sig: _sig, ...unsigned } = file;
-		const foreignOwner = { ...file, owner: stranger.peerID };
-		const config = (raw: object): LISHNetworkConfig => ({ ...(raw as LISHNetworkConfig), enabled: false, localBootstrapPeers: [] });
-		for (const [bad, expected] of [
-			[edited, ErrorCodes.NETWORK_SIGNATURE_INVALID],
-			[unsigned, ErrorCodes.NETWORK_INVALID],
-			[foreignOwner, ErrorCodes.NETWORK_ID_MISMATCH],
-		] as const) {
-			expect(() => networks.parseFromJSON(JSON.stringify(bad))).toThrow(code(expected));
-			await expect(networks.importFromLISHnet(bad)).rejects.toMatchObject(code(expected));
-			await expect(networks.add(config(bad))).rejects.toMatchObject(code(expected));
-			await expect(networks.addIfNotExists(config(bad))).rejects.toMatchObject(code(expected));
-			await expect(networks.replace([config(bad)])).rejects.toMatchObject(code(expected));
-			await expect(networks.importNetworks([config(bad)])).rejects.toMatchObject(code(expected));
-		}
+	it('founds nothing while the node is not running: there is no identity to name', async () => {
+		running = false;
+		await expect(networks.create({ name: 'Lab', description: '', bootstrapPeers: [] })).rejects.toMatchObject(code(ErrorCodes.NETWORK_NOT_RUNNING));
 		expect(networks.list()).toEqual([]);
 	});
 
-	it('exports exactly the signed definition, never local bootstrap peers', async () => {
+	it('refuses a definition whose ID does not follow from its owner, or with foreign fields, on every way in', async () => {
+		const file = toLISHNetworkFile(testNetwork({ networkID: 'net', bootstrapPeers: [PEER] }));
+		const foreignOwner = { ...file, owner: stranger.peerID };
+		const withSignature = { ...file, sig: 'A'.repeat(86) };
+		const config = (raw: object): LISHNetworkConfig => ({ ...(raw as LISHNetworkConfig), enabled: false });
+		const mismatch = code(ErrorCodes.NETWORK_ID_MISMATCH);
+		expect(() => networks.parseFromJSON(JSON.stringify(foreignOwner))).toThrow(mismatch);
+		await expect(networks.importFromLISHnet(foreignOwner)).rejects.toMatchObject(mismatch);
+		await expect(networks.add(config(foreignOwner))).rejects.toMatchObject(mismatch);
+		await expect(networks.addIfNotExists(config(foreignOwner))).rejects.toMatchObject(mismatch);
+		await expect(networks.replace([config(foreignOwner)])).rejects.toMatchObject(mismatch);
+		await expect(networks.importNetworks([config(foreignOwner)])).rejects.toMatchObject(mismatch);
+		// A field the format does not have can only arrive in a raw file: the API paths take a typed network.
+		expect(() => networks.parseFromJSON(JSON.stringify(withSignature))).toThrow(code(ErrorCodes.NETWORK_INVALID));
+		await expect(networks.importFromLISHnet(withSignature)).rejects.toMatchObject(code(ErrorCodes.NETWORK_INVALID));
+		expect(networks.list()).toEqual([]);
+	});
+
+	it('lets a member who is not the owner edit name, description and bootstrap peers, and export them', async () => {
 		const created = await networks.create({ name: 'Lab', description: '', bootstrapPeers: [PEER] });
 		nodePeerID = stranger.peerID;
 		networks = make();
-		await networks.updateBootstrapPeers(created.networkID, [LOCAL]);
+		await networks.update({ ...created, name: 'Lab (mirror)', description: 'Kept by a member' });
+		await networks.updateBootstrapPeers(created.networkID, [PEER, OTHER]);
 		const stored = networks.get(created.networkID)!;
-		expect(stored.localBootstrapPeers).toEqual([LOCAL]);
-		expect(stored.bootstrapPeers).toEqual([PEER]);
-		const exported = toLISHNetworkFile(stored);
-		expect(JSON.stringify(exported)).not.toContain('198.51.100.7');
-		expect(networks.validateNetwork(JSON.parse(JSON.stringify(exported)))).toMatchObject({ sig: created.sig });
+		expect(stored).toMatchObject({ name: 'Lab (mirror)', description: 'Kept by a member', bootstrapPeers: [PEER, OTHER], owner: TEST_OWNER_PEER_ID });
+		const exported = JSON.parse(JSON.stringify(toLISHNetworkFile(stored)));
+		expect(exported.bootstrapPeers).toEqual([PEER, OTHER]);
+		expect(networks.validateNetwork(exported)).toMatchObject({ networkID: created.networkID, owner: TEST_OWNER_PEER_ID });
 	});
 
-	it('lets only the owner change the signed content, and keeps owner and salt whatever the client sends', async () => {
+	it('keeps owner and salt whatever the client sends: they are part of the ID', async () => {
 		const created = await networks.create({ name: 'Lab', description: '', bootstrapPeers: [PEER] });
 		await networks.update({ ...created, name: 'Lab 2', owner: stranger.peerID, salt: 'AAAAAAAAAAAAAAAAAAAAAA' });
-		const revised = networks.get(created.networkID)!;
-		expect(revised).toMatchObject({ name: 'Lab 2', seq: 2, owner: created.owner, salt: created.salt });
-		nodePeerID = stranger.peerID;
-		networks = make();
-		await expect(networks.update({ ...revised, name: 'Hijacked' })).rejects.toMatchObject(code(ErrorCodes.NETWORK_NOT_OWNER));
-		await networks.update({ ...revised, enabled: false, localBootstrapPeers: [LOCAL] });
-		expect(networks.get(created.networkID)).toMatchObject({ name: 'Lab 2', seq: 2, localBootstrapPeers: [LOCAL] });
+		expect(networks.get(created.networkID)).toMatchObject({ name: 'Lab 2', owner: created.owner, salt: created.salt });
 	});
 
-	it('treats an update carrying another signature as a version that must verify and be newer', async () => {
-		const v1 = testNetwork({ networkID: 'update-sig', name: 'One' });
-		await networks.add(v1);
-		await expect(networks.update({ ...v1, name: 'Forged', seq: 2, sig: 'A'.repeat(86) })).rejects.toMatchObject(code(ErrorCodes.NETWORK_SIGNATURE_INVALID));
-		const v2 = testNetwork({ networkID: 'update-sig', name: 'Two', seq: 2 });
-		await networks.update({ ...v2, enabled: false });
-		expect(networks.get(v1.networkID)).toMatchObject({ name: 'Two', seq: 2 });
-		await expect(networks.update({ ...v1, enabled: false })).rejects.toMatchObject(code(ErrorCodes.NETWORK_DEFINITION_OLDER));
-	});
-
-	it('accepts only newer versions of a known network on import', async () => {
-		const v1 = testNetwork({ networkID: 'versions', name: 'One' });
-		const v2 = testNetwork({ networkID: 'versions', name: 'Two', seq: 2 });
-		const fork = testNetwork({ networkID: 'versions', name: 'Fork', seq: 2 });
-		await networks.importFromLISHnet(toLISHNetworkFile(v2));
-		await expect(networks.importFromLISHnet(toLISHNetworkFile(v1))).rejects.toMatchObject(code(ErrorCodes.NETWORK_DEFINITION_OLDER));
-		await expect(networks.importFromLISHnet(toLISHNetworkFile(fork))).rejects.toMatchObject(code(ErrorCodes.NETWORK_DEFINITION_CONFLICT));
-		await networks.importFromLISHnet(toLISHNetworkFile(v2));
-		expect(networks.get(v2.networkID)).toMatchObject({ name: 'Two', seq: 2 });
+	it('overwrites a known network with an imported copy of it', async () => {
+		const first = testNetwork({ networkID: 'versions', name: 'One', bootstrapPeers: [PEER] });
+		await networks.importFromLISHnet(toLISHNetworkFile(first));
+		await networks.importFromLISHnet({ ...toLISHNetworkFile(first), name: 'Two', bootstrapPeers: [OTHER] });
+		expect(networks.get(first.networkID)).toMatchObject({ name: 'Two', bootstrapPeers: [OTHER], owner: first.owner, salt: first.salt });
+		expect(networks.list()).toHaveLength(1);
 	});
 
 	it('never joins a stored row whose definition does not verify', () => {
 		const row = testNetwork({ networkID: 'tampered', enabled: true });
-		db.run('INSERT INTO lishnets (lishnet_id, name, enabled, created, owner, salt, seq, sig) VALUES (?, ?, 1, ?, ?, ?, ?, ?)', [row.networkID, 'Tampered', row.created, row.owner, row.salt, row.seq, row.sig]);
+		db.run('INSERT INTO lishnets (lishnet_id, name, enabled, created, owner, salt) VALUES (?, ?, 1, ?, ?, ?)', [row.networkID, 'Tampered', row.created, row.owner, 'BBBBBBBBBBBBBBBBBBBBBB']);
 		expect((Networks as any).isTrusted(networks.get(row.networkID))).toBe(false);
 		expect((Networks as any).isTrusted(testNetwork({ networkID: 'fine' }))).toBe(true);
+	});
+});
+
+describe('database from a build that signed definitions', () => {
+	it('keeps the network and dials its former local bootstrap peers with the others', () => {
+		const old = new Database(':memory:');
+		old.run(`CREATE TABLE lishnets (id INTEGER PRIMARY KEY AUTOINCREMENT, lishnet_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT, enabled BOOL NOT NULL DEFAULT FALSE, created TIMESTAMP,
+			added TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, owner TEXT NOT NULL DEFAULT '', salt TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL DEFAULT 0, sig TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0)`);
+		old.run('CREATE TABLE lishnets_peers (id INTEGER PRIMARY KEY AUTOINCREMENT, id_lishnets INTEGER NOT NULL REFERENCES lishnets(id) ON DELETE CASCADE, address TEXT NOT NULL, local BOOL NOT NULL DEFAULT FALSE)');
+		const row = testNetwork({ networkID: 'signed-before' });
+		old.run("INSERT INTO lishnets (lishnet_id, name, enabled, created, owner, salt, seq, sig, position) VALUES (?, 'Old', 0, ?, ?, ?, 3, 'x', 1)", [row.networkID, row.created, row.owner, row.salt]);
+		old.run('INSERT INTO lishnets_peers (id_lishnets, address, local) VALUES (1, ?, 0), (1, ?, 1), (1, ?, 1)', [PEER, OTHER, PEER]);
+		initLISHnetsTables(old);
+		const stored = getLISHnet(old, row.networkID)!;
+		expect(stored.bootstrapPeers).toEqual([PEER, OTHER]);
+		expect((Networks as any).isTrusted(stored)).toBe(true);
 	});
 });

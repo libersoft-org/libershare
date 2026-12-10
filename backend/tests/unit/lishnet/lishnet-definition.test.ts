@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
-import { canonicalJSON, encodeSignature, ErrorCodes, toLISHNetworkFile } from '@shared';
-import { compareDefinitions, createNetworkDefinition, deriveNetworkID, reviseNetworkDefinition, signedDefinitionBytes, verifyNetworkDefinition } from '../../../src/lishnet/lishnet-definition.ts';
+import { canonicalJSON, ErrorCodes, toLISHNetworkFile } from '@shared';
+import { createNetworkDefinition, deriveNetworkID, verifyNetworkDefinition } from '../../../src/lishnet/lishnet-definition.ts';
 import { identity } from '../catalog/helpers.ts';
 
 const owner = await identity(10);
@@ -22,59 +22,50 @@ describe('network ID', () => {
 });
 
 describe('network definition', () => {
-	it('is created by the signing node with a fresh salt each time', async () => {
-		const a = await createNetworkDefinition(owner.signer, content);
-		const b = await createNetworkDefinition(owner.signer, content);
+	it('is created for the given owner with a fresh salt each time', () => {
+		const a = createNetworkDefinition(owner.peerID, content);
+		const b = createNetworkDefinition(owner.peerID, content);
 		expect(a.owner).toBe(owner.peerID);
-		expect(a.seq).toBe(1);
 		expect(a.networkID).toBe(deriveNetworkID(owner.peerID, a.salt));
 		expect(a.salt).not.toBe(b.salt);
 		expect(a.networkID).not.toBe(b.networkID);
 	});
 
-	it('survives export and verification unchanged', async () => {
-		const definition = await createNetworkDefinition(owner.signer, content);
+	it('survives export and verification unchanged, with no signature or version in the file', () => {
+		const definition = createNetworkDefinition(owner.peerID, content);
 		const file = JSON.parse(JSON.stringify(toLISHNetworkFile(definition)));
+		expect(Object.keys(file).sort()).toEqual(['bootstrapPeers', 'created', 'description', 'name', 'networkID', 'owner', 'salt', 'v']);
 		expect(verifyNetworkDefinition(file)).toEqual(definition);
 	});
 
-	it('refuses a file whose ID does not follow from owner and salt', async () => {
-		const file = toLISHNetworkFile(await createNetworkDefinition(owner.signer, content));
+	it('accepts a copy with another name, description or bootstrap list: nothing is signed', () => {
+		const file = toLISHNetworkFile(createNetworkDefinition(owner.peerID, content));
+		const edited = verifyNetworkDefinition({ ...file, name: 'Renamed', description: 'other', bootstrapPeers: ['/ip4/198.51.100.7/tcp/9090/p2p/' + owner.peerID] });
+		expect(edited.networkID).toBe(file.networkID);
+		expect(edited.owner).toBe(owner.peerID);
+		expect(edited.name).toBe('Renamed');
+	});
+
+	it('refuses a file whose ID does not follow from owner and salt', () => {
+		const file = toLISHNetworkFile(createNetworkDefinition(owner.peerID, content));
 		expect(() => verifyNetworkDefinition({ ...file, networkID: 'c'.repeat(64) })).toThrow(code(ErrorCodes.NETWORK_ID_MISMATCH));
 		expect(() => verifyNetworkDefinition({ ...file, salt: 'BBBBBBBBBBBBBBBBBBBBBB' })).toThrow(code(ErrorCodes.NETWORK_ID_MISMATCH));
 		expect(() => verifyNetworkDefinition({ ...file, owner: other.peerID })).toThrow(code(ErrorCodes.NETWORK_ID_MISMATCH));
 		expect(() => verifyNetworkDefinition({ ...file, networkID: 'test' })).toThrow(code(ErrorCodes.NETWORK_INVALID));
 	});
 
-	it('refuses a missing signature, a foreign signature and any edited signed field', async () => {
-		const file = toLISHNetworkFile(await createNetworkDefinition(owner.signer, content));
-		const { sig: _sig, ...unsigned } = file;
-		expect(() => verifyNetworkDefinition(unsigned)).toThrow(code(ErrorCodes.NETWORK_INVALID));
-		const foreign = encodeSignature(await other.key.sign(signedDefinitionBytes(verifyNetworkDefinition(file))));
-		expect(() => verifyNetworkDefinition({ ...file, sig: foreign })).toThrow(code(ErrorCodes.NETWORK_SIGNATURE_INVALID));
-		for (const edit of [{ name: 'Renamed' }, { description: 'other' }, { bootstrapPeers: [] }, { created: '2020-01-01T00:00:00.000Z' }, { seq: 2 }]) {
-			expect(() => verifyNetworkDefinition({ ...file, ...edit })).toThrow(code(ErrorCodes.NETWORK_SIGNATURE_INVALID));
-		}
-	});
-
 	it('refuses an owner whose key is not Ed25519 and fields outside the closed shape', async () => {
-		const file = toLISHNetworkFile(await createNetworkDefinition(owner.signer, content));
+		const file = toLISHNetworkFile(createNetworkDefinition(owner.peerID, content));
 		const secp = peerIdFromPrivateKey(await generateKeyPair('secp256k1')).toString();
 		expect(() => verifyNetworkDefinition({ ...file, owner: secp })).toThrow(code(ErrorCodes.NETWORK_INVALID));
-		expect(() => verifyNetworkDefinition({ ...file, enabled: true })).toThrow(code(ErrorCodes.NETWORK_INVALID));
-		expect(() => verifyNetworkDefinition({ ...file, bootstrapPeers: [' ' + content.bootstrapPeers[0]] })).toThrow(code(ErrorCodes.NETWORK_INVALID));
+		for (const extra of [{ enabled: true }, { sig: 'x' }, { seq: 1 }]) expect(() => verifyNetworkDefinition({ ...file, ...extra })).toThrow(code(ErrorCodes.NETWORK_INVALID));
+		const { created: _created, ...withoutCreated } = file;
+		expect(() => verifyNetworkDefinition(withoutCreated)).toThrow(code(ErrorCodes.NETWORK_INVALID));
 	});
 
-	it('is revised only by its owner, one seq at a time', async () => {
-		const first = await createNetworkDefinition(owner.signer, content);
-		const second = await reviseNetworkDefinition(owner.signer, first, { ...content, name: 'Lab 2' });
-		expect(second.seq).toBe(2);
-		expect(second.networkID).toBe(first.networkID);
-		expect(compareDefinitions(first, second)).toBe('newer');
-		expect(compareDefinitions(second, first)).toBe('older');
-		expect(compareDefinitions(second, second)).toBe('same');
-		const fork = await reviseNetworkDefinition(owner.signer, first, { ...content, name: 'Fork' });
-		expect(compareDefinitions(second, fork)).toBe('conflict');
-		await expect(reviseNetworkDefinition(other.signer, first, content)).rejects.toMatchObject(code(ErrorCodes.NETWORK_NOT_OWNER));
+	it('normalizes the bootstrap list it reads instead of refusing it', () => {
+		const file = toLISHNetworkFile(createNetworkDefinition(owner.peerID, content));
+		const peer = content.bootstrapPeers[0]!;
+		expect(verifyNetworkDefinition({ ...file, bootstrapPeers: [' ' + peer, '', peer] }).bootstrapPeers).toEqual([peer]);
 	});
 });

@@ -2,7 +2,6 @@ import { describe, it, expect, beforeEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { Mutex } from 'async-mutex';
 import { initLISHnetsTables, addLISHnet, getLISHnet } from '../../../src/db/lishnets.ts';
-import { ErrorCodes } from '@shared';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
 import { testNetwork, testNetworkID } from '../helpers/test-network.ts';
 
@@ -97,7 +96,7 @@ describe('Networks.importFromLISHnet — the runtime follows the import', () => 
 		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [ADDR_A], enabled: true }));
 		const networks = bare(db, mock, [NET]);
 
-		await networks.importFromLISHnet(file({ bootstrapPeers: [ADDR_B], seq: 2 }), true);
+		await networks.importFromLISHnet(file({ bootstrapPeers: [ADDR_B] }), true);
 
 		expect(getLISHnet(db, NET)!.bootstrapPeers).toEqual([ADDR_B]);
 		expect(mock.prunedStatus).toEqual([{ networkID: NET, keep: [ADDR_B] }]);
@@ -180,69 +179,53 @@ describe('bootstrap lists are normalised by whoever writes them', () => {
 		return d;
 	}
 
-	/** A signed fixture whose list was then padded by hand, so it no longer matches its normalized form. */
+	/** A fixture whose list was padded by hand after the helper normalized it. */
 	const paddedConfig = (bootstrapPeers: string[]) => ({ ...testNetwork({ networkID: NET, name: 'A' }), bootstrapPeers });
 	const paddedFile = (bootstrapPeers: string[]) => ({ ...file(), bootstrapPeers });
-	const invalid = { code: ErrorCodes.NETWORK_INVALID };
 
-	it('add() refuses a padded signed list and trims the local peers', async () => {
+	it('add() trims and drops blanks', async () => {
 		const d = db();
 		const networks = bare(d, makeMockNet(), []);
 
-		await expect(networks.add(paddedConfig([PADDED, '', '   ']))).rejects.toMatchObject(invalid);
-		expect(getLISHnet(d, NET)).toBeUndefined();
+		await networks.add(paddedConfig([PADDED, '', '   ']));
 
-		await networks.add(testNetwork({ networkID: NET, name: 'A', localBootstrapPeers: [PADDED, '', '   ', UPPER, LOWER] }));
-
-		expect(getLISHnet(d, NET)!.localBootstrapPeers).toEqual([ADDR_A, UPPER]);
+		expect(getLISHnet(d, NET)!.bootstrapPeers).toEqual([ADDR_A]);
 	});
 
-	it('addIfNotExists() refuses two spellings of one address in the signed list', async () => {
+	it('addIfNotExists() collapses two spellings of one address', async () => {
 		const d = db();
 		const networks = bare(d, makeMockNet(), []);
 
-		await expect(networks.addIfNotExists(paddedConfig([UPPER, LOWER]))).rejects.toMatchObject(invalid);
-		expect(getLISHnet(d, NET)).toBeUndefined();
-
-		await networks.addIfNotExists(testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [UPPER, LOWER] }));
+		await networks.addIfNotExists(paddedConfig([UPPER, LOWER]));
 
 		expect(getLISHnet(d, NET)!.bootstrapPeers).toEqual([UPPER]);
 	});
 
-	it('importNetworks() refuses a padded signed list', async () => {
+	it('importNetworks() trims what it stores', async () => {
 		const d = db();
 		const networks = bare(d, makeMockNet(), []);
 
-		await expect(networks.importNetworks([paddedConfig([PADDED])])).rejects.toMatchObject(invalid);
-		expect(getLISHnet(d, NET)).toBeUndefined();
-
-		await networks.importNetworks([testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [PADDED] })]);
+		await networks.importNetworks([paddedConfig([PADDED])]);
 
 		expect(getLISHnet(d, NET)!.bootstrapPeers).toEqual([ADDR_A]);
 	});
 
-	it('importFromLISHnet() refuses a padded signed list', async () => {
+	it('importFromLISHnet() trims what it stores', async () => {
 		const d = db();
 		const networks = bare(d, makeMockNet(), []);
 
-		await expect(networks.importFromLISHnet(paddedFile([PADDED]), false)).rejects.toMatchObject(invalid);
-		expect(getLISHnet(d, NET)).toBeUndefined();
-
-		await networks.importFromLISHnet(file({ bootstrapPeers: [PADDED] }), false);
+		await networks.importFromLISHnet(paddedFile([PADDED, '', '   ']), false);
 
 		expect(getLISHnet(d, NET)!.bootstrapPeers).toEqual([ADDR_A]);
 	});
 
-	it('replace() refuses a padded signed list and trims the local peers', async () => {
+	it('replace() trims what it stores', async () => {
 		const d = db();
 		const networks = bare(d, makeMockNet(), []);
 
-		await expect(networks.replace([paddedConfig([PADDED])])).rejects.toMatchObject(invalid);
-		expect(getLISHnet(d, NET)).toBeUndefined();
+		await networks.replace([paddedConfig([PADDED, '', '   '])]);
 
-		await networks.replace([testNetwork({ networkID: NET, name: 'A', localBootstrapPeers: [PADDED, '', '   '] })]);
-
-		expect(getLISHnet(d, NET)!.localBootstrapPeers).toEqual([ADDR_A]);
+		expect(getLISHnet(d, NET)!.bootstrapPeers).toEqual([ADDR_A]);
 	});
 
 	/**
@@ -272,10 +255,9 @@ describe('bootstrap lists are normalised by whoever writes them', () => {
 		expect(getLISHnet(d, NET_KEEP)).toBeDefined();
 	});
 
-	it('validateNetwork() refuses a list that is not in the shape it would be stored in', () => {
+	it('validateNetwork() returns the list in the shape it would be stored in', () => {
 		const networks = bare(db(), makeMockNet(), []);
 
-		expect(() => networks.validateNetwork(paddedFile([PADDED, '  ']))).toThrow(ErrorCodes.NETWORK_INVALID);
-		expect(networks.validateNetwork(file({ bootstrapPeers: [PADDED, '  '] })).bootstrapPeers).toEqual([ADDR_A]);
+		expect(networks.validateNetwork(paddedFile([PADDED, '  '])).bootstrapPeers).toEqual([ADDR_A]);
 	});
 });

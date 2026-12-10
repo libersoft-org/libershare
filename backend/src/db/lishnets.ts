@@ -50,12 +50,10 @@ export function initLISHnetsTables(db: Database): void {
 			added           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			owner           TEXT NOT NULL DEFAULT '',
 			salt            TEXT NOT NULL DEFAULT '',
-			seq             INTEGER NOT NULL DEFAULT 0,
-			sig             TEXT NOT NULL DEFAULT '',
 			position        INTEGER NOT NULL DEFAULT 0
 		)
 	`);
-	const addedPosition = addMissingColumns(db, 'lishnets', { owner: "TEXT NOT NULL DEFAULT ''", salt: "TEXT NOT NULL DEFAULT ''", seq: 'INTEGER NOT NULL DEFAULT 0', sig: "TEXT NOT NULL DEFAULT ''", position: 'INTEGER NOT NULL DEFAULT 0' }).includes('position');
+	const addedPosition = addMissingColumns(db, 'lishnets', { owner: "TEXT NOT NULL DEFAULT ''", salt: "TEXT NOT NULL DEFAULT ''", position: 'INTEGER NOT NULL DEFAULT 0' }).includes('position');
 	// Rows from before explicit positions keep the order they were listed in.
 	if (addedPosition) db.run('UPDATE lishnets SET position = id');
 
@@ -63,11 +61,9 @@ export function initLISHnetsTables(db: Database): void {
 		CREATE TABLE IF NOT EXISTS lishnets_peers (
 			id              INTEGER PRIMARY KEY AUTOINCREMENT,
 			id_lishnets     INTEGER NOT NULL REFERENCES lishnets(id) ON DELETE CASCADE,
-			address         TEXT NOT NULL,
-			local           BOOL NOT NULL DEFAULT FALSE
+			address         TEXT NOT NULL
 		)
 	`);
-	addMissingColumns(db, 'lishnets_peers', { local: 'BOOL NOT NULL DEFAULT FALSE' });
 
 	db.run('CREATE INDEX IF NOT EXISTS idx_lishnets_peers_id_lishnets ON lishnets_peers(id_lishnets)');
 }
@@ -100,27 +96,18 @@ function getInternalID(db: Database, networkID: string): number | null {
 	return row?.id ?? null;
 }
 
-/**
- * The one place bootstrap lists are written — so the one place they are normalised. Local
- * entries the signed list already holds are dropped, so one address never has two rows.
- */
-function writeBootstrapPeers(db: Database, internalID: number, signed: string[], local: string[]): void {
-	const cleanSigned = cleanBootstrapList(signed);
-	const known = new Set(cleanSigned.map(canonicalMultiaddr));
-	for (const peer of cleanSigned) db.run('INSERT INTO lishnets_peers (id_lishnets, address, local) VALUES (?, ?, 0)', [internalID, peer]);
-	for (const peer of cleanBootstrapList(local)) if (!known.has(canonicalMultiaddr(peer))) db.run('INSERT INTO lishnets_peers (id_lishnets, address, local) VALUES (?, ?, 1)', [internalID, peer]);
+/** The one place a bootstrap list is written — so the one place it is normalised. */
+function writeBootstrapPeers(db: Database, internalID: number, peers: string[]): void {
+	for (const peer of cleanBootstrapList(peers)) db.run('INSERT INTO lishnets_peers (id_lishnets, address) VALUES (?, ?)', [internalID, peer]);
 }
 
-function getBootstrapPeers(db: Database, internalID: number, local: boolean): string[] {
-	return db
-		.query<{ address: string }, [number, number]>('SELECT address FROM lishnets_peers WHERE id_lishnets = ? AND local = ? ORDER BY id')
-		.all(internalID, local ? 1 : 0)
-		.map(r => r.address);
-}
-
-/** Every bootstrap peer this node dials for a network: the signed ones, then its own additions. */
-export function effectiveBootstrapPeers(network: Pick<LISHNetworkConfig, 'bootstrapPeers'> & Partial<Pick<LISHNetworkConfig, 'localBootstrapPeers'>>): string[] {
-	return cleanBootstrapList([...network.bootstrapPeers, ...(network.localBootstrapPeers ?? [])]);
+function getBootstrapPeers(db: Database, internalID: number): string[] {
+	return cleanBootstrapList(
+		db
+			.query<{ address: string }, [number]>('SELECT address FROM lishnets_peers WHERE id_lishnets = ? ORDER BY id')
+			.all(internalID)
+			.map(r => r.address)
+	);
 }
 
 interface LISHnetRow {
@@ -132,11 +119,9 @@ interface LISHnetRow {
 	created: string | null;
 	owner: string;
 	salt: string;
-	seq: number;
-	sig: string;
 }
 
-const ROW_COLUMNS = 'id, lishnet_id, name, description, enabled, created, owner, salt, seq, sig';
+const ROW_COLUMNS = 'id, lishnet_id, name, description, enabled, created, owner, salt';
 
 function buildConfig(db: Database, row: LISHnetRow): LISHNetworkConfig {
 	return {
@@ -145,12 +130,9 @@ function buildConfig(db: Database, row: LISHnetRow): LISHNetworkConfig {
 		salt: row.salt,
 		name: row.name,
 		description: row.description ?? '',
-		bootstrapPeers: getBootstrapPeers(db, row.id, false),
+		bootstrapPeers: getBootstrapPeers(db, row.id),
 		created: row.created ?? '',
-		seq: row.seq,
-		sig: row.sig,
 		enabled: row.enabled === 1,
-		localBootstrapPeers: getBootstrapPeers(db, row.id, true),
 	};
 }
 
@@ -179,11 +161,11 @@ export function listEnabledLISHnets(db: Database): LISHNetworkConfig[] {
 
 function insertLISHnet(db: Database, network: LISHNetworkConfig): void {
 	const result = db.run(
-		`INSERT INTO lishnets (lishnet_id, name, description, enabled, created, owner, salt, seq, sig, position)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM lishnets))`,
-		[network.networkID, network.name, network.description || null, network.enabled ? 1 : 0, network.created || null, network.owner, network.salt, network.seq, network.sig]
+		`INSERT INTO lishnets (lishnet_id, name, description, enabled, created, owner, salt, position)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM lishnets))`,
+		[network.networkID, network.name, network.description || null, network.enabled ? 1 : 0, network.created || null, network.owner, network.salt]
 	);
-	writeBootstrapPeers(db, Number(result.lastInsertRowid), network.bootstrapPeers, network.localBootstrapPeers ?? []);
+	writeBootstrapPeers(db, Number(result.lastInsertRowid), network.bootstrapPeers);
 }
 
 /** Insert a network the caller has verified. The ID always comes from its definition, never invented here. */
@@ -203,14 +185,14 @@ export function updateLISHnet(db: Database, network: LISHNetworkConfig): boolean
 
 	const tx = db.transaction(() => {
 		db.run(
-			`UPDATE lishnets SET name = ?, description = ?, enabled = ?, created = ?, seq = ?, sig = ?
+			`UPDATE lishnets SET name = ?, description = ?, enabled = ?, created = ?
 			 WHERE id = ?`,
-			[network.name, network.description || null, network.enabled ? 1 : 0, network.created || null, network.seq, network.sig, internalID]
+			[network.name, network.description || null, network.enabled ? 1 : 0, network.created || null, internalID]
 		);
 
 		// Replace peers
 		db.run('DELETE FROM lishnets_peers WHERE id_lishnets = ?', [internalID]);
-		writeBootstrapPeers(db, internalID, network.bootstrapPeers, network.localBootstrapPeers ?? []);
+		writeBootstrapPeers(db, internalID, network.bootstrapPeers);
 	});
 	tx();
 	return true;
@@ -231,7 +213,7 @@ export function setLISHnetEnabled(db: Database, networkID: string, enabled: bool
 
 export function addLISHnetIfNotExists(db: Database, network: LISHNetworkDefinition): boolean {
 	if (lishnetExists(db, network.networkID)) return false;
-	return addLISHnet(db, { ...network, enabled: false, localBootstrapPeers: [] });
+	return addLISHnet(db, { ...network, enabled: false });
 }
 
 export function importLISHnets(db: Database, networks: LISHNetworkDefinition[]): number {

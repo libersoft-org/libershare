@@ -54,7 +54,7 @@ beforeAll(async () => {
 		await node.subscribeAll();
 	}
 	peerIDs = await Promise.all(nodes.map(async node => (await node.call('lishnets.getNodeInfo')).peerID as string));
-	// node0 founds the network; the others join its signed definition with node0 as their own bootstrap.
+	// node0 founds the network; the others join its definition with node0 as their own bootstrap.
 	definition = await nodes[0]!.call<LISHNetworkConfig>('lishnets.create', { network: { name: 'catalog e2e', description: '', bootstrapPeers: [] }, enabled: true });
 	networkID = definition.networkID;
 	const isDialable = (a: string): boolean => a.startsWith('/ip4/') && !a.startsWith('/ip4/127.') && !a.startsWith('/ip4/0.0.0.0/') && !a.includes('/p2p-circuit') && /\/tcp\/[1-9]\d*(\/|$)/.test(a);
@@ -65,7 +65,7 @@ beforeAll(async () => {
 	);
 	const bootstrap = `${address.find(isDialable)!.split('/p2p/')[0]}/p2p/${peerIDs[0]}`;
 	for (const i of [1, 2]) {
-		await nodes[i]!.call('lishnets.add', { network: { ...definition, enabled: true, localBootstrapPeers: [bootstrap] } });
+		await nodes[i]!.call('lishnets.add', { network: { ...definition, enabled: true, bootstrapPeers: [bootstrap] } });
 		await waitFor(
 			`node${i} membership`,
 			() => nodes[i]!.call('lishnets.getStatus', { networkID }),
@@ -80,8 +80,11 @@ afterAll(async () => {
 }, 60_000);
 
 describe('network definition', () => {
-	it('refuses a definition edited after the owner signed it', async () => {
-		await expect(nodes[2]!.call('lishnets.parseFromJSON', { json: JSON.stringify({ v: 1, networkID, owner: definition.owner, salt: definition.salt, name: 'edited', bootstrapPeers: [], created: definition.created, seq: definition.seq, sig: definition.sig }) })).rejects.toThrow(/NETWORK_SIGNATURE_INVALID/);
+	it('accepts a copy with another name, but not one that names another owner under the same ID', async () => {
+		const copy = { v: 1, networkID, owner: definition.owner, salt: definition.salt, name: 'edited', bootstrapPeers: [], created: definition.created };
+		expect((await nodes[2]!.call('lishnets.parseFromJSON', { json: JSON.stringify(copy) }))[0]).toMatchObject({ networkID, name: 'edited' });
+		const otherOwner = (await nodes[2]!.call('lishnets.getNodeInfo')).peerID as string;
+		await expect(nodes[2]!.call('lishnets.parseFromJSON', { json: JSON.stringify({ ...copy, owner: otherOwner }) })).rejects.toThrow(/NETWORK_ID_MISMATCH/);
 	});
 });
 

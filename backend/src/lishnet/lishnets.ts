@@ -6,10 +6,10 @@ import { Utils } from '../utils.ts';
 import { type DataServer } from '../lish/data-server.ts';
 import { type Settings } from '../settings.ts';
 import { type ILISHNetwork, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, toLISHNetworkFile, type PeerConnectionInfo, type IMeshHealth, type BootstrapStatus, type NetworkMutationOutcome, combineNetworkMutations, CodedError, ErrorCodes } from '@shared';
-import { cleanBootstrapList, effectiveBootstrapPeers, lishnetExists, getLISHnet, listLISHnets, listEnabledLISHnets, addLISHnet, updateLISHnet, deleteLISHnet, setLISHnetEnabled, addLISHnetIfNotExists, importLISHnets, upsertLISHnet, replaceLISHnets } from '../db/lishnets.ts';
+import { cleanBootstrapList, lishnetExists, getLISHnet, listLISHnets, listEnabledLISHnets, addLISHnet, updateLISHnet, deleteLISHnet, setLISHnetEnabled, addLISHnetIfNotExists, importLISHnets, upsertLISHnet, replaceLISHnets } from '../db/lishnets.ts';
 import { confirmPeerCleanup, listPeerCleanup } from '../db/peer-cleanup.ts';
 import { type PeerId } from '@libp2p/interface';
-import { compareDefinitions, createNetworkDefinition, reviseNetworkDefinition, verifyNetworkDefinition, type DefinitionContent } from './lishnet-definition.ts';
+import { createNetworkDefinition, verifyNetworkDefinition, type DefinitionContent } from './lishnet-definition.ts';
 
 /**
  * Outcome of {@link Networks.setEnabled}.
@@ -425,7 +425,7 @@ export class Networks {
 							// Startup itself announces nothing, but a later disable has to have a joined
 							// state to change away from — otherwise its leave looks like a no-op.
 							this.announcedJoined.set(row.networkID, true);
-							const configured = effectiveBootstrapPeers(row);
+							const configured = row.bootstrapPeers;
 							// The startup join installs this list just as {@link joinNetwork} does, so it
 							// has to record it the same way or the first leave of the run finds nothing to
 							// take back off — see {@link appliedBootstrap}.
@@ -774,7 +774,7 @@ export class Networks {
 		const joined = this.joinedNetworks.has(id);
 		const entry = this.appliedBootstrap.get(id);
 		const installed = entry?.addresses ?? [];
-		const after = next ? effectiveBootstrapPeers(next) : [];
+		const after = next?.bootstrapPeers ?? [];
 		// Only for a membership that stays: a leave resets the whole status anyway and a dial
 		// on the way out is pure waste, and a join has nothing installed yet to reconcile.
 		if (joined && wantJoined && (installed.join('\n') !== after.join('\n') || entry?.complete === false)) this.syncBootstrapRuntime(id, installed, after);
@@ -862,7 +862,7 @@ export class Networks {
 		this.network.clearRedialSuppressionForNetwork(id);
 
 		const net = this.get(id);
-		const configured = net ? effectiveBootstrapPeers(net) : [];
+		const configured = net?.bootstrapPeers ?? [];
 		// Recorded BEFORE the dials, not after them: a dial that lands installs its address
 		// whether or not the loop ever reaches the end, so an abandoned or failed run must
 		// still leave a leave with something to clean up — see {@link appliedBootstrap}.
@@ -1216,8 +1216,8 @@ export class Networks {
 
 	/**
 	 * Verify a raw network object (a `.lishnet` entry) into a definition, without storing it:
-	 * closed shape, ID derived from owner and salt, owner's signature. Every path that brings a
-	 * network in goes through here, the import preview included.
+	 * closed shape and an ID derived from owner and salt. Every path that brings a network in goes
+	 * through here, the import preview included.
 	 */
 	validateNetwork(data: unknown): LISHNetworkDefinition {
 		return verifyNetworkDefinition(data);
@@ -1228,20 +1228,15 @@ export class Networks {
 	}
 
 	/**
-	 * Store an imported definition. A known network keeps its local bootstrap peers and accepts
-	 * only a newer version of its definition; the same version is a no-op for the definition, an
-	 * older one or a different one under the same version is refused.
+	 * Store an imported definition. A known network takes the imported name, description and
+	 * bootstrap peers; its owner and salt cannot differ, because they are part of the ID.
 	 */
 	private async importFromLISHnetAdmitted(data: unknown, enabled: boolean): Promise<{ config: LISHNetworkConfig; outcome: ReconcileOutcome }> {
 		const definition = this.validateNetwork(data);
 		// An upsert can bring a network into existence — see {@link catalogMutex}.
 		let config!: LISHNetworkConfig;
 		const job = await this.inCatalog(() => {
-			const stored = this.get(definition.networkID);
-			const order = stored ? compareDefinitions(stored, definition) : 'newer';
-			if (order === 'older') throw new CodedError(ErrorCodes.NETWORK_DEFINITION_OLDER, definition.networkID);
-			if (order === 'conflict') throw new CodedError(ErrorCodes.NETWORK_DEFINITION_CONFLICT, definition.networkID);
-			config = { ...(order === 'same' && stored ? stored : definition), enabled, localBootstrapPeers: stored?.localBootstrapPeers ?? [] };
+			config = { ...definition, enabled };
 			this.db.transaction(() => {
 				// Switching an existing network off leaves it: queue its peers with the write, as
 				// update and setEnabled do, or an interrupted leave strands them.
@@ -1322,7 +1317,7 @@ export class Networks {
 
 	/** {@link add} with the outcome of this request — see {@link NetworkMutationOutcome}. */
 	async addDetailed(network: LISHNetworkConfig): Promise<NetworkMutationOutcome<boolean>> {
-		const config: LISHNetworkConfig = { ...this.validateNetwork(Networks.definitionOf(network)), enabled: network.enabled === true, localBootstrapPeers: Array.isArray(network.localBootstrapPeers) ? cleanBootstrapList(network.localBootstrapPeers) : [] };
+		const config: LISHNetworkConfig = { ...this.validateNetwork(Networks.definitionOf(network)), enabled: network.enabled === true };
 		return await this.inMutation(async () => {
 			const staged = await this.inCatalog(() => (addLISHnet(this.db, config) ? { row: this.get(config.networkID), job: this.reconcileLater(config.networkID) } : undefined));
 			if (!staged) return Networks.notStored(false);
@@ -1331,8 +1326,8 @@ export class Networks {
 	}
 
 	/**
-	 * Found a new network owned by this node: the backend picks the salt, derives the ID and signs
-	 * the definition with the node identity, so no caller can choose or collide an ID.
+	 * Found a new network owned by this node: the backend picks the salt and derives the ID from it
+	 * and the node identity, so no caller can choose or collide an ID.
 	 */
 	async create(draft: LISHNetworkDraft, enabled: boolean = false): Promise<LISHNetworkConfig> {
 		return (await this.createDetailed(draft, enabled)).value;
@@ -1340,19 +1335,16 @@ export class Networks {
 
 	/** {@link create} with the outcome of this request — see {@link NetworkMutationOutcome}. */
 	async createDetailed(draft: LISHNetworkDraft, enabled: boolean = false): Promise<NetworkMutationOutcome<LISHNetworkConfig>> {
-		const definition = await createNetworkDefinition(this.network, Networks.contentOf(draft));
-		const config: LISHNetworkConfig = { ...definition, enabled, localBootstrapPeers: [] };
+		// The founder is the identity of the running node; while it starts or stops there is none to name.
+		const owner = this.network.isRunning() ? this.network.getNodeInfo()?.peerID : undefined;
+		if (!owner) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
+		const config: LISHNetworkConfig = { ...createNetworkDefinition(owner, Networks.contentOf(draft)), enabled };
 		return await this.inMutation(async () => {
 			const staged = await this.inCatalog(() => (addLISHnet(this.db, config) ? { row: this.get(config.networkID), job: this.reconcileLater(config.networkID) } : undefined));
 			// A fresh salt makes an existing ID practically impossible; refusing is still the honest answer.
-			if (!staged) throw new CodedError(ErrorCodes.NETWORK_DEFINITION_CONFLICT, config.networkID);
+			if (!staged) throw new CodedError(ErrorCodes.NETWORK_INVALID, `network ${config.networkID} already exists`);
 			return Networks.outcomeOf(config, staged.row, await staged.job);
 		});
-	}
-
-	/** Whether the running node is the owner of `network` and so may sign its definition. */
-	isOwnedLocally(network: Pick<LISHNetworkDefinition, 'owner'>): boolean {
-		return this.network.isRunning() && this.network.getNodeInfo()?.peerID === network.owner;
 	}
 
 	private static contentOf(source: Partial<DefinitionContent>, fallback?: DefinitionContent): DefinitionContent {
@@ -1361,26 +1353,6 @@ export class Networks {
 		const bootstrapPeers = Array.isArray(source.bootstrapPeers) ? Networks.cleanBootstrapList(source.bootstrapPeers) : (fallback?.bootstrapPeers ?? []);
 		if (!name) throw new CodedError(ErrorCodes.NETWORK_INVALID, 'name is required');
 		return { name, description, bootstrapPeers };
-	}
-
-	/**
-	 * The definition an edit asks for. A request carrying another signed version of this network
-	 * (an import that overwrites) must verify and be newer. Otherwise unchanged signed content keeps
-	 * the stored definition as it is, and changed content is a new version only the owner can sign.
-	 */
-	private async revisedDefinition(stored: LISHNetworkDefinition, requested: Partial<LISHNetworkDefinition>): Promise<LISHNetworkDefinition> {
-		if (typeof requested.sig === 'string' && requested.sig !== stored.sig) {
-			const incoming = this.validateNetwork(Networks.definitionOf({ ...stored, ...requested } as LISHNetworkDefinition));
-			const order = compareDefinitions(stored, incoming);
-			if (order === 'older') throw new CodedError(ErrorCodes.NETWORK_DEFINITION_OLDER, stored.networkID);
-			if (order === 'conflict' || incoming.networkID !== stored.networkID) throw new CodedError(ErrorCodes.NETWORK_DEFINITION_CONFLICT, stored.networkID);
-			return order === 'newer' ? incoming : stored;
-		}
-		const content = Networks.contentOf(requested, stored);
-		const same = content.name === stored.name && content.description === stored.description && content.bootstrapPeers.join('\n') === stored.bootstrapPeers.join('\n');
-		if (same) return stored;
-		if (!this.isOwnedLocally(stored)) throw new CodedError(ErrorCodes.NETWORK_NOT_OWNER, stored.networkID);
-		return await reviseNetworkDefinition(this.network, stored, content);
 	}
 
 	async update(network: LISHNetworkConfig): Promise<boolean> {
@@ -1397,18 +1369,16 @@ export class Networks {
 		// network the edit had just disabled — until restart.
 		return await this.inMutation(async () => {
 			// Queue on the catalog before anything else awaits: writes must land in the order
-			// they were asked for. Signing a new version happens inside, against the row it replaces.
+			// they were asked for.
 			const job = await this.inCatalog(async () => {
 				const current = this.get(network.networkID);
 				if (!current) return undefined;
-				const definition = await this.revisedDefinition(current, network);
-				// Store the cleaned list, not the raw one: blank rows from the form would
-				// otherwise be persisted while the runtime worked from the filtered copy, and
-				// the two would disagree about what this network's bootstrap list even is.
-				const localBootstrapPeers = Networks.cleanBootstrapList(network.localBootstrapPeers ?? current.localBootstrapPeers);
+				// Owner, salt and ID stay as stored; contentOf stores the cleaned bootstrap list, so
+				// blank rows from the form never reach the database or the runtime.
+				const definition: LISHNetworkDefinition = { ...current, ...Networks.contentOf(network, current) };
 				const updated = this.db.transaction(() => {
 					if (current.enabled && !network.enabled) this.recordLeavingPeers([network.networkID], this.enabledIDsWithout([network.networkID]), crypto.randomUUID());
-					return updateLISHnet(this.db, { ...definition, enabled: network.enabled === true, localBootstrapPeers });
+					return updateLISHnet(this.db, { ...definition, enabled: network.enabled === true });
 				})();
 				return updated ? { row: this.get(network.networkID), job: this.reconcileLater(network.networkID) } : undefined;
 			});
@@ -1521,11 +1491,11 @@ export class Networks {
 			const jobs = await this.inCatalog(() => {
 				const rows = new Map(this.list().map(n => [n.networkID, n]));
 				// Only the order and the enabled flag come from the client. A known network keeps
-				// its stored definition and local peers; an unknown one has to verify on its own.
+				// its stored definition; an unknown one has to verify on its own.
 				networks = networks.map(n => {
 					const row = rows.get(n.networkID);
 					if (row) return { ...row, enabled: n.enabled === true };
-					return { ...this.validateNetwork(Networks.definitionOf(n)), enabled: n.enabled === true, localBootstrapPeers: Array.isArray(n.localBootstrapPeers) ? cleanBootstrapList(n.localBootstrapPeers) : [] };
+					return { ...this.validateNetwork(Networks.definitionOf(n)), enabled: n.enabled === true };
 				});
 				const enabledAfter = new Set(networks.filter(n => n.enabled).map(n => n.networkID));
 				const leaving = [...rows.values()].filter(n => n.enabled && !enabledAfter.has(n.networkID)).map(n => n.networkID);
@@ -1601,8 +1571,7 @@ export class Networks {
 			const staged = await this.inCatalog(async () => {
 				const existing = this.get(id);
 				if (!existing) return undefined;
-				// The owner edits the signed list (a new version); everyone else only their own additions.
-				const next: LISHNetworkConfig = this.isOwnedLocally(existing) ? { ...existing, ...(await this.revisedDefinition(existing, { ...existing, bootstrapPeers: cleaned })) } : { ...existing, localBootstrapPeers: cleaned };
+				const next: LISHNetworkConfig = { ...existing, bootstrapPeers: cleaned };
 				// Persist first and believe the answer. Switching the runtime over after a failed
 				// write would leave the node dialing a list the database never accepted, and the
 				// old one would come back at the next restart with nothing to explain the change.
@@ -1670,7 +1639,7 @@ export class Networks {
 	/** Whether two rows ask the node for the same thing: membership and bootstrap list. */
 	private static sameRuntimeState(a: LISHNetworkConfig | undefined, b: LISHNetworkConfig | undefined): boolean {
 		if (!a || !b) return a === b;
-		return a.enabled === b.enabled && effectiveBootstrapPeers(a).join('\n') === effectiveBootstrapPeers(b).join('\n');
+		return a.enabled === b.enabled && a.bootstrapPeers.join('\n') === b.bootstrapPeers.join('\n');
 	}
 
 	/**
@@ -1683,13 +1652,13 @@ export class Networks {
 
 	/** Every address this node dials for a stored network, or none for an unknown one. */
 	private static dialListOf(network: LISHNetworkConfig | undefined): string[] {
-		return network ? effectiveBootstrapPeers(network) : [];
+		return network?.bootstrapPeers ?? [];
 	}
 
 	/**
-	 * Whether a stored row still carries a definition its owner signed. Rows only enter through
-	 * verified paths, but a database from an older build holds networks without owner and salt:
-	 * those stay listed so the user can remove them, and are never joined.
+	 * Whether a stored row still carries a valid definition. Rows only enter through verified
+	 * paths, but a database from an older build holds networks without owner and salt: those stay
+	 * listed so the user can remove them, and are never joined.
 	 */
 	private static isTrusted(network: LISHNetworkConfig): boolean {
 		try {
@@ -1701,7 +1670,7 @@ export class Networks {
 		}
 	}
 
-	/** The signed part of a stored network, in its `.lishnet` shape. */
+	/** The definition of a stored network, in its `.lishnet` shape. */
 	static definitionOf(network: LISHNetworkDefinition): ILISHNetwork {
 		return toLISHNetworkFile(network);
 	}

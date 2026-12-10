@@ -192,7 +192,7 @@ describe('peer cleanup across a process restart', () => {
 		const a = node('a', free(), free());
 		await ready(a);
 		const ac = await client(a.apiPort);
-		await ac.call('lishnets.add', { network: { ...definition, enabled: true, localBootstrapPeers: [bootstrap] } });
+		await ac.call('lishnets.add', { network: { ...definition, enabled: true, bootstrapPeers: [bootstrap] } });
 		let connected = 0;
 		for (let i = 0; i < 80 && connected < 1; i++) {
 			connected = (await ac.call('lishnets.getStatus', { networkID: NET })).result?.connected ?? 0;

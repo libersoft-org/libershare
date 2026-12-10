@@ -55,14 +55,6 @@ const errorCodes = [
 	'NETWORK_PORT_IN_USE',
 	// The network ID does not follow from the definition's owner and salt.
 	'NETWORK_ID_MISMATCH',
-	// The definition is not signed by its owner, or not over these exact contents.
-	'NETWORK_SIGNATURE_INVALID',
-	// Only the owner can sign a new version of a network definition.
-	'NETWORK_NOT_OWNER',
-	// The owner signed two different definitions with the same version number.
-	'NETWORK_DEFINITION_CONFLICT',
-	// The definition is older than the one this node already has.
-	'NETWORK_DEFINITION_OLDER',
 
 	// Host network configuration (Settings -> Network). Distinct from the LISH
 	// network codes above: these are about the operating system's own interfaces.

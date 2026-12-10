@@ -30,11 +30,6 @@
 	}
 	let { areaID, position = LAYOUT.content, onBack }: Props = $props();
 	let editingNetwork = $state<LISHNetworkConfig | null>(null);
-	let localPeerID = $state<string | undefined>(undefined);
-	void api.lishnets
-		.getNodeInfo()
-		.then(info => (localPeerID = info?.peerID))
-		.catch(() => {});
 	let exportingNetwork = $state<LISHNetworkConfig | null>(null);
 	let deletingNetwork = $state<LISHNetworkConfig | null>(null);
 	let pendingConnectNetwork = $state<LISHNetworkConfig | null>(null);
@@ -192,9 +187,7 @@
 	async function handleSave(savedNetwork: NetworkFormData): Promise<void> {
 		const draft = formDataToDraft(savedNetwork);
 		if (editingNetwork) {
-			// The owner's edit is signed as a new version; anyone else only changes local peers.
-			if (savedNetwork.owned === false) await updateNetworkFromAPI({ ...editingNetwork, localBootstrapPeers: draft.bootstrapPeers });
-			else await updateNetworkFromAPI({ ...editingNetwork, ...draft });
+			await updateNetworkFromAPI({ ...editingNetwork, ...draft });
 			await loadNetworks();
 			await closeAddEdit();
 		} else {
@@ -342,7 +335,7 @@
 </style>
 
 {#if addEditSubPage.active}
-	{@const networkForEdit = editingNetwork ? networkToFormData(editingNetwork, localPeerID) : null}
+	{@const networkForEdit = editingNetwork ? networkToFormData(editingNetwork) : null}
 	<LISHNetworkAddEdit {areaID} {position} network={networkForEdit} onBack={() => void closeAddEdit()} onSave={handleSave} />
 {:else if exportSubPage.active}
 	<LISHNetworkExport {areaID} {position} network={exportingNetwork ? { id: exportingNetwork.networkID, name: exportingNetwork.name } : null} onBack={() => void closeExport()} />
@@ -389,7 +382,7 @@
 								{/if}
 							</div>
 							<div class="network-id">{network.networkID}</div>
-							{#if !network.owner || !network.sig}
+							{#if !network.owner}
 								<div class="network-invalid">{$t('settings.lishNetwork.invalidLegacy')}</div>
 							{/if}
 							{#if network.description}

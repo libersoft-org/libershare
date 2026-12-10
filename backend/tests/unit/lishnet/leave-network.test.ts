@@ -4,7 +4,7 @@ import { Mutex } from 'async-mutex';
 import type { LISHNetworkConfig } from '@shared';
 import { initLISHnetsTables, addLISHnet, getLISHnet } from '../../../src/db/lishnets.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
-import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID, testOwnerSignAsNode } from '../helpers/test-network.ts';
+import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID } from '../helpers/test-network.ts';
 
 const NET_A = testNetworkID('net-a');
 const NET_B = testNetworkID('net-b');
@@ -19,7 +19,6 @@ const NET_OTHER = testNetworkID('net-other');
  */
 
 interface MockNet {
-	signAsNode: typeof testOwnerSignAsNode;
 	getNodeInfo(): { peerID: string };
 	topicPeers: Map<string, string[]>;
 	recentMembers: Map<string, string[]>;
@@ -62,7 +61,6 @@ interface MockNet {
 
 function makeMockNet(): MockNet {
 	return {
-		signAsNode: testOwnerSignAsNode,
 		getNodeInfo: () => ({ peerID: TEST_OWNER_PEER_ID }),
 		topicPeers: new Map(),
 		recentMembers: new Map(),

@@ -20,22 +20,19 @@
 	let name = $state(untrack(() => network?.name ?? ''));
 	let description = $state(untrack(() => network?.description ?? ''));
 	let isEditing = $derived(network !== null);
-	// Other members edit only their own bootstrap peers; name and description are the owner's.
-	let readOnly = $derived(network?.owned === false);
 	// The ID is derived from the owner and a random salt by the backend, so it is never typed in.
 	let networkID = untrack(() => network?.id ?? '');
 	let bootstrapServers = $state<string[]>(untrack(() => (network?.bootstrapServers?.length ? [...network.bootstrapServers] : [''])));
 	let submitted = $state(false);
 	let errorMessage = $derived(!name.trim() ? $t('settings.lishNetwork.errorNameRequired') : '');
 	let showError = $derived(submitted && errorMessage);
-	let bootstrapOffset = $derived(readOnly ? 0 : 2);
+	const bootstrapOffset = 2;
 
 	function handleSave(): void {
 		submitted = true;
 		if (!errorMessage) {
 			onSave?.({
 				id: networkID,
-				owned: network?.owned ?? true,
 				name,
 				description,
 				bootstrapServers: bootstrapServers.filter(s => s.trim() !== ''),
@@ -80,11 +77,6 @@
 		margin-top: 1vh;
 	}
 
-	.signed {
-		font-size: 1.8vh;
-		word-break: break-all;
-	}
-
 	.bootstrap-row {
 		display: flex;
 		gap: 1vh;
@@ -95,23 +87,17 @@
 <div class="add-edit">
 	<div class="container">
 		<div role="group" data-mouse-activate-area={areaID}>
-			<Input bind:value={name} label={$t('common.name')} position={readOnly ? undefined : [0, 0]} disabled={readOnly} />
+			<Input bind:value={name} label={$t('common.name')} position={[0, 0]} />
 		</div>
 		<div role="group" data-mouse-activate-area={areaID}>
-			<Input bind:value={description} label={$t('common.description')} multiline rows={4} position={readOnly ? undefined : [0, 1]} disabled={readOnly} />
+			<Input bind:value={description} label={$t('common.description')} multiline rows={4} position={[0, 1]} />
 		</div>
 		{#if isEditing}
 			<div role="group">
 				<Input value={networkID} label={$t('settings.lishNetwork.networkID')} disabled />
 			</div>
 		{/if}
-		{#if readOnly}
-			<div class="label">{$t('settings.lishNetwork.signedBootstrapServers')}:</div>
-			{#each network?.signedServers ?? [] as server (server)}
-				<div class="signed">{server}</div>
-			{/each}
-		{/if}
-		<div class="label">{readOnly ? $t('settings.lishNetwork.localBootstrapServers') : $t('settings.lishNetwork.bootstrapServers')}:</div>
+		<div class="label">{$t('settings.lishNetwork.bootstrapServers')}:</div>
 		{#each bootstrapServers as _server, index (index)}
 			{@const isLast = index === bootstrapServers.length - 1}
 			{@const hasRemove = bootstrapServers.length > 1}

@@ -131,10 +131,10 @@ beforeAll(async () => {
 
 	// One private network, bootstrapped from node0's bound address. Loopback would be simpler, but
 	// the dial filter deliberately refuses 127.0.0.0/8 (a remote peer can never reach it).
-	// node0 founds the network; the others join its signed definition with their own bootstrap peers.
+	// node0 founds the network; the others join its definition with their own bootstrap peers.
 	const definition = await nodes[0]!.call('lishnets.create', { network: { name: 'e2e', description: '', bootstrapPeers: [] }, enabled: true });
 	NETWORK_ID = definition.networkID;
-	const network = (bootstrapPeers: string[]) => ({ network: { ...definition, enabled: true, localBootstrapPeers: bootstrapPeers } });
+	const network = (bootstrapPeers: string[]) => ({ network: { ...definition, enabled: true, bootstrapPeers } });
 	const isDialable = (a: string): boolean => a.startsWith('/ip4/') && !a.startsWith('/ip4/127.') && !a.startsWith('/ip4/0.0.0.0/') && !a.includes('/p2p-circuit') && /\/tcp\/[1-9]\d*(\/|$)/.test(a);
 	const info = await nodes[0]!.call('lishnets.getNodeInfo');
 	seederPeerID = info.peerID;

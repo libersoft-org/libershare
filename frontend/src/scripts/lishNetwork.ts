@@ -17,7 +17,7 @@ export async function addNetwork(network: LISHNetworkConfig): Promise<boolean> {
 	return reportMutation(await api.lishnets.addDetailed(network), tt('settings.lishNetwork.networkAdded', { name: network.name }));
 }
 
-/** Found a new network owned by this node; the backend picks its ID and signs it. */
+/** Found a new network owned by this node; the backend derives its ID. */
 export async function createNetwork(network: LISHNetworkDraft): Promise<boolean> {
 	return reportMutation(await api.lishnets.createDetailed(network), tt('settings.lishNetwork.networkAdded', { name: network.name }));
 }
@@ -91,19 +91,12 @@ export interface NetworkFormData {
 	id: string;
 	name: string;
 	description: string;
-	/** For the owner the signed bootstrap list, for everyone else this node's own additions. */
 	bootstrapServers: string[];
-	/** Whether this node owns the network and so may change its signed name, description and peers. */
-	owned?: boolean;
-	/** Bootstrap peers the owner signed, shown read-only to other members. */
-	signedServers?: string[];
 }
 
-/** Form data of a stored network; only its owner edits the signed part, others their local peers. */
-export function networkToFormData(network: LISHNetworkConfig, localPeerID: string | undefined): NetworkFormData {
-	const owned = network.owner === localPeerID;
-	const servers = owned ? network.bootstrapPeers : network.localBootstrapPeers;
-	return { id: network.networkID, name: network.name, description: network.description, bootstrapServers: servers.length > 0 ? [...servers] : [''], owned, signedServers: [...network.bootstrapPeers] };
+/** Form data of a stored network. */
+export function networkToFormData(network: LISHNetworkConfig): NetworkFormData {
+	return { id: network.networkID, name: network.name, description: network.description, bootstrapServers: network.bootstrapPeers.length > 0 ? [...network.bootstrapPeers] : [''] };
 }
 
 /** The editable content of a network form. */
@@ -111,10 +104,7 @@ export function formDataToDraft(formData: NetworkFormData): LISHNetworkDraft {
 	return { name: formData.name, description: formData.description, bootstrapPeers: formData.bootstrapServers.filter(s => s.trim() !== '') };
 }
 
-/**
- * Save a network from form data. A new network is founded by this node; an edit changes only
- * the content, and the backend signs a new version when this node owns the network.
- */
+/** Save a network from form data. A new network is founded by this node; an edit changes only the content. */
 export async function saveNetworkFromForm(formData: NetworkFormData, existingNetworkID?: string): Promise<void> {
 	if (!existingNetworkID) {
 		await createNetwork(formDataToDraft(formData));
@@ -122,8 +112,7 @@ export async function saveNetworkFromForm(formData: NetworkFormData, existingNet
 	}
 	const existing = await getNetworkByID(existingNetworkID);
 	if (!existing) return;
-	if (formData.owned === false) await updateNetwork({ ...existing, localBootstrapPeers: formDataToDraft(formData).bootstrapPeers });
-	else await updateNetwork({ ...existing, ...formDataToDraft(formData) });
+	await updateNetwork({ ...existing, ...formDataToDraft(formData) });
 }
 
 // Public Network List Fetching

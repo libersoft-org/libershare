@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initLISHnetsTables, addLISHnet, getLISHnet, setLISHnetEnabled, updateLISHnet } from '../../../src/db/lishnets.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
-import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID, testOwnerSignAsNode } from '../helpers/test-network.ts';
+import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID } from '../helpers/test-network.ts';
 import { generateKeyPair } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { listPeerCleanup, recordPeerClaim, recordPeerCleanup } from '../../../src/db/peer-cleanup.ts';
@@ -32,11 +32,8 @@ const NET_B = testNetworkID('net-b');
 const NAMED = { networkID: NET, name: 'A' };
 const BOOTSTRAP = '/ip4/192.0.2.1/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 
-/**
- * The next signed version of NET, renamed. It arrives already signed: an edit that has to be signed
- * by the node awaits before it queues on the catalog, which lets later requests overtake it.
- */
-const renamed = (enabled: boolean) => testNetwork({ networkID: NET, name: 'renamed', bootstrapPeers: [BOOTSTRAP], enabled, seq: 2 });
+/** NET renamed, as the edit form sends it. */
+const renamed = (enabled: boolean) => testNetwork({ networkID: NET, name: 'renamed', bootstrapPeers: [BOOTSTRAP], enabled });
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve!: () => void;
@@ -48,7 +45,6 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 function makeMockNet() {
 	return {
-		signAsNode: testOwnerSignAsNode,
 		getNodeInfo: () => ({ peerID: TEST_OWNER_PEER_ID }),
 		subscribed: [] as string[],
 		unsubscribed: [] as string[],
@@ -974,8 +970,8 @@ describe('persistent peer cleanup of left lishnets', () => {
 	});
 
 	it('never queues a bootstrap address whose peer part is not a peer ID', async () => {
-		updateLISHnet(db, { ...getLISHnet(db, NET)!, localBootstrapPeers: ['/ip4/192.0.2.9/tcp/4001/p2p/not-a-peer'] });
-		expect(getLISHnet(db, NET)!.localBootstrapPeers).toHaveLength(1);
+		updateLISHnet(db, { ...getLISHnet(db, NET)!, bootstrapPeers: ['/ip4/192.0.2.9/tcp/4001/p2p/not-a-peer'] });
+		expect(getLISHnet(db, NET)!.bootstrapPeers).toHaveLength(1);
 		const { networks } = makeNetworks(net, db, [NET, OTHER]);
 		await interruptedDisable(networks);
 		expect(pending().some(entry => entry.endsWith('/not-a-peer'))).toBe(false);

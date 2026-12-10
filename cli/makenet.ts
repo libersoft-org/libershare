@@ -12,7 +12,7 @@ function showHelp(): void {
 	console.log('Usage: ./makenet.sh --name <network-name> --bootstrap <multiaddr> [options]');
 	console.log('');
 	console.log('The network is founded by the running node at --url: that node becomes its owner,');
-	console.log('derives the network ID from its Peer ID and a random salt, and signs the definition.');
+	console.log('derives the network ID from its Peer ID and a random salt.');
 	console.log('');
 	console.log('Options:');
 	console.log('  --name <text>            Network name (required)');
@@ -135,7 +135,7 @@ async function main(): Promise<void> {
 		console.log('\x1b[33mNetwork file size:\x1b[0m    ' + formatBytes(Bun.file(outputFile).size));
 		console.log('\x1b[33mElapsed time:\x1b[0m         ' + elapsedMs + 'ms');
 		console.log('');
-		console.log('\x1b[32mNetwork definition created and signed successfully!\x1b[0m');
+		console.log('\x1b[32mNetwork definition created successfully!\x1b[0m');
 	} catch (error) {
 		console.error('Error:', error);
 		process.exit(1);

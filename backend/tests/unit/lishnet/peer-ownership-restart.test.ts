@@ -180,7 +180,7 @@ test('a later catalog rollback does not discard a retried ownership claim', () =
 test('a newly configured circuit protects its relay before the first connection is made', async () => {
 	const f = fixture();
 	recordPeerCleanup(f.db, 'left', [relay], 'leave');
-	updateLISHnet(f.db, testNetwork({ ...f.networks.get(REMAINING)!, bootstrapPeers: [f.connection.remoteAddr.toString()], seq: 2 }));
+	updateLISHnet(f.db, testNetwork({ ...f.networks.get(REMAINING)!, bootstrapPeers: [f.connection.remoteAddr.toString()] }));
 	const deleted: string[] = [];
 	await (f.networks as any).replayPeerCleanup({
 		peerStore: {

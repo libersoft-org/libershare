@@ -68,7 +68,7 @@ beforeAll(async () => {
 	const addresses = await Promise.all([0, 1, 2, 3].map(addressOf));
 	// Every node dials every other one, so each sees all of them as members of the topic.
 	for (const i of [MODERATOR, REPORTER, BYSTANDER]) {
-		await nodes[i]!.call('lishnets.add', { network: { ...definition, enabled: true, localBootstrapPeers: addresses.filter((_, j) => j !== i) } });
+		await nodes[i]!.call('lishnets.add', { network: { ...definition, enabled: true, bootstrapPeers: addresses.filter((_, j) => j !== i) } });
 		await waitFor(
 			`node${i} membership`,
 			() => nodes[i]!.call('lishnets.getStatus', { networkID }),

@@ -20,7 +20,7 @@ describe('reordering networks', () => {
 	it('keeps every row, its definition and its library, and only drops what left the list', () => {
 		const db = new Database(':memory:');
 		initLISHnetsTables(db);
-		for (const id of [A, B, C]) addLISHnet(db, testNetwork({ networkID: id, localBootstrapPeers: ['/ip4/198.51.100.1/tcp/1/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo'] }));
+		for (const id of [A, B, C]) addLISHnet(db, testNetwork({ networkID: id, bootstrapPeers: ['/ip4/198.51.100.1/tcp/1/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo'] }));
 		const before = internalIDs(db);
 		db.run('INSERT INTO catalog_sync_state (network_id, genesis, fully_loaded) VALUES (?, ?, 1)', [A, 'sha256:' + '0'.repeat(64)]);
 		db.run('INSERT INTO catalog_sync_state (network_id, genesis, fully_loaded) VALUES (?, ?, 1)', [C, 'sha256:' + '0'.repeat(64)]);

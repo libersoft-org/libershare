@@ -100,7 +100,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		assert(p, ['network']);
 		return mutationResponse(p, await networks.addDetailed(p.network));
 	}
-	/** Found a new network owned by this node; the backend makes the ID, salt and signature. */
+	/** Found a new network owned by this node; the backend makes the ID and salt. */
 	async function create(p: { network: LISHNetworkDraft; enabled?: boolean; detailed?: boolean }): Promise<LISHNetworkConfig | NetworkMutationOutcome<LISHNetworkConfig>> {
 		assert(p, ['network']);
 		if (p.enabled !== undefined && typeof p.enabled !== 'boolean') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'enabled must be a boolean');
