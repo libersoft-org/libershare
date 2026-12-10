@@ -9,7 +9,7 @@ import Items from '../pages/Products/Products.svelte';
 import Categories from '../pages/Categories/Categories.svelte';
 import LibraryRoles from '../pages/Library/LibraryRoles.svelte';
 import LibraryCategories from '../pages/Library/LibraryCategories.svelte';
-import { libraryCategories } from './catalog.ts';
+import { libraryCategories, libraryCategoryLabel } from './catalog.ts';
 import LibraryReports from '../pages/Library/LibraryReports.svelte';
 import Storage from '../pages/Storage/Storage.svelte';
 import Download from '../pages/Download/Download.svelte';
@@ -150,7 +150,7 @@ export const menuStructure = derived([t, libraryCategories], ([, customCategorie
 				},
 				...customCategories.map(category => ({
 					id: `library-custom-${category.networkID}-${category.id}`,
-					label: category.name,
+					label: libraryCategoryLabel(category, customCategories),
 					iconPosition: 'left' as const,
 					iconSize: '2vh',
 					component: Items,

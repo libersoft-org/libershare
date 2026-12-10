@@ -123,12 +123,19 @@ export async function libraryNetworks(): Promise<string[]> {
 /** A custom category together with the library it belongs to. */
 export interface LibraryCategory extends ICatalogCategory {
 	networkID: string;
+	networkName: string;
 }
 
 async function loadLibraryCategories(): Promise<LibraryCategory[]> {
-	const networks = await libraryNetworks();
-	const lists = await Promise.all(networks.map(async networkID => (await api.catalog.categories(networkID)).map(category => ({ ...category, networkID }))));
+	const [networks, all] = await Promise.all([libraryNetworks(), api.lishnets.list()]);
+	const names = new Map(all.map(network => [network.networkID, network.name]));
+	const lists = await Promise.all(networks.map(async networkID => (await api.catalog.categories(networkID)).map(category => ({ ...category, networkID, networkName: names.get(networkID) ?? networkID }))));
 	return lists.flat();
+}
+
+/** Menu label of a custom category: its name, with its network's when another followed library uses the same name. */
+export function libraryCategoryLabel(category: LibraryCategory, all: readonly LibraryCategory[]): string {
+	return all.some(other => other !== category && other.name === category.name) ? `${category.name} (${category.networkName})` : category.name;
 }
 
 /** Custom categories of every followed library, reloaded on each library change while anything (the menu) listens. */

@@ -9,7 +9,7 @@
 		import { mount, unmount, tick } from 'svelte';
 		import '/src/scripts/language.ts';
 		import { wsClient } from '/src/scripts/ws-client.ts';
-		import { catalogImageURL, holdCatalogImages, itemCategory } from '/src/scripts/catalog.ts';
+		import { catalogImageURL, holdCatalogImages, itemCategory, libraryCategoryLabel } from '/src/scripts/catalog.ts';
 		import ProductsItem from '/src/pages/Products/ProductsItem.svelte';
 
 		const root = document.querySelector('#page');
@@ -72,10 +72,19 @@
 				assert(itemCategory({ category: 'c'.repeat(32), contentType: 'video' }) === 'c'.repeat(32), 'A live custom category was not preferred');
 				assert(itemCategory({}) === 'other', 'An item without a content type was not filed under other');
 			});
+			await test('two followed libraries with a custom category of the same name tell them apart in the menu', async () => {
+				const films = { id: '1'.repeat(32), name: 'Films', networkID: 'a', networkName: 'Home' };
+				const otherFilms = { id: '2'.repeat(32), name: 'Films', networkID: 'b', networkName: 'Club' };
+				const music = { id: '3'.repeat(32), name: 'Music', networkID: 'a', networkName: 'Home' };
+				const all = [films, otherFilms, music];
+				assert(libraryCategoryLabel(films, all) === 'Films (Home)', `Label: ${libraryCategoryLabel(films, all)}`);
+				assert(libraryCategoryLabel(otherFilms, all) === 'Films (Club)', `Label: ${libraryCategoryLabel(otherFilms, all)}`);
+				assert(libraryCategoryLabel(music, all) === 'Music', `A unique name got a network: ${libraryCategoryLabel(music, all)}`);
+			});
 		} finally {
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 3 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 4 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
