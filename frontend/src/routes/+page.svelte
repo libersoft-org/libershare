@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { createNavigation, breadcrumbItems, setContentElement, confirmDialog, hideConfirmDialog } from '../scripts/navigation.ts';
+	import { createNavigation, breadcrumbItems, setContentElement, confirmDialog, hideConfirmDialog, resetComponentNavigation } from '../scripts/navigation.ts';
 	import { confirmDialogs } from '../scripts/menu.ts';
 	import { productName } from '@shared';
 	import { startInput } from '../scripts/input/input.ts';
@@ -104,6 +104,10 @@
 		// Call onConnected when backend connects
 		const unsubscribe = connected.subscribe(isConnected => {
 			if (isConnected) onConnected();
+			// Without a backend the page content unmounts, and on reconnect the menu page starts again
+			// from its first screen. A sub-page open at the drop (a running LISH creation, a file
+			// browser) is gone, so its breadcrumb step and Back handler must go too.
+			else resetComponentNavigation();
 		});
 		return unsubscribe;
 	});

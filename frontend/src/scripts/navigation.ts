@@ -1,6 +1,6 @@
 import { writable, derived, get, type Writable, type Readable } from 'svelte/store';
 import { menuStructure, type MenuItem, type MenuAction, type MenuStructure } from './menu.ts';
-import { executeBackHandler } from './focus.ts';
+import { executeBackHandler, clearBackHandlers } from './focus.ts';
 import { t } from './language.ts';
 // Breadcrumb item with source tracking
 export interface BreadcrumbItem {
@@ -44,6 +44,16 @@ export function popBreadcrumb(): void {
 // Reset all breadcrumbs
 export function resetBreadcrumb(): void {
 	breadcrumbStore.set([]);
+}
+
+/**
+ * Drop the breadcrumb steps and Back handlers that page components added, and keep the menu path.
+ * For when the page content unmounts with a sub-page still open: the sub-page never exits, so its
+ * step and handler would point at a screen that is gone.
+ */
+export function resetComponentNavigation(): void {
+	breadcrumbStore.update(items => items.filter(item => item.source !== 'component'));
+	clearBackHandlers();
 }
 
 // @deprecated - use setMenuBreadcrumb internally

@@ -14,6 +14,11 @@ export function popBackHandler(): BackHandler | undefined {
 	return backStack.pop();
 }
 
+/** Forget every registered Back handler, e.g. when the components that pushed them are gone. */
+export function clearBackHandlers(): void {
+	backStack.length = 0;
+}
+
 export function hasBackHandler(): boolean {
 	return backStack.length > 0;
 }

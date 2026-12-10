@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Navigation after a lost backend connection</title>
+	<pre id="results">Running...</pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import { translations, t } from '/src/scripts/language.ts';
+		import { wsClient, connected } from '/src/scripts/ws-client.ts';
+		import { navigateTo, breadcrumbItems } from '/src/scripts/navigation.ts';
+		import { hasBackHandler } from '/src/scripts/focus.ts';
+		import { stopInput } from '/src/scripts/input/input.ts';
+		import Page from '/src/routes/+page.svelte';
+
+		const root = document.querySelector('#page');
+		const results = [];
+		const dataPath = '/home/user/large.bin';
+		const pending = () => new Promise(() => {});
+		const originalCall = wsClient.call;
+		// The real socket must not report its own connection changes while the test drives `connected`.
+		wsClient.stopReconnect();
+		wsClient.call = async (method, params) => {
+			if (method === 'fs.exists') return { exists: params.path === dataPath, type: 'file' };
+			if (method === 'fs.info') return { platform: 'linux', separator: '/', home: '/home/user', roots: ['/'], localFilesystem: true };
+			if (method === 'fs.list') return { path: params.path ?? '/home/user', entries: [] };
+			if (method === 'events.subscribe' || method === 'events.unsubscribe') return true;
+			if (method === 'lishs.stopCreate') return { success: true };
+			// The creation and the startup loads stay pending: the connection drops while they run.
+			return pending();
+		};
+		async function settle() {
+			await tick();
+			await new Promise(resolve => setTimeout(resolve, 50));
+			await tick();
+		}
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		async function test(name, action) {
+			try {
+				await action();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			}
+		}
+		function button(container, text) {
+			return [...root.querySelectorAll(`${container} .button`)].find(element => element.textContent.trim() === text);
+		}
+		async function dropConnection() {
+			connected.set(false);
+			await settle();
+			assert(!root.querySelector('.page'), 'The page content stayed mounted without a backend');
+			connected.set(true);
+			await settle();
+		}
+		let page;
+		try {
+			await new Promise(resolve => {
+				const unsubscribe = translations.subscribe(value => {
+					if (value.lish?.create?.progress)
+						queueMicrotask(() => {
+							unsubscribe();
+							resolve();
+						});
+				});
+			});
+			const label = key => get(t)(key);
+			const menuPath = [label('common.home'), label('downloads.title'), label('common.createLISH')];
+			const trail = () => get(breadcrumbItems).join(' > ');
+			page = mount(Page, { target: root });
+			connected.set(true);
+			await settle();
+			navigateTo('downloads');
+			await settle();
+			navigateTo('create-lish');
+			await settle();
+
+			await test('a creation cut off by a lost connection leaves no creating step over the form', async () => {
+				// The path rows: the data, then the .lish file (its default comes from the settings, which never load here).
+				const [dataInput, lishInput] = [...root.querySelectorAll('.create .row input')];
+				for (const [input, value] of [
+					[dataInput, dataPath],
+					[lishInput, '/home/user/large.lish'],
+				]) {
+					input.value = value;
+					input.dispatchEvent(new Event('input', { bubbles: true }));
+				}
+				await settle();
+				button('.create', label('common.createLISH')).click();
+				await settle();
+				assert(root.querySelector('.progress-page'), 'The progress page did not open');
+				assert(trail() === [...menuPath, label('lish.create.progress.title')].join(' > '), `During the creation: ${trail()}`);
+				await dropConnection();
+				assert(root.querySelector('.create') && !root.querySelector('.progress-page'), 'The form is not back after the reconnect');
+				assert(trail() === menuPath.join(' > '), `After the reconnect: ${trail()}`);
+				assert(!hasBackHandler(), 'A Back handler of the closed progress page is still registered');
+			});
+			await test('a file browser dialog open at the drop leaves no step behind', async () => {
+				root.querySelector('.create .row .button').click();
+				await settle();
+				assert(trail() === [...menuPath, label('lish.create.dataPath')].join(' > '), `In the file browser: ${trail()}`);
+				button('.directory-actions', label('common.newDirectory')).click();
+				await settle();
+				assert(trail() === [...menuPath, label('lish.create.dataPath'), label('common.newDirectory')].join(' > '), `In the dialog: ${trail()}`);
+				await dropConnection();
+				assert(root.querySelector('.create'), 'The form is not back after the reconnect');
+				assert(trail() === menuPath.join(' > '), `After the reconnect: ${trail()}`);
+				assert(!hasBackHandler(), 'A Back handler of the closed file browser is still registered');
+			});
+			await test('Back after the reconnect leaves the form in one step', async () => {
+				root.querySelector('.header .button').click();
+				await settle();
+				assert(trail() === menuPath.slice(0, 2).join(' > '), `After Back: ${trail()}`);
+			});
+		} finally {
+			if (page) await unmount(page);
+			stopInput();
+			wsClient.call = originalCall;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 3 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>
