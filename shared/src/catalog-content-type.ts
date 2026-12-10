@@ -1,4 +1,4 @@
-import { type ILISH } from '@shared';
+import { type ILISH } from './lish.ts';
 
 /** Category of a library item when the publisher gives none; anything unknown is `other`. */
 export type CatalogContentType = 'video' | 'audio' | 'image' | 'document' | 'archive' | 'software' | 'other';

@@ -1,8 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, isDerivedLISHID, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogCategory, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
+import { CATALOG_GRANTABLE_ROLES, CATALOG_LIMITS, CATALOG_VIA_GENESIS, CodedError, ErrorCodes, isDerivedLISHID, suggestContentType, validateStableLISHShape, type CatalogGrantableRole, type CatalogRole, type ICatalogCategory, type ICatalogItem, type ICatalogItemMetadata, type ICatalogItemPage, type ICatalogPutBody, type ICatalogRole, type ICatalogSyncStatus, type IImageRef, type IStoredLISH, type LISHid, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
 import { CATALOG_REPORT_LIMITS } from '../catalog/catalog-limits.ts';
 import { catalogManifestHash } from '../catalog/catalog-event.ts';
-import { suggestContentType } from '../catalog/catalog-content-type.ts';
 import { type CatalogService } from '../catalog/catalog-service.ts';
 import { extendCatalogImageReservations, getCatalogEntry, getCatalogImage, listCatalogCategories, listCatalogRoles, releaseCatalogImageReservations, searchCatalogEntries, type CatalogEntryRow, type CatalogKey } from '../db/catalog.ts';
 import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';

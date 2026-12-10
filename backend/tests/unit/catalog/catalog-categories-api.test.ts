@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { ErrorCodes, type IStoredLISH } from '@shared';
+import { ErrorCodes, suggestContentType, type IStoredLISH } from '@shared';
 import { initCatalogHandlers } from '../../../src/api/catalog.ts';
-import { suggestContentType } from '../../../src/catalog/catalog-content-type.ts';
 import { catalogGenesisHash } from '../../../src/catalog/catalog-event.ts';
 import { CatalogService } from '../../../src/catalog/catalog-service.ts';
 import { initCatalogTables, setCatalogSyncState } from '../../../src/db/catalog.ts';

@@ -87,6 +87,7 @@ export function isCompressed(filePath: string): boolean {
 export * from './lish.ts';
 export * from './lish-signature.ts';
 export * from './catalog.ts';
+export * from './catalog-content-type.ts';
 
 // API client
 export { API, type IRpcClient, type IWsClient } from './api.ts';

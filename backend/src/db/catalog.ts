@@ -1,8 +1,7 @@
 import { type Database } from 'bun:sqlite';
 import { CATALOG_IMAGE_LIMITS } from '../catalog/catalog-limits.ts';
-import { CATALOG_CONTENT_TYPES } from '../catalog/catalog-content-type.ts';
 import { createHash } from 'node:crypto';
-import { CATALOG_DOMAIN } from '@shared';
+import { CATALOG_CONTENT_TYPES, CATALOG_DOMAIN } from '@shared';
 import { CATALOG_REPORT_TABLES, initCatalogReportTables } from './catalog-reports.ts';
 
 /**

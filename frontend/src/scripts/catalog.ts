@@ -1,10 +1,10 @@
 import { readable, writable, type Readable, type Writable } from 'svelte/store';
-import { CATALOG_IMAGE_MIMES, CodedError, ErrorCodes, type ICatalogCategory, type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
+import { CATALOG_CONTENT_TYPES, CATALOG_IMAGE_MIMES, CodedError, ErrorCodes, type ICatalogCategory, type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
 import { api } from './api.ts';
 import { connected } from './ws-client.ts';
 
 /** Categories an item can be filed under, in menu order (`all` is only a filter). */
-export const LIBRARY_CATEGORIES: readonly string[] = ['video', 'audio', 'image', 'document', 'archive', 'software', 'other'];
+export const LIBRARY_CATEGORIES: readonly string[] = CATALOG_CONTENT_TYPES;
 
 /** Increases whenever the backend reports a changed library, so open views reload. */
 export const catalogRevision: Writable<number> = writable(0);
