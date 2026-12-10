@@ -209,6 +209,8 @@ function listen(): void {
 	let interrupted: string | undefined;
 	connected.subscribe(isConnected => {
 		if (isConnected) {
+			// The backend sends an event only to a client that asked for it, and every connection starts without.
+			api.subscribe('media:stalled', 'media:ended').catch(() => {});
 			if (interrupted !== undefined) addNotification(tt('player.interrupted', { name: interrupted }), 'warning');
 			interrupted = undefined;
 			return;

@@ -35,7 +35,7 @@ const fakeApi = {
 	},
 	call: async () => [],
 	on: (event: string, handler: EventHandler) => handlers.set(event, handler),
-	subscribe: () => undefined,
+	subscribe: async () => true,
 };
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));

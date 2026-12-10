@@ -10,8 +10,8 @@
 		import { get } from 'svelte/store';
 		import { currentLanguage, translations, t } from '/src/scripts/language.ts';
 		import { emit } from '/src/scripts/areas.ts';
-		import { wsClient } from '/src/scripts/ws-client.ts';
-		import { player, nativeState, playerStored } from '/src/scripts/player.ts';
+		import { connected, wsClient } from '/src/scripts/ws-client.ts';
+		import { player, nativeState, playerStored, playFile } from '/src/scripts/player.ts';
 		import { notifications } from '/src/scripts/notifications.ts';
 		import PlayerHost from '/src/components/Player/PlayerHost.svelte';
 
@@ -271,11 +271,31 @@
 				assert(get(player) === null, 'The player stayed open');
 				assert(last('player_close'), 'The app was not told to close its player');
 			});
+			await test('the player asks for its events (waiting for a source, ended) on every connection', async () => {
+				const calls = [];
+				wsClient.call = async (method, params) => {
+					calls.push({ method, params });
+					if (method === 'media.open') throw new Error('no session in this test');
+					return true;
+				};
+				const subscribed = () => calls.filter(call => call.method === 'events.subscribe' && call.params.events.includes('media:stalled') && call.params.events.includes('media:ended')).length;
+				connected.set(true);
+				await playFile('example-lish-id', 0, 'stream', 'Example').catch(() => {});
+				await settle();
+				assert(subscribed() === 1, `Subscribed ${subscribed()} times on the first connection`);
+				// A reconnect starts without subscriptions on the backend: the player asks again.
+				connected.set(false);
+				await settle();
+				connected.set(true);
+				await settle();
+				assert(subscribed() === 2, `Subscribed ${subscribed()} times after a reconnect`);
+				wsClient.call = async () => true;
+			});
 		} finally {
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 11 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 12 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
