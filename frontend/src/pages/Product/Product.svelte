@@ -13,6 +13,8 @@
 	import UnverifiedLISHDialog from '../../components/Dialog/UnverifiedLISHDialog.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
+	import Select from '../../components/Input/Select.svelte';
+	import SelectOption from '../../components/Input/SelectOption.svelte';
 	import ProductFile from './ProductFile.svelte';
 	interface Props {
 		areaID: string;
@@ -108,7 +110,7 @@
 		}
 	}
 
-	/** Name of a custom category of this library, or the translated automatic one. */
+	/** Name of a custom category of this library, or the translated predefined one. */
 	function categoryLabel(key: string): string {
 		return customCategories.find(custom => custom.id === key)?.name ?? (LIBRARY_CATEGORIES.includes(key) ? $t(`library.category.${key}`) : key);
 	}
@@ -120,11 +122,6 @@
 		category = itemCategory(item);
 		images = [...(item.images ?? [])];
 		editing = true;
-	}
-
-	function nextCategory(): void {
-		const options = [...LIBRARY_CATEGORIES, ...customCategories.map(custom => custom.id)];
-		category = options[(options.indexOf(category) + 1) % options.length]!;
 	}
 
 	async function save(): Promise<void> {
@@ -416,9 +413,14 @@
 				<Input bind:value={name} label={$t('library.product.name')} position={[0, actionsRow + 1]} />
 				<Input bind:value={description} label={$t('library.product.description')} multiline rows={4} position={[0, actionsRow + 2]} />
 				<Input bind:value={tags} label={$t('library.product.tags')} position={[0, actionsRow + 3]} />
-				<div class="actions">
-					<Button label={`${$t('library.product.category')}: ${categoryLabel(category)}`} position={[0, actionsRow + 4]} onConfirm={nextCategory} />
-				</div>
+				<Select bind:value={category} label={$t('library.product.category')} position={[0, actionsRow + 4]}>
+					{#each LIBRARY_CATEGORIES as key (key)}
+						<SelectOption value={key} label={$t(`library.category.${key}`)} />
+					{/each}
+					{#each customCategories as custom (custom.id)}
+						<SelectOption value={custom.id} label={custom.name} />
+					{/each}
+				</Select>
 				<div class="actions">
 					<input bind:this={fileInput} type="file" accept={IMAGE_ACCEPT} hidden onchange={event => void addImage((event.currentTarget as HTMLInputElement).files?.[0])} />
 					<Button label={$t('library.product.addImage')} position={[0, actionsRow + 5]} disabled={busy || images.length >= CATALOG_LIMITS.maxImages} onConfirm={() => fileInput?.click()} />
