@@ -1,18 +1,16 @@
 # LISH network structure format specification
 
 **Created**: 29 October 2025
-**Last update**: 2 November 2026
+**Last update**: 10 December 2026
 
 ## Overview
 
-LISH network structure format describes a single LISH file sharing network: its identity, its owner, the bootstrap peers its owner publishes and a name and description. Users share network definitions to let others join. Every definition is signed by the network owner, and every node checks the signature and the network ID each time it loads one.
+LISH network structure format describes a single LISH file sharing network: its identity, its owner, its bootstrap peers and a name and description. Users share network definitions to let others join. Every node checks that the network ID follows from the owner each time it loads a definition.
 
 ## Features
 
 - Network ID derived from the owner's Peer ID and a random salt, so nobody else can found a network with the same ID
-- Owner's Ed25519 signature over the whole definition
-- Versioned definitions: the owner signs a new version with a higher `seq`
-- Bootstrap peers published by the owner; each node may add its own local bootstrap peers, which are never part of the definition
+- Name, description and bootstrap peers are not signed: any member may edit them in its copy and share that copy
 - Support for IPv4, IPv6 and DNS-based multiaddrs
 
 ## Representation
@@ -29,10 +27,8 @@ interface ILISHNetwork {
 	salt: string; // 16 random bytes, base64url without padding (required)
 	name: string; // Network name, 1 to 1024 bytes of UTF-8 (required)
 	description?: string; // Free-form text, at most 16384 bytes; left out when empty (optional)
-	bootstrapPeers: string[]; // Bootstrap multiaddrs published by the owner, at most 64 (required, may be empty)
+	bootstrapPeers: string[]; // Bootstrap multiaddrs, at most 64 (required, may be empty)
 	created: string; // ISO 8601 timestamp in UTC of the founding (required)
-	seq: number; // Version of the definition, starting at 1 (required)
-	sig: string; // Owner's Ed25519 signature, base64url without padding (required)
 }
 ```
 
@@ -46,28 +42,19 @@ networkID = hex(SHA-256("libershare/lishnet-id/v1\n" + canonicalJSON({ owner, sa
 
 `canonicalJSON` is the canonical JSON of the manifest signatures (keys sorted by UTF-16 code units, no whitespace, strings and safe integers only). The salt is random, never a clock or a counter: the same owner founds a new network with a new ID every time. The owner and the salt are fixed for the life of the network; changing the owner means founding another network.
 
-## Signature
+## Checks
 
-```
-sig = Ed25519(owner key, "libershare/lishnet/v1\n" + canonicalJSON(definition without sig))
-```
+A node accepts a definition only when, in this order: the shape is exactly the structure above, `owner` is a canonical Ed25519 Peer ID, and `networkID` equals the derivation from `owner` and `salt`. This applies to every way a definition comes in: import from a file or URL, the API, a reorder of the network list, and loading from the node's own database at start. A stored network whose definition does not pass is listed but never joined.
 
-An empty description is left out of the signed object. The bootstrap list must already be in its stored form (trimmed, no blank entries, one entry per address), since a list a node would rewrite could never verify again.
+The bootstrap list is stored trimmed, without blank entries and with one entry per address, whatever form it came in.
 
-A node accepts a definition only when, in this order: the shape is exactly the structure above, `owner` is a canonical Ed25519 Peer ID, `networkID` equals the derivation from `owner` and `salt`, and `sig` verifies with the owner's key. This applies to every way a definition comes in: import from a file or URL, the API, a reorder of the network list, and loading from the node's own database at start. A stored network whose definition does not verify is listed but never joined.
+## Editing
 
-## Versions
-
-Only the owner can change the name, the description or the published bootstrap peers. The node of the owner signs a new version with `seq` increased by one. When a node imports a definition of a network it already has:
-
-- a higher `seq` replaces the stored definition (the node's local bootstrap peers stay);
-- the same `seq` with the same signed content changes nothing;
-- the same `seq` with other signed content is refused as a conflict;
-- a lower `seq` is refused as an older version.
+Any node may change the name, the description and the bootstrap peers of its copy; the owner, the salt and so the ID stay as they are. Importing a definition of a network the node already has replaces those three fields with the imported ones.
 
 ## Bootstrap peers
 
-Bootstrap peers are initial connection points for discovering other peers in the network, written as [**libp2p multiaddrs**](https://docs.libp2p.io/concepts/fundamentals/addressing/). The owner publishes them in the definition. Any member may add more for itself; those stay on that node, are dialed together with the published ones and are never exported.
+Bootstrap peers are initial connection points for discovering other peers in the network, written as [**libp2p multiaddrs**](https://docs.libp2p.io/concepts/fundamentals/addressing/). A member who adds its own exports them with the definition.
 
 **Multiaddr format examples**:
 
@@ -86,16 +73,13 @@ Bootstrap peers are initial connection points for discovering other peers in the
 	"name": "Research Lab Network",
 	"description": "Private network for research collaboration",
 	"bootstrapPeers": ["/ip4/192.0.2.10/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo"],
-	"created": "2026-11-02T10:00:00.000Z",
-	"seq": 1,
-	"sig": "<86 base64url characters>"
+	"created": "2026-11-02T10:00:00.000Z"
 }
 ```
 
-The ID and the signature in this example are placeholders; a real definition is created by a running node (the network list in the app, the `lishnets.create` API call or `makenet.sh`), because only that node holds the owner's private key.
+The ID in this example is a placeholder; a real definition is created by a running node (the network list in the app, the `lishnets.create` API call or `makenet.sh`), whose Peer ID becomes the owner.
 
 ## Notes
 
 - All timestamps use ISO 8601 format in UTC (e.g. "2026-11-02T10:00:00.000Z")
-- A definition does not prove who runs the network's peers: whoever receives a `.lishnet` from someone else joins that person's network. The signature only guarantees that the definition is the owner's and was not edited on the way.
-- Losing the owner's key means no new version can ever be signed; members keep using the last one.
+- A definition does not prove who runs the network's peers: whoever receives a `.lishnet` from someone else joins that person's network. The ID only guarantees who founded it; the name, the description and the bootstrap peers are whatever the sender put in.

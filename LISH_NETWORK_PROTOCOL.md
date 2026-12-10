@@ -33,7 +33,7 @@ Peers with a public address may additionally run a **circuit relay server** and 
 
 ### Networks and topics
 
-A **network** (lishnet) is defined by the [**LISH network structure format**](./LISH_NETWORK_FORMAT.md): an identifier derived from the owner's Peer ID and a random salt, a name, bootstrap peer multiaddrs and the owner's signature over all of it. Every node checks the identifier and the signature whenever it loads a definition. Joining a network means subscribing to its gossipsub topic:
+A **network** (lishnet) is defined by the [**LISH network structure format**](./LISH_NETWORK_FORMAT.md): an identifier derived from the owner's Peer ID and a random salt, a name and bootstrap peer multiaddrs. Every node checks the identifier whenever it loads a definition. Joining a network means subscribing to its gossipsub topic:
 
 ```
 lish/<networkID>
