@@ -85,7 +85,12 @@ describe('MediaSessions reads', () => {
 		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'save' });
 		expect(t.sessions.status(s.sessionID)).toMatchObject({ stored: [[0, 4]], canFetch: true });
 		await t.store(2);
-		expect(t.sessions.status(s.sessionID)).toMatchObject({ stored: [[0, 4], [8, 10]] });
+		expect(t.sessions.status(s.sessionID)).toMatchObject({
+			stored: [
+				[0, 4],
+				[8, 10],
+			],
+		});
 		await t.store(1);
 		expect(t.sessions.status(s.sessionID)).toMatchObject({ stored: [[0, 10]] });
 		t.calls.peers = 0;
