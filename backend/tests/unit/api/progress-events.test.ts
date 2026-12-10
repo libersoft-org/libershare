@@ -162,6 +162,32 @@ describe('coalesced progress events', () => {
 		expect(sent).toEqual([[{ type: 'chunk', path: 'a', current: 1 }], [{ type: 'chunk', path: 'a', current: 2 }]]);
 	});
 
+	// A send from the timer has no caller to take its error; it must not reach the process.
+	it('keep going when a send from the timer fails', async () => {
+		const sent: Event[][] = [];
+		let failNext = false;
+		const sink = coalesceProgress<Event>(
+			events => {
+				if (failNext) {
+					failNext = false;
+					throw new Error('connection gone');
+				}
+				sent.push(([] as Event[]).concat(events));
+			},
+			event => (event.type === 'chunk' ? event.path : undefined),
+			undefined,
+			40
+		);
+		sink({ type: 'chunk', path: 'a', current: 1 });
+		failNext = true;
+		sink({ type: 'chunk', path: 'a', current: 2 });
+		await Bun.sleep(150);
+		// The failed value is gone, and the sink still works.
+		sink({ type: 'chunk', path: 'a', current: 3 });
+		sink.flush();
+		expect(sent).toEqual([[{ type: 'chunk', path: 'a', current: 1 }], [{ type: 'chunk', path: 'a', current: 3 }]]);
+	});
+
 	it('pass on what is still held back when the work ends, also when it fails', async () => {
 		for (const fails of [false, true]) {
 			const { sent, sink } = recorder();

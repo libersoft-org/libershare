@@ -43,6 +43,14 @@ export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (ev
 		lastSent = now();
 		send(events.length === 1 ? events[0]! : events);
 	};
+	// A send from the timer has no caller to take its error, so one would end the process.
+	const flushFromTimer = (): void => {
+		try {
+			flush();
+		} catch (error) {
+			console.warn('[API] A held progress event could not be sent:', (error as Error)?.message ?? error);
+		}
+	};
 	const push = (event: T): void => {
 		const item = itemOf(event);
 		if (item === undefined && !waits(event)) {
@@ -59,7 +67,7 @@ export function coalesceProgress<T>(send: (events: T | T[]) => void, itemOf: (ev
 		const waited = now() - lastSent;
 		if (held.length >= PROGRESS_BATCH_MAX || waited >= intervalMs) flush();
 		// Never longer than one interval, whatever the clock says.
-		else timer ??= setTimeout(flush, Math.min(intervalMs, Math.max(0, intervalMs - waited)));
+		else timer ??= setTimeout(flushFromTimer, Math.min(intervalMs, Math.max(0, intervalMs - waited)));
 	};
 	return Object.assign(push, { flush });
 }
