@@ -2,7 +2,7 @@
 	import { productName } from '@shared';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
-	import { toggleFullscreen } from '../../scripts/fullscreen.ts';
+	import { toggleFullscreen } from '../../scripts/input/keyboard.ts';
 	import Button from '../../components/Buttons/Button.svelte';
 	interface Props {
 		areaID: string;

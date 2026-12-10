@@ -2,7 +2,7 @@
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { get, writable } from 'svelte/store';
 	import { activateArea, activeArea, inputCount } from '../../scripts/areas.ts';
-	import { toggleFullscreen } from '../../scripts/fullscreen.ts';
+	import { toggleFullscreen } from '../../scripts/input/keyboard.ts';
 	import { currentLanguage, t } from '../../scripts/language.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea, type NavAction, type NavPos } from '../../scripts/navArea.svelte.ts';

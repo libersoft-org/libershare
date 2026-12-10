@@ -10,6 +10,7 @@ app/tauri.linux.conf.json
 # The player's libraries are built outside the repository and copied in for packaging
 app/media-libs/dist/
 app/tauri.media.conf.json
+app/Info.plist
 **/*.crt
 **/*.key
 frontend/.svelte-kit/
