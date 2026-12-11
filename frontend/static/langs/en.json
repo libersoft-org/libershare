@@ -764,6 +764,8 @@
 		"hideNameFilter": "Hide name filter",
 		"filterPattern": "Filter",
 		"enterFilterPattern": "Enter filter (e.g. *.txt, *.jpg)",
+		"loadingProgress": "Read {done} of {total} items",
+		"loadingShowing": "Showing {total} items…",
 		"loadDirectoryFailed": "Failed to load directory",
 		"permissionDenied": "Permission denied — cannot access this directory",
 		"deleteDirectoryFailed": "Failed to delete directory",

@@ -128,8 +128,9 @@ class FsAPI {
 		return this.client.call<FsInfo>('fs.info');
 	}
 
-	list(path?: string): Promise<FsListResult> {
-		return this.client.call<FsListResult>('fs.list', { path });
+	/** With `requestID`, a long listing reports `fs.list:progress` events carrying that ID to this client. */
+	list(path?: string, requestID?: string): Promise<FsListResult> {
+		return this.client.call<FsListResult>('fs.list', requestID === undefined ? { path } : { path, requestID });
 	}
 
 	async readText(path: string): Promise<string> {

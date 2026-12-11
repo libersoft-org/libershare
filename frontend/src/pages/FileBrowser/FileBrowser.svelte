@@ -10,8 +10,8 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { pushBreadcrumb, popBreadcrumb } from '../../scripts/navigation.ts';
 	import { api } from '../../scripts/api.ts';
-	import { getParentPath, loadDirectoryFromAPI, createParentEntry, isAtRoot, getCurrentDirName, buildDirectoryActions, buildFilterActions, deleteFileOrDirectory, createDirectory, openFile, renameFile, getFileSystemInfo, joinPathWithSeparator, getFileActions, type LoadDirectoryOptions } from '../../scripts/fileBrowser.ts';
-	import { scrollToElement, formatSize } from '../../scripts/utils.ts';
+	import { getParentPath, loadDirectoryFromAPI, cachedListing, directoryResult, createParentEntry, isAtRoot, getCurrentDirName, buildDirectoryActions, buildFilterActions, deleteFileOrDirectory, createDirectory, openFile, renameFile, getFileSystemInfo, joinPathWithSeparator, getFileActions, type ListProgress, type LoadDirectoryOptions, type LoadDirectoryResult } from '../../scripts/fileBrowser.ts';
+	import { formatSize } from '../../scripts/utils.ts';
 	import { type StorageItemData } from '../../scripts/storage.ts';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
@@ -73,11 +73,21 @@
 	let showActions = $state(false);
 	let actionsScope: ReturnType<typeof NavScope> | undefined = $state();
 	let showFilterPanel = $state(false);
-	let itemElements: HTMLElement[] = $state([]);
+	// Only the rows near the viewport are in the DOM; a folder can hold tens of thousands of entries.
+	// shortcut: the list is as tall as all rows, so past the browser's element height limit (hundreds of thousands of rows) its end cannot be scrolled to; page the listing then.
+	const OVERSCAN_ROWS = 10;
+	let itemsEl: HTMLElement | undefined = $state();
+	let rowHeight = $state(0);
+	let listScrollTop = $state(0);
+	let listHeight = $state(0);
 	let currentPath = $state<string>('');
 	let parentPath = $state<string | null>(null);
 	let items = $state<StorageItemData[]>([]);
 	let loading = $state(true);
+	/** How far the listing being waited for got; null until the backend reports, which only a long listing does. */
+	let loadProgress = $state<ListProgress | null>(null);
+	/** Counts folder loads; only the latest one may show what it read. */
+	let loadRequest = 0;
 	// Type-ahead search
 	let typeAheadBuffer = $state('');
 	let typeAheadTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -128,11 +138,32 @@
 		return items.filter(item => item.name === '..' || item.name.toLowerCase().includes(q));
 	});
 	let selectedItem = $derived(filteredItems[selectedIndex]);
+	// A list that is not height-limited by its page reports its whole content as its height.
+	let visibleRows = $derived(rowHeight ? Math.ceil(Math.min(listHeight, window.innerHeight) / rowHeight) : 50);
+	// Always an even row: the table stripes its rows by their place among the drawn ones, so a row keeps its stripe only while an even number of rows is left out above it.
+	let firstRow = $derived(rowHeight ? Math.max(0, Math.min(filteredItems.length - 1, Math.floor(listScrollTop / rowHeight)) - OVERSCAN_ROWS) & ~1 : 0);
+	let lastRow = $derived(Math.min(filteredItems.length, firstRow + visibleRows + 2 * OVERSCAN_ROWS));
+
+	// Rows are sized in vh, so their height is read from the first one drawn, again after a resize.
+	$effect(() => {
+		void listHeight;
+		const row = !loading && filteredItems.length > 0 ? itemsEl?.querySelector('.row') : null;
+		if (!row || !itemsEl) return;
+		const height = row.getBoundingClientRect().height;
+		const resized = height !== rowHeight;
+		rowHeight = height;
+		// The list may have been cut short or replaced without a scroll event.
+		listScrollTop = itemsEl.scrollTop;
+		// The scroll position stands for a row only at the height it was set with: unknown for the first folder, other after a resize.
+		if (resized) tick().then(scrollToSelected);
+	});
 
 	function handleNameFilterChange(_value: string): void {
 		// nameFilter is bound; just reset selection on filter change
 		selectedIndex = 0;
 		showActions = false;
+		// A shorter list is otherwise left scrolled to where the longer one was cut.
+		tick().then(scrollToSelected);
 	}
 	// Directory toolbar actions
 	let directoryActions = $derived(buildDirectoryActions($t, filesOnly, showAllFiles, fileFilter, fileFilterName, selectDirectoryButton, customFilter ?? undefined, currentPath, showNameFilter, !!onShare));
@@ -140,8 +171,14 @@
 	let filterActions = $derived(buildFilterActions($t, fileFilter, fileFilterName, customFilter ?? undefined));
 	let showCustomFilterDialog = $state(false);
 
-	async function loadDirectory(path?: string, selectName?: string): Promise<void> {
-		loading = true;
+	/**
+	 * Load a folder. With `useCache`, a folder this page read before shows at once; read more than ten seconds ago
+	 * (`LISTING_FRESH_MS`), it is read again behind it and the rows change only if the folder did.
+	 * Changes made here (new, renamed, deleted entries) load without it, so they never show the listing
+	 * from before.
+	 */
+	async function loadDirectory(path?: string, selectName?: string, useCache = false): Promise<void> {
+		const request = ++loadRequest;
 		error = null;
 		// Reset name filter when navigating to a different directory
 		nameFilter = '';
@@ -150,25 +187,28 @@
 			currentPath = path;
 			parentPath = getParentPath(path, separator);
 		}
+		const options: LoadDirectoryOptions = { directoriesOnly: directoriesOnly, filesOnly, fileFilter: activeFilter };
+		const cached = useCache ? cachedListing(path) : undefined;
+		if (cached) showDirectory(directoryResult(cached.result, separator, options), selectName);
+		loading = !cached;
+		loadProgress = null;
+		if (cached?.fresh) return;
 		try {
-			const options: LoadDirectoryOptions = { directoriesOnly: directoriesOnly, filesOnly, fileFilter: activeFilter };
-			const result = await loadDirectoryFromAPI(path, separator, options);
+			const result = await loadDirectoryFromAPI(path, separator, options, progress => {
+				if (request === loadRequest) loadProgress = progress;
+			});
+			if (request !== loadRequest) return;
 			if (result.permissionDenied) {
 				addNotification($t('fileBrowser.permissionDenied'));
 				if (parentPath !== null) await loadDirectory(parentPath);
 				return;
 			}
-			currentPath = result.path;
-			parentPath = result.parentPath;
-			items = result.items;
-			// Select specific item by name, or default to first
-			if (selectName) {
-				const idx = result.items.findIndex(e => e.name === selectName);
-				selectedIndex = idx >= 0 ? idx : 0;
-			} else selectedIndex = 0;
-			// Scroll to selection after DOM updates (needed when returning to parent dir)
-			tick().then(() => scrollToSelected());
+			// Read again behind a cached listing: keep the row the user is on, and leave the rows alone if nothing changed.
+			if (cached) {
+				if (!sameRows(items, result.items)) showDirectory(result, filteredItems[selectedIndex]?.name);
+			} else showDirectory(result, selectName);
 		} catch (e: any) {
+			if (request !== loadRequest) return;
 			error = withDetail($t('fileBrowser.loadDirectoryFailed'), translateError(e));
 			// Even on error, provide ".." entry to navigate up if we have a parent path
 			// Don't show ".." at root level (Linux "/" or empty path, Windows drive list)
@@ -177,12 +217,33 @@
 				selectedIndex = 0;
 			} else items = [];
 		} finally {
-			loading = false;
+			if (request === loadRequest) loading = false;
 		}
 	}
 
+	/** Show the rows of a folder and select `selectName`, or the first row, among the rows the name filter leaves. */
+	function showDirectory(result: LoadDirectoryResult, selectName?: string): void {
+		currentPath = result.path;
+		parentPath = result.parentPath;
+		items = result.items;
+		// The selection counts the rows the name filter shows; one typed while the folder was read again still applies.
+		const idx = selectName ? filteredItems.findIndex(e => e.name === selectName) : -1;
+		selectedIndex = idx >= 0 ? idx : 0;
+		// Scroll to selection after DOM updates (needed when returning to parent dir)
+		tick().then(() => scrollToSelected());
+	}
+
+	function sameRows(a: StorageItemData[], b: StorageItemData[]): boolean {
+		return a.length === b.length && a.every((row, i) => row.name === b[i]!.name && row.type === b[i]!.type && row.size === b[i]!.size && row.modified === b[i]!.modified);
+	}
+
 	function scrollToSelected(): void {
-		scrollToElement(itemElements, selectedIndex);
+		if (!itemsEl || !rowHeight) return;
+		// A glide over rows that are not drawn shows an empty list and takes seconds in a big folder, so a far row is jumped to.
+		const drawn = selectedIndex >= firstRow && selectedIndex < lastRow;
+		itemsEl.scrollTo({ top: selectedIndex * rowHeight - (itemsEl.clientHeight - rowHeight) / 2, behavior: drawn ? 'smooth' : 'instant' });
+		// Draw the rows at the landing place now, not a frame later when the scroll event arrives.
+		if (!drawn) listScrollTop = itemsEl.scrollTop;
 	}
 
 	// Keep a scroll under a stale cursor from stealing selection. While a panel is open,
@@ -193,7 +254,14 @@
 		selectedIndex = index;
 	}
 
-	function handleItemClick(index: number): void {
+	/** The folder load the last click on a row saw; see {@link handleItemClick}. */
+	let clickedLoad = -1;
+
+	function handleItemClick(index: number, event?: MouseEvent): void {
+		// A click opens a folder, so the second click of a double click lands on the folder the first one opened,
+		// at once when that folder was read before. It belongs to the first click and does nothing.
+		if (event && event.detail > 1 && clickedLoad !== loadRequest) return;
+		clickedLoad = loadRequest;
 		activateArea(listAreaID);
 		selectedIndex = index;
 		showActions = false;
@@ -221,8 +289,8 @@
 			// If navigating to "..", select the directory we came from
 			if (item.name === '..') {
 				const currentName = getCurrentDirName(currentPath, separator);
-				await loadDirectory(item.path, currentName);
-			} else await loadDirectory(item.path);
+				await loadDirectory(item.path, currentName, true);
+			} else await loadDirectory(item.path, undefined, true);
 		}
 	}
 
@@ -230,7 +298,7 @@
 		if (parentPath !== null) {
 			// Get current directory name to select after going up
 			const currentName = getCurrentDirName(currentPath, separator);
-			await loadDirectory(parentPath || undefined, currentName);
+			await loadDirectory(parentPath || undefined, currentName, true);
 		}
 	}
 
@@ -784,15 +852,11 @@
 			fileToEdit = null;
 			await tick();
 		}
-		loadDirectory(path);
+		loadDirectory(path, undefined, true);
 	}
 
 	export function getCurrentPath(): string {
 		return currentPath;
-	}
-
-	export function getItemElements(): HTMLElement[] {
-		return itemElements;
 	}
 
 	onMount(() => {
@@ -855,8 +919,22 @@
 		font-size: 1.4vh;
 	}
 
+	/* Only some rows are drawn and each is placed by one row height, so every row is exactly that tall, whatever font its text falls back to. */
+	.items :global(.row) {
+		box-sizing: border-box;
+		height: 5.5vh;
+		overflow: hidden;
+	}
+
 	.items .loading {
 		margin: 2vh;
+	}
+
+	.loading-progress {
+		margin-top: 1.5vh;
+		text-align: center;
+		font-size: 2vh;
+		color: var(--disabled-foreground);
 	}
 
 	.type-ahead-hint {
@@ -953,19 +1031,25 @@
 								<Cell align="right" desktopOnly>{$t('common.size')}</Cell>
 								<Cell align="right" desktopOnly>{$t('localStorage.modified')}</Cell>
 							</Header>
-							<div class="items">
+							<div class="items" bind:this={itemsEl} bind:clientHeight={listHeight} onscroll={() => (listScrollTop = itemsEl?.scrollTop ?? 0)}>
 								{#if loading}
 									<div class="loading">
 										<Spinner size="8vh" />
+										{#if loadProgress}
+											<div class="loading-progress">{loadProgress.done < loadProgress.total ? $t('fileBrowser.loadingProgress', { done: loadProgress.done.toLocaleString(), total: loadProgress.total.toLocaleString() }) : $t('fileBrowser.loadingShowing', { total: loadProgress.total.toLocaleString() })}</div>
+										{/if}
 									</div>
-								{:else if error}
-									{#each filteredItems as item, index (item.id)}
-										<StorageItem bind:el={itemElements[index]} name={item.name} type={item.type} link={item.link} broken={item.broken} size={item.size} modified={item.modified} selected={(active || actionsActive) && selectedIndex === index} isLast={index === filteredItems.length - 1} onclick={() => handleItemClick(index)} onmouseenter={() => handleItemHover(index)} />
-									{/each}
 								{:else}
-									{#each filteredItems as item, index (item.id)}
-										<StorageItem bind:el={itemElements[index]} name={item.name} type={item.type} link={item.link} broken={item.broken} size={item.size} modified={item.modified} selected={(active || actionsActive) && selectedIndex === index} isLast={index === filteredItems.length - 1} onclick={() => handleItemClick(index)} onmouseenter={() => handleItemHover(index)} />
-									{/each}
+									<!-- Padding stands in for the rows above that are not drawn, so the drawn ones are counted from the first; a spacer stands in for those below, none after the last row, so it stays :last-child. -->
+									<div style:padding-top="{firstRow * rowHeight}px">
+										{#each filteredItems.slice(firstRow, lastRow) as item, offset (item.id)}
+											{@const index = firstRow + offset}
+											<StorageItem name={item.name} type={item.type} link={item.link} broken={item.broken} size={item.size} modified={item.modified} selected={(active || actionsActive) && selectedIndex === index} isLast={index === filteredItems.length - 1} onclick={event => handleItemClick(index, event)} onmouseenter={() => handleItemHover(index)} />
+										{/each}
+										{#if lastRow < filteredItems.length}
+											<div style:height="{(filteredItems.length - lastRow) * rowHeight}px"></div>
+										{/if}
+									</div>
 								{/if}
 							</div>
 						</Table>

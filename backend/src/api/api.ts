@@ -338,7 +338,7 @@ export class APIServer {
 		const _events = initEventsHandlers(() => this.getCurrentPeerCounts(), emitTo);
 		const _settings = initSettingsHandlers(this.settings);
 		const _datasets = initDatasetsHandlers(this.dataServer);
-		const _fs = initFsHandlers();
+		const _fs = initFsHandlers(undefined, undefined, emitTo);
 		this._upload = initUploadHandlers(dataDir, {}, this.importLock);
 		const _lishs = initLISHsHandlers(
 			this.dataServer,
