@@ -69,7 +69,7 @@ async function getWindowsDrives(): Promise<FsEntry[]> {
 
 interface FsHandlers {
 	info: (p: any, client?: any) => Promise<FsInfo>;
-	list: (p: { path?: string }) => Promise<FsListResult>;
+	list: (p: { path?: string; requestID?: string }, client?: any) => Promise<FsListResult>;
 	readText: (p: { path: string }) => Promise<{ content: string }>;
 	readCompressed: (p: { path: string; algorithm?: CompressionAlgorithm; prettyJSON?: boolean }) => Promise<{ content: string }>;
 	delete: (p: { path: string }) => Promise<void>;
@@ -86,12 +86,26 @@ interface FsHandlers {
  * on Windows; this many at once took about 0.3 s.
  */
 export const LIST_STAT_PARALLEL = 64;
+/** A listing this long reports how far it got; a shorter one is done before a report would show. */
+export const LIST_PROGRESS_MIN_ENTRIES = 2000;
+/** Least time between two progress reports of one listing. */
+export const LIST_PROGRESS_INTERVAL_MS = 150;
+/** What a client may name its listing with; it only comes back to that client in the progress reports. */
+const LIST_REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Progress of one `fs.list`: `done` of `total` entries statted, for the request the client named `requestID`. */
+export interface FsListProgress {
+	requestID: string;
+	done: number;
+	total: number;
+}
+
 /** Every path a browse can start from. On Windows that means probing drive letters, which touches the disk. */
 async function listRootPaths(): Promise<string[]> {
 	return isWindows ? (await getWindowsDrives()).map(d => d.path) : ['/'];
 }
 
-export function initFsHandlers(containerCheck: () => Promise<boolean> = isContainer, listRoots: () => Promise<string[]> = listRootPaths): FsHandlers {
+export function initFsHandlers(containerCheck: () => Promise<boolean> = isContainer, listRoots: () => Promise<string[]> = listRootPaths, emit?: (client: any, event: string, data: FsListProgress) => void): FsHandlers {
 	async function info(_p: any, client?: any): Promise<FsInfo> {
 		const plat = platform();
 		const roots = await listRoots();
@@ -129,7 +143,7 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 		return entry;
 	}
 
-	async function list(p: { path?: string }): Promise<FsListResult> {
+	async function list(p: { path?: string; requestID?: string }, client?: any): Promise<FsListResult> {
 		let path = p.path;
 		if (!path || path === '') {
 			if (isWindows) return { path: '', entries: await getWindowsDrives() };
@@ -146,16 +160,26 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 			throw wrapFsError(err, path);
 		}
 		const entries: any[] = new Array(dirents.length);
+		const requestID = typeof p.requestID === 'string' && LIST_REQUEST_ID.test(p.requestID) ? p.requestID : undefined;
+		const reports = emit && client && requestID !== undefined && dirents.length >= LIST_PROGRESS_MIN_ENTRIES;
 		let next = 0;
+		let done = 0;
+		let reported = 0;
 		const listedPath = path;
 		await Promise.all(
 			Array.from({ length: Math.min(LIST_STAT_PARALLEL, dirents.length) }, async () => {
 				while (next < dirents.length) {
 					const index = next++;
 					entries[index] = await describeEntry(listedPath, dirents[index]!);
+					done++;
+					if (reports && Date.now() - reported >= LIST_PROGRESS_INTERVAL_MS) {
+						reported = Date.now();
+						emit!(client, 'fs.list:progress', { requestID: requestID!, done, total: dirents.length });
+					}
 				}
 			})
 		);
+		if (reports) emit!(client, 'fs.list:progress', { requestID: requestID!, done, total: dirents.length });
 		entries.sort((a: any, b: any) => {
 			if (a.type === 'directory' && b.type !== 'directory') return -1;
 			if (a.type !== 'directory' && b.type === 'directory') return 1;
