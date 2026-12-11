@@ -148,9 +148,12 @@ export interface ListProgress {
 	total: number;
 }
 
-/** Listings kept for going back: at most this many folders and this many entries in all, the oldest dropped first. */
+/**
+ * Listings kept for going back: at most this many folders and this many entries in all, the oldest dropped
+ * first. A folder of 100 000 entries takes some 30 MB here, and the app also runs on small boards.
+ */
 const CACHE_MAX_FOLDERS = 8;
-const CACHE_MAX_ENTRIES = 400_000;
+const CACHE_MAX_ENTRIES = 200_000;
 /**
  * A kept listing younger than this is shown without reading the folder again. In and out of a folder of
  * 100 000 entries would otherwise read it on every return, 20 MB each time, and the reads pile up.
