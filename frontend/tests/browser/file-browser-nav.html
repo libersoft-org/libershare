@@ -353,11 +353,45 @@
 				for (let wait = 0; wait < 40 && items.scrollTop !== 0; wait++) await new Promise(resolve => setTimeout(resolve, 50));
 				assert(rows().length > 1 && items.scrollTop === 0, `The filtered list of ${rows().length} drawn rows is scrolled to ${items.scrollTop}`);
 			});
+			// fs.list answers when `release` is called; until then the backend reports progress of this request only.
+			const mocked = wsClient.call;
+			function holdListing(path, entries, progress) {
+				let release;
+				wsClient.call = async (method, params) => {
+					if (method !== 'fs.list' || params.path !== path) return mocked(method, params);
+					calls.push({ method, params });
+					if (progress) {
+						wsClient.receive(JSON.stringify({ event: 'fs.list:progress', data: { requestID: params.requestID, ...progress } }));
+						wsClient.receive(JSON.stringify({ event: 'fs.list:progress', data: { requestID: 'another-request', done: progress.total - 1, total: progress.total } }));
+					}
+					await new Promise(resolve => (release = resolve));
+					return { path, entries };
+				};
+				return () => release?.();
+			}
+			await test('an answer to a folder the user already left is not shown', async () => {
+				await unmount(component);
+				component = await open({ initialPath: '/home/user' });
+				const release = holdListing('/home/user/games', [{ name: 'stale.txt', path: '/home/user/games/stale.txt', type: 'file', size: 1 }]);
+				await selectRowNamed('games');
+				await press('confirmDown', 'confirmUp');
+				// Away again before games answered.
+				wsClient.call = mocked;
+				await press('back');
+				release();
+				await settle();
+				assert(
+					rows().some(row => row.textContent.includes('alpha.txt')) && !rows().some(row => row.textContent.includes('stale.txt')),
+					`Rows: ${rows()
+						.map(row => row.textContent.trim())
+						.join(', ')}`
+				);
+			});
 		} finally {
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 19 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 20 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

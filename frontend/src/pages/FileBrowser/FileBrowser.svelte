@@ -84,6 +84,8 @@
 	let parentPath = $state<string | null>(null);
 	let items = $state<StorageItemData[]>([]);
 	let loading = $state(true);
+	/** Counts folder loads; only the latest one may show what it read. */
+	let loadRequest = 0;
 	// Type-ahead search
 	let typeAheadBuffer = $state('');
 	let typeAheadTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -168,6 +170,7 @@
 	let showCustomFilterDialog = $state(false);
 
 	async function loadDirectory(path?: string, selectName?: string): Promise<void> {
+		const request = ++loadRequest;
 		loading = true;
 		error = null;
 		// Reset name filter when navigating to a different directory
@@ -180,6 +183,7 @@
 		try {
 			const options: LoadDirectoryOptions = { directoriesOnly: directoriesOnly, filesOnly, fileFilter: activeFilter };
 			const result = await loadDirectoryFromAPI(path, separator, options);
+			if (request !== loadRequest) return;
 			if (result.permissionDenied) {
 				addNotification($t('fileBrowser.permissionDenied'));
 				if (parentPath !== null) await loadDirectory(parentPath);
@@ -196,6 +200,7 @@
 			// Scroll to selection after DOM updates (needed when returning to parent dir)
 			tick().then(() => scrollToSelected());
 		} catch (e: any) {
+			if (request !== loadRequest) return;
 			error = withDetail($t('fileBrowser.loadDirectoryFailed'), translateError(e));
 			// Even on error, provide ".." entry to navigate up if we have a parent path
 			// Don't show ".." at root level (Linux "/" or empty path, Windows drive list)
@@ -204,7 +209,7 @@
 				selectedIndex = 0;
 			} else items = [];
 		} finally {
-			loading = false;
+			if (request === loadRequest) loading = false;
 		}
 	}
 
