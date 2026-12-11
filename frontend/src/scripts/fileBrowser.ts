@@ -148,7 +148,39 @@ export interface ListProgress {
 	total: number;
 }
 
-/** Read a folder from the backend, reporting progress of a long listing. */
+/** Listings kept for going back: at most this many folders and this many entries in all, the oldest dropped first. */
+const CACHE_MAX_FOLDERS = 8;
+const CACHE_MAX_ENTRIES = 400_000;
+/**
+ * A kept listing younger than this is shown without reading the folder again. In and out of a folder of
+ * 100 000 entries would otherwise read it on every return, 20 MB each time, and the reads pile up.
+ */
+export const LISTING_FRESH_MS = 10_000;
+const listingCache = new Map<string, { result: FsListResult; at: number }>();
+
+function cacheListing(key: string, result: FsListResult): void {
+	listingCache.delete(key);
+	listingCache.set(key, { result, at: performance.now() });
+	let entries = 0;
+	for (const cached of listingCache.values()) entries += cached.result.entries.length;
+	for (const [oldest, cached] of listingCache) {
+		if (listingCache.size <= CACHE_MAX_FOLDERS && entries <= CACHE_MAX_ENTRIES) break;
+		if (oldest === key) continue;
+		listingCache.delete(oldest);
+		entries -= cached.result.entries.length;
+	}
+}
+
+/**
+ * The last listing of `path` this page read, if it still keeps one, shown at once on the way back. A listing
+ * that is not `fresh` any more is read again behind it.
+ */
+export function cachedListing(path: string | undefined): { result: FsListResult; fresh: boolean } | undefined {
+	const cached = path ? listingCache.get(path) : undefined;
+	return cached && { result: cached.result, fresh: performance.now() - cached.at < LISTING_FRESH_MS };
+}
+
+/** Read a folder from the backend, reporting progress of a long listing, and keep the result for {@link cachedListing}. */
 export async function listDirectory(path: string | undefined, onProgress?: (progress: ListProgress) => void): Promise<FsListResult> {
 	const requestID = crypto.randomUUID();
 	const listener = (event: ListProgress & { requestID: string }): void => {
@@ -158,7 +190,12 @@ export async function listDirectory(path: string | undefined, onProgress?: (prog
 	try {
 		// Sent before the listing on the same connection, so the backend has it before the first report.
 		if (onProgress) void api.subscribe('fs.list:progress').catch(() => {});
-		return await api.fs.list(path, onProgress ? requestID : undefined);
+		const result = await api.fs.list(path, onProgress ? requestID : undefined);
+		if (!result.error) {
+			cacheListing(result.path, result);
+			if (path && path !== result.path) cacheListing(path, result);
+		}
+		return result;
 	} finally {
 		api.off('fs.list:progress', listener);
 	}

@@ -386,6 +386,86 @@
 				assert(!root.querySelector('.items .loading') && rows().some(row => row.textContent.includes('slow-0000.txt')), `Done: ${rows().length} rows drawn`);
 				wsClient.call = mocked;
 			});
+			await test('going back within ten seconds shows the folder read before and reads nothing again', async () => {
+				await unmount(component);
+				component = await open({ initialPath: '/home/user' });
+				await selectRowNamed('docs');
+				await press('confirmDown', 'confirmUp');
+				const listed = calls.filter(call => call.method === 'fs.list' && call.params.path === '/home/user').length;
+				await press('back');
+				assert(!root.querySelector('.items .loading') && selectedRowText().includes('docs'), `Back: selected ${selectedRowText()}`);
+				const after = calls.filter(call => call.method === 'fs.list' && call.params.path === '/home/user').length;
+				assert(after === listed, `The folder was read again ${after - listed} times`);
+			});
+			await test('going back later shows the folder read before at once and then changes only what changed', async () => {
+				await unmount(component);
+				component = await open({ initialPath: '/home/user' });
+				await selectRowNamed('docs');
+				await press('confirmDown', 'confirmUp');
+				assert(
+					rows().some(row => row.textContent.includes('notes.txt')),
+					'The directory did not open'
+				);
+				// Back half a minute later: the parent is read again, slowly, and has a new file by then.
+				const realNow = performance.now.bind(performance);
+				performance.now = () => realNow() + 30_000;
+				const release = holdListing('/home/user', [...listings['/home/user'], { name: 'delta.txt', path: '/home/user/delta.txt', type: 'file', size: 10 }]);
+				await press('back');
+				performance.now = realNow;
+				assert(!root.querySelector('.items .loading'), 'The folder read before waits for the backend again');
+				assert(selectedRowText().includes('docs') && rows().some(row => row.textContent.includes('alpha.txt')), `At once: selected ${selectedRowText()}`);
+				assert(!rows().some(row => row.textContent.includes('delta.txt')), 'The new file is there before the folder was read again');
+				release();
+				await settle();
+				assert(
+					rows().some(row => row.textContent.includes('delta.txt')),
+					'The folder read again did not replace the rows'
+				);
+				assert(selectedRowText().includes('docs'), `After the refresh the selection moved to ${selectedRowText()}`);
+				wsClient.call = mocked;
+			});
+			await test('the second click of a double click does not open a row of the folder the first click opened', async () => {
+				await unmount(component);
+				component = await open({ initialPath: '/home/user' });
+				const click = async (name, detail) => {
+					const row = rows().find(candidate => candidate.textContent.includes(name));
+					assert(
+						row,
+						`No row ${name} among ${rows()
+							.map(r => r.textContent.trim())
+							.join(', ')}`
+					);
+					row.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
+					await settle();
+				};
+				// A double click on docs: the first click opens it, the second lands where games was and must do nothing.
+				const gamesIndex = rows().findIndex(row => row.textContent.includes('games'));
+				await click('docs', 1);
+				assert(
+					rows().some(row => row.textContent.includes('notes.txt')),
+					'The first click did not open docs'
+				);
+				rows()[Math.min(gamesIndex, rows().length - 1)].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+				await settle();
+				assert(
+					rows().some(row => row.textContent.includes('notes.txt')),
+					`The second click left docs: ${rows()
+						.map(r => r.textContent.trim())
+						.join(', ')}`
+				);
+				// A double click on "..": back in the parent, read before and shown at once, the second click opens nothing there.
+				await click('..', 1);
+				assert(
+					rows().some(row => row.textContent.includes('alpha.txt')),
+					'The first click on .. did not go back'
+				);
+				rows()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+				await settle();
+				assert(rows().some(row => row.textContent.includes('alpha.txt')) && selectedRowText().includes('docs'), `After the second click: selected ${selectedRowText()}`);
+				// A single click on a folder still opens it.
+				await click('games', 1);
+				assert(!rows().some(row => row.textContent.includes('alpha.txt')), 'A single click on games did not open it');
+			});
 			await test('an answer to a folder the user already left is not shown', async () => {
 				await unmount(component);
 				component = await open({ initialPath: '/home/user' });
@@ -408,7 +488,7 @@
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 21 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 24 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

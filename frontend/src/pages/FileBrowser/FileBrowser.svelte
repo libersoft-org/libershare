@@ -10,7 +10,7 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { pushBreadcrumb, popBreadcrumb } from '../../scripts/navigation.ts';
 	import { api } from '../../scripts/api.ts';
-	import { getParentPath, loadDirectoryFromAPI, createParentEntry, isAtRoot, getCurrentDirName, buildDirectoryActions, buildFilterActions, deleteFileOrDirectory, createDirectory, openFile, renameFile, getFileSystemInfo, joinPathWithSeparator, getFileActions, type ListProgress, type LoadDirectoryOptions } from '../../scripts/fileBrowser.ts';
+	import { getParentPath, loadDirectoryFromAPI, cachedListing, directoryResult, createParentEntry, isAtRoot, getCurrentDirName, buildDirectoryActions, buildFilterActions, deleteFileOrDirectory, createDirectory, openFile, renameFile, getFileSystemInfo, joinPathWithSeparator, getFileActions, type ListProgress, type LoadDirectoryOptions, type LoadDirectoryResult } from '../../scripts/fileBrowser.ts';
 	import { formatSize } from '../../scripts/utils.ts';
 	import { type StorageItemData } from '../../scripts/storage.ts';
 	import Button from '../../components/Buttons/Button.svelte';
@@ -171,10 +171,14 @@
 	let filterActions = $derived(buildFilterActions($t, fileFilter, fileFilterName, customFilter ?? undefined));
 	let showCustomFilterDialog = $state(false);
 
-	async function loadDirectory(path?: string, selectName?: string): Promise<void> {
+	/**
+	 * Load a folder. With `useCache`, a folder this page read before shows at once; read more than ten seconds ago
+	 * (`LISTING_FRESH_MS`), it is read again behind it and the rows change only if the folder did.
+	 * Changes made here (new, renamed, deleted entries) load without it, so they never show the listing
+	 * from before.
+	 */
+	async function loadDirectory(path?: string, selectName?: string, useCache = false): Promise<void> {
 		const request = ++loadRequest;
-		loading = true;
-		loadProgress = null;
 		error = null;
 		// Reset name filter when navigating to a different directory
 		nameFilter = '';
@@ -183,8 +187,13 @@
 			currentPath = path;
 			parentPath = getParentPath(path, separator);
 		}
+		const options: LoadDirectoryOptions = { directoriesOnly: directoriesOnly, filesOnly, fileFilter: activeFilter };
+		const cached = useCache ? cachedListing(path) : undefined;
+		if (cached) showDirectory(directoryResult(cached.result, separator, options), selectName);
+		loading = !cached;
+		loadProgress = null;
+		if (cached?.fresh) return;
 		try {
-			const options: LoadDirectoryOptions = { directoriesOnly: directoriesOnly, filesOnly, fileFilter: activeFilter };
 			const result = await loadDirectoryFromAPI(path, separator, options, progress => {
 				if (request === loadRequest) loadProgress = progress;
 			});
@@ -194,16 +203,10 @@
 				if (parentPath !== null) await loadDirectory(parentPath);
 				return;
 			}
-			currentPath = result.path;
-			parentPath = result.parentPath;
-			items = result.items;
-			// Select specific item by name, or default to first
-			if (selectName) {
-				const idx = result.items.findIndex(e => e.name === selectName);
-				selectedIndex = idx >= 0 ? idx : 0;
-			} else selectedIndex = 0;
-			// Scroll to selection after DOM updates (needed when returning to parent dir)
-			tick().then(() => scrollToSelected());
+			// Read again behind a cached listing: keep the row the user is on, and leave the rows alone if nothing changed.
+			if (cached) {
+				if (!sameRows(items, result.items)) showDirectory(result, items[selectedIndex]?.name);
+			} else showDirectory(result, selectName);
 		} catch (e: any) {
 			if (request !== loadRequest) return;
 			error = withDetail($t('fileBrowser.loadDirectoryFailed'), translateError(e));
@@ -216,6 +219,21 @@
 		} finally {
 			if (request === loadRequest) loading = false;
 		}
+	}
+
+	/** Show the rows of a folder and select `selectName`, or the first row. */
+	function showDirectory(result: LoadDirectoryResult, selectName?: string): void {
+		currentPath = result.path;
+		parentPath = result.parentPath;
+		items = result.items;
+		const idx = selectName ? result.items.findIndex(e => e.name === selectName) : -1;
+		selectedIndex = idx >= 0 ? idx : 0;
+		// Scroll to selection after DOM updates (needed when returning to parent dir)
+		tick().then(() => scrollToSelected());
+	}
+
+	function sameRows(a: StorageItemData[], b: StorageItemData[]): boolean {
+		return a.length === b.length && a.every((row, i) => row.name === b[i]!.name && row.type === b[i]!.type && row.size === b[i]!.size && row.modified === b[i]!.modified);
 	}
 
 	function scrollToSelected(): void {
@@ -235,7 +253,14 @@
 		selectedIndex = index;
 	}
 
-	function handleItemClick(index: number): void {
+	/** The folder load the last click on a row saw; see {@link handleItemClick}. */
+	let clickedLoad = -1;
+
+	function handleItemClick(index: number, event?: MouseEvent): void {
+		// A click opens a folder, so the second click of a double click lands on the folder the first one opened,
+		// at once when that folder was read before. It belongs to the first click and does nothing.
+		if (event && event.detail > 1 && clickedLoad !== loadRequest) return;
+		clickedLoad = loadRequest;
 		activateArea(listAreaID);
 		selectedIndex = index;
 		showActions = false;
@@ -263,8 +288,8 @@
 			// If navigating to "..", select the directory we came from
 			if (item.name === '..') {
 				const currentName = getCurrentDirName(currentPath, separator);
-				await loadDirectory(item.path, currentName);
-			} else await loadDirectory(item.path);
+				await loadDirectory(item.path, currentName, true);
+			} else await loadDirectory(item.path, undefined, true);
 		}
 	}
 
@@ -272,7 +297,7 @@
 		if (parentPath !== null) {
 			// Get current directory name to select after going up
 			const currentName = getCurrentDirName(currentPath, separator);
-			await loadDirectory(parentPath || undefined, currentName);
+			await loadDirectory(parentPath || undefined, currentName, true);
 		}
 	}
 
@@ -826,7 +851,7 @@
 			fileToEdit = null;
 			await tick();
 		}
-		loadDirectory(path);
+		loadDirectory(path, undefined, true);
 	}
 
 	export function getCurrentPath(): string {
@@ -1018,7 +1043,7 @@
 									<div style:padding-top="{firstRow * rowHeight}px">
 										{#each filteredItems.slice(firstRow, lastRow) as item, offset (item.id)}
 											{@const index = firstRow + offset}
-											<StorageItem name={item.name} type={item.type} link={item.link} broken={item.broken} size={item.size} modified={item.modified} selected={(active || actionsActive) && selectedIndex === index} isLast={index === filteredItems.length - 1} onclick={() => handleItemClick(index)} onmouseenter={() => handleItemHover(index)} />
+											<StorageItem name={item.name} type={item.type} link={item.link} broken={item.broken} size={item.size} modified={item.modified} selected={(active || actionsActive) && selectedIndex === index} isLast={index === filteredItems.length - 1} onclick={event => handleItemClick(index, event)} onmouseenter={() => handleItemHover(index)} />
 										{/each}
 										{#if lastRow < filteredItems.length}
 											<div style:height="{(filteredItems.length - lastRow) * rowHeight}px"></div>
