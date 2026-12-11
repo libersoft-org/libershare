@@ -1,3 +1,4 @@
+import { type FsListResult } from '@shared';
 import { api } from './api.ts';
 import { type StorageItemData } from './storage.ts';
 import { formatDate } from './utils.ts';
@@ -141,12 +142,38 @@ export interface LoadDirectoryResult {
 	permissionDenied?: boolean;
 }
 
+/** How far a listing got: `done` of `total` entries read. */
+export interface ListProgress {
+	done: number;
+	total: number;
+}
+
+/** Read a folder from the backend, reporting progress of a long listing. */
+export async function listDirectory(path: string | undefined, onProgress?: (progress: ListProgress) => void): Promise<FsListResult> {
+	const requestID = crypto.randomUUID();
+	const listener = (event: ListProgress & { requestID: string }): void => {
+		if (event.requestID === requestID) onProgress?.({ done: event.done, total: event.total });
+	};
+	api.on('fs.list:progress', listener);
+	try {
+		// Sent before the listing on the same connection, so the backend has it before the first report.
+		if (onProgress) void api.subscribe('fs.list:progress').catch(() => {});
+		return await api.fs.list(path, onProgress ? requestID : undefined);
+	} finally {
+		api.off('fs.list:progress', listener);
+	}
+}
+
 /**
  * Load directory contents from API
  */
-export async function loadDirectoryFromAPI(path: string | undefined, separator: string, options: LoadDirectoryOptions = {}): Promise<LoadDirectoryResult> {
+export async function loadDirectoryFromAPI(path: string | undefined, separator: string, options: LoadDirectoryOptions = {}, onProgress?: (progress: ListProgress) => void): Promise<LoadDirectoryResult> {
+	return directoryResult(await listDirectory(path, onProgress), separator, options);
+}
+
+/** The rows of a listing for the browser: filtered by `options`, with ".." when the folder has a parent. */
+export function directoryResult(result: FsListResult, separator: string, options: LoadDirectoryOptions = {}): LoadDirectoryResult {
 	const { directoriesOnly: directoriesOnly = false, filesOnly = false, fileFilter } = options;
-	const result = await api.fs.list(path);
 	if (result.error) {
 		const currentPath = result.path;
 		const parentPath = getParentPath(currentPath, separator);

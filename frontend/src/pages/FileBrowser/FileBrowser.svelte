@@ -10,7 +10,7 @@
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { pushBreadcrumb, popBreadcrumb } from '../../scripts/navigation.ts';
 	import { api } from '../../scripts/api.ts';
-	import { getParentPath, loadDirectoryFromAPI, createParentEntry, isAtRoot, getCurrentDirName, buildDirectoryActions, buildFilterActions, deleteFileOrDirectory, createDirectory, openFile, renameFile, getFileSystemInfo, joinPathWithSeparator, getFileActions, type LoadDirectoryOptions } from '../../scripts/fileBrowser.ts';
+	import { getParentPath, loadDirectoryFromAPI, createParentEntry, isAtRoot, getCurrentDirName, buildDirectoryActions, buildFilterActions, deleteFileOrDirectory, createDirectory, openFile, renameFile, getFileSystemInfo, joinPathWithSeparator, getFileActions, type ListProgress, type LoadDirectoryOptions } from '../../scripts/fileBrowser.ts';
 	import { formatSize } from '../../scripts/utils.ts';
 	import { type StorageItemData } from '../../scripts/storage.ts';
 	import Button from '../../components/Buttons/Button.svelte';
@@ -84,6 +84,8 @@
 	let parentPath = $state<string | null>(null);
 	let items = $state<StorageItemData[]>([]);
 	let loading = $state(true);
+	/** How far the listing being waited for got; null until the backend reports, which only a long listing does. */
+	let loadProgress = $state<ListProgress | null>(null);
 	/** Counts folder loads; only the latest one may show what it read. */
 	let loadRequest = 0;
 	// Type-ahead search
@@ -172,6 +174,7 @@
 	async function loadDirectory(path?: string, selectName?: string): Promise<void> {
 		const request = ++loadRequest;
 		loading = true;
+		loadProgress = null;
 		error = null;
 		// Reset name filter when navigating to a different directory
 		nameFilter = '';
@@ -182,7 +185,9 @@
 		}
 		try {
 			const options: LoadDirectoryOptions = { directoriesOnly: directoriesOnly, filesOnly, fileFilter: activeFilter };
-			const result = await loadDirectoryFromAPI(path, separator, options);
+			const result = await loadDirectoryFromAPI(path, separator, options, progress => {
+				if (request === loadRequest) loadProgress = progress;
+			});
 			if (request !== loadRequest) return;
 			if (result.permissionDenied) {
 				addNotification($t('fileBrowser.permissionDenied'));
@@ -899,6 +904,13 @@
 		margin: 2vh;
 	}
 
+	.loading-progress {
+		margin-top: 1.5vh;
+		text-align: center;
+		font-size: 2vh;
+		color: var(--disabled-foreground);
+	}
+
 	.type-ahead-hint {
 		position: absolute;
 		bottom: 1vh;
@@ -997,6 +1009,9 @@
 								{#if loading}
 									<div class="loading">
 										<Spinner size="8vh" />
+										{#if loadProgress}
+											<div class="loading-progress">{loadProgress.done < loadProgress.total ? $t('fileBrowser.loadingProgress', { done: loadProgress.done.toLocaleString(), total: loadProgress.total.toLocaleString() }) : $t('fileBrowser.loadingShowing', { total: loadProgress.total.toLocaleString() })}</div>
+										{/if}
 									</div>
 								{:else}
 									<!-- Padding stands in for the rows above that are not drawn, so the drawn ones are counted from the first; a spacer stands in for those below, none after the last row, so it stays :last-child. -->

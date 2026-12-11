@@ -735,6 +735,8 @@
 		"hideNameFilter": "Skrýt filtr názvu",
 		"filterPattern": "Filtr",
 		"enterFilterPattern": "Zadejte filtr (např. *.txt, *.jpg)",
+		"loadingProgress": "Načteno {done} z {total} položek",
+		"loadingShowing": "Zobrazuji {total} položek…",
 		"loadDirectoryFailed": "Nepodařilo se načíst adresář",
 		"permissionDenied": "Přístup odepřen - nelze otevřít tento adresář",
 		"deleteDirectoryFailed": "Nepodařilo se smazat adresář",

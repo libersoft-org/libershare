@@ -369,6 +369,23 @@
 				};
 				return () => release?.();
 			}
+			await test('a long listing shows how far it got under the spinner, and its rows when done', async () => {
+				await unmount(component);
+				const entries = Array.from({ length: 3000 }, (_, index) => ({ name: `slow-${String(index).padStart(4, '0')}.txt`, path: `/home/user/slow/slow-${index}.txt`, type: 'file', size: 1 }));
+				const release = holdListing('/home/user/slow', entries, { done: 1200, total: 3000 });
+				component = await open({ initialPath: '/home/user/slow' });
+				const spinner = root.querySelector('.items .loading')?.textContent.trim() ?? '';
+				const expected = get(t)('fileBrowser.loadingProgress', { done: (1200).toLocaleString(), total: (3000).toLocaleString() });
+				assert(spinner === expected, `Under the spinner: "${spinner}", expected "${expected}"`);
+				assert(
+					calls.some(call => call.method === 'events.subscribe' && call.params.events.includes('fs.list:progress')),
+					'The page did not ask for the progress events'
+				);
+				release();
+				await settle();
+				assert(!root.querySelector('.items .loading') && rows().some(row => row.textContent.includes('slow-0000.txt')), `Done: ${rows().length} rows drawn`);
+				wsClient.call = mocked;
+			});
 			await test('an answer to a folder the user already left is not shown', async () => {
 				await unmount(component);
 				component = await open({ initialPath: '/home/user' });
@@ -391,7 +408,7 @@
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 20 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 21 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
