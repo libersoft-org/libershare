@@ -205,7 +205,7 @@
 			}
 			// Read again behind a cached listing: keep the row the user is on, and leave the rows alone if nothing changed.
 			if (cached) {
-				if (!sameRows(items, result.items)) showDirectory(result, items[selectedIndex]?.name);
+				if (!sameRows(items, result.items)) showDirectory(result, filteredItems[selectedIndex]?.name);
 			} else showDirectory(result, selectName);
 		} catch (e: any) {
 			if (request !== loadRequest) return;
@@ -221,12 +221,13 @@
 		}
 	}
 
-	/** Show the rows of a folder and select `selectName`, or the first row. */
+	/** Show the rows of a folder and select `selectName`, or the first row, among the rows the name filter leaves. */
 	function showDirectory(result: LoadDirectoryResult, selectName?: string): void {
 		currentPath = result.path;
 		parentPath = result.parentPath;
 		items = result.items;
-		const idx = selectName ? result.items.findIndex(e => e.name === selectName) : -1;
+		// The selection counts the rows the name filter shows; one typed while the folder was read again still applies.
+		const idx = selectName ? filteredItems.findIndex(e => e.name === selectName) : -1;
 		selectedIndex = idx >= 0 ? idx : 0;
 		// Scroll to selection after DOM updates (needed when returning to parent dir)
 		tick().then(() => scrollToSelected());

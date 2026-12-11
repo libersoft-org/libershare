@@ -424,6 +424,37 @@
 				assert(selectedRowText().includes('docs'), `After the refresh the selection moved to ${selectedRowText()}`);
 				wsClient.call = mocked;
 			});
+			await test('a name typed while the folder is read again keeps the row it selected', async () => {
+				await unmount(component);
+				component = await open({ initialPath: '/home/user' });
+				await selectRowNamed('docs');
+				await press('confirmDown', 'confirmUp');
+				const realNow = performance.now.bind(performance);
+				performance.now = () => realNow() + 30_000;
+				// The folder gains a subfolder meanwhile: the unfiltered rows move by one, the filtered ones do not.
+				const release = holdListing('/home/user', [{ name: 'aaa', path: '/home/user/aaa', type: 'directory' }, ...listings['/home/user']]);
+				try {
+					await press('back');
+					performance.now = realNow;
+					// Before the folder is read again, the user filters it down to its text files and selects the beta file.
+					await press('home', 'up');
+					await walkToolbarTo(label('fileBrowser.showNameFilter'));
+					await press('confirmDown', 'confirmUp');
+					const input = root.querySelector('.name-filter-row input');
+					input.value = 'txt';
+					input.dispatchEvent(new Event('input', { bubbles: true }));
+					input.blur();
+					await press('down');
+					await selectRowNamed('beta.txt');
+					release();
+					await settle();
+					assert(selectedRowText().includes('beta.txt'), `After the refresh: selected ${selectedRowText()}`);
+				} finally {
+					performance.now = realNow;
+					release();
+					wsClient.call = mocked;
+				}
+			});
 			await test('the second click of a double click does not open a row of the folder the first click opened', async () => {
 				await unmount(component);
 				component = await open({ initialPath: '/home/user' });
@@ -488,7 +519,7 @@
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 24 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 25 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
