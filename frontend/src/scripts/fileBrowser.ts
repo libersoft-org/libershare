@@ -150,7 +150,7 @@ export interface ListProgress {
 
 /**
  * Listings kept for going back: at most this many folders and this many entries in all, the oldest dropped
- * first. A folder of 100 000 entries takes some 30 MB here, and the app also runs on small boards.
+ * first. A kept folder of 100 000 entries took about 9 MB of heap in Chrome, and the app also runs on small boards.
  */
 const CACHE_MAX_FOLDERS = 8;
 const CACHE_MAX_ENTRIES = 200_000;
