@@ -686,7 +686,7 @@ export class ChunkDownloader {
 						}
 						observedRequeueVersion = requeueVersion;
 					});
-					// Work is back: refill the pipeline that idle workers left.
+					if (chunk || activeWorkers === 1) peerManager.setLoopState(peerID, chunk ? 'busy' : 'idle', client);
 					if (chunk) topUpWorkers();
 					if (!chunk) {
 						// One idle worker per peer is enough to wait for work and to decide whether the peer

@@ -41,7 +41,8 @@ function maxDownloadPeersPerLISH(): number {
 export class PeerManager {
 	private lishID: LISHid | null = null;
 	private readonly peers = new Map<NodeID, LISHClient>();
-	private readonly activeLoops = new Set<NodeID>();
+	/** An idle loop keeps its stream for a reader without reserving any of the peer's window. */
+	private readonly activeLoops = new Map<NodeID, 'busy' | 'idle'>();
 	private static readonly downloadsPerPeer = new Map<NodeID, number>();
 	private readonly bannedPeers = new Set<NodeID>();
 	private readonly droppedPeers = new Set<NodeID>();
@@ -206,14 +207,22 @@ export class PeerManager {
 
 	markActive(peerID: NodeID): void {
 		if (this.activeLoops.has(peerID)) return;
-		this.activeLoops.add(peerID);
-		PeerManager.downloadsPerPeer.set(peerID, PeerManager.activeDownloads(peerID) + 1);
+		this.setLoopState(peerID, 'busy');
 	}
 
 	markInactive(peerID: NodeID): void {
-		if (!this.activeLoops.delete(peerID)) return;
-		const remaining = PeerManager.activeDownloads(peerID) - 1;
-		if (remaining > 0) PeerManager.downloadsPerPeer.set(peerID, remaining);
+		if (!this.activeLoops.has(peerID)) return;
+		this.setLoopState(peerID, 'idle');
+		this.activeLoops.delete(peerID);
+	}
+
+	setLoopState(peerID: NodeID, state: 'busy' | 'idle', client?: LISHClient): void {
+		// A worker may wake after its stream has been replaced.
+		if (client && (this.peers.get(peerID) !== client || !this.activeLoops.has(peerID))) return;
+		if (this.activeLoops.get(peerID) === state) return;
+		this.activeLoops.set(peerID, state);
+		const count = PeerManager.activeDownloads(peerID) + (state === 'busy' ? 1 : -1);
+		if (count > 0) PeerManager.downloadsPerPeer.set(peerID, count);
 		else PeerManager.downloadsPerPeer.delete(peerID);
 	}
 
@@ -266,7 +275,7 @@ export class PeerManager {
 	closeAll(reason: string): void {
 		const clients = [...this.peers.values()];
 		this.peers.clear();
-		for (const id of this.activeLoops) this.markInactive(id);
+		for (const id of this.activeLoops.keys()) this.markInactive(id);
 		if (this.lishID) unregisterAllPeersForLISH(this.lishID);
 		for (const client of clients) client.abort(new Error(`closeAll(${reason})`));
 	}
@@ -279,7 +288,7 @@ export class PeerManager {
 	async closeAllAwait(reason: string, immediate = false): Promise<void> {
 		const clients = [...this.peers.values()];
 		this.peers.clear();
-		for (const id of this.activeLoops) this.markInactive(id);
+		for (const id of this.activeLoops.keys()) this.markInactive(id);
 		if (this.lishID) unregisterAllPeersForLISH(this.lishID);
 		for (const client of clients) {
 			if (immediate) {

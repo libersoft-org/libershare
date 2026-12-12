@@ -161,6 +161,29 @@ describe('ChunkDownloader with readers waiting', () => {
 		expect(t.ds.downloaded.size).toBe(20);
 	});
 
+	it('returns the peer window while a player waits for the next read', async () => {
+		const demand = new ChunkDemand();
+		demand.streamOnly = true;
+		const t = setup(20, demand, 20, data => new SilentClient(data));
+		const client = t.client as SilentClient;
+		const peer = 'peer-demand-0001';
+		const reader = {};
+		const run = t.cd.run();
+		try {
+			await until(() => t.pm.isActive(peer) && PeerManager.activeDownloads(peer) === 0, 'idle player');
+			demand.set(reader, [t.missing[5]!.chunkID]);
+			await until(() => client.requests.length === 1, 'reader requests a chunk');
+			expect(PeerManager.activeDownloads(peer)).toBe(1);
+			client.release();
+			await until(() => t.ds.downloaded.size === 1 && PeerManager.activeDownloads(peer) === 0, 'buffer filled');
+			expect(t.pm.isActive(peer)).toBe(true);
+		} finally {
+			client.release();
+			t.controller.abort();
+			await run;
+		}
+	});
+
 	it('only serves readers when told to, and waits for them instead of ending', async () => {
 		const demand = new ChunkDemand();
 		demand.streamOnly = true;
