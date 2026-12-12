@@ -696,10 +696,10 @@ export class Downloader {
 	 * on them (one went silent, another holder may be idle), and then at most every few seconds.
 	 */
 	findPeersNow(stuck = false): void {
-		if (this.peerManager.size() === 0) return this.triggerPeerDiscovery();
+		if (this.peerManager.size() === 0) return this.triggerPeerDiscovery('reader');
 		if (!stuck || Date.now() - this.lastStuckSearch < BLOCKED_CHUNK_SECOND_ASK_MS) return;
 		this.lastStuckSearch = Date.now();
-		this.triggerPeerDiscovery();
+		this.triggerPeerDiscovery('reader');
 	}
 
 	// Main download loop — returns only when fully downloaded (or throws on error)
@@ -1226,19 +1226,15 @@ export class Downloader {
 		}, delay);
 	}
 
-	/**
-	 * Manually trigger an immediate peer-discovery cycle (e.g. user clicked "Find peers" in UI).
-	 * Cancels any pending scheduled cycle, runs immediately, then re-schedules normally.
-	 * Cheap by design — if the user clicks repeatedly, each click sends another `want` broadcast;
-	 * remote peers rate-limit their `have` responses so the spam is harmless.
-	 */
-	triggerPeerDiscovery(): void {
-		if (this.destroyed) return;
-		if (this.disabled) return;
-		if (this.state === 'downloaded' || this.state === 'error') return;
+	/** Search now, then resume the usual schedule. */
+	triggerPeerDiscovery(origin: 'manual' | 'reader' = 'manual'): void {
+		if (this.wantsNoPeers() || this.state === 'error') return;
+		// A source that stopped sharing can be back before its next HAVE. Only an explicit
+		// search retries dropped peers. A waiting player asks every second. Bans stay in force.
+		if (origin === 'manual') this.peerManager.clearAllDropped();
 		this.clearPeerDiscoveryTimer();
-		console.debug(`[DL] manual peer discovery trigger for ${this.lishID.slice(0, 8)}`);
-		this.runPeerDiscoveryCycle().catch(e => trace(`[DL] manual discovery cycle error: ${e?.message ?? e}`));
+		console.debug(`[DL] ${origin} peer discovery trigger for ${this.lishID.slice(0, 8)}`);
+		this.runPeerDiscoveryCycle().catch(e => trace(`[DL] ${origin} discovery cycle error: ${e?.message ?? e}`));
 	}
 
 	private runPeerDiscoveryCycle(): Promise<void> {

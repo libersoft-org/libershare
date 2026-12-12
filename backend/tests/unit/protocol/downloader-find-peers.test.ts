@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { Downloader } from '../../../src/protocol/downloader.ts';
+import { PeerManager } from '../../../src/protocol/peer-manager.ts';
 import { BLOCKED_CHUNK_SECOND_ASK_MS } from '../../../src/protocol/constants.ts';
 
 /** A bare downloader with `peers` connected peers that counts its discovery rounds. */
@@ -16,6 +17,23 @@ function makeDownloader(peers: number): { dl: Downloader; rounds: () => number }
 // download had a peer, so a waiting reader's call did nothing, and the other holder joined only
 // with the next discovery round (seen once: 9.8 s for the first chunk of a new session).
 describe('Downloader.findPeersNow', () => {
+	it('only an explicit search retries a dropped source, and never a banned one', () => {
+		const peers = new PeerManager();
+		peers.remove('offline', 'drop');
+		peers.remove('banned', 'ban');
+		const dl: Downloader = Object.assign(Object.create(Downloader.prototype), {
+			peerManager: peers,
+			lishID: 'waiting',
+			state: 'downloading',
+			runPeerDiscoveryCycle: async () => {},
+		});
+		dl.findPeersNow(true);
+		expect(peers.isDropped('offline')).toBe(true);
+		dl.triggerPeerDiscovery();
+		expect(peers.isDropped('offline')).toBe(false);
+		expect(peers.isBanned('banned')).toBe(true);
+	});
+
 	it('looks for peers when it has none', () => {
 		const t = makeDownloader(0);
 		t.dl.findPeersNow();
