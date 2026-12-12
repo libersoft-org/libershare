@@ -94,6 +94,7 @@ export class Downloader {
 	private fileAllocator: FileAllocator;
 	// Aborted in destroy(); passed to fileAllocator to stop in-progress zero-filling.
 	private readonly abortController = new AbortController();
+	private probeController = new AbortController();
 	/**
 	 * Self-rescheduling timer for periodic peer discovery (callForPeers + probeTopicPeers).
 	 * Delay is adaptive based on current peer count — see getPeerDiscoveryDelay().
@@ -242,7 +243,8 @@ export class Downloader {
 		}
 		trace(`[DL] ${this.lishID?.slice(0, 8) ?? '?'} ${from} → ${newState} (${reason})`);
 		this.state = newState;
-		// A finished download is dropped from the transfer map without destroy(), so nothing else would cancel these.
+		// Completion does not call destroy(). No pending probe should slow other transfers.
+		if (newState === 'downloaded' || newState === 'error') this.probeController.abort();
 		if (newState === 'downloaded') this.clearReconnectTimers();
 		return true;
 	}
@@ -379,6 +381,7 @@ export class Downloader {
 
 	disable(): void {
 		this.disabled = true;
+		this.probeController.abort();
 		this.resetRetryBackoff();
 		this.clearPeerDiscoveryTimer();
 		this.clearReconnectTimers();
@@ -398,6 +401,7 @@ export class Downloader {
 			this.setError(code, this.downloadDir);
 			return;
 		}
+		if (this.probeController.signal.aborted) this.probeController = new AbortController();
 		this.disabled = false;
 		if (this.state === 'error') this.transitionTo(this.missingChunks.length > 0 ? 'downloading' : 'preparing', 'enable() retry from error');
 		this.errorCode = undefined;
@@ -1000,33 +1004,32 @@ export class Downloader {
 	}
 
 	private async probeTopicPeersInternal(limit?: number): Promise<void> {
-		if (this.destroyed) return;
+		const signal = AbortSignal.any([this.abortController.signal, this.probeController.signal]);
+		if (signal.aborted) return;
 		const topicPeers = new Set<string>();
 		for (const nid of this.networkIDs) {
 			for (const p of this.network.getTopicPeers(nid)) topicPeers.add(p);
 		}
 		console.debug(`[DL] probeTopicPeers: ${topicPeers.size} topic, ${this.peerManager.size()} connected, ${this.peerManager.bannedSize()} banned`);
-		// A few peers are asked at a time. A peer that went silent holds its probe until the request
-		// timeout, and asked one after another it held up every peer behind it — with a reader waiting.
+		// Probe in parallel so a silent peer cannot hold up the whole queue.
 		const candidates = [...topicPeers].slice(0, limit);
 		let next = 0;
 		let stop = false;
 		const worker = async (): Promise<void> => {
-			while (!stop && next < candidates.length) {
-				if (this.destroyed) return;
+			while (!stop && !signal.aborted && next < candidates.length) {
 				if (!this.peerManager.hasCapacity()) {
 					trace(`[DL] probe skip: per-LISH peer cap reached`);
 					return;
 				}
 				const peerID = candidates[next++]!;
-				if ((await this.peerManager.probeOnce(peerID, () => this.probeTopicPeer(peerID))) === 'stop') stop = true;
+				if ((await this.peerManager.probeOnce(peerID, () => this.probeTopicPeer(peerID, signal))) === 'stop') stop = true;
 			}
 		};
 		await Promise.all(Array.from({ length: Math.min(Downloader.PROBE_CONCURRENCY, candidates.length) }, worker));
 	}
 
 	/** One peer of {@link probeTopicPeersInternal}; `stop` when the download no longer wants any. */
-	private async probeTopicPeer(peerID: string): Promise<'stop' | void> {
+	private async probeTopicPeer(peerID: string, signal: AbortSignal): Promise<'stop' | void> {
 		{
 			if (this.destroyed) return 'stop';
 			if (this.peerManager.has(peerID)) {
@@ -1046,16 +1049,14 @@ export class Downloader {
 				const previousHave = this.seederHave.get(peerID);
 				let manifest: import('@shared').IStoredLISH | null = null;
 				try {
-					manifest = await withLISHClient(this.network, peerID, this.abortController.signal, client => this.requestPeerManifest(client));
+					manifest = await withLISHClient(this.network, peerID, signal, client => this.requestPeerManifest(client));
 				} catch (error: any) {
-					// Any manifest error (unreachable, malformed, over-limit) → drop this peer and let
-					// another serve it. Keep over-limit and publisher refusals pending while any
-					// connected peer or discovery attempt remains (see reportManifestRefusal).
-					// A failed probe cannot end a download whose manifest is already known.
+					if (signal.aborted) return 'stop';
+					// Refusals only matter while the manifest is still missing.
 					if (this.needsManifest) this.noteManifestRefusal(error, peerID);
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
 				}
-				if (this.wantsNoPeers()) return 'stop';
+				if (signal.aborted || this.wantsNoPeers()) return 'stop';
 
 				if (!manifest || isMetadataOnly(manifest)) {
 					// A newer HAVE may already have connected or still be dialing while this probe failed.
@@ -1066,7 +1067,7 @@ export class Downloader {
 				if (this.needsManifest) {
 					// Protect manifest import with workMutex to prevent race with doWork()
 					await this.workMutex.runExclusive(async () => {
-						if (this.destroyed || !this.needsManifest) return; // double-check after acquiring lock
+						if (signal.aborted || !this.needsManifest) return;
 						if (!(await this.storeManifest(manifest))) return;
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
@@ -1076,11 +1077,9 @@ export class Downloader {
 						console.log(`[DL] Got manifest from ${peerID.slice(0, 12)}: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 					});
 				}
-				if (this.destroyed) return 'stop';
-
-				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, this.abortController.signal);
-				// Re-checked after the dial: the download may have been stopped or finished while it ran.
-				if (this.wantsNoPeers()) {
+				if (signal.aborted || this.wantsNoPeers()) return 'stop';
+				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, signal);
+				if (signal.aborted || this.wantsNoPeers()) {
 					dlStream.abort(new Error('download no longer wants peers'));
 					return 'stop';
 				}

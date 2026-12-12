@@ -97,3 +97,27 @@ test('a silent topic peer does not hold up the next one, and the download starts
 	}
 	expect(pipelineDepth(1024, peer)).toBeGreaterThan(1);
 });
+
+test('pausing a silent probe releases the connection window for other downloads from that peer', async () => {
+	const network = new ProbeNetwork();
+	const peer = 'peer-silent-0001';
+	network.getTopicPeers = () => [peer];
+	const dl = new Downloader('/tmp', network as never, {} as never, 'net-001');
+	const state = priv(dl);
+	state['lishID'] = 'test-silent-lish';
+	state['state'] = 'downloading';
+	state['needsManifest'] = false;
+	const probe = state['probeTopicPeers']();
+	try {
+		await Bun.sleep(10);
+		expect(network.silentDials).toBe(1);
+		expect(pipelineDepth(1024, peer)).toBe(1);
+		dl.disable();
+		await Promise.race([probe, Bun.sleep(250)]);
+		expect(pipelineDepth(1024, peer)).toBeGreaterThan(1);
+		expect(state['peerManager'].isDropped(peer)).toBe(false);
+	} finally {
+		state['abortController'].abort();
+		await probe;
+	}
+});
