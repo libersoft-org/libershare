@@ -134,7 +134,9 @@ export class MediaSessions {
 	private readonly limits: MediaLimits;
 	private readonly sessions = new Map<string, Session>();
 	/** Opens past the limit check and not yet recorded; they count against the limit. */
-	private opening = 0;
+	private readonly opening = new Set<Promise<MediaSessionInfo>>();
+	private closed = false;
+	private draining = 0;
 	/** Ends of sessions still closing their files; shutdown waits for them. */
 	private readonly settling = new Set<Promise<void>>();
 	/** Removals of temporary data waiting for their time, by LISH. */
@@ -154,10 +156,11 @@ export class MediaSessions {
 		const { lishID, fileIndex, mode } = request;
 		if (typeof lishID !== 'string' || !MEDIA_MODES.includes(mode)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'media.open');
 		if (!Number.isSafeInteger(fileIndex) || fileIndex < 0) throw new CodedError(ErrorCodes.INVALID_FILE_INDEX, String(fileIndex));
+		if (this.closed || this.draining) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
+		if (this.sessions.size + this.opening.size >= this.limits.maxSessions) throw new CodedError(ErrorCodes.MEDIA_TOO_MANY_SESSIONS, String(this.limits.maxSessions));
 		// Owning the LISH for the start: an import or delete of it is either over or waits.
-		return withLISHOwnership(lishID, async () => {
-			// Opens of other LISHs run alongside this one, so those still on their way count too.
-			if (this.sessions.size + this.opening >= this.limits.maxSessions) throw new CodedError(ErrorCodes.MEDIA_TOO_MANY_SESSIONS, String(this.limits.maxSessions));
+		const opening = withLISHOwnership(lishID, async () => {
+			if (this.closed || this.draining) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
 			const lish = this.deps.dataServer.get(lishID);
 			if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 			const file = lish.files?.[fileIndex];
@@ -165,7 +168,6 @@ export class MediaSessions {
 			if (this.deps.dataServer.getMediaState(lishID as LISHid) === 'deleting') throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
 			const use = useDataset(lishID);
 			if (!use) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
-			this.opening++;
 			try {
 				this.cancelCleanup(lishID as LISHid);
 				await this.markTemporary(lish, mode);
@@ -175,7 +177,7 @@ export class MediaSessions {
 					throw error;
 				});
 				await acquired.download?.prepareFile(fileIndex);
-				if (use.signal.aborted) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
+				if (this.closed || this.draining || use.signal.aborted) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
 				const session: Session = {
 					id: crypto.randomUUID(),
 					lishID: lishID as LISHid,
@@ -215,10 +217,14 @@ export class MediaSessions {
 					this.scheduleCleanup(lishID as LISHid);
 				}
 				throw error;
-			} finally {
-				this.opening--;
 			}
 		});
+		this.opening.add(opening);
+		try {
+			return await opening;
+		} finally {
+			this.opening.delete(opening);
+		}
 	}
 
 	/**
@@ -408,23 +414,21 @@ export class MediaSessions {
 	 */
 	async setKeep(lishID: LISHid): Promise<void> {
 		const { dataServer } = this.deps;
-		let download = false;
-		await withLISHOwnership(lishID, () => {
+		await withLISHOwnership(lishID, async () => {
 			if (!dataServer.get(lishID)) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 			const state = dataServer.getMediaState(lishID);
 			if (state === 'deleting') throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
 			if (isBusy(lishID)) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
 			if (state === null) {
-				download = !this.wanted(lishID) && dataServer.getMissingChunks(lishID).length === dataServer.getAllChunkCount(lishID);
+				if (!this.wanted(lishID) && dataServer.getMissingChunks(lishID).length === dataServer.getAllChunkCount(lishID)) await this.deps.source.keep(lishID);
 				return;
 			}
 			// Whoever changes the state first has decided; a removal that got there is not undone.
 			if (state !== 'kept' && !dataServer.changeMediaState(lishID, 'temporary', 'kept')) throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
 			this.cancelCleanup(lishID);
-			download = true;
+			// Keep ownership until the last player can release the download without stopping it.
+			await this.deps.source.keep(lishID);
 		});
-		// Recorded as kept before anything is started: a crash in between leaves data nobody removes.
-		if (download) await this.deps.source.keep(lishID);
 	}
 
 	/**
@@ -442,17 +446,23 @@ export class MediaSessions {
 	 * reset that takes the transfers and the stored LISHs away; sessions can be opened again after.
 	 */
 	async endAll(reason: ErrorCode = ErrorCodes.MEDIA_SOURCE_CHANGED): Promise<void> {
-		for (const session of [...this.sessions.values()]) this.end(session, reason);
-		while (this.settling.size > 0) await Promise.allSettled([...this.settling]);
+		this.draining++;
+		try {
+			for (const session of [...this.sessions.values()]) this.end(session, reason, !this.closed);
+			await Promise.allSettled([...this.opening]);
+			while (this.settling.size > 0) await Promise.allSettled([...this.settling]);
+		} finally {
+			this.draining--;
+		}
 	}
 
 	/** End every session for good, without events, and wait until their files are closed. */
 	async shutdown(): Promise<void> {
+		this.closed = true;
 		clearInterval(this.leaseTimer);
 		for (const timer of this.cleanupTimers.values()) clearTimeout(timer);
 		this.cleanupTimers.clear();
-		for (const session of [...this.sessions.values()]) this.end(session, ErrorCodes.MEDIA_SESSION_NOT_FOUND, false);
-		while (this.settling.size > 0) await Promise.allSettled([...this.settling]);
+		await this.endAll(ErrorCodes.MEDIA_SESSION_NOT_FOUND);
 	}
 
 	private hasSession(lishID: LISHid): boolean {
@@ -507,7 +517,7 @@ export class MediaSessions {
 
 	/** Remove the temporary data of a LISH once the grace period after its last session is over. */
 	private scheduleCleanup(lishID: LISHid): void {
-		if (this.deps.dataServer.getMediaState(lishID) !== 'temporary') return;
+		if (this.closed || this.deps.dataServer.getMediaState(lishID) !== 'temporary') return;
 		this.cancelCleanup(lishID);
 		const timer = setTimeout(() => {
 			this.cleanupTimers.delete(lishID);
@@ -646,10 +656,12 @@ export class MediaSessions {
 				await session.reader.close();
 			} finally {
 				session.use.release();
-				if (!this.hasSession(session.lishID)) {
+				// An opening player may already be using this download without a session ID yet.
+				await withLISHOwnership(session.lishID, async () => {
+					if (this.hasSession(session.lishID)) return;
 					await this.deps.source.release(session.lishID).catch(error => console.error(`[Media] ${session.lishID.slice(0, 8)}: release failed`, error));
 					this.scheduleCleanup(session.lishID);
-				}
+				});
 				session.finished?.();
 			}
 		})();

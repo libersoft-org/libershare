@@ -54,7 +54,7 @@ async function setup(limits: Partial<MediaLimits> = {}, onDisk = false) {
 		db.close();
 		await rm(base, { recursive: true, force: true });
 	});
-	return { data, sessions, calls };
+	return { data, sessions, calls, source };
 }
 
 const code = (promise: Promise<unknown>): Promise<unknown> =>
@@ -129,6 +129,55 @@ describe('data fetched only for playing', () => {
 		t.sessions.close(s.sessionID);
 		await Bun.sleep(100);
 		expect(t.calls.removed).toBe(0);
+	});
+
+	it('does not release the stream while its next session is opening', async () => {
+		const t = await setup();
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		const acquire = t.source.acquire;
+		const started = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		t.source.acquire = async (id, mode) => {
+			started.resolve();
+			await resume.promise;
+			return acquire(id, mode);
+		};
+		const next = t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+		await started.promise;
+		t.sessions.close(s.sessionID);
+		await Bun.sleep(10);
+		resume.resolve();
+		await next;
+		expect(t.calls.released).toBe(0);
+	});
+
+	it('does not arm a new cleanup when shutdown closes the last player', async () => {
+		const t = await setup({ cleanupGraceMs: 20 });
+		await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		await t.sessions.shutdown();
+		await Bun.sleep(100);
+		expect(t.calls.released).toBe(1);
+		expect(t.calls.removed).toBe(0);
+	});
+
+	it('closes an opening session before a reset finishes and accepts a fresh one afterwards', async () => {
+		const t = await setup();
+		const acquire = t.source.acquire;
+		const started = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		t.source.acquire = async (id, mode) => {
+			started.resolve();
+			await resume.promise;
+			return acquire(id, mode);
+		};
+		const first = code(t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' }));
+		await started.promise;
+		const reset = t.sessions.endAll();
+		resume.resolve();
+		await reset;
+		expect(await first).toBe(ErrorCodes.DATASET_BUSY);
+		expect(t.calls.released).toBe(1);
+		expect(await code(t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' }))).toBe('resolved');
 	});
 
 	// Asked to keep after the removal had finished, setKeep used to answer success and leave

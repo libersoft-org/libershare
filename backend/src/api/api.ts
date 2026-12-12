@@ -362,10 +362,12 @@ export class APIServer {
 		// the way the user's own "delete data" does, so neither has a second path.
 		const _media = initMediaHandlers(this.dataServer, { ..._transfer.mediaSource, removeData: async lishID => void (await _lishs.delete({ lishID, deleteLISH: false, deleteData: true })) }, broadcastFn);
 		this.mediaSessions = _media.sessions;
-		_media.sessions.resume().catch(error => console.error('[Media] cleanup after start failed:', error));
+		const resumingMedia = _media.sessions.resume().catch(error => console.error('[Media] cleanup after start failed:', error));
 		// Sessions end before the transfers under them are paused or taken away.
 		const pauseAllTransfers = async (): Promise<void> => {
-			await _media.sessions.endAll();
+			await resumingMedia;
+			if (this.accepting) await _media.sessions.endAll();
+			else await _media.sessions.shutdown();
 			await _transfer.pauseAll();
 		};
 		const hasSubscribers = (event: string): boolean => {
