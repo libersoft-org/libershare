@@ -199,8 +199,9 @@
 			addNotification(result.alreadyHave ? tt('library.product.alreadyHave', { name: item.name }) : tt('library.product.downloadStarted', { name: item.name }), 'success');
 		} catch (error) {
 			// The manifest is not verified: the backend holds it and the user decides.
-			offer = unverifiedOffer(error, { id: item.lishID, name: item.name });
-			if (!offer?.token) addNotification(translateError(error), 'error');
+			const pending = unverifiedOffer(error, { id: item.lishID, name: item.name });
+			if (pending?.token) offer = pending;
+			else addNotification(translateError(error), 'error');
 		} finally {
 			downloading = false;
 		}

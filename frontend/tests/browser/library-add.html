@@ -214,11 +214,16 @@
 					download.click();
 					await tick();
 					assert(attempts === 1 && download.classList.contains('disabled'), 'A download in progress was still offered');
+					refuse({ code: 'LISH_UNSIGNED', detail: JSON.stringify({ checks: { signed: false } }) });
+					await new Promise(resolve => setTimeout(resolve, 0));
+					assert(!buttonNamed(label('common.no')) && !download.classList.contains('disabled'), 'A response without a confirmation token blocked retry');
+					download.click();
+					assert(attempts === 2, 'The failed download could not be retried');
 					refuse({ code: 'LISH_UNSIGNED', detail: JSON.stringify({ token: 'example', checks: { signed: false } }) });
 					await new Promise(resolve => setTimeout(resolve, 0));
 					assert(buttonNamed(label('common.no')), 'No confirmation for an unsigned item');
 					download.click();
-					assert(attempts === 1 && download.classList.contains('disabled'), 'A second download replaced the pending decision');
+					assert(attempts === 2 && download.classList.contains('disabled'), 'A second download replaced the pending decision');
 				} finally {
 					wsClient.call = call;
 				}
