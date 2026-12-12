@@ -119,6 +119,8 @@ interface Tracked {
 	unlockAsked: boolean;
 	/** Peers whose last session ended on its budget while still storing: the next round continues with them. */
 	readonly resume: Set<string>;
+	readonly imageFetches: Map<string, Promise<CatalogImage>>;
+	readonly imageFailures: Map<string, number>;
 }
 
 interface Window {
@@ -218,7 +220,7 @@ export class CatalogService {
 
 	private track(networkID: string): void {
 		if (this.stopped || this.tracked.has(networkID) || this.resetting.has(networkID) || !this.deps.networks.trustedOwnerOf(networkID)) return;
-		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false, unlockAsked: false, resume: new Set() };
+		const entry: Tracked = { key: CatalogService.keyOf(networkID), timer: setInterval(() => void this.compare(networkID), CATALOG_SERVICE_TIMING.compareIntervalMs), abort: new AbortController(), comparing: null, phase: 'idle', fetched: 0, lastEmit: 0, waitingForPeers: true, rerun: false, fetching: false, unlockAsked: false, resume: new Set(), imageFetches: new Map(), imageFailures: new Map() };
 		this.tracked.set(networkID, entry);
 		// Derived tables behind the log (a crash between a batch and its update, a schema change) catch
 		// up now, and the log's DAG is read here rather than on the first gossip event. An empty log
@@ -763,8 +765,6 @@ export class CatalogService {
 		return status as unknown as CatalogSyncStatus;
 	}
 
-	private readonly imageFetches = new Map<string, Promise<CatalogImage>>();
-	private readonly imageFailures = new Map<string, number>();
 	/** Image fetches per network, at most {@link CATALOG_IMAGE_LIMITS.fetchesPerNetwork} at once: peers allow few streams, and each holds the whole file. */
 	private readonly imageSlots = new Map<string, { running: number; waiting: Array<() => void> }>();
 
@@ -798,6 +798,8 @@ export class CatalogService {
 		const entry = this.tracked.get(networkID);
 		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
 		if (!(await this.roomFor(upload.data.byteLength))) throw new CodedError(ErrorCodes.CATALOG_FULL, 'free disk space');
+		if (entry.abort.signal.aborted) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		if (this.locked(networkID)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
 		return storeUploadedImage(this.deps.db, entry.key, upload, this.now());
 	}
 
@@ -810,49 +812,58 @@ export class CatalogService {
 	async image(networkID: string, hash: string, lishID?: string): Promise<CatalogImage> {
 		const entry = this.tracked.get(networkID);
 		if (!entry) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
-		const { key } = entry;
-		const stored = getCatalogImage(this.deps.db, key, hash);
-		if (stored) return stored;
+		const { key, imageFailures, imageFetches } = entry;
 		const ref = catalogImageRef(this.deps.db, key, hash, lishID);
 		if (!ref) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
-		const id = `${networkID}|${hash}|${ref.size}|${ref.mime}`;
-		if ((this.imageFailures.get(id) ?? 0) > this.now()) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
-		let fetching = this.imageFetches.get(id);
+		const stored = getCatalogImage(this.deps.db, key, hash);
+		if (stored) return stored;
+		const id = `${hash}|${ref.size}|${ref.mime}`;
+		if ((imageFailures.get(id) ?? 0) > this.now()) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
+		imageFailures.delete(id);
+		let fetching = imageFetches.get(id);
 		if (!fetching) {
 			fetching = this.inImageSlot(networkID, () => this.fetchImage(entry, hash, ref))
 				.catch(error => {
-					this.imageFailures.set(id, this.now() + CATALOG_IMAGE_LIMITS.retryAfterMs);
+					imageFailures.set(id, this.now() + CATALOG_IMAGE_LIMITS.retryAfterMs);
 					throw error;
 				})
-				.finally(() => this.imageFetches.delete(id));
-			this.imageFetches.set(id, fetching);
+				.finally(() => imageFetches.delete(id));
+			imageFetches.set(id, fetching);
 		}
-		return fetching;
+		const image = await fetching;
+		if (entry.abort.signal.aborted || !catalogImageRef(this.deps.db, key, hash, lishID)) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
+		if (this.locked(networkID)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
+		return image;
 	}
 
 	private async fetchImage(entry: Tracked, hash: string, ref: { mime: string; size: number }): Promise<CatalogImage> {
 		if (this.stopped || entry.abort.signal.aborted) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
 		if (!(await this.roomFor(ref.size))) throw new CodedError(ErrorCodes.CATALOG_FULL, 'free disk space');
+		if (entry.abort.signal.aborted) throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
 		const network = this.deps.getNetwork();
 		const self = network.getNodeInfo()?.peerID;
 		const random = this.deps.random ?? Math.random;
 		const pool = network.getTopicPeers(entry.key.networkID).filter(peer => peer !== self);
 		for (let tried = 0; tried < CATALOG_IMAGE_LIMITS.fetchPeers && pool.length > 0; tried++) {
 			const peer = pool.splice(Math.floor(random() * pool.length), 1)[0]!;
+			let data: Uint8Array;
 			try {
-				const data = await this.withPeer(peer, entry.abort.signal, client => {
+				data = await this.withPeer(peer, entry.abort.signal, client => {
 					if (!client.blob) throw new Error('peer client cannot fetch images');
 					const blob = client.blob;
 					return fetchCatalogImage((offset, signal) => blob(entry.key, hash, offset, signal), { hash, size: ref.size }, entry.abort.signal);
 				});
-				// The type comes from the verified bytes, as for an upload; the item only claims one.
-				const image: CatalogImage = { hash, mime: sniffImageMime(data) ?? 'application/octet-stream', size: data.byteLength, data };
-				// The item may have gone meanwhile; an image nobody refers to is not kept.
-				if (catalogImageRef(this.deps.db, entry.key, hash)) putCatalogImage(this.deps.db, entry.key, image, null);
-				return image;
 			} catch (error) {
+				if (entry.abort.signal.aborted) break;
 				console.log(`[Catalog] image ${hash.slice(7, 19)} from ${peer.slice(-8)} failed: ${error instanceof Error ? error.message : String(error)}`);
+				continue;
 			}
+			if (entry.abort.signal.aborted) break;
+			if (this.locked(entry.key.networkID)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, entry.key.networkID);
+			// The type comes from the verified bytes, as for an upload. The item only claims one.
+			const image: CatalogImage = { hash, mime: sniffImageMime(data) ?? 'application/octet-stream', size: data.byteLength, data };
+			if (catalogImageRef(this.deps.db, entry.key, hash)) putCatalogImage(this.deps.db, entry.key, image, null);
+			return image;
 		}
 		throw new CodedError(ErrorCodes.CATALOG_IMAGE_NOT_FOUND, hash);
 	}

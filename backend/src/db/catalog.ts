@@ -784,7 +784,7 @@ export function putCatalogImage(db: Database, key: CatalogKey, image: CatalogIma
 	return db.transaction(() => {
 		const stored = db.query<{ mime: string; size: number }, [string, string, string]>('SELECT mime, size FROM catalog_image_files WHERE network_id = ? AND genesis = ? AND hash = ?').get(key.networkID, key.genesis, image.hash);
 		if (stored) {
-			db.run('UPDATE catalog_image_files SET reserved_until = CASE WHEN ? IS NULL OR reserved_until IS NULL THEN NULL ELSE MAX(reserved_until, ?) END WHERE network_id = ? AND genesis = ? AND hash = ?', [reservedUntil, reservedUntil, key.networkID, key.genesis, image.hash]);
+			if (reservedUntil !== null) db.run('UPDATE catalog_image_files SET reserved_until = MAX(COALESCE(reserved_until, 0), ?) WHERE network_id = ? AND genesis = ? AND hash = ?', [reservedUntil, key.networkID, key.genesis, image.hash]);
 			return stored;
 		}
 		db.run('INSERT INTO catalog_image_files (network_id, genesis, hash, mime, size, reserved_until) VALUES (?, ?, ?, ?, ?, ?)', [key.networkID, key.genesis, image.hash, image.mime, image.size, reservedUntil]);

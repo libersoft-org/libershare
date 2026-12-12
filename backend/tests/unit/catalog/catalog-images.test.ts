@@ -8,7 +8,7 @@ import { answerCatalogRequest, parseCatalogRequest } from '../../../src/catalog/
 import { CatalogService } from '../../../src/catalog/catalog-service.ts';
 import { rebuildCatalogState } from '../../../src/catalog/catalog-state.ts';
 import { CatalogStore } from '../../../src/catalog/catalog-store.ts';
-import { catalogImageRef, getCatalogImage, initCatalogTables, pruneCatalogImages, type CatalogKey } from '../../../src/db/catalog.ts';
+import { catalogImageRef, getCatalogImage, initCatalogTables, pruneCatalogImages, putCatalogImage, type CatalogKey } from '../../../src/db/catalog.ts';
 import { identity, NETWORK_A, putBody, signedEvent } from './helpers.ts';
 
 const founder = await identity(70);
@@ -45,6 +45,17 @@ describe('uploading an image', () => {
 		expect(getCatalogImage(db, KEY, ref.hash)?.data).toEqual(PNG);
 		expect(pruneCatalogImages(db, KEY, 1000 + CATALOG_IMAGE_LIMITS.reservationMs - 1)).toBe(0);
 		expect(pruneCatalogImages(db, KEY, 1000 + CATALOG_IMAGE_LIMITS.reservationMs + 1)).toBe(1);
+	});
+
+	it('reserves an upload even when the same bytes were fetched first or again later', () => {
+		const db = database();
+		const image = { hash: catalogImageHash(PNG), mime: 'image/png', data: PNG, size: PNG.byteLength };
+		putCatalogImage(db, KEY, image, null);
+		storeUploadedImage(db, KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 1000);
+		expect(pruneCatalogImages(db, KEY, 2000)).toBe(0);
+		putCatalogImage(db, KEY, image, null);
+		expect(pruneCatalogImages(db, KEY, 2000)).toBe(0);
+		expect(pruneCatalogImages(db, KEY, 1001 + CATALOG_IMAGE_LIMITS.reservationMs)).toBe(1);
 	});
 
 	it('records the type the bytes have, whatever the UI claimed, and refuses empty or oversized uploads', () => {
@@ -193,6 +204,17 @@ describe('catalog service image', () => {
 		return instance;
 	}
 
+	it('cancels a pending upload on reset', async () => {
+		const db = database();
+		const svc = service(db, {});
+		await svc.compare(NETWORK_A);
+		const upload = svc.uploadImage(NETWORK_A, { data: PNG, mime: 'image/png', width: 1, height: 1 });
+		const reset = svc.reset(NETWORK_A);
+		await expect(upload).rejects.toMatchObject({ code: ErrorCodes.CATALOG_NOT_FOUND });
+		await reset;
+		expect(getCatalogImage(db, KEY, catalogImageHash(PNG))).toBeNull();
+	});
+
 	it('pulls a missing image from a peer that has it, verifies and keeps it', async () => {
 		const holder = database();
 		const ref = storeUploadedImage(holder, KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
@@ -206,6 +228,22 @@ describe('catalog service image', () => {
 		const image = await svc.image(NETWORK_A, ref.hash);
 		expect(image.data).toEqual(PNG);
 		expect(getCatalogImage(db, KEY, ref.hash)?.data).toEqual(PNG);
+		await expect(svc.image(NETWORK_A, ref.hash, 'other-item')).rejects.toMatchObject({ code: ErrorCodes.CATALOG_IMAGE_NOT_FOUND });
+	});
+
+	it('retries a missing image after the library is reset and rebuilt', async () => {
+		const db = database();
+		const holder = database();
+		const ref = storeUploadedImage(holder, KEY, { data: PNG, mime: 'image/png', width: 1, height: 1 }, 0);
+		await catalogWithImage(holder, ref);
+		await catalogWithImage(db, ref);
+		const peers: Record<string, Database> = {};
+		const svc = service(db, peers);
+		await expect(svc.image(NETWORK_A, ref.hash)).rejects.toMatchObject({ code: ErrorCodes.CATALOG_IMAGE_NOT_FOUND });
+		await svc.reset(NETWORK_A);
+		await catalogWithImage(db, ref);
+		peers['holder'] = holder;
+		expect((await svc.image(NETWORK_A, ref.hash)).data).toEqual(PNG);
 	});
 
 	it('records a fetched image under the type its bytes have, not the one the item claims', async () => {
