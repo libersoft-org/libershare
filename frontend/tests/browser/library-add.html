@@ -10,6 +10,7 @@
 		import { get } from 'svelte/store';
 		import { t } from '/src/scripts/language.ts';
 		import { connected, wsClient } from '/src/scripts/ws-client.ts';
+		import { catalogRevision } from '/src/scripts/catalog.ts';
 		import DownloadDetailAddToLibrary from '/src/pages/Download/DownloadDetailAddToLibrary.svelte';
 		import Product from '/src/pages/Product/Product.svelte';
 
@@ -195,11 +196,64 @@
 				const predefined = await save();
 				assert(predefined.contentType === 'audio' && predefined.category === '', `Saved with a predefined category: ${JSON.stringify(predefined)}`);
 			});
+			await test('download waits for the current request and the decision about an unsigned item', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				const call = wsClient.call;
+				let attempts = 0;
+				let refuse;
+				wsClient.call = async (method, params) => {
+					if (method !== 'catalog.download') return call(method, params);
+					attempts++;
+					return new Promise((resolve, reject) => (refuse = reject));
+				};
+				try {
+					mounted.push(mount(Product, { target: root, props: { areaID: 'product', item: stored } }));
+					await tick();
+					const download = buttonNamed(label('library.product.download'));
+					download.click();
+					download.click();
+					await tick();
+					assert(attempts === 1 && download.classList.contains('disabled'), 'A download in progress was still offered');
+					refuse({ code: 'LISH_UNSIGNED', detail: JSON.stringify({ token: 'example', checks: { signed: false } }) });
+					await new Promise(resolve => setTimeout(resolve, 0));
+					assert(buttonNamed(label('common.no')), 'No confirmation for an unsigned item');
+					download.click();
+					assert(attempts === 1 && download.classList.contains('disabled'), 'A second download replaced the pending decision');
+				} finally {
+					wsClient.call = call;
+				}
+			});
+			await test('a stale library reply cannot close the latest detail or navigate after leaving', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				const call = wsClient.call;
+				const pending = [];
+				wsClient.call = (method, params) => (method === 'catalog.get' ? new Promise(resolve => pending.push(resolve)) : call(method, params));
+				try {
+					let closed = 0;
+					const component = mount(Product, { target: root, props: { areaID: 'product', item: stored, onBack: () => closed++ } });
+					await tick();
+					catalogRevision.update(n => n + 1);
+					await tick();
+					pending.at(-1)({ ...stored, name: 'Updated item' });
+					await tick();
+					pending[0](null);
+					await tick();
+					assert(closed === 0 && root.textContent.includes('Updated item'), 'An older reply closed the item');
+					catalogRevision.update(n => n + 1);
+					await tick();
+					await unmount(component);
+					pending.at(-1)(null);
+					await tick();
+					assert(closed === 0, 'A reply for a closed item navigated back again');
+				} finally {
+					wsClient.call = call;
+				}
+			});
 		} finally {
 			connected.set(false);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 3 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 5 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

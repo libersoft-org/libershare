@@ -32,10 +32,11 @@
 	// someone else's edit shows here, and an item deleted meanwhile (or a library locked) closes the page.
 	$effect(() => {
 		void $catalogRevision;
+		let current = true;
 		const { networkID, lishID, name: shownName } = untrack(() => item);
 		api.catalog.get(networkID, lishID).then(
 			found => {
-				if (leaving) return;
+				if (!current || leaving) return;
 				if (found) saved = found;
 				else {
 					leaving = true;
@@ -44,15 +45,19 @@
 				}
 			},
 			error => {
-				if (leaving) return;
+				if (!current || leaving) return;
 				leaving = true;
 				addNotification(translateError(error), 'error');
 				onBack?.();
 			}
 		);
+		return () => {
+			current = false;
+		};
 	});
 	// Set once this page is on its way out (deleted here or gone from the library), so it closes once.
 	let leaving = false;
+	let disposed = false;
 	let files = $derived([{ id: item.lishID, name: item.name, size: formatBytes(item.totalSize) }]);
 	let downloading = $state(false);
 	// The unverified LISH the user is being asked about before it is downloaded.
@@ -69,6 +74,7 @@
 	let images = $state<IImageRef[]>([]);
 	let fileInput: HTMLInputElement | undefined = $state();
 	let actionsRow = $derived(files.length + 1);
+	let downloadBlocked = $derived(downloading || offer !== null);
 	let imageIndex = $state(0);
 	let imageURL = $state('');
 	let imageError = $state('');
@@ -175,7 +181,7 @@
 			leaving = true;
 			await api.catalog.delete(item.networkID, item.lishID);
 			addNotification(tt('library.product.deleted', { name: item.name }), 'success');
-			onBack?.();
+			if (!disposed) onBack?.();
 		} catch (error) {
 			leaving = false;
 			addNotification(translateError(error), 'error');
@@ -186,7 +192,7 @@
 	}
 
 	async function download(): Promise<void> {
-		if (downloading) return;
+		if (downloadBlocked) return;
 		downloading = true;
 		try {
 			const result = await api.catalog.download(item.networkID, item.lishID);
@@ -226,6 +232,7 @@
 			onConfirm: nextImage,
 		});
 		return () => {
+			disposed = true;
 			unregister();
 			releaseImages();
 		};
@@ -390,7 +397,7 @@
 		<div class="files">
 			<div class="title">{$t('library.product.downloads')}:</div>
 			{#each files as file, rowIndex (file.id)}
-				<ProductFile name={file.name} size={file.size} rowY={rowIndex + 1} onDownload={() => void download()} />
+				<ProductFile name={file.name} size={file.size} rowY={rowIndex + 1} disabled={downloadBlocked} onDownload={() => void download()} />
 			{/each}
 		</div>
 		<div class="actions">
