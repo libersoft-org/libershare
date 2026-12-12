@@ -666,6 +666,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) lastManualIntent.set(p.lishID, true);
 		try {
+			const state = dataServer.getMediaState(p.lishID as LISHid);
+			if (state === 'deleting') return { success: false };
+			// A later pause must not make a user's download eligible for automatic removal.
+			if (manual && state === 'temporary') dataServer.changeMediaState(p.lishID as LISHid, state, 'kept');
 			const widening = manual ? wantWholeLISH(p.lishID) : undefined;
 			if (widening) await widening;
 			return await enableDownloadAdmitted(p, client, recoveryAttempt);
@@ -1056,7 +1060,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	function resumeUpload(lishID: string, recoveryAttempt?: () => boolean): boolean {
 		if (transferAdmission.isClosed) return false;
 		if (!dataServer.get(lishID)) return false;
-		if (isBusy(lishID)) return false;
+		if (isBusy(lishID) || dataServer.getMediaState(lishID as LISHid) === 'deleting') return false;
 		if (recoveryAttempt) {
 			if (!recoveryAttempt()) return false;
 		} else recovery.completeDirection(lishID, 'upload');
@@ -1266,16 +1270,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		recovery.resumeAll();
 	}
 
-	/**
-	 * The download that feeds a media session. A complete LISH needs none. A download that runs
-	 * stays what it is: the user's download is not narrowed to what is being played. Otherwise
-	 * `save` is the user asking for the download, and `stream` starts one that fetches only what
-	 * the player reads — it is not recorded as wanted, so a restart does not bring it back.
-	 */
+	/** Saving promotes a stream to a full download. Playing never narrows an existing download. */
 	async function acquireMediaDownload(lishID: LISHid, mode: MediaMode): Promise<{ download?: MediaDownload; mode: MediaMode }> {
-		if (isStoredComplete(lishID)) return { mode: 'save' };
+		if (isStoredComplete(lishID)) {
+			if (mode === 'save') dataServer.changeMediaState(lishID, 'temporary', 'kept');
+			return { mode: 'save' };
+		}
 		const running = activeDownloaders.get(lishID);
-		if (running && !running.isDisabled()) return { download: running, mode: running.demand.streamOnly ? 'stream' : 'save' };
+		if (running && !running.isDisabled() && (mode === 'stream' || !running.demand.streamOnly)) return { download: running, mode: running.demand.streamOnly ? 'stream' : 'save' };
 		if (isBusy(lishID) || dataServer.isVerifyPending(lishID)) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
 		if (mode === 'save') {
 			if (!(await enableDownload({ lishID }, undefined, true)).success) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, lishID);
@@ -1309,13 +1311,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (activeDownloaders.get(lishID)?.demand.streamOnly) await destroyActiveDownloader(lishID);
 	}
 
-	/**
-	 * A download the user asked for covers the whole LISH. One that so far only served a player
-	 * left files out and took nothing from the queue: those files are wanted from now on, and the
-	 * running download goes on as an ordinary one, with its peers.
-	 * Returns a promise only when there is something to wait for; the usual request, with nothing
-	 * left out, goes on without a pause.
-	 */
+	/** Prepare the files a stream left out, reusing its peers. An ordinary download needs no wait. */
 	function wantWholeLISH(lishID: string): Promise<void> | undefined {
 		const running = activeDownloaders.get(lishID);
 		const leftOut = dataServer.getUnpreparedFiles(lishID as LISHid);

@@ -140,6 +140,7 @@ function makeCompleteDataServer(duringCheck: () => void): DataServer & { forget(
 		},
 		clearError: (): void => {},
 		getUnpreparedFiles: (): number[] => [],
+		getMediaState: (): null => null,
 		isVerifyPending: () => false,
 		setError: (): void => {},
 		getTransferStats: (): { downloadedBytes: number; uploadedBytes: number } => ({ downloadedBytes: 0, uploadedBytes: 0 }),

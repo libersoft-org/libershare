@@ -1,5 +1,5 @@
 import { CodedError, ErrorCodes, MEDIA_MODES, type ChunkID, type ErrorCode, type IStoredLISH, type LISHid, type MediaEndedEvent, type MediaMode, type MediaOpenRequest, type MediaProgressRequest, type MediaSessionInfo, type MediaSessionStatus, type MediaStalledEvent } from '@shared';
-import { useDataset, type DatasetUse } from '../api/busy.ts';
+import { isBusy, useDataset, type DatasetUse } from '../api/busy.ts';
 import type { ChunkReader, DataServer } from '../lish/data-server.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import type { SafeDataset } from '../lish/safe-dataset-files.ts';
@@ -25,8 +25,8 @@ export interface MediaDownload {
 /** What the transfer manager does for media sessions; it stays the only owner of downloads. */
 export interface MediaSource {
 	/**
-	 * Start or reuse the download that feeds a session and say in which mode it runs: a download
-	 * already running keeps its own. No download is returned for a LISH that is complete.
+	 * Start or reuse the download that feeds a session. Saving keeps a running stream as a full
+	 * download. No download is returned for a LISH that is complete.
 	 * Throws `MEDIA_DOWNLOAD_PAUSED` when the user paused it and `DATASET_BUSY` when it may not start.
 	 */
 	acquire(lishID: LISHid, mode: MediaMode): Promise<{ download?: MediaDownload; mode: MediaMode }>;
@@ -412,6 +412,8 @@ export class MediaSessions {
 		await withLISHOwnership(lishID, () => {
 			if (!dataServer.get(lishID)) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 			const state = dataServer.getMediaState(lishID);
+			if (state === 'deleting') throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
+			if (isBusy(lishID)) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
 			if (state === null) {
 				download = !this.wanted(lishID) && dataServer.getMissingChunks(lishID).length === dataServer.getAllChunkCount(lishID);
 				return;

@@ -99,6 +99,7 @@ describe('restoreAll through the real transfer handlers', () => {
 			getTransferStats: () => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 			get: (lishID: string): any => (lishID === A ? { id: A, name: 'a', directory: null, files: [] } : null),
 			getUnpreparedFiles: (): number[] => [],
+			getMediaState: (): null => null,
 			getAllChunkCount: () => 4,
 			isCompleteLISH: () => false,
 			getMissingChunks: () => ['chunk-0'],

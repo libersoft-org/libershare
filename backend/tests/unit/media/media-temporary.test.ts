@@ -6,7 +6,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
 import { MediaSessions, type MediaLimits, type MediaSource } from '../../../src/media/media-sessions.ts';
-import { clearBusy } from '../../../src/api/busy.ts';
+import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { ErrorCodes, type ChunkID, type LISHid } from '@shared';
 
 const hash = (text: string): ChunkID => new Bun.CryptoHasher('sha256').update(text).digest('hex') as ChunkID;
@@ -146,6 +146,15 @@ describe('data fetched only for playing', () => {
 		holding.data.markChunkDownloaded(ID, hash('aaaa'));
 		await holding.sessions.setKeep(ID);
 		expect(holding.calls.kept).toBe(0);
+	});
+
+	it('does not report a successful keep while the dataset is busy', async () => {
+		const t = await setup();
+		t.data.changeMediaState(ID, null, 'temporary');
+		setBusy(ID, 'verifying');
+		expect(await code(t.sessions.setKeep(ID))).toBe(ErrorCodes.DATASET_BUSY);
+		expect(t.data.getMediaState(ID)).toBe('temporary');
+		expect(t.calls.kept).toBe(0);
 	});
 
 	it('cannot be kept, or opened, once its removal has started', async () => {

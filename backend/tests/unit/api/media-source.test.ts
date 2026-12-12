@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { MediaSessions } from '../../../src/media/media-sessions.ts';
 import { initTransferHandlers, initDownloadState, getDownloadEnabledLishs, forceDisableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 import { clearBusy, setBusy } from '../../../src/api/busy.ts';
@@ -128,6 +129,35 @@ describe('the download behind a media session', () => {
 		expect(await t.source.acquire(ID, 'stream')).toEqual({ mode: 'save' });
 	});
 
+	it('keeps already complete temporary data when the player asks to save it', async () => {
+		const t = await setup({ complete: true });
+		t.data.changeMediaState(ID, null, 'temporary');
+		await t.source.acquire(ID, 'save');
+		expect(t.data.getMediaState(ID)).toBe('kept');
+	});
+
+	it('does not start a transfer while the temporary data is being removed', async () => {
+		const t = await setup();
+		t.data.changeMediaState(ID, null, 'deleting');
+		expect((await t.handlers.enableDownload({ lishID: ID })).success).toBe(false);
+		expect(t.handlers.enableUpload({ lishID: ID }).success).toBe(false);
+		expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(false);
+	});
+
+	it('promotes an existing stream when a second player opens it with save', async () => {
+		const t = await setup();
+		t.data.changeMediaState(ID, null, 'temporary');
+		t.data.setFilesPrepared(ID, false);
+		const first = await t.source.acquire(ID, 'stream');
+		await first.download!.prepareFile(1);
+		const second = await t.source.acquire(ID, 'save');
+		expect(second.mode).toBe('save');
+		expect(second.download).toBe(first.download);
+		expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(true);
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([]);
+		expect(t.data.getMediaState(ID)).toBe('kept');
+	});
+
 	it('kept, it turns into the download of the whole LISH: every file prepared, the request stored', async () => {
 		const t = await setup();
 		t.data.changeMediaState(ID, null, 'temporary');
@@ -144,6 +174,26 @@ describe('the download behind a media session', () => {
 		expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(true);
 		// The same download goes on; it was not stopped and started again.
 		expect((await t.source.acquire(ID, 'stream')).download).toBe(acquired.download);
+	});
+
+	it('keeps a blocked read alive while switching from temporary to saved data', async () => {
+		const t = await setup();
+		const sessions = new MediaSessions({ dataServer: t.data, source: { ...t.source, removeData: async () => {} }, emit: () => {} });
+		try {
+			const s = await sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });
+			expect(s.temporary).toBe(true);
+			const pending = sessions.read(s.sessionID, 3, 4);
+			expect(sessions.status(s.sessionID).state).toBe('waiting');
+			await sessions.setKeep(ID);
+			expect(t.data.getMediaState(ID)).toBe('kept');
+			expect(sessions.status(s.sessionID).state).toBe('waiting');
+			await t.data.writeChunk({ kind: 'explicit', path: t.dir }, t.data.get(ID)!, 1, 0, new TextEncoder().encode('bbbb'));
+			t.data.markChunkDownloaded(ID, hash('bbbb'));
+			expect(new TextDecoder().decode(await pending)).toBe('b');
+			expect(sessions.status(s.sessionID).state).toBe('ready');
+		} finally {
+			await sessions.shutdown();
+		}
 	});
 });
 
@@ -165,6 +215,7 @@ describe('a download the user stopped or asked for', () => {
 
 	it('asked for while it only serves a player, it goes on as the download of the whole LISH', async () => {
 		const t = await setup();
+		t.data.changeMediaState(ID, null, 'temporary');
 		t.data.setFilesPrepared(ID, false);
 		const acquired = await t.source.acquire(ID, 'stream');
 		await acquired.download!.prepareFile(1);
@@ -175,6 +226,8 @@ describe('a download the user stopped or asked for', () => {
 		// The last session leaving does not stop what the user asked for.
 		await t.source.release(ID);
 		expect((await t.source.acquire(ID, 'stream')).download).toBe(acquired.download);
+		t.handlers.disableDownload({ lishID: ID });
+		expect(t.data.getMediaState(ID)).toBe('kept');
 	});
 
 	it('asked for with nothing running, it wants the files a player had left out', async () => {
