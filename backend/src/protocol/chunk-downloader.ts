@@ -42,6 +42,7 @@ export function edgesFirst(lish: Pick<IStoredLISH, 'chunkSize' | 'files'>, missi
 
 /** A peer's concurrent streams share its window. Queue at most a second per stream so new reads get a turn. */
 export function pipelineDepth(chunkSize: number, peerID?: string, bytesPerSecond = 0): number {
+	if (peerID && PeerManager.hasPendingProbe(peerID)) return 1;
 	const configured = networkSetting('chunkWindowBytes');
 	const windowBytes = typeof configured === 'number' && Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_CHUNK_WINDOW_BYTES;
 	const transfers = peerID ? Math.max(1, PeerManager.activeDownloads(peerID)) : 1;
@@ -592,7 +593,6 @@ export class ChunkDownloader {
 				else for (const chunkID of update.chunks) notFound.delete(chunkID);
 				observedHaveVersion = update.version;
 			};
-			// Read at every decision, so a settings change applies to running downloads.
 			const speed = new PeerSpeed();
 			let outstanding = 0;
 			const depth = (): number => {

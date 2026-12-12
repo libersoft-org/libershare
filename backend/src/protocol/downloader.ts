@@ -1018,7 +1018,8 @@ export class Downloader {
 					trace(`[DL] probe skip: per-LISH peer cap reached`);
 					return;
 				}
-				if ((await this.probeTopicPeer(candidates[next++]!)) === 'stop') stop = true;
+				const peerID = candidates[next++]!;
+				if ((await this.peerManager.probeOnce(peerID, () => this.probeTopicPeer(peerID))) === 'stop') stop = true;
 			}
 		};
 		await Promise.all(Array.from({ length: Math.min(Downloader.PROBE_CONCURRENCY, candidates.length) }, worker));
@@ -1050,8 +1051,7 @@ export class Downloader {
 					// Any manifest error (unreachable, malformed, over-limit) → drop this peer and let
 					// another serve it. Keep over-limit and publisher refusals pending while any
 					// connected peer or discovery attempt remains (see reportManifestRefusal).
-					// Mid-download the probe is just a "do you have this LISH?" test, so it never fails
-					// the transfer there.
+					// A failed probe cannot end a download whose manifest is already known.
 					if (this.needsManifest) this.noteManifestRefusal(error, peerID);
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
 				}

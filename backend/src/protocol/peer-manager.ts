@@ -44,6 +44,8 @@ export class PeerManager {
 	/** An idle loop keeps its stream for a reader without reserving any of the peer's window. */
 	private readonly activeLoops = new Map<NodeID, 'busy' | 'idle'>();
 	private static readonly downloadsPerPeer = new Map<NodeID, number>();
+	private static readonly probesPerPeer = new Map<NodeID, number>();
+	private readonly probing = new Set<NodeID>();
 	private readonly bannedPeers = new Set<NodeID>();
 	private readonly droppedPeers = new Set<NodeID>();
 	/** Wall-clock timestamp of the last droppedPeers reset. Drives maybeResetDroppedAfter5Min(). */
@@ -203,6 +205,27 @@ export class PeerManager {
 	/** All LISHs downloading from this peer share its connection and request window. */
 	static activeDownloads(peerID: NodeID): number {
 		return PeerManager.downloadsPerPeer.get(peerID) ?? 0;
+	}
+
+	/** A pending probe shares the transport with every other LISH fetched from this peer. */
+	static hasPendingProbe(peerID: NodeID): boolean {
+		return PeerManager.probesPerPeer.has(peerID);
+	}
+
+	/** Repeated searches from waiting readers need only one probe per LISH and peer. */
+	async probeOnce<T>(peerID: NodeID, probe: () => Promise<T>): Promise<T | undefined> {
+		if (this.probing.has(peerID)) return;
+		this.probing.add(peerID);
+		const counts = PeerManager.probesPerPeer;
+		counts.set(peerID, (counts.get(peerID) ?? 0) + 1);
+		try {
+			return await probe();
+		} finally {
+			this.probing.delete(peerID);
+			const left = counts.get(peerID)! - 1;
+			if (left) counts.set(peerID, left);
+			else counts.delete(peerID);
+		}
 	}
 
 	markActive(peerID: NodeID): void {

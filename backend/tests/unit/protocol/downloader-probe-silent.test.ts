@@ -6,6 +6,7 @@
  */
 import { afterAll, expect, test } from 'bun:test';
 import { encode as lpEncode } from 'it-length-prefixed';
+import { pipelineDepth } from '../../../src/protocol/chunk-downloader.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { encode as codecEncode } from '../../../src/protocol/codec.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
@@ -47,6 +48,7 @@ function silentStream(): any {
 }
 
 class ProbeNetwork {
+	silentDials = 0;
 	subscribe(): void {}
 	unsubscribeHandler(): void {}
 	async broadcast(): Promise<void> {}
@@ -55,6 +57,7 @@ class ProbeNetwork {
 		return ['peer-silent-0001', 'peer-answer-0002'];
 	}
 	async dialProtocolByPeerId(peerID: string): Promise<{ stream: unknown; connectionType: string }> {
+		if (peerID === 'peer-silent-0001') this.silentDials++;
 		return { stream: peerID === 'peer-silent-0001' ? silentStream() : answeringStream(), connectionType: 'direct' };
 	}
 	isRunning(): boolean {
@@ -67,7 +70,8 @@ class ProbeNetwork {
 
 test('a silent topic peer does not hold up the next one, and the download starts with the first found', async () => {
 	const ds = { getMissingChunks: () => [], getAllChunkCount: () => 2, add: () => {}, isChunkDownloaded: () => false, getNamedPublisher: (): null => null, getPublisher: (): null => null };
-	const dl = new Downloader('/tmp/dl-probe-silent', new ProbeNetwork() as never, ds as never, 'net-001');
+	const network = new ProbeNetwork();
+	const dl = new Downloader('/tmp/dl-probe-silent', network as never, ds as never, 'net-001');
 	priv(dl)['lishID'] = 'test-silent-lish';
 	priv(dl)['state'] = 'downloading';
 	priv(dl)['needsManifest'] = false;
@@ -80,6 +84,16 @@ test('a silent topic peer does not hold up the next one, and the download starts
 
 	expect(priv(dl)['peerManager'].has('peer-answer-0002')).toBe(true);
 	expect(started).toBe(1);
-	priv(dl)['abortController'].abort();
-	await probe;
+	// Another reader asks again while the first probe still waits on the same connection.
+	const peer = 'peer-silent-0001';
+	const repeat = priv(dl)['probeTopicPeers']();
+	try {
+		expect(network.silentDials).toBe(1);
+		expect(pipelineDepth(1024, peer)).toBe(1);
+		expect(pipelineDepth(1024, 'another-peer')).toBeGreaterThan(1);
+	} finally {
+		priv(dl)['abortController'].abort();
+		await Promise.all([probe, repeat]);
+	}
+	expect(pipelineDepth(1024, peer)).toBeGreaterThan(1);
 });
