@@ -1375,7 +1375,7 @@ export class Networks {
 				if (!current) return undefined;
 				// Owner, salt and ID stay as stored; contentOf stores the cleaned bootstrap list, so
 				// blank rows from the form never reach the database or the runtime.
-				const definition: LISHNetworkDefinition = { ...current, ...Networks.contentOf(network, current) };
+				const definition = this.validateNetwork(Networks.definitionOf({ ...current, ...Networks.contentOf(network, current) }));
 				const updated = this.db.transaction(() => {
 					if (current.enabled && !network.enabled) this.recordLeavingPeers([network.networkID], this.enabledIDsWithout([network.networkID]), crypto.randomUUID());
 					return updateLISHnet(this.db, { ...definition, enabled: network.enabled === true });
@@ -1571,7 +1571,7 @@ export class Networks {
 			const staged = await this.inCatalog(async () => {
 				const existing = this.get(id);
 				if (!existing) return undefined;
-				const next: LISHNetworkConfig = { ...existing, bootstrapPeers: cleaned };
+				const next = { ...this.validateNetwork(Networks.definitionOf({ ...existing, bootstrapPeers: cleaned })), enabled: existing.enabled };
 				// Persist first and believe the answer. Switching the runtime over after a failed
 				// write would leave the node dialing a list the database never accepted, and the
 				// old one would come back at the next restart with nothing to explain the change.

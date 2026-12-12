@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { Mutex } from 'async-mutex';
 import { ErrorCodes, toLISHNetworkFile, type LISHNetworkConfig } from '@shared';
 import { getLISHnet, initLISHnetsTables } from '../../../src/db/lishnets.ts';
-import { deriveNetworkID } from '../../../src/lishnet/lishnet-definition.ts';
+import { deriveNetworkID, LISHNET_LIMITS } from '../../../src/lishnet/lishnet-definition.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
 import { TEST_OWNER_PEER_ID, testNetwork } from '../helpers/test-network.ts';
 import { identity } from '../catalog/helpers.ts';
@@ -83,6 +83,17 @@ describe('network ownership', () => {
 		const exported = JSON.parse(JSON.stringify(toLISHNetworkFile(stored)));
 		expect(exported.bootstrapPeers).toEqual([PEER, OTHER]);
 		expect(networks.validateNetwork(exported)).toMatchObject({ networkID: created.networkID, owner: TEST_OWNER_PEER_ID });
+	});
+
+	it('refuses edits that would make a verified network unusable on the next join', async () => {
+		const created = await networks.create({ name: 'Lab', description: '', bootstrapPeers: [PEER] });
+		const invalid = code(ErrorCodes.NETWORK_INVALID);
+		await expect(networks.update({ ...created, name: 'é'.repeat(LISHNET_LIMITS.maxNameBytes / 2 + 1) })).rejects.toMatchObject(invalid);
+		const tooMany = Array.from({ length: LISHNET_LIMITS.maxBootstrapPeers + 1 }, (_, i) => PEER.replace('9090', String(10000 + i)));
+		await expect(networks.update({ ...created, bootstrapPeers: tooMany })).rejects.toMatchObject(invalid);
+		await expect(networks.updateBootstrapPeers(created.networkID, tooMany)).rejects.toMatchObject(invalid);
+		expect(networks.get(created.networkID)).toEqual(created);
+		expect(networks.trustedOwnerOf(created.networkID)).toBe(created.owner);
 	});
 
 	it('keeps owner and salt whatever the client sends: they are part of the ID', async () => {
