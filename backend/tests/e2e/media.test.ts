@@ -2,10 +2,10 @@ import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
-import { startNodes, stopNodes, getNodeURL, getNodeDataDir, getNodeListenAddresses } from './helpers/node-manager.ts';
+import { startNodes, stopNodes, getNodeURL, getNodeDataDir, getNodeListenAddresses, nodeTransferProbe } from './helpers/node-manager.ts';
 import { TestClient } from './helpers/ws-test-client.ts';
-import { unverifiedLISHFromError } from '@shared';
-import type { ILISHDetail, ILISHListResult, MediaSessionInfo, SuccessResponse } from '@shared';
+import { ErrorCodes, unverifiedLISHFromError } from '@shared';
+import type { ILISHDetail, ILISHListResult, MediaSessionInfo, MediaSessionStatus, SuccessResponse } from '@shared';
 
 /**
  * Playing over HTTP ranges between two isolated backend processes: node0 shares a LISH of two
@@ -16,7 +16,8 @@ import type { ILISHDetail, ILISHListResult, MediaSessionInfo, SuccessResponse } 
 
 const EVENT_TIMEOUT = 60_000;
 const CHUNK_SIZE = 64 * 1024;
-const FILM_SIZE = 24 * CHUNK_SIZE + 1234;
+// Keep the middle outside the two 2 MiB edges prefetched as soon as playback opens.
+const FILM_SIZE = 96 * CHUNK_SIZE + 1234;
 const EXTRA_SIZE = 3 * CHUNK_SIZE;
 const NETWORK_ID = crypto.randomUUID();
 
@@ -108,6 +109,11 @@ beforeAll(async () => {
 	// Only the manifest travels now; the user agrees to an unsigned one. Nothing is downloaded, and
 	// nothing is shared: data fetched only for playing is then the node's to remove.
 	expect((await nodes[1]!.call('settings.set', { path: 'network.autoStartSharing', value: false })).error).toBeUndefined();
+	await addManifest(lishID);
+	filmIndex = (await detail(nodes[1]!)).files.findIndex(file => file.path === 'film.bin');
+}, 240_000);
+
+async function addManifest(lishID: string): Promise<void> {
 	const asked = await nodes[1]!.call('lishnets.addPeerLish', { lishID, peerID: seederPeerID, networkID: NETWORK_ID }, 60_000).then(
 		() => null,
 		error => error
@@ -118,8 +124,7 @@ beforeAll(async () => {
 		await nodes[1]!.call('lishs.answerUnverified', { token: question.token, accept: true }, 60_000);
 	}
 	await waitForVerification(nodes[1]!, lishID);
-	filmIndex = (await detail(nodes[1]!)).files.findIndex(file => file.path === 'film.bin');
-}, 240_000);
+}
 
 afterAll(async () => {
 	for (const node of nodes) node.destroy();
@@ -169,12 +174,14 @@ describe('playing a file that is not downloaded', () => {
 			const tail = await range(session.sessionID, `bytes=${FILM_SIZE - 100_000}-`);
 			expect(tail.status).toBe(206);
 			expect(sha256(tail.body)).toBe(sha256(film.subarray(FILM_SIZE - 100_000)));
-			// Only the tail and what follows a read were fetched so far, not the file.
-			const early = await detail(nodes[1]!);
-			expect(early.verifiedChunks).toBeGreaterThan(0);
-			expect(early.verifiedChunks).toBeLessThan(10);
-			const middle = await range(session.sessionID, `bytes=${5 * CHUNK_SIZE + 17}-${9 * CHUNK_SIZE + 3}`);
-			expect(sha256(middle.body)).toBe(sha256(film.subarray(5 * CHUNK_SIZE + 17, 9 * CHUNK_SIZE + 4)));
+			// How much of either edge has arrived depends on the network. The middle must still be missing.
+			const start = 46 * CHUNK_SIZE + 17;
+			const end = 50 * CHUNK_SIZE + 4;
+			const { stored } = await nodes[1]!.call<MediaSessionStatus>('media.status', { sessionID: session.sessionID });
+			expect(stored.some(([from, to]) => from <= FILM_SIZE - 100_000 && to === FILM_SIZE)).toBe(true);
+			expect(stored.some(([from, to]) => from < end && to > start)).toBe(false);
+			const middle = await range(session.sessionID, `bytes=${start}-${end - 1}`);
+			expect(sha256(middle.body)).toBe(sha256(film.subarray(start, end)));
 			const whole = await range(session.sessionID);
 			expect(whole.status).toBe(200);
 			expect(sha256(whole.body)).toBe(sha256(film));
@@ -210,6 +217,61 @@ describe('playing a file that is not downloaded', () => {
 			expect(head.body.equals(film.subarray(0, 10))).toBe(true);
 			expect(await nodes[1]!.call<SuccessResponse>('media.close', { sessionID: session.sessionID })).toEqual({ success: true });
 			expect((await range(session.sessionID, 'bytes=0-9')).status).toBe(404);
+		},
+		EVENT_TIMEOUT * 2
+	);
+
+	it(
+		'keeps a paused range waiting and serves the original bytes after repeated resume requests',
+		async () => {
+			const [source, client] = [nodes[0]!, nodes[1]!];
+			const path = join(getNodeDataDir(0), 'pause.bin');
+			const payload = randomBytes(FILM_SIZE);
+			writeFileSync(path, payload);
+			const { lishID } = await source.call('lishs.create', { dataPath: path, name: 'pause', addToSharing: true, chunkSize: CHUNK_SIZE });
+			await waitForVerification(source, lishID);
+			await addManifest(lishID);
+			await client.subscribe(['media:stalled']);
+			const open = (mode: 'stream' | 'save') => client.call<MediaSessionInfo>('media.open', { lishID, fileIndex: 0, mode });
+			const { sessionID } = await open('stream');
+			expect((await range(sessionID, 'bytes=-1')).body.equals(payload.subarray(-1))).toBe(true);
+			const pause = () => client.call<SuccessResponse>('transfer.disableDownload', { lishID });
+			expect(await pause()).toEqual({ success: true });
+			await nodeTransferProbe(1, 'drain-downloads');
+			const state = () => client.call<ILISHDetail>('lishs.get', { lishID });
+			const paused = await state();
+			expect(paused.verifiedChunks).toBeGreaterThan(0);
+			expect(paused.verifiedChunks).toBeLessThan(paused.totalChunks);
+			await expect(open('stream')).rejects.toMatchObject({ code: ErrorCodes.MEDIA_DOWNLOAD_PAUSED });
+			const offset = 48 * CHUNK_SIZE - 13;
+			const waiting = range(sessionID, `bytes=${offset}-${offset + 31}`);
+			const stalled = (paused: boolean) => client.waitForEvent('media:stalled', event => event.sessionID === sessionID && event.stalled && !!event.paused === paused);
+			await stalled(true);
+			expect((await range(sessionID, 'bytes=-1')).body.equals(payload.subarray(-1))).toBe(true);
+			expect(await client.call('media.status', { sessionID })).toMatchObject({ state: 'stalled', canFetch: false });
+			expect((await state()).verifiedChunks).toBe(paused.verifiedChunks);
+			// Save resumes the transfer. With the source offline the same read still waits, for a different reason.
+			await source.call('transfer.disableUpload', { lishID });
+			client.clearHistory();
+			const saved = await open('save');
+			expect(saved).toMatchObject({ mode: 'save', temporary: false });
+			await stalled(false);
+			await client.call('media.close', { sessionID: saved.sessionID });
+			expect(await pause()).toEqual({ success: true });
+			await stalled(true);
+			await source.call('transfer.enableUpload', { lishID });
+			await expect(open('stream')).rejects.toMatchObject({ code: ErrorCodes.MEDIA_DOWNLOAD_PAUSED });
+			expect((await state()).verifiedChunks).toBe(paused.verifiedChunks);
+			const resume = () => client.call<SuccessResponse>('transfer.enableDownload', { lishID });
+			expect(await Promise.all([resume(), resume()])).toEqual([{ success: true }, { success: true }]);
+			const response = await waiting;
+			expect(response.status).toBe(206);
+			expect(response.body.equals(payload.subarray(offset, offset + 32))).toBe(true);
+			await client.waitForEvent('media:stalled', event => event.sessionID === sessionID && !event.stalled);
+			expect(await client.call('media.status', { sessionID })).toMatchObject({ state: 'ready' });
+			await client.call('media.close', { sessionID });
+			await client.waitForEvent('transfer.download:complete', event => event.lishID === lishID, EVENT_TIMEOUT);
+			expect(sha256(readFileSync(findFiles(getNodeDataDir(1), 'pause.bin')[0]!))).toBe(sha256(payload));
 		},
 		EVENT_TIMEOUT * 2
 	);
