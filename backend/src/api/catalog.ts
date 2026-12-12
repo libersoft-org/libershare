@@ -406,6 +406,9 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 				const done = await fromPeer(peer);
 				if (done) return done;
 			}
+			// A parallel request may have got the only reply before the holder went offline.
+			assertCurrent();
+			if (alreadyStored()) return { lishID, alreadyHave: true };
 			// The holder may be a member this node has no connection to or address of (no peer
 			// exchange, relay only): it is found by the network search, which it answers by dialing us.
 			console.log(`[Catalog] ${lishID.slice(0, 8)}: no connected peer offers it, searching the network`);
@@ -430,6 +433,8 @@ export function initCatalogHandlers(deps: CatalogHandlerDeps): CatalogHandlers {
 				const done = await fromPeer(peer);
 				if (done) return done;
 			}
+			assertCurrent();
+			if (alreadyStored()) return { lishID, alreadyHave: true };
 			throw refusal;
 		},
 		async addImage(p) {

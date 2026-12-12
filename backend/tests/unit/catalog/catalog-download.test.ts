@@ -71,7 +71,21 @@ describe('download from the library', () => {
 	it('accepts a second concurrent download only once', async () => {
 		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { holder: manifest('pinned') });
 		const download = () => handlers.download({ networkID: NETWORK_A, lishID: ITEM });
-		expect(await Promise.all([download(), download()])).toEqual([{ lishID: ITEM, peerID: 'holder' }, { lishID: ITEM, alreadyHave: true }]);
+		expect(await Promise.all([download(), download()])).toEqual([
+			{ lishID: ITEM, peerID: 'holder' },
+			{ lishID: ITEM, alreadyHave: true },
+		]);
+		expect(imported).toHaveLength(1);
+	});
+
+	it.each(['connected', 'found by search'])('recognizes a concurrent import when the holder goes offline after one reply (%s)', async source => {
+		let requests = 0;
+		const holder = () => (++requests === 1 ? manifest('pinned') : new Error('offline'));
+		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { holder }, source === 'connected' ? [] : ['holder']);
+		const download = () => handlers.download({ networkID: NETWORK_A, lishID: ITEM });
+		const [first, second] = await Promise.all([download(), download()]);
+		expect(first.peerID).toBe('holder');
+		expect(second).toEqual({ lishID: ITEM, alreadyHave: true });
 		expect(imported).toHaveLength(1);
 	});
 
