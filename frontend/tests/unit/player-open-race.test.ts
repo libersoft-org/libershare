@@ -11,7 +11,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { get } from 'svelte/store';
 import type { MediaSessionInfo } from '@shared';
 import { api } from '../../src/scripts/api.ts';
-import { closePlayer, nativeState, player, playerPaused, playerStalled, playFile, saveProgress } from '../../src/scripts/player.ts';
+import { closePlayer, keepPlayedData, nativeState, player, playerPaused, playerStalled, playFile, saveProgress } from '../../src/scripts/player.ts';
 import { connected } from '../../src/scripts/ws-client.ts';
 import { notifications } from '../../src/scripts/notifications.ts';
 
@@ -88,6 +88,32 @@ test('a play request that was overtaken closes its own session and keeps nothing
 	// One keepalive period (leaseMs / 3, at least a second): a leaked timer would have fired.
 	await Bun.sleep(1100);
 	expect(keptAlive).toEqual([]);
+});
+
+test('a late keep reply cannot reopen a closed player or replace another session', async () => {
+	let finish!: () => void;
+	shared.media = {
+		open: async (id: string) => ({ ...session(id), lishID: id }),
+		close: async () => {},
+		setKeep: () => new Promise<void>(resolve => (finish = resolve)),
+	};
+	try {
+		await playFile('first', 0, 'stream');
+		const keeping = keepPlayedData();
+		await playFile('second', 0, 'stream');
+		finish();
+		await keeping;
+		expect(get(player)?.session.sessionID).toBe('second');
+		expect(get(player)?.session.temporary).toBe(true);
+
+		const closing = keepPlayedData();
+		await closePlayer();
+		finish();
+		await closing;
+		expect(get(player)).toBeNull();
+	} finally {
+		await closePlayer();
+	}
 });
 
 test('progress carries the position and the chosen tracks of the open session', async () => {

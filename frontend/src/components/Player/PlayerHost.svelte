@@ -125,7 +125,8 @@
 	function canReach(seconds: number): boolean {
 		const known = $playerStored;
 		if (!known || known.canFetch || duration <= 0) return true;
-		const at = (Math.max(0, Math.min(duration, seconds)) / duration) * player.session.size;
+		// The last stored range ends just past the final byte, even when the file is complete.
+		const at = Math.min(player.session.size - 1, (Math.max(0, seconds) / duration) * player.session.size);
 		return known.ranges.some(([start, end]) => at >= start && at < end);
 	}
 

@@ -215,6 +215,7 @@ function listen(): void {
 			interrupted = undefined;
 			return;
 		}
+		++latestRequest;
 		const open = get(player);
 		if (!open) return;
 		interrupted = open.title;
@@ -243,9 +244,9 @@ function forget(): void {
  * for that long instead of failing at once.
  */
 export async function playFile(lishID: string, fileIndex: number, mode: MediaMode, title?: string, waitBusyMs: number = 0): Promise<void> {
+	listen();
 	const request = ++latestRequest;
 	await closePlayer();
-	listen();
 	const deadline = Date.now() + waitBusyMs;
 	try {
 		let session: MediaSessionInfo;
@@ -256,6 +257,7 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 			} catch (error) {
 				if ((error as { code?: string }).code !== 'DATASET_BUSY' || Date.now() >= deadline || request !== latestRequest) throw error;
 				await new Promise(resolve => setTimeout(resolve, 500));
+				if (request !== latestRequest) return;
 			}
 		}
 		// A newer request (a second click) took over while this one was opening.
@@ -263,14 +265,19 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 			await api.media.close(session.sessionID).catch(() => {});
 			return;
 		}
+		// Native startup may already report events, be interrupted or be replaced before it returns.
+		player.set({ session, url: nativeBackend ? '' : getMediaURL(session.sessionID), title: title ?? session.path, native: nativeBackend });
 		if (nativeBackend) {
 			try {
 				await invoke('player_open', { sessionId: session.sessionID, size: session.size, start: session.resume?.position ?? null, audio: session.resume?.audio ?? null, subtitles: session.resume?.subtitles ?? null, options: get(playerSettings) });
 			} catch {
+				if (get(player)?.session.sessionID !== session.sessionID) return;
+				forget();
 				await api.media.close(session.sessionID).catch(() => {});
 				if (request === latestRequest) addNotification(tt('player.unavailable'), 'error');
 				return;
 			}
+			if (get(player)?.session.sessionID !== session.sessionID) return;
 		}
 		// Well inside the lease, so one lost call does not end the session.
 		keepaliveTimer = setInterval(() => void api.media.keepalive(session.sessionID).catch(() => {}), Math.max(1000, Math.floor(session.leaseMs / 3)));
@@ -286,7 +293,6 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 			refreshStored();
 			storedTimer = setInterval(refreshStored, STORED_INTERVAL_MS);
 		}
-		player.set({ session, url: nativeBackend ? '' : getMediaURL(session.sessionID), title: title ?? session.path, native: nativeBackend });
 		if (session.resume?.position) addNotification(tt('player.resumed', { time: formatDuration(session.resume.position) }), 'info');
 	} catch (error) {
 		if (request === latestRequest) addNotification(translateError(error), 'error');
@@ -310,7 +316,8 @@ export async function keepPlayedData(): Promise<void> {
 	if (!open) return;
 	try {
 		await api.media.setKeep(open.session.lishID);
-		player.set({ ...open, session: { ...open.session, temporary: false } });
+		const current = get(player);
+		if (current?.session.lishID === open.session.lishID) player.set({ ...current, session: { ...current.session, temporary: false } });
 		addNotification(tt('player.kept', { name: open.title }), 'success');
 	} catch (error) {
 		addNotification(translateError(error), 'error');

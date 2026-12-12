@@ -4,6 +4,9 @@
 	<title>Player controls</title>
 	<pre id="results">Running...</pre>
 	<div id="page"></div>
+	<script>
+		window.__BACKEND_IPC__ = true;
+	</script>
 	<script type="module">
 		import '/src/app.css';
 		import { mount, unmount, tick } from 'svelte';
@@ -262,6 +265,8 @@
 				assert(notices === 1, `Refused seeks in a row gave ${notices} notices`);
 				await clickAt(0.9);
 				assert(asked.filter(entry => entry.command === 'player_seek').length === seeks + 2, 'A stored part was not sought');
+				await clickAt(1.1);
+				assert(last('player_seek').seconds === playing.duration, 'A seek to the stored end of the file was refused');
 				playerStored.set(null);
 				report({ position: 100 });
 				await settle();
@@ -291,11 +296,28 @@
 				assert(subscribed() === 2, `Subscribed ${subscribed()} times after a reconnect`);
 				wsClient.call = async () => true;
 			});
+			await test('ending a session during native startup cannot bring the player back', async () => {
+				let opened;
+				const calls = [];
+				window.__TAURI__.core.invoke = (command, args) => {
+					calls.push(command);
+					if (command === 'player_open') return new Promise(resolve => (opened = resolve));
+					return Promise.resolve();
+				};
+				wsClient.call = async method => (method === 'media.open' ? session : true);
+				const starting = playFile(session.lishID, 0, 'stream');
+				await settle();
+				assert(opened, 'The native player was not asked to start');
+				connected.set(false);
+				opened();
+				await starting;
+				assert(get(player) === null && calls.includes('player_close'), 'The disconnected session stayed open');
+			});
 		} finally {
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 12 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 13 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
