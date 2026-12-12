@@ -7,10 +7,12 @@
 	<script type="module">
 		import '/src/app.css';
 		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
 		import '/src/scripts/language.ts';
 		import { connected, wsClient } from '/src/scripts/ws-client.ts';
 		import { emit } from '/src/scripts/areas.ts';
 		import { executeBackHandler } from '/src/scripts/focus.ts';
+		import { breadcrumbItems, createNavigation } from '/src/scripts/navigation.ts';
 		import { catalogRevision, catalogReportsRevision } from '/src/scripts/catalog.ts';
 		import LibraryRoles from '/src/pages/Library/LibraryRoles.svelte';
 		import LibraryCategories from '/src/pages/Library/LibraryCategories.svelte';
@@ -102,10 +104,17 @@
 				await settle();
 				assert(!tile.style.backgroundImage && tile.querySelector('.placeholder'), 'The removed poster is still shown');
 			});
-			await test('global Back closes the detail with its breadcrumb', Products, async () => {
+			const navigation = createNavigation();
+			navigation.navigate('library');
+			navigation.navigate('library-all');
+			await test('global Back closes the detail with its breadcrumb after a library refresh', Products, async () => {
 				await openItem();
+				catalogRevision.update(n => n + 1);
+				await settle();
+				const path = get(breadcrumbItems);
 				assert(executeBackHandler(), 'Missing Back handler');
 				await settle();
+				assert(path.at(-1) === item.name && get(breadcrumbItems).length === path.length - 1, `Lost detail path: ${path}`);
 				assert(root.querySelector('.items .item') && !root.querySelector('.detail .card'), 'Back left the detail on screen');
 			});
 			await test('a lock reported during browsing closes the open detail', Products, async () => {

@@ -127,7 +127,9 @@ export function createNavigation(): Navigation {
 	const currentComponent = derived([currentItem, dynamicProps], ([$item, $dynProps]) => ($item && $item.component ? { ...$item, props: { ...$item.props, ...$dynProps } } : null));
 	const currentTitle = derived([currentItem, menuStructure], ([$item, $menuStructure]) => ($item ? $item.label : $menuStructure.title));
 	const currentOrientation = derived(currentItem, $item => $item?.orientation ?? 'horizontal');
-	// Update breadcrumb when path or language changes
+	// A catalog refresh rebuilds the menu without navigating. Keep open subpages and custom titles.
+	let previousPath: string[] | undefined;
+	let previousLabels: string[] = [];
 	derived([pathIDs, menuStructure], ([$pathIDs, $menuStructure]) => {
 		const labels: string[] = [];
 		let items: MenuItem[] = $menuStructure.items;
@@ -138,7 +140,12 @@ export function createNavigation(): Navigation {
 				items = (item.submenu ?? []) as MenuItem[];
 			}
 		}
-		setMenuBreadcrumb(labels);
+		if (previousPath !== $pathIDs || previousLabels.length !== labels.length) setMenuBreadcrumb(labels);
+		else if (labels.some((label, index) => label !== previousLabels[index])) {
+			breadcrumbStore.update(entries => entries.map((entry, index) => (entry.source === 'menu' && entry.label === previousLabels[index] ? { ...entry, label: labels[index]! } : entry)));
+		}
+		previousPath = $pathIDs;
+		previousLabels = labels;
 		return labels;
 	}).subscribe(() => {}); // Subscribe to activate the derived store
 
