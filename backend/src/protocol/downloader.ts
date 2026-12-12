@@ -90,8 +90,7 @@ export class Downloader {
 	private readonly peerManager = new PeerManager();
 	/** What readers of this LISH wait for, and whether the download serves only them; the media sessions that play it write here. */
 	readonly demand: ChunkDemand = new ChunkDemand();
-	// File allocation (zero-fill + directory layout). Stateless — only config is downloadDir;
-	// it's assigned in the constructor once downloadDir is known.
+	private readonly filePreparation = new Mutex();
 	private fileAllocator: FileAllocator;
 	// Aborted in destroy(); passed to fileAllocator to stop in-progress zero-filling.
 	private readonly abortController = new AbortController();
@@ -631,12 +630,7 @@ export class Downloader {
 		this.transitionTo('initialized', 'initFromManifest() done');
 	}
 
-	/** Build ChunkDownloader deps. Called once lishID is set (in init/initFromManifest). */
-	/**
-	 * The allocator of this download. It reads on every call which files are left out on purpose
-	 * and whether the data is only being played, so a file prepared later or data the user decided
-	 * to keep is handled as it is then.
-	 */
+	/** Read file selection and temporary status at allocation time. */
 	private createFileAllocator(): FileAllocator {
 		return new FileAllocator(this.datasetRoot, {
 			leftOut: () => (this.lishID ? this.dataServer.getUnpreparedFiles(this.lishID) : []),
@@ -682,17 +676,17 @@ export class Downloader {
 		});
 	}
 
-	/**
-	 * Bring one more file of a partial download onto disk: create it, give it the content other
-	 * files already hold, and hand its chunks to the download if one is running.
-	 */
-	async prepareFile(fileIndex: number): Promise<void> {
-		if (this.destroyed || !this.dataServer.getUnpreparedFiles(this.lishID).includes(fileIndex)) return;
-		this.dataServer.setFilesPrepared(this.lishID, true, fileIndex);
-		await this.fileAllocator.allocateFile(this.lish, fileIndex, this.abortController.signal);
-		if (this.destroyed) return;
-		await this.dataServer.fillSlotsFromContent(this.lishID, fileIndex, this.datasetRoot);
-		this.chunkDownloader?.refreshWork();
+	/** A new file becomes a write target only after allocation. A concurrent save waits for it. */
+	prepareFile(fileIndex: number): Promise<void> {
+		const prepare = async (): Promise<void> => {
+			if (this.destroyed || !this.dataServer.getUnpreparedFiles(this.lishID).includes(fileIndex)) return;
+			await this.fileAllocator.allocateFile(this.lish, fileIndex, this.abortController.signal);
+			if (this.destroyed) return;
+			this.dataServer.setFilesPrepared(this.lishID, true, fileIndex);
+			this.chunkDownloader?.refreshWork();
+			await this.dataServer.fillSlotsFromContent(this.lishID, fileIndex, this.datasetRoot, this.abortController.signal);
+		};
+		return this.trackLifecycle(this.filePreparation.runExclusive(prepare));
 	}
 
 	/**
@@ -881,6 +875,11 @@ export class Downloader {
 					if (this.destroyed) return;
 				} else {
 					trace(`[DL] skipping allocation for ${this.lishID.slice(0, 8)} (files exist)`);
+				}
+				if (hasDownloadedChunks && this.lish.chunks?.length) {
+					await this.dataServer.fillSharedSlots(this.lish, this.missingChunks, this.datasetRoot, this.abortController.signal);
+					if (this.destroyed) return;
+					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 				}
 				trace(`[DL] phase 2 done: ${this.lishID.slice(0, 8)}`);
 				this.progressReporter.emit({ downloadedChunks: downloadedForProgress, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0 });

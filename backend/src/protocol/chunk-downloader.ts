@@ -378,12 +378,7 @@ export class ChunkDownloader {
 		progressReporter.resetSession();
 		progressReporter.loadFileProgress(this.buildFileProgressEntries());
 
-		// Duplicate-checksum slot map. A chunk's content can legitimately appear at multiple
-		// (fileIndex, chunkIndex) offsets (shared content across files, or repeated blocks within one).
-		// markChunkDownloaded flips `have` for ALL slots sharing a checksum, but writeChunk writes only
-		// the requested offset — so a downloaded chunk MUST be written to every shared offset, otherwise
-		// the others stay zero-filled from allocation while reported complete (silent corruption).
-		// Build checksum → all-slots once; keep only checksums that occur in more than one slot.
+		// A checksum shared by several slots must be written to all of them before marking it stored.
 		const dupTargets = new Map<string, Array<{ fileIndex: number; chunkIndex: number }>>();
 		const listDupTargets = (): void => {
 			dupTargets.clear();
@@ -406,17 +401,17 @@ export class ChunkDownloader {
 			onDemand();
 		};
 
-		// Write a verified chunk to its own offset, plus every other offset sharing its checksum.
 		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<void> => {
-			const targets = dupTargets.get(c.chunkID);
-			if (!targets) {
-				await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, c.fileIndex, c.chunkIndex, payload, writes);
-				return;
+			// A stream can add files during a write. Recheck before marking all prepared slots.
+			for (;;) {
+				const targets = dupTargets.get(c.chunkID);
+				for (const t of targets ?? [c]) {
+					if (this.deps.isDestroyed() || this.deps.isDisabled()) return;
+					await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, t.fileIndex, t.chunkIndex, payload, writes);
+				}
+				if (targets?.length === dupTargets.get(c.chunkID)?.length) break;
 			}
-			for (const t of targets) {
-				if (this.deps.isDestroyed() || this.deps.isDisabled()) return;
-				await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, t.fileIndex, t.chunkIndex, payload, writes);
-			}
+			if (!this.deps.abortSignal.aborted && !this.deps.isDestroyed() && !this.deps.isDisabled()) dataServer.markChunkDownloaded(lishID, c.chunkID);
 		};
 
 		const writeRetainedChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<boolean> => {
@@ -1052,14 +1047,13 @@ export class ChunkDownloader {
 									await requeueChunk(chunk, claim);
 									continue;
 								}
-								// 'written' \u2192 fall through to markChunkDownloaded (chunk written from retained memory)
+								// 'written': the retained chunk was stored.
 							} else {
 								this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, err.message);
 								break;
 							}
 						}
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed() || this.deps.isDisabled()) break;
-						dataServer.markChunkDownloaded(lishID, chunk.chunkID);
 						dataServer.incrementDownloadedBytes(lishID, data.length);
 						recordDownloadBytes(lishID, peerID, data.length, lish.files?.[chunk.fileIndex]?.path);
 						this.deps.onChunkVerified?.(peerID);

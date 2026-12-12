@@ -38,8 +38,8 @@ class FakeDataServer {
 	getAllChunkCount(_l: LISHid): number {
 		return this.missing.length;
 	}
-	getAllChunkSlots(_l: LISHid): never[] {
-		return [];
+	getAllChunkSlots(_l: LISHid): Array<{ fileIndex: number; chunkIndex: number; checksum: ChunkID }> {
+		return this.missing.map(({ fileIndex, chunkIndex, chunkID }) => ({ fileIndex, chunkIndex, checksum: chunkID }));
 	}
 	isChunkDownloaded(_l: LISHid, c: ChunkID): boolean {
 		return this.downloaded.has(c);
@@ -47,7 +47,7 @@ class FakeDataServer {
 	markChunkDownloaded(_l: LISHid, c: ChunkID): void {
 		this.downloaded.add(c);
 	}
-	async writeChunk(): Promise<void> {}
+	async writeChunk(_root: unknown, _manifest: unknown, _fileIndex: number): Promise<void> {}
 	incrementDownloadedBytes(): void {}
 	getFileVerificationProgress(): never[] {
 		return [];
@@ -243,6 +243,22 @@ describe('ChunkDownloader with readers waiting', () => {
 		await until(() => t.ds.downloaded.has(t.missing[14]!.chunkID), 'the chunk of the newly prepared file');
 		t.controller.abort();
 		await run;
+	});
+
+	it('writes a shared chunk to the file added while the first write was in progress', async () => {
+		const t = setup(1, new ChunkDemand());
+		const written = new Set<number>();
+		t.ds.writeChunk = async (_root, _manifest, fileIndex) => {
+			if (written.size === 0) {
+				t.ds.missing.push({ ...t.missing[0]!, fileIndex: 1 });
+				t.cd.refreshWork();
+			}
+			written.add(fileIndex);
+		};
+		await t.cd.run();
+		expect(t.ds.downloaded.size).toBe(1);
+		expect(written).toEqual(new Set([0, 1]));
+		expect(t.client.requests).toHaveLength(1);
 	});
 
 	it('a worker waiting for a limiter slot with an ordinary chunk gives its place to a reader', async () => {

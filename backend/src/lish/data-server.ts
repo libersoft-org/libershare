@@ -264,18 +264,33 @@ export class DataServer {
 	 * a local copy. A file prepared later than the rest gets its shared content this way; no
 	 * peer is asked for it again. Returns how many slots were filled.
 	 */
-	async fillSlotsFromContent(lishID: LISHid, fileIndex: number, root: DatasetRoot | string): Promise<number> {
+	async fillSlotsFromContent(lishID: LISHid, fileIndex: number, root: DatasetRoot | string, signal?: AbortSignal): Promise<number> {
 		const lish = this.get(lishID);
 		if (!lish) return 0;
+		return this.copySlots(lish, dbGetFillableSlots(this.db, lishID, fileIndex), root, signal);
+	}
+
+	private async copySlots(lish: IStoredLISH, slots: MissingChunk[], root: DatasetRoot | string, signal?: AbortSignal): Promise<number> {
+		const lishID = lish.id as LISHid;
 		let filled = 0;
-		for (const slot of dbGetFillableSlots(this.db, lishID, fileIndex)) {
+		for (const slot of slots) {
+			if (signal?.aborted) break;
 			const data = await this.getChunk(lishID, slot.chunkID);
 			if (!(data instanceof Uint8Array)) continue;
-			await this.writeChunk(root, lish, fileIndex, slot.chunkIndex, data);
-			dbMarkSlotPresent(this.db, lishID, fileIndex, slot.chunkIndex);
+			await this.writeChunk(root, lish, slot.fileIndex, slot.chunkIndex, data);
+			dbMarkSlotPresent(this.db, lishID, slot.fileIndex, slot.chunkIndex);
 			filled++;
 		}
 		return filled;
+	}
+
+	/** A restarted download must also copy shared chunks into files an earlier stream left out. */
+	async fillSharedSlots(lish: IStoredLISH, missing: MissingChunk[], root: DatasetRoot, signal: AbortSignal): Promise<void> {
+		const lishID = lish.id as LISHid;
+		const have = new Set(lish.chunks);
+		const leftOut = new Set(this.getUnpreparedFiles(lishID));
+		const slots = missing.filter(slot => have.has(slot.chunkID) && !leftOut.has(slot.fileIndex));
+		await this.copySlots(lish, slots, root, signal);
 	}
 
 	incrementUploadedBytes(lishID: LISHid, bytes: number): void {

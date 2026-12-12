@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, access, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -93,5 +93,38 @@ test('a file prepared later gets the content other files hold by a local copy', 
 		expect(t.data.getMissingChunks(ID, true)).toHaveLength(1);
 	} finally {
 		await downloader.destroy();
+	}
+});
+
+test('a failed file allocation can be retried without losing shared content', async () => {
+	const t = await dataset();
+	const path = join(t.dir, 'two.bin');
+	const downloader = new Downloader({ kind: 'explicit', path: t.dir }, new MockNetwork() as never, t.data, 'net-001');
+	await downloader.initFromManifest(t.data.get(ID)!);
+	try {
+		await mkdir(path);
+		await expect(downloader.prepareFile(1)).rejects.toThrow();
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([1]);
+		await rmdir(path);
+		await downloader.prepareFile(1);
+		expect((await readFile(path)).subarray(0, 4).toString()).toBe('shar');
+	} finally {
+		await downloader.destroy();
+	}
+});
+
+test('a restarted full download fills shared slots of files a stream left out', async () => {
+	const t = await dataset();
+	t.data.setFilesPrepared(ID, true);
+	const downloader = new Downloader({ kind: 'explicit', path: t.dir }, new MockNetwork() as never, t.data, 'net-001');
+	await downloader.initFromManifest(t.data.get(ID)!);
+	const running = downloader.download().catch(() => {});
+	try {
+		for (let i = 0; i < 200 && downloader.isAllocating(); i++) await Bun.sleep(10);
+		expect((await readFile(join(t.dir, 'two.bin'))).subarray(0, 4).toString()).toBe('shar');
+		expect(t.data.getMissingChunks(ID)).toEqual([{ fileIndex: 1, chunkIndex: 1, chunkID: hash('wxyz') }]);
+	} finally {
+		await downloader.destroy();
+		await running;
 	}
 });

@@ -211,6 +211,11 @@ export class FileAllocator {
 			}
 			// The whole manifest was checked above; only the files meant to be on disk are created.
 			const leftOut = new Set([...this.leftOut()].flatMap(index => lish.files?.[index]?.path ?? []));
+			// A file requested explicitly stays unprepared in the database until allocation succeeds.
+			for (const index of fileIndexes) {
+				const file = lish.files?.[index];
+				if (file) leftOut.delete(file.path);
+			}
 			await dataset.prepare(lish, { reserve: true, leftOut, ...(signal ? { signal } : {}) });
 			const sparse = this.options.sparse?.() ?? false;
 			let totalBytesWritten = 0;
