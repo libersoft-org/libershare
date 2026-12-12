@@ -79,7 +79,7 @@ export interface NativePlayerState {
 	tracks: NativeTrack[] | null;
 }
 
-type NativeMessage = ({ type: 'state' } & NativePlayerState & { sessionID: string }) | { type: 'failed'; sessionID: string; reason: 'noSound' | 'file' } | { type: 'silent'; sessionID: string };
+type NativeMessage = ({ type: 'state' } & NativePlayerState & { sessionID: string }) | { type: 'failed'; sessionID: string; reason: 'noSound' | 'file' | 'unavailable' } | { type: 'silent'; sessionID: string };
 
 interface NativeHost {
 	__TAURI__?: { core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
@@ -190,7 +190,8 @@ function listen(): void {
 				addNotification(tt('player.noSound'), 'warning');
 				return;
 			}
-			addNotification(message.reason === 'noSound' ? tt('player.noSound') : tt('player.failed', { name: open.title }), 'error');
+			const reason = message.reason === 'unavailable' ? tt('player.unavailable') : message.reason === 'noSound' ? tt('player.noSound') : tt('player.failed', { name: open.title });
+			addNotification(reason, 'error');
 			void closePlayer();
 		};
 	api.on('media:stalled', (event: MediaStalledEvent) => {

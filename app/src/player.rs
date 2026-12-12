@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Manager, WebviewWindow};
 
+#[path = "player_start.rs"]
+mod startup;
 #[cfg(target_os = "linux")]
 #[path = "player_linux.rs"]
 mod view;
@@ -610,7 +612,7 @@ pub struct Core {
 	bridge: BackendBridge,
 	playing: Mutex<Option<Playing>>,
 	/// mpv has where to draw: a file loaded earlier would play without a picture.
-	ready: AtomicBool,
+	view: Mutex<startup::ViewStart>,
 	seeking: Arc<Seeking>,
 	seek: Mutex<SeekState>,
 	failures: Mutex<Failures>,
@@ -651,12 +653,6 @@ impl Core {
 		let mut pointers: Vec<*const c_char> = owned.iter().map(|argument| argument.as_ptr()).collect();
 		pointers.push(std::ptr::null());
 		unsafe { (self.api.command_async)(self.mpv, id, pointers.as_mut_ptr()) }
-	}
-
-	/// The place mpv draws into exists; the file asked for meanwhile is loaded now.
-	pub fn view_ready(&self) {
-		self.ready.store(true, Ordering::SeqCst);
-		self.load(None);
 	}
 
 	fn load(&self, start: Option<f64>) {
@@ -853,6 +849,7 @@ impl Core {
 				.watch(Instant::now(), &self.seeking);
 			if watched.elapsed() >= PICTURE_CHECK {
 				watched = Instant::now();
+				self.watch_view();
 				self.watch_picture();
 				self.watch_sound();
 				self.trace_pictures();
@@ -1122,7 +1119,7 @@ impl Core {
 			app: app.clone(),
 			bridge: bridge.clone(),
 			playing: Mutex::new(None),
-			ready: AtomicBool::new(false),
+			view: Mutex::default(),
 			seeking: Arc::default(),
 			seek: Mutex::default(),
 			failures: Mutex::new(match app.path().app_data_dir() {
@@ -1269,7 +1266,7 @@ pub fn player_open(
 	} else {
 		DECODING_WAYS.iter().map(|way| way.to_string()).collect()
 	};
-	*core.playing.lock().unwrap() = Some(Playing {
+	let file = Playing {
 		session_id,
 		size,
 		start,
@@ -1284,16 +1281,14 @@ pub fn player_open(
 		sound_step: 0,
 		own_sound_output: !options.audio_device.is_empty() && options.audio_device != "auto",
 		sound_track: track_choice(audio),
-	});
+	};
 	core.set_property("pause", "no");
 	// Set for every file: a track chosen in the file before would otherwise be taken in this one too.
 	core.set_property("aid", &track_choice(audio));
 	core.set_property("sid", &track_choice(subtitles));
 	core.choose_sound(&options);
 	core.choose_decoding(&ways);
-	if core.ready.load(Ordering::SeqCst) {
-		core.load(None);
-	}
+	core.open_when_ready(file);
 	Ok(())
 }
 
