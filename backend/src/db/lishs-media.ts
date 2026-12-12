@@ -9,6 +9,16 @@ import { getInternalID } from './lishs-schema.ts';
  */
 export type MediaState = 'temporary' | 'kept' | 'deleting';
 
+export function canDiscardMedia(db: Database, lishID: LISHid): boolean {
+	return !!db
+		.query<{ id: number }, [string]>(
+			`SELECT id FROM lishs WHERE lish_id = ? AND media_state IS NULL AND NOT upload_enabled AND NOT download_enabled
+		 AND NOT EXISTS (SELECT 1 FROM lishs_files f JOIN lishs_chunks c ON c.id_lishs_files = f.id
+		                 WHERE f.id_lishs = lishs.id AND c.have)`
+		)
+		.get(lishID);
+}
+
 /** The media state of a LISH, or null for ordinary user data. */
 export function getMediaState(db: Database, lishID: LISHid): MediaState | null {
 	return db.query<{ media_state: MediaState | null }, [string]>('SELECT media_state FROM lishs WHERE lish_id = ?').get(lishID)?.media_state ?? null;

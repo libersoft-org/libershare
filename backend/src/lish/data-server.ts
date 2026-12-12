@@ -8,7 +8,7 @@ import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
-import { type MediaState, getMediaState as dbGetMediaState, changeMediaState as dbChangeMediaState, getLishsInMediaState as dbGetLishsInMediaState, getUnpreparedFiles as dbGetUnpreparedFiles, getPlayProgress as dbGetPlayProgress, setPlayProgress as dbSetPlayProgress, setFilePrepared as dbSetFilePrepared, setAllFilesPrepared as dbSetAllFilesPrepared } from '../db/lishs-media.ts';
+import { type MediaState, canDiscardMedia as dbCanDiscardMedia, getMediaState as dbGetMediaState, changeMediaState as dbChangeMediaState, getLishsInMediaState as dbGetLishsInMediaState, getUnpreparedFiles as dbGetUnpreparedFiles, getPlayProgress as dbGetPlayProgress, setPlayProgress as dbSetPlayProgress, setFilePrepared as dbSetFilePrepared, setAllFilesPrepared as dbSetAllFilesPrepared } from '../db/lishs-media.ts';
 import { getFillableSlots as dbGetFillableSlots, markSlotPresent as dbMarkSlotPresent } from '../db/lishs-chunks.ts';
 import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, type MediaProgress, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
@@ -183,6 +183,11 @@ export class DataServer {
 	/** Whether a LISH still owes a verification that has not run to its end. */
 	isVerifyPending(lishID: LISHid): boolean {
 		return dbIsVerifyPending(this.db, lishID);
+	}
+
+	/** True when no transfer, playback state or verified content needs the manifest. */
+	canDiscardMedia(lishID: LISHid): boolean {
+		return dbCanDiscardMedia(this.db, lishID);
 	}
 
 	/** The media state of a LISH (null for ordinary user data); see db/lishs-media.ts. */

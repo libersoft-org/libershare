@@ -506,8 +506,9 @@ class LISHsAPI {
 		return result;
 	}
 
-	delete(lishID: string, deleteLISH: boolean, deleteData: boolean): Promise<boolean> {
-		return this.client.call<boolean>('lishs.delete', { lishID, deleteLISH: deleteLISH, deleteData });
+	/** With `deleteEmptyFolder` and no data deletion, discard only an unused item and remove its folder if empty. */
+	delete(lishID: string, deleteLISH: boolean, deleteData: boolean, deleteEmptyFolder?: boolean): Promise<boolean> {
+		return this.client.call<boolean>('lishs.delete', { lishID, deleteLISH: deleteLISH, deleteData, ...(deleteEmptyFolder ? { deleteEmptyFolder } : {}) });
 	}
 
 	importFromFile(filePath: string, downloadPath: string, overwrite?: boolean, enableSharing?: boolean, enableDownloading?: boolean, acceptUnverified?: boolean): Promise<ImportLISHResponse> {
