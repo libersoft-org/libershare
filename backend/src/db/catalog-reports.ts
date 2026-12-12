@@ -174,6 +174,11 @@ export function dueDeliveries(db: Database, now: number, limit: number): DueDeli
 		.map(row => ({ reportID: row.report_id, recipient: row.recipient, networkID: row.network_id, attempts: row.attempts }));
 }
 
+/** Wait for the next pass without spending delivery attempts while the library is unavailable. */
+export function deferNetworkDeliveries(db: Database, networkID: string, until: number): void {
+	db.run("UPDATE catalog_report_delivery SET next_attempt_at = ? WHERE network_id = ? AND state = 'pending' AND next_attempt_at < ?", [until, networkID, until]);
+}
+
 /** Record that a recipient acknowledged the report. */
 export function markDelivered(db: Database, reportID: string, recipient: string, now: number): void {
 	db.run("UPDATE catalog_report_delivery SET state = 'delivered', attempts = attempts + 1, delivered_at = ?, last_error = NULL WHERE report_id = ? AND recipient = ? AND state = 'pending'", [now, reportID, recipient]);

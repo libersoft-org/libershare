@@ -3,7 +3,7 @@ import type { Stream } from '@libp2p/interface';
 import { CodedError, ErrorCodes, type CatalogRole, type ICatalogReportOutboxItem, type ICatalogReports } from '@shared';
 import { decode, encode } from '../protocol/codec.ts';
 import { CATALOG_REPORT_PROTOCOL } from '../protocol/constants.ts';
-import { addPendingDelivery, countPendingReports, dueDeliveries, endDelivery, getOutboxItem, getOutboxReport, hasInboxReport, insertInboxReport, insertOutboxReport, listDeliveries, listInbox, listOutbox, markAttemptFailed, markDelivered, pendingRecipients, pruneInbox, pruneOutbox, reportsWithPendingDeliveries, type DueDelivery } from '../db/catalog-reports.ts';
+import { addPendingDelivery, countPendingReports, deferNetworkDeliveries, dueDeliveries, endDelivery, getOutboxItem, getOutboxReport, hasInboxReport, insertInboxReport, insertOutboxReport, listDeliveries, listInbox, listOutbox, markAttemptFailed, markDelivered, pendingRecipients, pruneInbox, pruneOutbox, reportsWithPendingDeliveries, type DueDelivery } from '../db/catalog-reports.ts';
 import { getCatalogEntry, listCatalogRoles, type CatalogKey } from '../db/catalog.ts';
 import { type CatalogEventSigner } from './catalog-event.ts';
 import { CATALOG_REPORT_LIMITS } from './catalog-limits.ts';
@@ -119,11 +119,15 @@ export class CatalogReportService {
 		if (!self) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
 		const item = getCatalogEntry(this.deps.db, key, lishID);
 		if (!item || item.deleted) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, lishID);
-		const recipients = this.recipientsOf(key, self);
-		if (recipients.length === 0) throw new CodedError(ErrorCodes.CATALOG_NO_REPORT_RECIPIENT, networkID);
 		const now = this.now();
 		const created = await createReport(network, { catalog: networkID, genesis: key.genesis, created: new Date(now).toISOString(), content: { lishID, manifestHash: item.manifestHash, name: item.name ?? lishID, reason } });
 		// No await from here to the insert, so concurrent reports cannot both pass the queue check.
+		if (this.deps.keyOf(networkID)?.genesis !== key.genesis) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
+		if (!this.deps.writable(networkID)) throw new CodedError(ErrorCodes.CATALOG_NOT_LOADED, networkID);
+		const current = getCatalogEntry(this.deps.db, key, lishID);
+		if (!current || current.deleted || current.manifestHash !== item.manifestHash) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, lishID);
+		const recipients = this.recipientsOf(key, self);
+		if (recipients.length === 0) throw new CodedError(ErrorCodes.CATALOG_NO_REPORT_RECIPIENT, networkID);
 		if (countPendingReports(this.deps.db, networkID) >= CATALOG_REPORT_LIMITS.maxPendingPerNetwork) throw new CodedError(ErrorCodes.CATALOG_REPORT_QUEUE_FULL, networkID);
 		insertOutboxReport(this.deps.db, { id: created.id, networkID, genesis: key.genesis, lishID, reason, createdAt: now, core: encode({ ...created.core, sig: created.sig }), contentKey: created.contentKey }, recipients, now);
 		this.deps.emit('catalog:reports', { networkID });
@@ -185,7 +189,7 @@ export class CatalogReportService {
 			changed = true;
 		} else {
 			const key = this.deps.keyOf(networkID);
-			if (!key) return;
+			if (!key || !this.deps.writable(networkID)) return;
 			const self = this.deps.getNetwork().getNodeInfo()?.peerID;
 			if (!self) return;
 			const current = new Set(this.recipientsOf(key, self));
@@ -210,6 +214,8 @@ export class CatalogReportService {
 
 	private async deliver(due: DueDelivery): Promise<void> {
 		const { db } = this.deps;
+		// A locked or stale library can still list a former moderator as a recipient.
+		if (!this.deps.writable(due.networkID)) return deferNetworkDeliveries(db, due.networkID, this.now() + CATALOG_REPORT_LIMITS.tickMs);
 		const report = getOutboxReport(db, due.reportID);
 		if (!report) return;
 		try {
@@ -219,7 +225,7 @@ export class CatalogReportService {
 			// The dial took a while: a recipient revoked meanwhile gets nothing. The attempt counts as
 			// failed, so it waits its backoff, and the next pass drops the recipient.
 			const key = this.deps.keyOf(due.networkID);
-			if (!key || !this.recipientsOf(key).includes(due.recipient)) {
+			if (!key || !this.deps.writable(due.networkID) || !this.recipientsOf(key).includes(due.recipient)) {
 				stream.abort(new Error('no longer a recipient'));
 				throw new Error('no longer a recipient');
 			}
@@ -292,7 +298,8 @@ export class CatalogReportService {
 		} catch {
 			return { error: 'invalid' };
 		}
-		if (!listCatalogRoles(this.deps.db, key).some(row => row.subject === self && row.role in CATALOG_ROLE_RANK && catalogRoleMay(row.role as CatalogRole, 'reports:receive'))) return { error: 'not-authorized' };
+		const authorized = (): boolean => listCatalogRoles(this.deps.db, key).some(row => row.subject === self && row.role in CATALOG_ROLE_RANK && catalogRoleMay(row.role as CatalogRole, 'reports:receive'));
+		if (!authorized()) return { error: 'not-authorized' };
 		let content;
 		try {
 			content = await openReport(envelope, network);
@@ -301,6 +308,7 @@ export class CatalogReportService {
 		}
 		// The network may have been left while the signature was checked and the content decrypted.
 		if (this.stopped || this.deps.keyOf(envelope.catalog)?.genesis !== key.genesis) return { error: 'unknown-catalog' };
+		if (!authorized()) return { error: 'not-authorized' };
 		if (insertInboxReport(this.deps.db, key, { id, reporter: sender, lishID: content.lishID, itemName: content.name, manifestHash: content.manifestHash, reason: content.reason, reportedAt: envelope.created }, this.now(), { total: CATALOG_REPORT_LIMITS.inboxCap, perReporter: CATALOG_REPORT_LIMITS.inboxCapPerReporter })) this.deps.emit('catalog:reports', { networkID: key.networkID });
 		return { ack: id };
 	}

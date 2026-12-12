@@ -26,8 +26,7 @@ interface Node {
 	readonly events: Array<Record<string, unknown>>;
 	online: boolean;
 	loaded: boolean;
-	/** The network is left when the node next opens a sealed key. */
-	leaveOnUnseal: boolean;
+	onUnseal?: () => void;
 	gone: boolean;
 	known: boolean;
 }
@@ -54,7 +53,7 @@ function addNode(who: TestIdentity, roles: Array<[TestIdentity, string]> = ROLES
 	setRoles(db, roles);
 	db.run('INSERT INTO catalog_entries (network_id, genesis, lish_id, manifest_hash, deleted, name) VALUES (?, ?, ?, ?, 0, ?)', [KEY.networkID, KEY.genesis, LISH, MANIFEST, 'Some item']);
 	const events: Array<Record<string, unknown>> = [];
-	const node: Node = { who, db, events, online: true, loaded: true, leaveOnUnseal: false, gone: false, known: true, service: undefined as unknown as CatalogReportService };
+	const node: Node = { who, db, events, online: true, loaded: true, gone: false, known: true, service: undefined as unknown as CatalogReportService };
 	const service = new CatalogReportService({
 		db,
 		keyOf: id => (id === NETWORK_A && !node.gone ? KEY : null),
@@ -67,7 +66,7 @@ function addNode(who: TestIdentity, roles: Array<[TestIdentity, string]> = ROLES
 		getNetwork: () => ({
 			signAsNode: who.signer.signAsNode,
 			async unsealAsNode(sealed) {
-				if (node.leaveOnUnseal) node.gone = true;
+				node.onUnseal?.();
 				return who.unsealAsNode(sealed);
 			},
 			getNodeInfo: () => (node.known ? { peerID: who.peerID } : null),
@@ -166,6 +165,14 @@ describe('sending a report', () => {
 		await expect(n.publisher.service.report('f'.repeat(64), LISH, 'x')).rejects.toMatchObject({ code: ErrorCodes.CATALOG_NOT_FOUND });
 	});
 
+	it('does not queue a report after leaving the network during signing', async () => {
+		const { publisher: node } = world();
+		const sending = node.service.report(NETWORK_A, LISH, 'x');
+		node.gone = true;
+		await expect(sending).rejects.toMatchObject({ code: ErrorCodes.CATALOG_NOT_FOUND });
+		expect(node.db.query('SELECT COUNT(*) AS c FROM catalog_report_outbox').get()).toEqual({ c: 0 });
+	});
+
 	it('keeps at most as many undelivered reports as the limit allows', async () => {
 		const n = world();
 		for (const peer of [n.founder, n.admin, n.moderator]) peer.online = false;
@@ -259,6 +266,23 @@ describe('delivery bookkeeping', () => {
 		await n.publisher.service.tick();
 		await settle(n.publisher);
 		expect(states(n.publisher)[moderator.peerID]).toBe('delivered');
+	});
+
+	it('defers delivery while the sender cannot rely on its local copy of the roles', async () => {
+		const n = world();
+		n.moderator.online = false;
+		await n.publisher.service.report(NETWORK_A, LISH, 'x');
+		await settle(n.publisher);
+		n.publisher.loaded = false;
+		n.moderator.online = true;
+		clock.t += CATALOG_REPORT_LIMITS.retryBaseMs;
+		await n.publisher.service.tick();
+		expect(inbox(n.moderator)).toHaveLength(0);
+		expect(outbox(n.publisher)[0]!.deliveries.find(d => d.recipient === moderator.peerID)).toMatchObject({ attempts: 1, state: 'pending' });
+		n.publisher.loaded = true;
+		clock.t += CATALOG_REPORT_LIMITS.tickMs;
+		await n.publisher.service.tick();
+		expect(inbox(n.moderator)).toHaveLength(1);
 	});
 
 	it('sends nothing to a recipient revoked while it was being dialed', async () => {
@@ -396,9 +420,16 @@ describe('receiving a report', () => {
 
 	it('does not store a report for a network that was left while it was decrypted', async () => {
 		const { moderator: node } = world();
-		node.leaveOnUnseal = true;
+		node.onUnseal = () => (node.gone = true);
 		expect(await node.service.receive(publisher.peerID, await envelopeTo(moderator))).toEqual({ error: 'unknown-catalog' });
 		expect(node.db.query('SELECT COUNT(*) AS c FROM catalog_report_inbox').get()).toEqual({ c: 0 });
+	});
+
+	it('does not acknowledge or store a report when the role was revoked during decryption', async () => {
+		const { moderator: node } = world();
+		node.onUnseal = () => setRoles(node.db, [[founder, 'founder']]);
+		expect(await node.service.receive(publisher.peerID, await envelopeTo(moderator))).toEqual({ error: 'not-authorized' });
+		expect(inbox(node)).toHaveLength(0);
 	});
 
 	it('gives no stream slot to a peer that is not a member', async () => {
