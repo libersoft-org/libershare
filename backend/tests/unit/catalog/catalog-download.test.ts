@@ -52,7 +52,7 @@ async function setup(pins: Record<string, string>, peers: Peers, holders: string
 			return answer;
 		},
 		importForDownload: async (lish, _publisher, scope) => {
-			addLISH(db, { ...lish, directory: '/downloads/item' }, { scope });
+			addLISH(db, { ...lish, directory: '/downloads/item' }, { scope, requireNew: true });
 			imported.push({ name: lish.name!, scope });
 			return { lishID: lish.id };
 		},
@@ -66,6 +66,19 @@ describe('download from the library', () => {
 		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', peerID: 'honest' });
 		expect(imported).toEqual([{ name: 'pinned', scope: NETWORK_A }]);
 		expect(await handlers.download({ networkID: NETWORK_A, lishID: 'item' })).toEqual({ lishID: 'item', alreadyHave: true });
+	});
+
+	it('accepts a second concurrent download only once', async () => {
+		const { handlers, imported } = await setup({ [NETWORK_A]: 'pinned' }, { holder: manifest('pinned') });
+		const download = () => handlers.download({ networkID: NETWORK_A, lishID: ITEM });
+		expect(await Promise.all([download(), download()])).toEqual([{ lishID: ITEM, peerID: 'holder' }, { lishID: ITEM, alreadyHave: true }]);
+		expect(imported).toHaveLength(1);
+	});
+
+	it('does not pin a placeholder before its real manifest arrives', async () => {
+		const { handlers, db } = await setup({}, {});
+		addLISH(db, { ...manifest('placeholder'), files: [] });
+		await expect(handlers.add({ networkID: NETWORK_A, lishID: ITEM })).rejects.toMatchObject({ code: ErrorCodes.LISH_INVALID_MANIFEST });
 	});
 
 	it('asks a connected holder again when it was busy at first and the search found nobody', async () => {

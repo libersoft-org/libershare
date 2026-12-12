@@ -288,8 +288,14 @@ describe('adding a manifest that is not verified', () => {
 		await expect(lishs.answerUnverified({ token: second.token!, accept: true })).rejects.toMatchObject({ code: ErrorCodes.CATALOG_ITEM_NOT_FOUND });
 		expect(dataServer.get(lish.id)).toBeFalsy();
 		writeCatalogDerived(db, key, [item], [], []);
+		dataServer.addDataset({ ...lish, files: [], directories: [], directory: downloadDir }, { kind: 'explicit', path: downloadDir });
 		const last = await ask();
-		await expect(lishs.answerUnverified({ token: last.token!, accept: true })).resolves.toMatchObject({ lishID: item.lishID });
+		expect(last?.code).toBe('LISH_UNSIGNED');
+		const confirm = () => lishs.answerUnverified({ token: last.token!, accept: true });
+		const accepted = confirm();
+		await expect(confirm()).rejects.toMatchObject({ code: ErrorCodes.LISH_CONFIRMATION_EXPIRED });
+		await expect(accepted).resolves.toMatchObject({ lishID: item.lishID });
+		expect(dataServer.get(lish.id)?.files).toEqual(lish.files);
 	});
 
 	it('adds nothing when the user refuses', async () => {

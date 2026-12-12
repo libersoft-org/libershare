@@ -444,7 +444,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const refuseStored = (checks: LISHChecks): void => {
 			dataServer.assertLishIDFree(lish.id as LISHid, catalogManifestHash(lish), scope);
 			if (dataServer.getNamedPublisher(lish.id) === undefined) return;
-			if (!opts.overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+			if (!opts.overwrite && !(opts.catalog && isMetadataOnly(dataServer.get(lish.id)!))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 			assertStoredPublisher(lish, checks);
 		};
 		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, opts, scope)), refuseStored);
@@ -470,7 +470,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		};
 		assertCurrent();
 		dataServer.assertLishIDFree(lish.id as LISHid, hash, scope);
-		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+		if (existing && !overwrite && !(catalog && isMetadataOnly(existing))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		assertStoredPublisher(lish, checks);
 		const dirName = datasetRootName(lish);
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
