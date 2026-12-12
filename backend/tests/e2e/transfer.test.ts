@@ -252,7 +252,8 @@ describe('download from a second seeder, paused and resumed', () => {
 
 			// No completion was accepted during the pause; only the resumed transfer may finish.
 			nodes[2]!.clearHistory();
-			const complete = nodes[2]!.waitForEvent('transfer.download:complete', (d: any) => d.lishID === lishID, EVENT_TIMEOUT * 2);
+			// The only seeder still rate-limits its HAVE replies for a minute after the first WANT.
+			const complete = nodes[2]!.waitForEvent('transfer.download:complete', (d: any) => d.lishID === lishID, 20_000);
 			await nodes[2]!.call('transfer.enableDownload', { lishID });
 			await nodes[1]!.call('settings.set', { path: 'network.maxUploadSpeed', value: 0 });
 			await complete;

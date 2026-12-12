@@ -351,8 +351,8 @@ export class Downloader {
 	}
 
 	private scheduleRetry(): void {
-		if (this.retryTimer) clearTimeout(this.retryTimer);
-		// Fix D: exponential backoff — 10s, 20s, 40s, 80s, ... capped at 5 min
+		if (this.wantsNoPeers()) return;
+		this.clearRetryTimer();
 		const delay = Math.min(Downloader.BASE_NO_PEERS_RETRY_MS * Math.pow(2, this.noPeersRetryCount), Downloader.MAX_NO_PEERS_RETRY_MS);
 		this.noPeersRetryCount++;
 		console.log(`[DL] ${this.lishID.slice(0, 8)}: retry scheduled in ${Math.round(delay / 1000)}s (attempt ${this.noPeersRetryCount})`);
@@ -365,12 +365,9 @@ export class Downloader {
 		}, delay);
 	}
 
-	/** Fix D: reset exponential backoff counter on successful peer connection */
 	private resetRetryBackoff(): void {
-		if (this.noPeersRetryCount > 0) {
-			console.log(`[DL] ${this.lishID.slice(0, 8)}: retry backoff reset (was ${this.noPeersRetryCount})`);
-			this.noPeersRetryCount = 0;
-		}
+		this.clearRetryTimer();
+		this.noPeersRetryCount = 0;
 	}
 
 	private clearRetryTimer(): void {
@@ -382,7 +379,7 @@ export class Downloader {
 
 	disable(): void {
 		this.disabled = true;
-		this.clearRetryTimer();
+		this.resetRetryBackoff();
 		this.clearPeerDiscoveryTimer();
 		this.clearReconnectTimers();
 		this.peerManager.closeAll('disable');
@@ -913,9 +910,11 @@ export class Downloader {
 					// Wait briefly for have responses via GossipSub before giving up. The wait ends with the
 					// first peer: a seeder that answers at once must not cost every start the full time.
 					await this.peerManager.waitForPeer(Downloader.PEER_WAIT_MS, this.abortController.signal);
-					if (this.destroyed) return;
+					if (this.wantsNoPeers()) return;
 					if (this.peerManager.size() === 0) {
-						console.debug(`[DL] no peers found, retry in 10s`);
+						// A recent seeder may ignore repeat WANTs for a minute. Try one small batch
+						// directly on the first miss. The regular timer still probes the entire topic.
+						if (!this.noPeersRetryCount && !this.manifestDiscoveryInFlight) this.probeTopicPeers(Downloader.PROBE_CONCURRENCY).catch(e => trace(`[DL] initial probe failed: ${e?.message ?? e}`));
 						this.lastExhaustedTime = Date.now();
 						this.scheduleRetry();
 						return;
@@ -982,8 +981,6 @@ export class Downloader {
 			await this.network.broadcast(lishTopic(nid), msg).catch((err: any) => trace(`[DL] broadcast WANT on ${nid}: ${err?.message ?? err}`));
 			if (this.destroyed) return;
 		}
-		// probeTopicPeers runs only via the adaptive peer-discovery timer (scheduleNextPeerDiscovery), not here
-		// — avoids stale stream issues.
 		trace(`[DL] callForPeers done: ${this.peerManager.size()} peers`);
 		this.scheduleNextPeerDiscovery();
 	}
@@ -998,11 +995,11 @@ export class Downloader {
 		);
 	}
 
-	private probeTopicPeers(): Promise<void> {
-		return this.trackManifestDiscovery(() => this.probeTopicPeersInternal());
+	private probeTopicPeers(limit?: number): Promise<void> {
+		return this.trackManifestDiscovery(() => this.probeTopicPeersInternal(limit));
 	}
 
-	private async probeTopicPeersInternal(): Promise<void> {
+	private async probeTopicPeersInternal(limit?: number): Promise<void> {
 		if (this.destroyed) return;
 		const topicPeers = new Set<string>();
 		for (const nid of this.networkIDs) {
@@ -1011,7 +1008,7 @@ export class Downloader {
 		console.debug(`[DL] probeTopicPeers: ${topicPeers.size} topic, ${this.peerManager.size()} connected, ${this.peerManager.bannedSize()} banned`);
 		// A few peers are asked at a time. A peer that went silent holds its probe until the request
 		// timeout, and asked one after another it held up every peer behind it — with a reader waiting.
-		const candidates = [...topicPeers];
+		const candidates = [...topicPeers].slice(0, limit);
 		let next = 0;
 		let stop = false;
 		const worker = async (): Promise<void> => {
