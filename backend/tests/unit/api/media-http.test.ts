@@ -19,22 +19,23 @@ afterEach(async () => {
 });
 
 /** A 10-byte file in three chunks and one open session on it; `stored` says how many chunks are there. */
-async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}) {
+async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}, chunks = CHUNKS) {
 	const base = await mkdtemp(join(tmpdir(), 'lish-media-http-'));
 	const db = openDatabase(base);
 	const data = new DataServer(db);
 	const dir = join(base, 'data');
 	await mkdir(dir);
-	await writeFile(join(dir, 'film.mkv'), CHUNKS.slice(0, stored).join('').padEnd(10, '\0'));
-	data.addDataset({ id: ID, name: 'film', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'film.mkv', size: 10, checksums: CHUNKS.map(hash) }] }, { kind: 'explicit', path: dir });
-	for (const chunk of CHUNKS.slice(0, stored)) data.markChunkDownloaded(ID, hash(chunk));
+	const size = chunks.join('').length;
+	await writeFile(join(dir, 'film.mkv'), chunks.slice(0, stored).join('').padEnd(size, '\0'));
+	data.addDataset({ id: ID, name: 'film', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'film.mkv', size, checksums: chunks.map(hash) }] }, { kind: 'explicit', path: dir });
+	for (const chunk of chunks.slice(0, stored)) data.markChunkDownloaded(ID, hash(chunk));
 	const demand = new ChunkDemand();
 	const source: MediaSource = { acquire: async (_id, mode) => ({ mode, download: { demand, prepareFile: async () => {}, findPeersNow: () => {}, isDestroyed: () => false, isDisabled: () => false, getPeerCount: () => 1 } }), release: async () => {}, keep: async () => {}, removeData: async () => {} };
 	const sessions = new MediaSessions({ dataServer: data, source, emit: () => {}, limits });
 	const session = await sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
 	const store = async (index: number): Promise<void> => {
-		await data.writeChunk({ kind: 'explicit', path: dir }, data.get(ID)!, 0, index, new TextEncoder().encode(CHUNKS[index]!));
-		data.markChunkDownloaded(ID, hash(CHUNKS[index]!));
+		await data.writeChunk({ kind: 'explicit', path: dir }, data.get(ID)!, 0, index, new TextEncoder().encode(chunks[index]!));
+		data.markChunkDownloaded(ID, hash(chunks[index]!));
 	};
 	cleanups.push(async () => {
 		await sessions.shutdown();
@@ -62,6 +63,9 @@ describe('media bytes over HTTP', () => {
 			['bytes=-3', 'bcc', 'bytes 7-9/10'],
 			['bytes=4-100', 'bbbbcc', 'bytes 4-9/10'],
 			['bytes=0-0', 'a', 'bytes 0-0/10'],
+			['bytes=9-9', 'c', 'bytes 9-9/10'],
+			['bytes=-1', 'c', 'bytes 9-9/10'],
+			['bytes=9-', 'c', 'bytes 9-9/10'],
 		] as const) {
 			const response = await t.get(range);
 			expect(response.status).toBe(206);
@@ -69,6 +73,23 @@ describe('media bytes over HTTP', () => {
 			expect(response.headers.get('content-length')).toBe(String(body.length));
 			expect(await response.text()).toBe(body);
 		}
+	});
+
+	it('serves an empty file without requesting a chunk and rejects every byte range on it', async () => {
+		const t = await setup(0, {}, []);
+		for (const method of ['GET', 'HEAD']) {
+			const whole = await t.get(undefined, { method });
+			expect(whole.status).toBe(200);
+			expect(whole.headers.get('content-length')).toBe('0');
+			expect(await whole.text()).toBe('');
+			for (const range of ['bytes=0-', 'bytes=0-0', 'bytes=-1']) {
+				const response = await t.get(range, { method });
+				expect(response.status).toBe(416);
+				expect(response.headers.get('content-range')).toBe('bytes */0');
+			}
+		}
+		expect(t.demand.blocking()).toEqual([]);
+		expect(t.sessions.status(t.session.sessionID).stored).toEqual([]);
 	});
 
 	// Safari asks for ranges with an end, up to the whole file, and wants each answer's length: a range
@@ -172,6 +193,24 @@ describe('media bytes over HTTP', () => {
 		await Bun.sleep(0);
 		expect(t.demand.blocking()).toEqual([]);
 		expect(t.sessions.status(t.session.sessionID).state).toBe('ready');
+	});
+
+	it('cancelling one of two overlapping stalled ranges leaves the other waiting', async () => {
+		const t = await setup(1, { stallMs: 20 });
+		const reader = (await t.get('bytes=4-')).body!.getReader();
+		const pending = reader.read();
+		const other = t.get('bytes=5-6');
+		await Bun.sleep(100);
+		expect(t.demand.blocking()).toEqual([hash('bbbb'), hash('bbbb')]);
+		await reader.cancel();
+		await pending;
+		await Bun.sleep(0);
+		expect(t.sessions.status(t.session.sessionID).state).toBe('stalled');
+		expect(t.demand.blocking()).toEqual([hash('bbbb')]);
+		await t.store(1);
+		expect(await (await other).text()).toBe('bb');
+		expect(t.sessions.status(t.session.sessionID).state).toBe('ready');
+		expect(t.demand.blocking()).toEqual([]);
 	});
 
 	it('cuts the body off when the session ends, instead of padding it', async () => {
