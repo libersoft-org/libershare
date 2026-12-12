@@ -83,6 +83,7 @@ export async function syncCatalogFromPeer(deps: CatalogSyncDeps, key: CatalogKey
 		if (signal.aborted) return { end: 'stopped', stored, heads, lastSeq: cursor.lastSeq };
 		if (pages >= budget.maxPages || bytes >= budget.maxBytes || now() > deadline) return { end: 'budget', stored, heads, lastSeq: cursor.lastSeq };
 		const page = await client.log(key, cursor.lastSeq, cursor.lastSeq > 0 ? cursor.lastHash : undefined, signal);
+		if (signal.aborted) return { end: 'stopped', stored, heads, lastSeq: cursor.lastSeq };
 		pages++;
 		if ('mismatch' in page) {
 			const inWindow = now() - cursor.mismatchWindowStart < MISMATCH_WINDOW_MS;
@@ -117,6 +118,7 @@ export async function syncCatalogFromPeer(deps: CatalogSyncDeps, key: CatalogKey
 			verified.map(v => v.event),
 			{
 				sourcePeer: client.peer,
+				signal,
 				allowPending: false,
 				inTransaction: outcomes => {
 					// Advance over the longest prefix that is stored here now; the rest is fetched again.
@@ -134,6 +136,7 @@ export async function syncCatalogFromPeer(deps: CatalogSyncDeps, key: CatalogKey
 			}
 		);
 		stored += result.stored.length;
+		if (signal.aborted) return { end: 'stopped', stored, heads, lastSeq: next.lastSeq };
 		const advancedAll = next.lastSeq === previous || verified.length === 0;
 		cursor = next;
 		deps.onProgress?.(cursor.lastSeq, heads.maxSeq);

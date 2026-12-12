@@ -12,7 +12,7 @@ const writer = await identity(71);
 const KEY: CatalogKey = { networkID: NETWORK_A, genesis: catalogGenesisHash(NETWORK_A) };
 const services: CatalogService[] = [];
 
-function serviceFor(self: TestIdentity, db: Database): { service: CatalogService; published: unknown[] } {
+function serviceFor(self: TestIdentity, db: Database, freeDiskBytes = async () => 1e12): { service: CatalogService; published: unknown[] } {
 	const published: unknown[] = [];
 	const service = new CatalogService({
 		db,
@@ -28,7 +28,7 @@ function serviceFor(self: TestIdentity, db: Database): { service: CatalogService
 			},
 		}),
 		networks: { trustedOwnerOf: id => (id === NETWORK_A ? founder.peerID : undefined), joinedNetworkIDs: () => [NETWORK_A], addMembershipListener: () => () => {} },
-		freeDiskBytes: async () => 1e12,
+		freeDiskBytes,
 		emit: () => {},
 	});
 	service.start();
@@ -57,6 +57,23 @@ describe('catalog service writes', () => {
 		setCatalogSyncState(db, KEY, { fullyLoaded: true, lastComparedAt: Date.now(), comparedPeers: 1 });
 		await service.write(NETWORK_A, 'put', putBody('x') as never);
 		expect(listCatalogEntries(db, KEY).map(e => e.lishID)).toEqual(['x']);
+	});
+
+	it('refuses a local event if the grant was revoked while checking disk space', async () => {
+		const db = database();
+		const store = new CatalogStore({ db, networkOwner: () => founder.peerID, freeDiskBytes: async () => 1e12 });
+		const grant = await signedEvent(founder, { kind: 'grant', body: { subject: writer.peerID, role: 'publisher' } });
+		const revoke = await signedEvent(founder, { kind: 'revoke', parents: [grant.hash], body: { target: grant.hash } });
+		const peer = { sourcePeer: 'peer', allowPending: false };
+		await store.admit(KEY, [grant], peer);
+		const { service, published } = serviceFor(writer, db, async () => {
+			await store.admit(KEY, [revoke], peer);
+			return 1e12;
+		});
+		setCatalogSyncState(db, KEY, { fullyLoaded: true, lastComparedAt: Date.now(), comparedPeers: 1 });
+		await expect(service.write(NETWORK_A, 'put', putBody('x') as never)).rejects.toMatchObject({ code: ErrorCodes.CATALOG_NOT_ALLOWED });
+		expect(published).toHaveLength(0);
+		expect(catalogLogStats(db, KEY).events).toBe(2);
 	});
 
 	it('lets the founder write in a network with no other node', async () => {

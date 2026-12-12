@@ -66,6 +66,10 @@ export interface CatalogAdmitOptions {
 	readonly sourcePeer: string;
 	/** Whether an event with missing parents may be parked. `log` pages must not need it. */
 	readonly allowPending: boolean;
+	/** Cancels work from an earlier membership, even if the same network is joined again. */
+	readonly signal?: AbortSignal;
+	/** Check a local writer's rights after the last await, before changing the log. */
+	readonly beforeStore?: () => void;
 	/** Runs inside the batch's transaction after every event, e.g. to move a sync cursor with them. */
 	readonly inTransaction?: (outcomes: ReadonlyMap<string, CatalogAdmission>) => void;
 }
@@ -99,7 +103,13 @@ export class CatalogStore {
 	async admit(key: CatalogKey, events: readonly IVerifiedCatalogEvent[], options: CatalogAdmitOptions): Promise<CatalogAdmitResult> {
 		const outcomes = new Map<string, CatalogAdmission>();
 		const limits = this.limits();
-		if ((await this.deps.freeDiskBytes()) < limits.minFreeDisk) {
+		const free = await this.deps.freeDiskBytes();
+		if (options.signal?.aborted) {
+			for (const event of events) outcomes.set(event.hash, 'no-network');
+			return { outcomes, stored: [] };
+		}
+		options.beforeStore?.();
+		if (free < limits.minFreeDisk) {
 			for (const event of events) outcomes.set(event.hash, 'full');
 			if (this.hasNetwork(key)) this.lock(key, 'disk');
 			return { outcomes, stored: [], full: 'disk' };
@@ -245,7 +255,7 @@ export class CatalogStore {
 	 * Store parked events whose parents have all arrived meanwhile, e.g. after the cap was raised
 	 * or space freed. Cheap when nothing waits; called at the start of every comparison round.
 	 */
-	async retryPending(key: CatalogKey): Promise<CatalogAdmitResult> {
+	async retryPending(key: CatalogKey, signal?: AbortSignal): Promise<CatalogAdmitResult> {
 		const ready: IVerifiedCatalogEvent[] = [];
 		for (const pending of catalogReadyPendingEvents(this.db, key)) {
 			const { event, sig } = decode<{ event: unknown; sig: string }>(pending.blob);
@@ -253,7 +263,7 @@ export class CatalogStore {
 			ready.push({ hash: pending.hash, event, sig, blob: pending.blob });
 		}
 		if (ready.length === 0) return { outcomes: new Map(), stored: [] };
-		return this.admit(key, ready, { sourcePeer: 'pending', allowPending: true });
+		return this.admit(key, ready, { sourcePeer: 'pending', allowPending: true, ...(signal ? { signal } : {}) });
 	}
 
 	/**

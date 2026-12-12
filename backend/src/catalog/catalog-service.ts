@@ -272,11 +272,14 @@ export class CatalogService {
 		// Either is lifted by this round, never before it: until a peer's whole log is loaded again,
 		// the stored copy may still end before a revocation, so it stays hidden.
 		const lifting = lock === 'disk' ? await this.roomFor(0) : lock === 'cap' && entry.unlockAsked && this.store.belowCap(key);
+		if (entry.abort.signal.aborted) return;
 		if (lock && !lifting) {
 			this.setPhase(entry, 'full', true);
 			return;
 		}
-		if ((await this.store.retryPending(key)).stored.length > 0) this.rebuild(key);
+		const pending = await this.store.retryPending(key, entry.abort.signal);
+		if (entry.abort.signal.aborted) return;
+		if (pending.stored.length > 0) this.rebuild(key);
 		// A log downloaded while this node did not have it yet is replayed whole once stored.
 		const downloading = !getCatalogSyncState(this.deps.db, key).fullyLoaded;
 		const network = this.deps.getNetwork();
@@ -294,7 +297,7 @@ export class CatalogService {
 		}
 		this.setPhase(entry, 'comparing', true);
 		let complete = 0;
-		let full = false;
+		let full = !!pending.full;
 		let more = false;
 		for (const peer of candidates) {
 			if (entry.abort.signal.aborted) return;
@@ -324,8 +327,9 @@ export class CatalogService {
 			} finally {
 				// Also after a session that broke midway: the pages it stored (a revocation among them)
 				// must not wait for the next new event to take effect.
-				if (catalogMaxSeq(this.deps.db, key) !== storedBefore) this.rebuild(key, downloading);
+				if (!entry.abort.signal.aborted && catalogMaxSeq(this.deps.db, key) !== storedBefore) this.rebuild(key, downloading);
 			}
+			if (entry.abort.signal.aborted) return;
 			if (result.heads) entry.peerEntries = result.heads.entries;
 			if (result.end === 'complete') complete++;
 			if (result.end === 'full') full = true;
@@ -334,6 +338,7 @@ export class CatalogService {
 				entry.resume.add(peer);
 			}
 		}
+		if (entry.abort.signal.aborted) return;
 		if (complete > 0) {
 			const previous = getCatalogSyncState(this.deps.db, key);
 			if (this.deps.networks.trustedOwnerOf(key.networkID)) setCatalogSyncState(this.deps.db, key, { fullyLoaded: true, lastComparedAt: this.now(), comparedPeers: Math.max(complete, previous.lastComparedAt > this.now() - CATALOG_SERVICE_TIMING.writeFreshnessMs ? previous.comparedPeers : 0) });
@@ -345,9 +350,9 @@ export class CatalogService {
 		}
 		// A session that spent its budget while still storing has more to pull: the next round follows
 		// at once instead of with the next membership check, and the round is not called failed.
-		const unfinished = complete === 0 && more && !full;
+		const unfinished = more && !full;
 		if (unfinished) entry.rerun = true;
-		this.setPhase(entry, full ? 'full' : complete > 0 ? 'done' : unfinished ? 'fetching' : 'failed', true);
+		this.setPhase(entry, full ? 'full' : unfinished ? 'fetching' : complete > 0 ? 'done' : 'failed', true);
 	}
 
 	private pickPeers(peers: string[]): string[] {
@@ -462,13 +467,15 @@ export class CatalogService {
 	private async admitGossip(entry: Tracked, blob: Uint8Array, forwarder: string): Promise<void> {
 		const { key } = entry;
 		const verified = await verifyCatalogEventBlob(blob, { catalog: key.networkID, genesis: key.genesis });
+		if (entry.abort.signal.aborted) return;
 		if (catalogEventSeq(this.deps.db, key, verified.hash) !== null) return;
 		// Charged only for verified new events: a forged author cannot spend someone else's budget.
 		if (!this.take(this.authorWindows, verified.event.author, CATALOG_SERVICE_TIMING.gossipPerAuthorPerHour, 3_600_000)) {
 			entry.waitingForPeers = true;
 			return;
 		}
-		const result = await this.store.admit(key, [verified], { sourcePeer: forwarder, allowPending: true });
+		const result = await this.store.admit(key, [verified], { sourcePeer: forwarder, allowPending: true, signal: entry.abort.signal });
+		if (entry.abort.signal.aborted) return;
 		if (result.outcomes.get(verified.hash) === 'pending') {
 			// Ask the forwarder for the missing parents first; whatever is still missing comes over `log`.
 			void this.fetchMissing(entry, verified.event.parents, forwarder);
@@ -498,7 +505,8 @@ export class CatalogService {
 				if (!wanted.delete(catalogEventHash(event))) throw new Error('unrequested event in answer');
 				verified.push(await verifyCatalogEventBlob(blob, { catalog: entry.key.networkID, genesis: entry.key.genesis }));
 			}
-			const result = await this.store.admit(entry.key, verified, { sourcePeer: peer, allowPending: true });
+			const result = await this.store.admit(entry.key, verified, { sourcePeer: peer, allowPending: true, signal: entry.abort.signal });
+			if (entry.abort.signal.aborted) return;
 			if (result.stored.length > 0) this.rebuild(entry.key);
 			if ([...result.outcomes.values()].includes('pending') || wanted.size > 0) entry.waitingForPeers = true;
 		} catch {
@@ -531,7 +539,9 @@ export class CatalogService {
 		const entry = this.tracked.get(networkID);
 		if (!entry || this.locked(networkID)) return false;
 		// Only the founder's own renounce takes its rights, so no revocation it has not seen yet can void its writes.
-		if (this.deps.networks.trustedOwnerOf(networkID) === this.deps.getNetwork().getNodeInfo()?.peerID) return true;
+		const owner = this.deps.networks.trustedOwnerOf(networkID);
+		if (!owner) return false;
+		if (owner === this.deps.getNetwork().getNodeInfo()?.peerID) return true;
 		const state = getCatalogSyncState(this.deps.db, entry.key);
 		return state.fullyLoaded && this.now() - state.lastComparedAt <= CATALOG_SERVICE_TIMING.writeFreshnessMs;
 	}
@@ -577,8 +587,19 @@ export class CatalogService {
 			const draft = { v: 1, catalog: networkID, genesis: key.genesis, kind, via, parents, body, created } as Omit<ICatalogEvent, 'author'>;
 			const trial = { ...draft, author: self } as ICatalogEvent;
 			if (!catalogTrialValid(this.deps.db, key, owner, dag, { hash: catalogEventHash(trial), event: trial })) continue;
+			const validatedAt = catalogMaxSeq(this.deps.db, key);
 			const signed = await signCatalogEvent(this.deps.getNetwork(), draft);
-			const result = await this.store.admit(key, [signed], { sourcePeer: 'local', allowPending: false });
+			const result = await this.store.admit(key, [signed], {
+				sourcePeer: 'local',
+				allowPending: false,
+				signal: entry.abort.signal,
+				beforeStore: () => {
+					if (this.locked(networkID)) throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
+					if (!this.writable(networkID)) throw new CodedError(ErrorCodes.CATALOG_NOT_LOADED, networkID);
+					if (signed.event.author !== self || (catalogMaxSeq(this.deps.db, key) !== validatedAt && !catalogTrialValid(this.deps.db, key, owner, dag, signed))) throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, kind);
+				},
+			});
+			if (entry.abort.signal.aborted) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
 			const admission = result.outcomes.get(signed.hash);
 			if (admission === 'full') throw new CodedError(ErrorCodes.CATALOG_LOCKED, networkID);
 			if (admission !== 'stored') throw new CodedError(ErrorCodes.CATALOG_NOT_ALLOWED, `local event ${admission}`);
@@ -711,6 +732,7 @@ export class CatalogService {
 		} finally {
 			this.resetting.delete(networkID);
 		}
+		if (this.stopped || !this.deps.networks.joinedNetworkIDs().includes(networkID)) throw new CodedError(ErrorCodes.CATALOG_NOT_FOUND, networkID);
 		this.track(networkID);
 	}
 

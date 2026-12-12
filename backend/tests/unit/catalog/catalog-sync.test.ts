@@ -85,6 +85,24 @@ describe('catalog log sync', () => {
 		expect(catalogLogStats(b.db, KEY).events).toBe(105);
 	});
 
+	it('ignores a page from a previous connection if the network was left and rejoined before storage', async () => {
+		await a.store.admit(KEY, await chain(3), LOCAL);
+		const controller = new AbortController();
+		const stale = new CatalogStore({
+			db: b.db,
+			networkOwner: () => founder.peerID,
+			freeDiskBytes: async () => {
+				controller.abort();
+				return 1e12;
+			},
+		});
+		expect((await syncCatalogFromPeer({ db: b.db, store: stale }, KEY, clientOf(a.db), controller.signal)).end).toBe('stopped');
+		expect(getCatalogCursor(b.db, KEY, 'peer-a')).toBeNull();
+		expect(catalogLogStats(b.db, KEY).events).toBe(0);
+		expect((await syncCatalogFromPeer(b, KEY, clientOf(a.db), signal)).end).toBe('complete');
+		expect(catalogLogStats(b.db, KEY).events).toBe(3);
+	});
+
 	it('ends the session on a child sent before its parent and keeps the cursor', async () => {
 		await a.store.admit(KEY, await chain(10), LOCAL);
 		const swapped = clientOf(a.db, 'peer-a', page => ('events' in page ? { ...page, events: [page.events[1]!, ...page.events.slice(2)].map(([, blob], i) => [i + 1, blob] as [number, Uint8Array]) } : page));

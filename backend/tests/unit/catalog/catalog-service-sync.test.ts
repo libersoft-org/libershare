@@ -183,7 +183,7 @@ describe('catalog service against hostile peers', () => {
 		expect(catalogLogStats(db, KEY).events).toBe(2);
 	});
 
-	it('goes on at once when a session spent its budget before the end of a log', async () => {
+	it.each([false, true])('continues a partial log promptly even with another, empty peer (%s)', async withEmpty => {
 		const db = database();
 		const source = database();
 		const events: IVerifiedCatalogEvent[] = [];
@@ -197,11 +197,11 @@ describe('catalog service against hostile peers', () => {
 				return 'events' in page ? { events: page.events.slice(0, 1), complete: page.complete && page.events.length <= 1 } : page;
 			},
 		});
-		const svc = service(db, ['peer-1'], { 'peer-1': slow });
+		const svc = service(db, withEmpty ? ['peer-1', 'empty'] : ['peer-1'], { 'peer-1': slow, empty: peerFrom('empty', database()) });
 		svc.start();
 		await svc.compare(NETWORK_A);
 		// No further call: the rounds that follow are the service's own.
-		await Bun.sleep(400);
+		for (let waited = 0; waited < 100 && catalogLogStats(db, KEY).events !== 150; waited++) await Bun.sleep(20);
 		expect(catalogLogStats(db, KEY).events).toBe(150);
 		expect(svc.writable(NETWORK_A)).toBe(true);
 	});
