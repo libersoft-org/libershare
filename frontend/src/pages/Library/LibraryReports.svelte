@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAbortSignal } from 'svelte';
 	import { type ICatalogReportDelivery, type ICatalogReports } from '@shared';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
@@ -25,22 +26,27 @@
 		networks = (await libraryNetworks()).map(id => ({ id, name: known.get(id) ?? id }));
 	}
 
-	async function loadReports(): Promise<void> {
-		if (!network) {
-			reports = { inbox: [], outbox: [] };
-			return;
-		}
-		const { id } = network;
-		const loaded = await api.catalog.reports(id);
-		// Only the newest load for the shown network may write.
-		if (network?.id === id) reports = loaded;
+	function switchNetwork(): void {
+		if (networks.length < 2) return;
+		reports = { inbox: [], outbox: [] };
+		selected = (selected + 1) % networks.length;
 	}
 
 	// Delivery and receipt are reported by the backend; reload on every change and on another network.
 	$effect(() => {
 		void $catalogReportsRevision;
-		void network;
-		loadReports().catch(error => addNotification(translateError(error), 'error'));
+		if (!network) return;
+		const signal = getAbortSignal();
+		api.catalog.reports(network.id).then(
+			loaded => {
+				if (!signal.aborted) reports = loaded;
+			},
+			error => {
+				if (signal.aborted) return;
+				reports = { inbox: [], outbox: [] };
+				addNotification(translateError(error), 'error');
+			}
+		);
 	});
 
 	function time(ms: number): string {
@@ -105,7 +111,7 @@
 			<div class="hint">{$t('library.noNetwork')}</div>
 		{:else}
 			<div>
-				<Button label={`${$t('library.roles.network')}: ${network?.name ?? ''}`} position={[0, 0]} onConfirm={() => (selected = (selected + 1) % networks.length)} />
+				<Button label={`${$t('library.roles.network')}: ${network?.name ?? ''}`} position={[0, 0]} onConfirm={switchNetwork} />
 			</div>
 			<div class="title">{$t('library.reports.inbox')}</div>
 			{#if reports.inbox.length === 0}

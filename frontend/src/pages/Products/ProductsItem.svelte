@@ -11,23 +11,30 @@
 	}
 	let { title = '', item, isGamepadHovered = false, isAPressed = false, el = $bindable() }: Props = $props();
 	// Until the item's first image is here (or when it has none) the tile shows a file icon in the middle.
-	let image = $state<string | null>(null);
+	let loaded = $state<{ hash: string; url: string } | null>(null);
+	let image = $derived(loaded && loaded.hash === item?.images?.[0]?.hash ? loaded.url : null);
 
 	// The first image is fetched only once the tile scrolls into view.
 	$effect(() => {
 		const first = item?.images?.[0];
 		if (!el || !item || !first) return;
 		const { networkID, lishID } = item;
+		let current = true;
 		const observer = new IntersectionObserver(entries => {
-			if (!entries.some(entry => entry.isIntersecting)) return;
+			if (!current || !entries.some(entry => entry.isIntersecting)) return;
 			observer.disconnect();
 			catalogImageURL(networkID, first, lishID).then(
-				url => (image = url),
+				url => {
+					if (current) loaded = { hash: first.hash, url };
+				},
 				() => {}
 			);
 		});
 		observer.observe(el);
-		return () => observer.disconnect();
+		return () => {
+			current = false;
+			observer.disconnect();
+		};
 	});
 </script>
 

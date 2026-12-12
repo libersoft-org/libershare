@@ -63,17 +63,22 @@
 		const names = lockedStatuses.length > 0 ? new Map((await api.lishnets.list()).map(n => [n.networkID, n.name])) : new Map<string, string>();
 		if (own !== generation) return;
 		locked = lockedStatuses.map(status => ({ networkID: status.networkID, name: names.get(status.networkID) ?? status.networkID, reason: status.lockReason ?? 'cap' }));
-		const networks = all.filter(status => !status.locked).map(status => status.networkID);
-		if (networks.length === 0) {
+		const available = all.filter(status => !status.locked);
+		if (available.length === 0) {
 			items = [];
 			total = 0;
 			statuses = [];
 			message = locked.length > 0 ? '' : $t('library.noNetwork');
 			return;
 		}
-		const [loadedStatuses, found] = await Promise.all([Promise.all(networks.map(networkID => api.catalog.status(networkID))), libraryItems(networks, currentQuery, category, limit)]);
+		const found = await libraryItems(
+			available.map(status => status.networkID),
+			currentQuery,
+			category,
+			limit
+		);
 		if (own !== generation) return;
-		statuses = loadedStatuses;
+		statuses = available;
 		items = found.items.map(item => ({ id: `${item.networkID}/${item.lishID}`, title: item.name, item }));
 		total = found.total;
 		message = found.items.length === 0 ? $t('library.empty') : '';
@@ -92,15 +97,9 @@
 		load(query).catch(error => (message = translateError(error)));
 	});
 
-	// Progress reports only refresh the status lines, never the item list, unless a library got locked or unlocked.
+	// Lock changes also increase catalogRevision, other reports only refresh the status lines.
 	$effect(() => {
 		const reported = $catalogSync;
-		const lockedIDs = new Set(untrack(() => locked).map(entry => entry.networkID));
-		const shownIDs = new Set(untrack(() => statuses).map(status => status.networkID));
-		if (Object.values(reported).some(status => (status.locked && shownIDs.has(status.networkID)) || (!status.locked && lockedIDs.has(status.networkID)))) {
-			untrack(() => load(query)).catch(error => (message = translateError(error)));
-			return;
-		}
 		statuses = untrack(() => statuses).map(status => reported[status.networkID] ?? status);
 	});
 

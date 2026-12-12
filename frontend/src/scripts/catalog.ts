@@ -1,4 +1,4 @@
-import { readable, writable, type Readable, type Writable } from 'svelte/store';
+import { get, readable, writable, type Readable, type Writable } from 'svelte/store';
 import { CATALOG_CONTENT_TYPES, CATALOG_IMAGE_MIMES, CodedError, ErrorCodes, type ICatalogCategory, type ICatalogItem, type ICatalogSyncStatus, type IImageRef } from '@shared';
 import { api } from './api.ts';
 import { connected } from './ws-client.ts';
@@ -20,12 +20,23 @@ export function followCatalogEvents(): void {
 	if (following) return;
 	following = true;
 	api.on('catalog:changed', () => catalogRevision.update(n => n + 1));
-	api.on('catalog:sync', (status: ICatalogSyncStatus) => catalogSync.update(all => ({ ...all, [status.networkID]: status })));
+	api.on('catalog:sync', (status: ICatalogSyncStatus) => {
+		const previous = get(catalogSync)[status.networkID];
+		catalogSync.update(all => ({ ...all, [status.networkID]: status }));
+		// Locks arrive only as progress events. All open views must drop content they can no longer read.
+		if (previous?.locked !== status.locked) {
+			catalogRevision.update(n => n + 1);
+			catalogReportsRevision.update(n => n + 1);
+		}
+	});
 	api.on('catalog:reports', () => catalogReportsRevision.update(n => n + 1));
 	// Every new connection starts without subscriptions, and what changed while it was down was
 	// never announced: subscribe again and make open views reload.
 	connected.subscribe(isConnected => {
-		if (!isConnected) return;
+		if (!isConnected) {
+			catalogSync.set({});
+			return;
+		}
 		api.subscribe('catalog:changed', 'catalog:sync', 'catalog:reports').catch(() => {});
 		catalogRevision.update(n => n + 1);
 		catalogReportsRevision.update(n => n + 1);
@@ -140,14 +151,24 @@ export function libraryCategoryLabel(category: LibraryCategory, all: readonly Li
 
 /** Custom categories of every followed library, reloaded on each library change while anything (the menu) listens. */
 export const libraryCategories: Readable<LibraryCategory[]> = readable<LibraryCategory[]>([], set => {
-	const refresh = (): void => void loadLibraryCategories().then(set, () => {});
+	let generation = 0;
+	const refresh = (): void => {
+		const own = ++generation;
+		if (!get(connected)) return;
+		void loadLibraryCategories().then(
+			list => {
+				if (generation === own) set(list);
+			},
+			() => {}
+		);
+	};
 	const stopConnected = connected.subscribe(isConnected => {
-		if (!isConnected) return;
-		followCatalogEvents();
-		refresh();
+		if (isConnected) followCatalogEvents();
+		else generation++;
 	});
 	const stopRevision = catalogRevision.subscribe(refresh);
 	return () => {
+		generation++;
 		stopConnected();
 		stopRevision();
 	};

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAbortSignal } from 'svelte';
 	import { type ICatalogCategory } from '@shared';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
@@ -30,24 +31,35 @@
 		self = (await api.lishnets.getNodeInfo())?.peerID ?? '';
 	}
 
-	async function load(): Promise<void> {
-		if (!network) {
-			categories = [];
-			canManage = false;
-			return;
-		}
-		const [list, roles] = await Promise.all([api.catalog.categories(network.id), api.catalog.roles(network.id)]);
-		categories = list;
-		// Only the founder and administrators manage categories; the backend refuses everyone else anyway.
-		canManage = roles.some(role => role.subject === self && (role.role === 'founder' || role.role === 'administrator'));
+	function switchNetwork(): void {
+		if (networks.length < 2) return;
+		categories = [];
+		canManage = false;
+		selected = (selected + 1) % networks.length;
 	}
+
+	let refresh = $state(0);
 
 	// Categories and roles come from the replay only: reload on every library change and on another network.
 	$effect(() => {
 		void $catalogRevision;
-		void network;
+		void refresh;
 		void self;
-		load().catch(error => addNotification(translateError(error), 'error'));
+		if (!network) return;
+		const signal = getAbortSignal();
+		Promise.all([api.catalog.categories(network.id), api.catalog.roles(network.id)]).then(
+			([list, roles]) => {
+				if (signal.aborted) return;
+				categories = list;
+				canManage = roles.some(role => role.subject === self && (role.role === 'founder' || role.role === 'administrator'));
+			},
+			error => {
+				if (signal.aborted) return;
+				categories = [];
+				canManage = false;
+				addNotification(translateError(error), 'error');
+			}
+		);
 	});
 
 	async function run(action: () => Promise<unknown>, done: string): Promise<void> {
@@ -55,7 +67,7 @@
 			await action();
 			addNotification(done, 'success');
 			name = '';
-			await load();
+			refresh++;
 		} catch (error) {
 			addNotification(translateError(error), 'error');
 		}
@@ -125,7 +137,7 @@
 			<div class="hint">{$t('library.noNetwork')}</div>
 		{:else}
 			<div class="buttons">
-				<Button label={`${$t('library.roles.network')}: ${network?.name ?? ''}`} position={[0, 0]} onConfirm={() => (selected = (selected + 1) % networks.length)} />
+				<Button label={`${$t('library.roles.network')}: ${network?.name ?? ''}`} position={[0, 0]} onConfirm={switchNetwork} />
 			</div>
 			{#if canManage}
 				<div role="group" data-mouse-activate-area={areaID}>

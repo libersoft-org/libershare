@@ -34,7 +34,7 @@
 
 	function openItem(index: number): void {
 		selectedItem = items[index]!;
-		detailSubPage.enter(items[index]!.title);
+		detailSubPage.enter(items[index]!.title, closeDetail);
 	}
 
 	async function closeDetail(): Promise<void> {

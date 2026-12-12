@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getAbortSignal } from 'svelte';
 	import { type CatalogGrantableRole, type ICatalogRole } from '@shared';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
@@ -32,22 +33,31 @@
 		self = (await api.lishnets.getNodeInfo())?.peerID ?? '';
 	}
 
-	async function loadRoles(): Promise<void> {
-		roles = network ? await api.catalog.roles(network.id) : [];
-	}
+	let refresh = $state(0);
 
 	// Roles come from the replay only: reload on every library change and on another network.
 	$effect(() => {
 		void $catalogRevision;
-		void network;
-		loadRoles().catch(error => addNotification(translateError(error), 'error'));
+		void refresh;
+		if (!network) return;
+		const signal = getAbortSignal();
+		api.catalog.roles(network.id).then(
+			list => {
+				if (!signal.aborted) roles = list;
+			},
+			error => {
+				if (signal.aborted) return;
+				roles = [];
+				addNotification(translateError(error), 'error');
+			}
+		);
 	});
 
 	async function run(action: () => Promise<unknown>, done: string): Promise<void> {
 		try {
 			await action();
 			addNotification(done, 'success');
-			await loadRoles();
+			refresh++;
 		} catch (error) {
 			addNotification(translateError(error), 'error');
 		}
@@ -60,9 +70,11 @@
 	}
 
 	function switchNetwork(): void {
-		selected = (selected + 1) % networks.length;
 		// The warning was about the network shown then; the next press must not renounce in this one.
 		confirmFounder = false;
+		if (networks.length < 2) return;
+		roles = [];
+		selected = (selected + 1) % networks.length;
 	}
 
 	function revoke(entry: ICatalogRole): void {
