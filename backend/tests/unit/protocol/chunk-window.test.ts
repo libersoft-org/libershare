@@ -50,12 +50,14 @@ describe('pipelineDepth', () => {
 				manager.tryAdd(peer, new MockLISHClient() as never, 'DIRECT');
 				manager.markActive(peer);
 			}
-			expect(pipelineDepth(MiB, peer)).toBe(5);
+			expect(pipelineDepth(MiB, peer, 0)).toBe(1);
+			expect(pipelineDepth(MiB, peer, 2.5 * MiB)).toBe(2);
+			expect(pipelineDepth(MiB, peer, 100 * MiB)).toBe(5);
 			expect(pipelineDepth(MiB, 'another-source')).toBe(16);
 			expect(pipelineDepth(8 * MiB, peer)).toBe(1);
 			managers[0]!.closeAll('disable');
 			managers[0]!.markInactive(peer);
-			expect(pipelineDepth(MiB, peer)).toBe(8);
+			expect(pipelineDepth(MiB, peer, 100 * MiB)).toBe(8);
 			managers[1]!.remove(peer, 'disconnect');
 			expect(pipelineDepth(MiB, peer)).toBe(16);
 			await managers[2]!.closeAllAwait('destroy');
@@ -113,6 +115,18 @@ describe('requests kept with a peer while something plays', () => {
 			}
 		}
 		expect(speed.bytesPerSecond).toBeGreaterThan(0);
+	});
+
+	it('measures a busy stream even with only one outstanding request at a time', () => {
+		const speed = new PeerSpeed();
+		for (let i = 0; i < 10; i++) {
+			speed.start(i * 250);
+			speed.arrived(MiB, (i + 1) * 250);
+		}
+		expect(speed.bytesPerSecond).toBe(4 * MiB);
+		speed.start(20_000);
+		speed.arrived(MiB, 21_000);
+		expect(speed.bytesPerSecond).toBe(4 * MiB);
 	});
 
 	it('follows a peer that slows down within a few seconds', () => {

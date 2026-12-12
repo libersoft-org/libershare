@@ -40,15 +40,13 @@ export function edgesFirst(lish: Pick<IStoredLISH, 'chunkSize' | 'files'>, missi
 	return [...missing.filter(isEdge), ...missing.filter(chunk => !isEdge(chunk))];
 }
 
-/**
- * Split network.chunkWindowBytes across this peer's active LISHs, keeping
- * at least one and at most {@link CHUNK_WINDOW_MAX_REQUESTS}.
- */
-export function pipelineDepth(chunkSize: number, peerID?: string): number {
+/** A peer's concurrent streams share its window. Queue at most a second per stream so new reads get a turn. */
+export function pipelineDepth(chunkSize: number, peerID?: string, bytesPerSecond = 0): number {
 	const configured = networkSetting('chunkWindowBytes');
 	const windowBytes = typeof configured === 'number' && Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_CHUNK_WINDOW_BYTES;
 	const transfers = peerID ? Math.max(1, PeerManager.activeDownloads(peerID)) : 1;
-	return Math.max(1, Math.min(CHUNK_WINDOW_MAX_REQUESTS, Math.floor(windowBytes / transfers / Math.max(1, chunkSize))));
+	const share = transfers > 1 ? Math.min(windowBytes / transfers, bytesPerSecond) : windowBytes;
+	return Math.max(1, Math.min(CHUNK_WINDOW_MAX_REQUESTS, Math.floor(share / Math.max(1, chunkSize))));
 }
 
 /**
@@ -61,17 +59,19 @@ export class PeerSpeed {
 	private bytes = 0;
 	/** The current window is the first after requests started again; it holds the burst and is not used. */
 	private warming = true;
+	private lastArrival?: number;
 	/** The last measure; 0 until there is one. */
 	bytesPerSecond = 0;
 
-	/** A request goes to a peer that had none outstanding: the measure starts over from here. */
+	/** Consecutive single requests count as a continuous transfer. Restart after an idle interval. */
 	start(now: number): void {
+		if (this.lastArrival !== undefined && now - this.lastArrival < 1000) return;
 		this.restart(now);
 		this.warming = true;
 	}
 
-	/** A chunk of `bytes` arrived. */
 	arrived(bytes: number, now: number): void {
+		this.lastArrival = now;
 		this.bytes += bytes;
 		const elapsed = now - this.since;
 		if (elapsed < 1000) return;
@@ -596,7 +596,7 @@ export class ChunkDownloader {
 			const speed = new PeerSpeed();
 			let outstanding = 0;
 			const depth = (): number => {
-				const configured = pipelineDepth(lish.chunkSize, peerID);
+				const configured = pipelineDepth(lish.chunkSize, peerID, speed.bytesPerSecond);
 				return demand?.active ? playingDepth(configured, speed.bytesPerSecond, lish.chunkSize) : configured;
 			};
 			// Ends every wait of this run: the download stopping (disable, error, destroy, a refused chunk) or this peer being stopped.
