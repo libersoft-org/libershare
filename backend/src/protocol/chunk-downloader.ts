@@ -41,13 +41,14 @@ export function edgesFirst(lish: Pick<IStoredLISH, 'chunkSize' | 'files'>, missi
 }
 
 /**
- * Chunk requests to pipeline to one peer: as many chunks as fit in `network.chunkWindowBytes`,
+ * Split network.chunkWindowBytes across this peer's active LISHs, keeping
  * at least one and at most {@link CHUNK_WINDOW_MAX_REQUESTS}.
  */
-export function pipelineDepth(chunkSize: number): number {
+export function pipelineDepth(chunkSize: number, peerID?: string): number {
 	const configured = networkSetting('chunkWindowBytes');
 	const windowBytes = typeof configured === 'number' && Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_CHUNK_WINDOW_BYTES;
-	return Math.max(1, Math.min(CHUNK_WINDOW_MAX_REQUESTS, Math.floor(windowBytes / Math.max(1, chunkSize))));
+	const transfers = peerID ? Math.max(1, PeerManager.activeDownloads(peerID)) : 1;
+	return Math.max(1, Math.min(CHUNK_WINDOW_MAX_REQUESTS, Math.floor(windowBytes / transfers / Math.max(1, chunkSize))));
 }
 
 /**
@@ -591,12 +592,11 @@ export class ChunkDownloader {
 				else for (const chunkID of update.chunks) notFound.delete(chunkID);
 				observedHaveVersion = update.version;
 			};
-			// Requests pipelined to this peer: enough to keep chunkWindowBytes in flight, at least one.
 			// Read at every decision, so a settings change applies to running downloads.
 			const speed = new PeerSpeed();
 			let outstanding = 0;
 			const depth = (): number => {
-				const configured = pipelineDepth(lish.chunkSize);
+				const configured = pipelineDepth(lish.chunkSize, peerID);
 				return demand?.active ? playingDepth(configured, speed.bytesPerSecond, lish.chunkSize) : configured;
 			};
 			// Ends every wait of this run: the download stopping (disable, error, destroy, a refused chunk) or this peer being stopped.

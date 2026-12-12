@@ -42,6 +42,7 @@ export class PeerManager {
 	private lishID: LISHid | null = null;
 	private readonly peers = new Map<NodeID, LISHClient>();
 	private readonly activeLoops = new Set<NodeID>();
+	private static readonly downloadsPerPeer = new Map<NodeID, number>();
 	private readonly bannedPeers = new Set<NodeID>();
 	private readonly droppedPeers = new Set<NodeID>();
 	/** Wall-clock timestamp of the last droppedPeers reset. Drives maybeResetDroppedAfter5Min(). */
@@ -162,7 +163,7 @@ export class PeerManager {
 	remove(peerID: NodeID, reason: 'drop' | 'ban' | 'disconnect'): void {
 		const client = this.peers.get(peerID);
 		this.peers.delete(peerID);
-		this.activeLoops.delete(peerID);
+		this.markInactive(peerID);
 		if (this.lishID) unregisterDownloadPeer(this.lishID, peerID);
 		if (reason === 'drop') this.droppedPeers.add(peerID);
 		if (reason === 'ban') this.bannedPeers.add(peerID);
@@ -175,7 +176,7 @@ export class PeerManager {
 	async removeAwait(peerID: NodeID, reason: 'drop' | 'ban' | 'disconnect'): Promise<void> {
 		const client = this.peers.get(peerID);
 		this.peers.delete(peerID);
-		this.activeLoops.delete(peerID);
+		this.markInactive(peerID);
 		if (this.lishID) unregisterDownloadPeer(this.lishID, peerID);
 		if (reason === 'drop') this.droppedPeers.add(peerID);
 		if (reason === 'ban') this.bannedPeers.add(peerID);
@@ -198,12 +199,22 @@ export class PeerManager {
 
 	// ============ Active peerLoop tracking ============
 
+	/** All LISHs downloading from this peer share its connection and request window. */
+	static activeDownloads(peerID: NodeID): number {
+		return PeerManager.downloadsPerPeer.get(peerID) ?? 0;
+	}
+
 	markActive(peerID: NodeID): void {
+		if (this.activeLoops.has(peerID)) return;
 		this.activeLoops.add(peerID);
+		PeerManager.downloadsPerPeer.set(peerID, PeerManager.activeDownloads(peerID) + 1);
 	}
 
 	markInactive(peerID: NodeID): void {
-		this.activeLoops.delete(peerID);
+		if (!this.activeLoops.delete(peerID)) return;
+		const remaining = PeerManager.activeDownloads(peerID) - 1;
+		if (remaining > 0) PeerManager.downloadsPerPeer.set(peerID, remaining);
+		else PeerManager.downloadsPerPeer.delete(peerID);
 	}
 
 	isActive(peerID: NodeID): boolean {
@@ -255,7 +266,7 @@ export class PeerManager {
 	closeAll(reason: string): void {
 		const clients = [...this.peers.values()];
 		this.peers.clear();
-		this.activeLoops.clear();
+		for (const id of this.activeLoops) this.markInactive(id);
 		if (this.lishID) unregisterAllPeersForLISH(this.lishID);
 		for (const client of clients) client.abort(new Error(`closeAll(${reason})`));
 	}
@@ -268,7 +279,7 @@ export class PeerManager {
 	async closeAllAwait(reason: string, immediate = false): Promise<void> {
 		const clients = [...this.peers.values()];
 		this.peers.clear();
-		this.activeLoops.clear();
+		for (const id of this.activeLoops) this.markInactive(id);
 		if (this.lishID) unregisterAllPeersForLISH(this.lishID);
 		for (const client of clients) {
 			if (immediate) {

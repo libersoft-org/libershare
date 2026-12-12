@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir, totalmem } from 'os';
 import { PeerSpeed, pipelineDepth, playingDepth } from '../../../src/protocol/chunk-downloader.ts';
+import { PeerManager } from '../../../src/protocol/peer-manager.ts';
+import { MockLISHClient } from './downloader-test-helpers.ts';
 import { ByteBudget } from '../../../src/protocol/inflight-budget.ts';
 import { CHUNK_WINDOW_MAX_REQUESTS } from '../../../src/protocol/constants.ts';
 import { Settings, chunkInflightBudgetFor, defaultChunkInflightBudgetBytes, usableMemoryBytes, useMemorySource, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
@@ -37,6 +39,32 @@ describe('pipelineDepth', () => {
 	it('keeps one request in flight for chunks larger than the window', () => {
 		withNetwork({});
 		for (const size of [16 * MiB + 1, 17 * MiB, 64 * MiB, 100 * MiB, 1024 * MiB]) expect(pipelineDepth(size)).toBe(1);
+	});
+
+	it('shares one peer window across LISHs and releases it on pause, loss and shutdown', async () => {
+		withNetwork({});
+		const peer = 'shared-source';
+		const managers = [new PeerManager(), new PeerManager(), new PeerManager()];
+		try {
+			for (const manager of managers) {
+				manager.tryAdd(peer, new MockLISHClient() as never, 'DIRECT');
+				manager.markActive(peer);
+			}
+			expect(pipelineDepth(MiB, peer)).toBe(5);
+			expect(pipelineDepth(MiB, 'another-source')).toBe(16);
+			expect(pipelineDepth(8 * MiB, peer)).toBe(1);
+			managers[0]!.closeAll('disable');
+			managers[0]!.markInactive(peer);
+			expect(pipelineDepth(MiB, peer)).toBe(8);
+			managers[1]!.remove(peer, 'disconnect');
+			expect(pipelineDepth(MiB, peer)).toBe(16);
+			await managers[2]!.closeAllAwait('destroy');
+			managers[0]!.tryAdd(peer, new MockLISHClient() as never, 'DIRECT');
+			managers[0]!.markActive(peer);
+			expect(pipelineDepth(MiB, peer)).toBe(16);
+		} finally {
+			for (const manager of managers) manager.closeAll('test');
+		}
 	});
 
 	it('caps tiny chunks at the request limit', () => {
