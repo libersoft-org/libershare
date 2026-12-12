@@ -130,6 +130,36 @@ describe('playing a file that is not downloaded', () => {
 	let session: MediaSessionInfo;
 
 	it(
+		'closing one stalled player leaves another waiting for the same byte until the source returns',
+		async () => {
+			const [source, client] = [nodes[0]!, nodes[1]!];
+			await client.subscribe(['media:stalled']);
+			await source.call('transfer.disableUpload', { lishID });
+			const open = () => client.call<MediaSessionInfo>('media.open', { lishID, fileIndex: filmIndex, mode: 'stream' });
+			const first = await open();
+			const second = await open();
+			const byte = (sessionID: string) => range(sessionID, 'bytes=-1');
+			const stalled = (sessionID: string) => client.waitForEvent('media:stalled', event => event.sessionID === sessionID && event.stalled);
+			const cancelled = byte(first.sessionID);
+			const waiting = byte(second.sessionID);
+			try {
+				await Promise.all([stalled(first.sessionID), stalled(second.sessionID)]);
+				await client.call('media.close', { sessionID: first.sessionID });
+				expect((await cancelled).status).toBe(404);
+				expect(await client.call('media.status', { sessionID: second.sessionID })).toMatchObject({ state: 'stalled' });
+			} finally {
+				await source.call('transfer.enableUpload', { lishID });
+			}
+			const response = await waiting;
+			expect(response.status).toBe(206);
+			expect(response.body.equals(film.subarray(-1))).toBe(true);
+			await client.waitForEvent('media:stalled', event => event.sessionID === second.sessionID && !event.stalled);
+			await client.call('media.close', { sessionID: second.sessionID });
+		},
+		EVENT_TIMEOUT * 2
+	);
+
+	it(
 		'serves the end of the file first, then all of it, byte for byte',
 		async () => {
 			expect(filmIndex).toBeGreaterThanOrEqual(0);
