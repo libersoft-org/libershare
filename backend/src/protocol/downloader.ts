@@ -1042,6 +1042,7 @@ export class Downloader {
 			}
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
+				const previousHave = this.seederHave.get(peerID);
 				let manifest: import('@shared').IStoredLISH | null = null;
 				try {
 					manifest = await withLISHClient(this.network, peerID, this.abortController.signal, client => this.requestPeerManifest(client));
@@ -1053,13 +1054,12 @@ export class Downloader {
 					// the transfer there.
 					if (this.needsManifest) this.noteManifestRefusal(error, peerID);
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
-					this.peerManager.remove(peerID, 'drop');
 				}
-				if (this.destroyed) return 'stop';
+				if (this.wantsNoPeers()) return 'stop';
 
-				// A peer holding only a placeholder has nothing to give; probing it again never ends.
 				if (!manifest || isMetadataOnly(manifest)) {
-					this.peerManager.remove(peerID, 'drop');
+					// A newer HAVE may already have connected or still be dialing while this probe failed.
+					if (!this.peerManager.has(peerID) && this.seederHave.get(peerID) === previousHave) this.peerManager.remove(peerID, 'drop');
 					return;
 				}
 
