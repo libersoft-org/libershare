@@ -1,21 +1,20 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { mkdtemp, mkdir, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { MediaSessions } from '../../../src/media/media-sessions.ts';
+import { Downloader } from '../../../src/protocol/downloader.ts';
 import { initTransferHandlers, initDownloadState, getDownloadEnabledLishs, forceDisableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { type Settings } from '../../../src/settings.ts';
-import { ErrorCodes, type ChunkID, type LISHid } from '@shared';
+import { CodedError, ErrorCodes, type ChunkID, type LISHid } from '@shared';
 
 const hash = (text: string): ChunkID => new Bun.CryptoHasher('sha256').update(text).digest('hex') as ChunkID;
 const ID = 'media-source-lish' as LISHid;
-/** Recovery off, so a download that fails schedules no retry timer inside a test. */
-const settings = { get: (): boolean => false } as unknown as Settings;
 const exists = (path: string): Promise<boolean> =>
 	access(path).then(
 		() => true,
@@ -29,7 +28,7 @@ afterEach(async () => {
 });
 
 /** The real transfer handlers over a real LISH store; only the lishnets underneath are stubbed. Nothing is downloaded: no peer ever answers. */
-async function setup(options: { joined?: boolean; complete?: boolean } = {}) {
+async function setup(options: { joined?: boolean; complete?: boolean; recovery?: boolean } = {}) {
 	const base = await mkdtemp(join(tmpdir(), 'lish-media-source-'));
 	const db = openDatabase(base);
 	const data = new DataServer(db);
@@ -58,7 +57,16 @@ async function setup(options: { joined?: boolean; complete?: boolean } = {}) {
 	} as unknown as Networks;
 	initUploadState(new Set(), () => {});
 	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as LISHid, enabled));
-	const handlers = initTransferHandlers(networks, data, base, () => {}, undefined, settings);
+	const settings = { get: (): boolean => options.recovery ?? false } as unknown as Settings;
+	const events: string[] = [];
+	const handlers = initTransferHandlers(
+		networks,
+		data,
+		base,
+		() => {},
+		name => events.push(name),
+		settings
+	);
 	cleanups.push(async () => {
 		await handlers.clearAll();
 		// The process-wide transfer state wrote into this database: detach it before the database
@@ -68,7 +76,7 @@ async function setup(options: { joined?: boolean; complete?: boolean } = {}) {
 		db.close();
 		await rm(base, { recursive: true, force: true });
 	});
-	return { data, dir, handlers, source: handlers.mediaSource };
+	return { data, dir, handlers, source: handlers.mediaSource, events };
 }
 
 const code = (promise: Promise<unknown>): Promise<unknown> =>
@@ -175,6 +183,27 @@ describe('the download behind a media session', () => {
 		// The same download goes on; it was not stopped and started again.
 		expect((await t.source.acquire(ID, 'stream')).download).toBe(acquired.download);
 	});
+
+	for (const mode of ['stream', 'save'] as const) {
+		it(`ends the blocked read on a failed ${mode} download and retries only a requested download`, async () => {
+			const t = await setup({ recovery: true });
+			const failed = Promise.withResolvers<void>();
+			const run = spyOn(Downloader.prototype, 'download').mockImplementation(() => failed.promise);
+			const sessions = new MediaSessions({ dataServer: t.data, source: { ...t.source, removeData: async () => {} }, emit: () => {}, limits: { stallMs: 20 } });
+			try {
+				const s = await sessions.open({ lishID: ID, fileIndex: 1, mode });
+				const pending = code(sessions.read(s.sessionID, 0, 4));
+				expect(sessions.status(s.sessionID).state).toBe('waiting');
+				failed.reject(new CodedError(ErrorCodes.DISK_FULL, ID));
+				expect(await Promise.race([pending, Bun.sleep(500).then(() => 'timeout')])).toBe(ErrorCodes.MEDIA_DOWNLOAD_STOPPED);
+				expect(t.events).toContain('transfer.download:error');
+				expect(t.events.includes('transfer.recovery:scheduled')).toBe(mode === 'save');
+			} finally {
+				run.mockRestore();
+				await sessions.shutdown();
+			}
+		});
+	}
 
 	it('keeps a blocked read alive while switching from temporary to saved data', async () => {
 		const t = await setup();

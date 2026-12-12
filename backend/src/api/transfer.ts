@@ -172,7 +172,7 @@ export async function destroyActiveDownloader(lishID: string): Promise<void> {
 	const dl = _activeDownloaders?.get(lishID);
 	if (dl) {
 		await dl.destroy();
-		_activeDownloaders!.delete(lishID);
+		if (_activeDownloaders && _activeDownloaders.get(lishID) === dl) _activeDownloaders.delete(lishID);
 	}
 }
 
@@ -648,15 +648,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				downloadEnabledLishs.delete(lishID);
 				persistDownloadEnabled?.(lishID, false);
 				send('transfer.download:error', { error: code, errorDetail: detail, lishID });
-				startRecoveryIfEnabled(lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
+				// A retry creates a new downloader. Readers cannot keep waiting on this one.
+				if (!downloader.demand.streamOnly) startRecoveryIfEnabled(lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
+				return downloader.destroy();
 			});
 		trackDownloadLifecycle(lifecycle);
 	}
 
-	/**
-	 * `recoveryAttempt` is set only by the error recovery restarting this download: its success
-	 * must not stop recovery, which would supersede the very attempt that is running.
-	 */
+	/** A successful recovery must not stop the very attempt that started it. */
 	async function enableDownload(p: { lishID: string }, client?: any, manual = true, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
 		// A verification that failed before its end stays owed; only the user may start the download over it.
 		if (!manual && dataServer.isVerifyPending(p.lishID)) return { success: false };
