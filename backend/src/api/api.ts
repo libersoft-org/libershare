@@ -383,7 +383,7 @@ export class APIServer {
 						enableSharing: this.settings.get('network.autoStartSharing') ?? true,
 						enableDownloading: true,
 						expectedPublisher,
-						scope,
+						catalog: { networkID: scope, get: _catalog.get },
 					})
 				),
 		});

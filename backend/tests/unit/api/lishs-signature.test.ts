@@ -13,6 +13,9 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
 import { initLISHnetsHandlers } from '../../../src/api/lishnets.ts';
+import { initCatalogHandlers } from '../../../src/api/catalog.ts';
+import { catalogGenesisHash, catalogManifestHash } from '../../../src/catalog/catalog-event.ts';
+import { writeCatalogDerived } from '../../../src/db/catalog.ts';
 import { setActiveDownloadersRef } from '../../../src/api/transfer.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../../../src/lish/lish-ownership.ts';
@@ -254,6 +257,39 @@ describe('adding a manifest that is not verified', () => {
 		expect((await lishs.get({ lishID: ID }))!.checks).toEqual(UNSIGNED);
 		// One answer per question.
 		await expect(lishs.answerUnverified({ token: question.token!, accept: true })).rejects.toMatchObject({ code: ErrorCodes.LISH_CONFIRMATION_EXPIRED });
+	});
+
+	it('checks a library item again when the user confirms an unsigned download', async () => {
+		const lishs = handlers();
+		const networkID = 'a'.repeat(64);
+		const key = { networkID, genesis: catalogGenesisHash(networkID) };
+		const lish = manifest({ id: 'd0000000-0000-4000-8000-000000000005' });
+		const item = { lishID: lish.id, manifestHash: catalogManifestHash(lish), deleted: false };
+		let locked = false;
+		const catalog = initCatalogHandlers({
+			db,
+			service: { keyOf: () => key, locked: () => locked } as never,
+			getLISH: id => dataServer.get(id),
+			localPeerID: () => 'self',
+			assertLishIDFree: (id, hash, scope) => dataServer.assertLishIDFree(id, hash, scope),
+			topicPeers: () => ['holder'],
+			findHolder: async () => null,
+			fetchManifest: async () => lish,
+			importForDownload: (manifest, expectedPublisher, scope) => lishs.importManifest(manifest, downloadDir, { expectedPublisher, catalog: { networkID: scope, get: catalog.get } }),
+		});
+		writeCatalogDerived(db, key, [item], [], []);
+		const ask = () => asked(catalog.download({ networkID, lishID: item.lishID }));
+		const first = await ask();
+		locked = true;
+		await expect(lishs.answerUnverified({ token: first.token!, accept: true })).rejects.toMatchObject({ code: ErrorCodes.CATALOG_LOCKED });
+		locked = false;
+		const second = await ask();
+		writeCatalogDerived(db, key, [], [], []);
+		await expect(lishs.answerUnverified({ token: second.token!, accept: true })).rejects.toMatchObject({ code: ErrorCodes.CATALOG_ITEM_NOT_FOUND });
+		expect(dataServer.get(lish.id)).toBeFalsy();
+		writeCatalogDerived(db, key, [item], [], []);
+		const last = await ask();
+		await expect(lishs.answerUnverified({ token: last.token!, accept: true })).resolves.toMatchObject({ lishID: item.lishID });
 	});
 
 	it('adds nothing when the user refuses', async () => {
