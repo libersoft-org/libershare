@@ -72,6 +72,8 @@ test('a play request that was overtaken closes its own session and keeps nothing
 	};
 
 	const first = playFile('lish-a', 0, 'stream');
+	for (let waited = 0; opens.length < 1 && waited < 1000; waited++) await Bun.sleep(1);
+	expect(opens).toHaveLength(1);
 	const second = playFile('lish-a', 0, 'stream');
 	for (let waited = 0; opens.length < 2 && waited < 1000; waited++) await Bun.sleep(1);
 	expect(opens).toHaveLength(2);
@@ -88,6 +90,32 @@ test('a play request that was overtaken closes its own session and keeps nothing
 	// One keepalive period (leaseMs / 3, at least a second): a leaked timer would have fired.
 	await Bun.sleep(1100);
 	expect(keptAlive).toEqual([]);
+});
+
+test('switching again during close never starts the superseded download', async () => {
+	const requests: string[] = [];
+	const closing = Promise.withResolvers<void>();
+	shared.media = {
+		open: async (id: string) => {
+			requests.push(id);
+			return { ...session(id), lishID: id };
+		},
+		close: async (id: string) => {
+			if (id === 'first') await closing.promise;
+		},
+	};
+	try {
+		await playFile('first', 0, 'stream');
+		const superseded = playFile('second', 0, 'save');
+		await playFile('third', 0, 'stream');
+		closing.resolve();
+		await superseded;
+		expect(requests).toEqual(['first', 'third']);
+		expect(get(player)?.session.sessionID).toBe('third');
+	} finally {
+		closing.resolve();
+		await closePlayer();
+	}
 });
 
 test('a late keep reply cannot reopen a closed player or replace another session', async () => {

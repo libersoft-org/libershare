@@ -247,6 +247,7 @@ export async function playFile(lishID: string, fileIndex: number, mode: MediaMod
 	listen();
 	const request = ++latestRequest;
 	await closePlayer();
+	if (request !== latestRequest) return;
 	const deadline = Date.now() + waitBusyMs;
 	try {
 		let session: MediaSessionInfo;
