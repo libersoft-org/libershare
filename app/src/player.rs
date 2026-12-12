@@ -515,7 +515,7 @@ struct Playing {
 	unconfirmed_failure: Option<(String, f64)>,
 	/// Since when a file with a sound track has played with no sound output, and how far the way back
 	/// to sound has got: 0 nothing tried, 1 the system's own output tried, 2 said.
-	silent_since: Option<Instant>,
+	silent_since: Option<(Instant, f64)>,
 	sound_step: u8,
 	/// The settings named a sound output of their own: one more try, with the system's, makes sense.
 	own_sound_output: bool,
@@ -1025,10 +1025,11 @@ impl Core {
 	/// says so and the film goes on silent. A file with sound only ends with an error instead and
 	/// is handled there.
 	fn watch_sound(&self) {
+		let position = self.number("time-pos");
 		let silent = !self.flag("pause")
 			&& !self.flag("paused-for-cache")
 			&& !self.flag("eof-reached")
-			&& self.number("time-pos").is_some()
+			&& !self.flag("seeking")
 			&& self
 				.property("track-list")
 				.is_some_and(|tracks| tracks.contains(r#""type":"audio""#))
@@ -1038,17 +1039,11 @@ impl Core {
 			let Some(playing) = guard.as_mut().filter(|playing| playing.sound_step < 2) else {
 				return;
 			};
-			// A film the user turned the sound off for is silent on purpose.
-			if !silent || playing.sound_track == "no" {
+			let Some(position) = position.filter(|_| silent && playing.sound_track != "no") else {
 				playing.silent_since = None;
 				return;
-			}
-			if playing
-				.silent_since
-				.get_or_insert_with(Instant::now)
-				.elapsed()
-				< NO_SOUND_WAIT
-			{
+			};
+			if !startup::played_without_sound(&mut playing.silent_since, position, Instant::now()) {
 				return;
 			}
 			playing.silent_since = None;
