@@ -14,7 +14,7 @@ export const MAX_BOUNDED_ANSWER: number = 8 * 1024 * 1024;
 function requestedRange(header: string | null, size: number): { start: number; end: number; partial: boolean; open: boolean } | null {
 	if (header === null) return size > 0 ? { start: 0, end: size - 1, partial: false, open: true } : null;
 	// One range only: `bytes=start-`, `bytes=start-end`, or the last N bytes as `bytes=-N`.
-	const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+	const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
 	if (!match || (match[1] === '' && match[2] === '')) return null;
 	if (match[1] === '') {
 		const suffix = Number(match[2]);
@@ -50,7 +50,7 @@ export async function mediaResponse(req: Request, sessionID: string, sessions: M
 	const { size } = sessions.describe(sessionID);
 	// RFC 9110 14.2: an unknown range unit is ignored, and so is a request for several ranges (a server may).
 	const asked = req.headers.get('range');
-	const rangeHeader = asked !== null && /^\s*bytes=/.test(asked) && !asked.includes(',') ? asked : null;
+	const rangeHeader = asked !== null && /^\s*bytes=/i.test(asked) && !asked.includes(',') ? asked : null;
 	const range = requestedRange(rangeHeader, size);
 	const common = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Content-Type': 'application/octet-stream' };
 	if (!range) {
@@ -90,6 +90,8 @@ export async function mediaResponse(req: Request, sessionID: string, sessions: M
 	// length, which WebKitGTK needs before it seeks in a file (an MP4 with its index at the end does
 	// not start without). A body read part by part cannot carry one.
 	const stored = await sessions.storedPath(sessionID, range.start);
+	if (!sessions.has(sessionID)) return new Response('No such media session', { status: 404 });
+	if (req.signal.aborted) return new Response(null, { status: 499 });
 	if (stored) {
 		const release = sessions.holdSending(sessionID);
 		req.signal.addEventListener('abort', release, { once: true });
@@ -98,11 +100,14 @@ export async function mediaResponse(req: Request, sessionID: string, sessions: M
 	let position = range.start;
 	// The open response keeps the session alive, also while the player has stopped reading.
 	const release = sessions.hold(sessionID);
-	req.signal.addEventListener('abort', release, { once: true });
+	// A consumer can cancel the response body without aborting the original request.
+	const cancelled = new AbortController();
+	const signal = AbortSignal.any([req.signal, cancelled.signal]);
+	signal.addEventListener('abort', release, { once: true });
 	const body = new ReadableStream<Uint8Array>({
 		async pull(controller): Promise<void> {
 			try {
-				const data = await sessions.read(sessionID, position, range.end - position + 1, req.signal);
+				const data = await sessions.read(sessionID, position, range.end - position + 1, signal);
 				// Nothing more although the range is not finished: the file is shorter than the session said.
 				if (data.length === 0) throw new CodedError(ErrorCodes.MEDIA_SOURCE_CHANGED, sessionID);
 				controller.enqueue(data);
@@ -117,7 +122,7 @@ export async function mediaResponse(req: Request, sessionID: string, sessions: M
 			}
 		},
 		cancel(): void {
-			release();
+			cancelled.abort();
 		},
 	});
 	return new Response(body, { status, headers });

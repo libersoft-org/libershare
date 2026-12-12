@@ -55,6 +55,7 @@ describe('media bytes over HTTP', () => {
 		expect(await whole.text()).toBe('aaaabbbbcc');
 		for (const [range, body, contentRange] of [
 			['bytes=2-6', 'aabbb', 'bytes 2-6/10'],
+			['Bytes=2-6', 'aabbb', 'bytes 2-6/10'],
 			['bytes=4-6', 'bbb', 'bytes 4-6/10'],
 			['bytes=8-', 'cc', 'bytes 8-9/10'],
 			['bytes=3-', 'abbbbcc', 'bytes 3-9/10'],
@@ -149,6 +150,28 @@ describe('media bytes over HTTP', () => {
 		await t.store(2);
 		expect(new TextDecoder().decode((await reader.read()).value)).toBe('cc');
 		expect((await reader.read()).done).toBe(true);
+	});
+
+	it('answers with 404 when the session closes during the stored-file check', async () => {
+		const t = await setup();
+		t.sessions.storedPath = async () => {
+			t.sessions.close(t.session.sessionID);
+			return null;
+		};
+		expect((await t.get('bytes=4-')).status).toBe(404);
+	});
+
+	it('cancelling an open response stops its blocked read and clears the stall', async () => {
+		const t = await setup(1, { stallMs: 20 });
+		const reader = (await t.get('bytes=4-')).body!.getReader();
+		const pending = reader.read();
+		await Bun.sleep(100);
+		expect(t.sessions.status(t.session.sessionID).state).toBe('stalled');
+		await reader.cancel();
+		await pending;
+		await Bun.sleep(0);
+		expect(t.demand.blocking()).toEqual([]);
+		expect(t.sessions.status(t.session.sessionID).state).toBe('ready');
 	});
 
 	it('cuts the body off when the session ends, instead of padding it', async () => {

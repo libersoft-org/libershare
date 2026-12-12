@@ -273,6 +273,7 @@ export class MediaSessions {
 		} finally {
 			session.download?.demand.clear(key);
 			session.activeReads--;
+			if (signal?.aborted && session.waitingReads === 0) this.setStalled(session, false);
 			session.lastSeen = Date.now();
 			if (session.endReason && session.activeReads === 0) this.settle(session);
 		}
