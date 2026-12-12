@@ -177,6 +177,16 @@ let latestRequest = 0;
 function listen(): void {
 	if (listening) return;
 	listening = true;
+	if (typeof window !== 'undefined')
+		window.addEventListener('pagehide', () => {
+			++latestRequest;
+			const open = get(player);
+			if (!open) return;
+			// A reload can close the socket before a reply arrives. Send both requests in order now.
+			void saveProgress();
+			forget();
+			void api.media.close(open.session.sessionID).catch(() => {});
+		});
 	if (host && nativeBackend)
 		host.__LIBERSHARE_PLAYER__ = message => {
 			const open = get(player);

@@ -296,6 +296,22 @@
 				assert(subscribed() === 2, `Subscribed ${subscribed()} times after a reconnect`);
 				wsClient.call = async () => true;
 			});
+			await test('leaving the page releases the session without waiting for the progress reply', async () => {
+				const calls = [];
+				let saved;
+				wsClient.call = async (method, params) => {
+					if (method === 'media.open') return session;
+					if (params?.sessionID === session.sessionID) calls.push(method);
+					if (method === 'media.progress') return new Promise(resolve => (saved = resolve));
+					return true;
+				};
+				await playFile(session.lishID, 0, 'stream');
+				report(playing);
+				window.dispatchEvent(new Event('pagehide'));
+				assert(get(player) === null, 'The old page still owns its player');
+				assert(calls.slice(-2).join() === 'media.progress,media.close', `Requests before unload: ${calls}`);
+				saved(true);
+			});
 			await test('ending a session during native startup cannot bring the player back', async () => {
 				let opened;
 				const calls = [];
@@ -317,7 +333,7 @@
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 13 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 14 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
