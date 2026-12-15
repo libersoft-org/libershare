@@ -13,7 +13,7 @@
 		import { emit } from '/src/scripts/areas.ts';
 		import { executeBackHandler } from '/src/scripts/focus.ts';
 		import { breadcrumbItems, createNavigation } from '/src/scripts/navigation.ts';
-		import { catalogRevision, catalogReportsRevision } from '/src/scripts/catalog.ts';
+		import { catalogRevision, catalogReportsRevision, LIBRARY_PAGE } from '/src/scripts/catalog.ts';
 		import LibraryRoles from '/src/pages/Library/LibraryRoles.svelte';
 		import LibraryCategories from '/src/pages/Library/LibraryCategories.svelte';
 		import LibraryReports from '/src/pages/Library/LibraryReports.svelte';
@@ -27,6 +27,7 @@
 		const networks = ['One', 'Two'].map(networkID => ({ networkID, name: networkID, enabled: true }));
 		const item = { networkID: 'One', lishID: 'lish', name: 'Film', totalSize: 1, fileCount: 1, images: [] };
 		let locked = false;
+		let paginated = false;
 		let hold;
 		wsClient.on = (event, handler) => handlers.set(event, handler);
 		wsClient.call = async (method, { networkID } = {}) => {
@@ -39,7 +40,8 @@
 				return item;
 			}
 			if (method === 'catalog.list') {
-				if (hold?.method === method && networkID === 'One') await hold.One.promise;
+				if (hold?.method === method) await hold[networkID]?.promise;
+				if (networkID === 'One' && paginated) return { items: Array.from({ length: LIBRARY_PAGE }, (_, i) => ({ ...item, lishID: String(i) })), total: LIBRARY_PAGE + 1 };
 				return networkID === 'One' ? { items: [structuredClone(item)], total: 1 } : { items: [], total: 0 };
 			}
 			if (method === 'catalog.image') return { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' };
@@ -64,6 +66,8 @@
 				results.push({ name, passed: false, error: error.message });
 			} finally {
 				hold = undefined;
+				locked = false;
+				paginated = false;
 				await unmount(component);
 			}
 		}
@@ -107,6 +111,33 @@
 				await settle();
 				assert(root.querySelector('.items .item') && !root.querySelector('.message'), 'Stale error shown over current results');
 			});
+			await test('a failed refresh removes the previous page after a library locks', Products, async () => {
+				paginated = true;
+				catalogRevision.update(n => n + 1);
+				await settle();
+				assert(root.querySelector('.items .item') && root.querySelector('.more'), 'Missing first page or show more button');
+				locked = true;
+				hold = { method: 'catalog.list', Two: Promise.withResolvers() };
+				catalogRevision.update(n => n + 1);
+				await settle();
+				const staleWhileLoading = !!root.querySelector('.items .item, .more');
+				hold.Two.reject(new Error('Other library failed'));
+				await settle();
+				assert(root.querySelector('.locked') && root.querySelector('.message'), 'Missing lock or error');
+				assert(!staleWhileLoading && !root.querySelector('.items .item, .more'), 'Old items or show more button stayed visible');
+				hold = undefined;
+				locked = false;
+				paginated = false;
+				catalogRevision.update(n => n + 1);
+				await settle();
+				assert(root.querySelector('.items .item') && !root.querySelector('.locked, .message'), 'The list did not recover');
+				hold = { method: 'catalog.list', One: Promise.withResolvers() };
+				catalogRevision.update(n => n + 1);
+				await settle();
+				hold.One.reject(new Error('Latest request failed'));
+				await settle();
+				assert(root.querySelector('.message') && !root.querySelector('.items .item'), 'The failed load left previous results visible');
+			});
 			await test('removing a poster clears a reused tile', Products, async () => {
 				item.images = [{ hash: 'sha256:example', mime: 'image/png', size: 70, width: 1, height: 1 }];
 				catalogRevision.update(n => n + 1);
@@ -144,7 +175,7 @@
 			wsClient.on = originalOn;
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 7 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 8 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

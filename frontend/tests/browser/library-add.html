@@ -213,6 +213,51 @@
 				assert(stored.name === 'New title', 'The edited name was not saved');
 				assert(stored.description === 'Updated elsewhere' && stored.tags[0] === 'new' && stored.category === FILMS, 'Saving the name overwrote a newer edit');
 			});
+			await test('download and the edit or report form cannot interrupt each other', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				const call = wsClient.call;
+				const pending = Promise.withResolvers();
+				let attempts = 0;
+				wsClient.call = (method, params) => {
+					if (method !== 'catalog.download') return call(method, params);
+					attempts++;
+					return pending.promise;
+				};
+				try {
+					mounted.push(mount(Product, { target: root, props: { areaID: 'product', item: stored } }));
+					await tick();
+					const download = buttonNamed(label('library.product.download'));
+					const edit = buttonNamed(label('library.product.edit'));
+					const report = buttonNamed(label('library.product.report'));
+					download.click();
+					await tick();
+					edit.click();
+					report.click();
+					await tick();
+					assert(attempts === 1 && !root.querySelector('.edit'), 'A form opened while the manifest was loading');
+					pending.resolve({ lishID: stored.lishID });
+					await new Promise(resolve => setTimeout(resolve, 0));
+					for (const [button, key] of [
+						[edit, 'library.product.name'],
+						[report, 'library.product.reportReason'],
+					]) {
+						button.click();
+						await tick();
+						await type(key, 'Draft');
+						download.click();
+						await tick();
+						assert(attempts === 1 && field(key)?.value === 'Draft', 'Download interrupted a draft');
+						buttonNamed(label('common.cancel')).click();
+						await tick();
+					}
+					download.click();
+					await tick();
+					assert(attempts === 2, 'Cancelling the form did not release download');
+				} finally {
+					pending.resolve({ lishID: stored.lishID });
+					wsClient.call = call;
+				}
+			});
 			await test('download waits for the current request and the decision about an unsigned item', async () => {
 				for (const left of mounted.splice(0)) await unmount(left);
 				const call = wsClient.call;
@@ -275,7 +320,7 @@
 			connected.set(false);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 6 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 7 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

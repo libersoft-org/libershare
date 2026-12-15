@@ -74,7 +74,8 @@
 	let images = $state<IImageRef[]>([]);
 	let fileInput: HTMLInputElement | undefined = $state();
 	let actionsRow = $derived(files.length + 1);
-	let downloadBlocked = $derived(downloading || offer !== null);
+	let actionsBlocked = $derived(busy || downloading || offer !== null);
+	let downloadBlocked = $derived(actionsBlocked || editing || reporting);
 	let imageIndex = $state(0);
 	let imageURL = $state('');
 	let imageError = $state('');
@@ -223,13 +224,14 @@
 		const answered = offer;
 		offer = null;
 		if (!answered) return;
-		downloading = accept;
+		downloading = true;
 		try {
 			if (await answerUnverifiedOffers([answered], accept)) addNotification(tt('library.product.downloadStarted', { name: answered.name }), 'success');
 		} catch (error) {
 			addNotification(translateError(error), 'error');
+		} finally {
+			downloading = false;
 		}
-		downloading = false;
 	}
 	let imageElement: HTMLElement;
 	const navHandle = createNavArea(() => ({ areaID, position, activate: true, onBack, initialPosition: [0, 0], listRange: (): [number, number] => [1, Math.max(1, files.length)] }));
@@ -414,9 +416,9 @@
 			{/each}
 		</div>
 		<div class="actions">
-			<Button label={$t('library.product.edit')} position={[0, actionsRow]} disabled={busy} onConfirm={() => (editing ? (editing = false) : (startEdit(), (reporting = false)))} />
-			<Button label={confirmDelete ? $t('library.product.deleteConfirm') : $t('library.product.delete')} position={[1, actionsRow]} disabled={busy} onConfirm={() => void remove()} />
-			<Button label={$t('library.product.report')} position={[2, actionsRow]} disabled={busy} onConfirm={() => ((reporting = !reporting), (editing = false))} />
+			<Button label={$t('library.product.edit')} position={[0, actionsRow]} disabled={actionsBlocked} onConfirm={() => (editing ? (editing = false) : (startEdit(), (reporting = false)))} />
+			<Button label={confirmDelete ? $t('library.product.deleteConfirm') : $t('library.product.delete')} position={[1, actionsRow]} disabled={actionsBlocked} onConfirm={() => void remove()} />
+			<Button label={$t('library.product.report')} position={[2, actionsRow]} disabled={actionsBlocked} onConfirm={() => ((reporting = !reporting), (editing = false))} />
 		</div>
 		{#if reporting}
 			<div class="edit" role="group" data-mouse-activate-area={areaID}>

@@ -55,10 +55,17 @@
 	// Searches and library updates overlap; only the newest load may write its result.
 	let generation = 0;
 
+	function clearResults(): void {
+		items = [];
+		total = 0;
+	}
+
 	function load(currentQuery: string): Promise<void> {
 		const own = ++generation;
 		return loadResults(own, currentQuery, category).catch(error => {
-			if (own === generation) message = translateError(error);
+			if (own !== generation) return;
+			clearResults();
+			message = translateError(error);
 		});
 	}
 
@@ -70,21 +77,17 @@
 		if (own !== generation) return;
 		locked = lockedStatuses.map(status => ({ networkID: status.networkID, name: names.get(status.networkID) ?? status.networkID, reason: status.lockReason ?? 'cap' }));
 		const available = all.filter(status => !status.locked);
+		statuses = available;
 		if (available.length === 0) {
-			items = [];
-			total = 0;
-			statuses = [];
+			clearResults();
 			message = locked.length > 0 ? '' : $t('library.noNetwork');
 			return;
 		}
-		const found = await libraryItems(
-			available.map(status => status.networkID),
-			currentQuery,
-			currentCategory,
-			limit
-		);
+		// Drop a previous page containing a locked or disabled library before waiting for the others.
+		const networks = available.map(status => status.networkID);
+		if (items.some(row => !networks.includes(row.item.networkID))) clearResults();
+		const found = await libraryItems(networks, currentQuery, currentCategory, limit);
 		if (own !== generation) return;
-		statuses = available;
 		items = found.items.map(item => ({ id: `${item.networkID}/${item.lishID}`, title: item.name, item }));
 		total = found.total;
 		message = found.items.length === 0 ? $t('library.empty') : '';
