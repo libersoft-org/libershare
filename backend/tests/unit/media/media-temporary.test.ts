@@ -89,6 +89,47 @@ describe('data fetched only for playing', () => {
 		expect(wanted.data.getMediaState(ID)).toBeNull();
 	});
 
+	for (const action of ['relocate', 'reimport']) {
+		it(`does not remove an existing copy after a stream and a ${action}`, async () => {
+			const t = await setup();
+			const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+			t.sessions.close(s.sessionID);
+			const lish = t.data.get(ID)!;
+			const path = join(lish.directory!, '..', 'own');
+			await mkdir(path);
+			await writeFile(join(path, 'one.mkv'), 'aaaa');
+			const root = { kind: 'explicit' as const, path };
+			if (action === 'relocate') t.data.relocateDataset(ID, root);
+			else t.data.addDataset({ ...lish, directory: path }, root);
+			await t.sessions.resume();
+			expect(t.calls.removed).toBe(0);
+			expect(t.data.get(ID)?.directory).toBe(path);
+			expect(t.data.getMediaState(ID)).toBe('kept');
+		});
+	}
+
+	it('cannot redirect a removal that has already started to another directory', async () => {
+		const t = await setup();
+		const lish = t.data.get(ID)!;
+		const root = { kind: 'explicit' as const, path: join(lish.directory!, '..', 'other') };
+		t.data.changeMediaState(ID, null, 'deleting');
+		expect(() => t.data.relocateDataset(ID, root)).toThrow(ErrorCodes.MEDIA_DELETING);
+		expect(() => t.data.addDataset({ ...lish, directory: root.path }, root)).toThrow(ErrorCodes.MEDIA_DELETING);
+		expect(t.data.get(ID)?.directory).toBe(lish.directory);
+	});
+
+	it('keeps all files when the user enables downloading during the disk check', async () => {
+		const t = await setup();
+		const open = t.data.openDataset.bind(t.data);
+		t.data.openDataset = id => {
+			t.data.setDownloadEnabled(id, true);
+			return open(id);
+		};
+		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+		expect(s.temporary).toBe(false);
+		expect(t.data.getUnpreparedFiles(ID)).toEqual([]);
+	});
+
 	it('is removed some time after its last session, and the LISH is ordinary again', async () => {
 		const t = await setup({ cleanupGraceMs: 40 });
 		const s = await t.sessions.open({ lishID: ID, fileIndex: 1, mode: 'stream' });

@@ -485,6 +485,8 @@ export class MediaSessions {
 		const lishID = lish.id as LISHid;
 		if (mode !== 'stream' || dataServer.getMediaState(lishID) !== null || dataServer.getUnpreparedFiles(lishID).length > 0) return;
 		if (dataServer.getDownloadEnabledLishs().has(lishID) || dataServer.getMissingChunks(lishID).length < dataServer.getAllChunkCount(lishID) || (await this.hasFilesOnDisk(lish))) return;
+		// A user can start downloading or select another directory while the disk is checked.
+		if (dataServer.getDownloadEnabledLishs().has(lishID) || dataServer.get(lishID)?.directory !== lish.directory) return;
 		dataServer.setFilesPrepared(lishID, false);
 		if (!dataServer.getUploadEnabledLishs().has(lishID)) dataServer.changeMediaState(lishID, null, 'temporary');
 	}
