@@ -9,7 +9,7 @@
 </script>
 
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { createNavArea, type NavPos, type NavItem } from '../../scripts/navArea.svelte.ts';
 	import { createSubPage } from '../../scripts/subPage.svelte.ts';
@@ -54,6 +54,7 @@
 		},
 	}));
 	const detailSubPage = createSubPage(navHandle, () => areaID);
+	onDestroy(detailSubPage.dispose);
 
 	// Items arrive and change after mount (search, library updates): register them again each time.
 	// Only the list is a dependency; registering writes navigation state the effect must not track.

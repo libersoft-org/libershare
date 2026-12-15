@@ -11,7 +11,7 @@
 		import '/src/scripts/language.ts';
 		import { connected, wsClient } from '/src/scripts/ws-client.ts';
 		import { emit } from '/src/scripts/areas.ts';
-		import { executeBackHandler } from '/src/scripts/focus.ts';
+		import { executeBackHandler, hasBackHandler } from '/src/scripts/focus.ts';
 		import { breadcrumbItems, createNavigation } from '/src/scripts/navigation.ts';
 		import { catalogRevision, catalogReportsRevision, LIBRARY_PAGE } from '/src/scripts/catalog.ts';
 		import LibraryRoles from '/src/pages/Library/LibraryRoles.svelte';
@@ -57,10 +57,14 @@
 		}
 		const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 		async function test(name, page, action) {
-			const component = mount(page, { target: root, props: { areaID: 'library', position: { x: 0, y: 0 } } });
+			let component = mount(page, { target: root, props: { areaID: 'library', position: { x: 0, y: 0 } } });
+			async function leave() {
+				if (component) await unmount(component);
+				component = null;
+			}
 			try {
 				await settle();
-				await action();
+				await action(leave);
 				results.push({ name, passed: true });
 			} catch (error) {
 				results.push({ name, passed: false, error: error.message });
@@ -68,7 +72,7 @@
 				hold = undefined;
 				locked = false;
 				paginated = false;
-				await unmount(component);
+				await leave();
 			}
 		}
 		async function openItem() {
@@ -163,6 +167,15 @@
 				assert(path.at(-1) === item.name && get(breadcrumbItems).length === path.length - 1, `Lost detail path: ${path}`);
 				assert(root.querySelector('.items .item') && !root.querySelector('.detail .card'), 'Back left the detail on screen');
 			});
+			await test('leaving the library with a detail open releases its path and Back handler', Products, async leave => {
+				const before = get(breadcrumbItems);
+				await openItem();
+				assert(hasBackHandler(), 'Missing Back handler on the detail');
+				await leave();
+				await settle();
+				assert(!hasBackHandler(), 'The next Back press still belongs to the old detail');
+				assert(JSON.stringify(get(breadcrumbItems)) === JSON.stringify(before), 'The closed detail stayed in the path');
+			});
 			await test('a lock reported during browsing closes the open detail', Products, async () => {
 				await openItem();
 				locked = true;
@@ -175,7 +188,7 @@
 			wsClient.on = originalOn;
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 8 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 9 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>
