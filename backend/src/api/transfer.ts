@@ -567,6 +567,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (disabled) return undefined;
 		const networkIDs = prepared.downloader.getNetworkIDs();
 		if (!networkIDs.some(id => networks.isJoined(id))) {
+			if (prepared.downloader.demand?.streamOnly) return 'lishnet left while starting stream';
 			const original = prepared.downloader.getOriginalNetworkIDs();
 			downloadEnabledLishs.delete(lishID);
 			claimSuspension(lishID, original.length > 0 ? original : networkIDs, prepared.scheduledAt);
@@ -582,11 +583,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	}
 
 	async function startStoredDownloader(lishID: string, networkIDs: string[], originalNetworkIDs: string[], disabled: boolean, client?: any, requireEnabled = false, scheduledAt = requestEpoch.get(lishID) ?? 0): Promise<Downloader> {
-		return launchPreparedDownloader(lishID, await prepareStoredDownloader(lishID, networkIDs, originalNetworkIDs, disabled, requireEnabled, scheduledAt), disabled, client);
+		return launchPreparedDownloader(lishID, await prepareStoredDownloader(lishID, networkIDs, originalNetworkIDs, disabled, requireEnabled ? 'enabled' : 'restore', scheduledAt), disabled, client);
 	}
 
 	/** Prepared candidates retain the request epoch across the handoff and batch preparation. */
-	async function prepareStoredDownloader(lishID: string, networkIDs: string[], originalNetworkIDs: string[], disabled: boolean, requireEnabled = false, scheduledAt = requestEpoch.get(lishID) ?? 0): Promise<PreparedStoredDownloader> {
+	async function prepareStoredDownloader(lishID: string, networkIDs: string[], originalNetworkIDs: string[], disabled: boolean, mode: 'enabled' | 'restore' | 'stream' = 'restore', scheduledAt = requestEpoch.get(lishID) ?? 0): Promise<PreparedStoredDownloader> {
 		const lish = dataServer.get(lishID);
 		if (!lish) throw new Error(`Cannot restore download ${lishID}: LISH is missing`);
 		const downloadDir = lish.directory ?? join(dataDir, 'downloads', Date.now().toString());
@@ -597,7 +598,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 		const downloader = new Downloader(dataServer.getDatasetRoot(lishID) ?? conservativeDatasetRoot(downloadDir), networks.getRunningNetwork(), dataServer, networkIDs, originalNetworkIDs);
 		await downloader.initFromManifest(lish);
-		const prepared = { downloader, requireEnabled, scheduledAt, destroy: () => downloader.destroy() };
+		if (mode === 'stream') downloader.demand.streamOnly = true;
+		const prepared = { downloader, requireEnabled: mode === 'enabled', scheduledAt, destroy: () => downloader.destroy() };
 		const refusal = storedStartRefusal(lishID, prepared, disabled);
 		if (refusal) return abandonStoredDownload(lishID, prepared, refusal);
 		return prepared;
@@ -1295,9 +1297,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		try {
 			const networkIDs = getJoinedEnabledNetworkIDs(networks);
 			if (networkIDs.length === 0) throw new CodedError(ErrorCodes.NETWORK_NOT_JOINED, lishID);
-			const prepared = await prepareStoredDownloader(lishID, networkIDs, networkIDs, false);
-			// Before it is launched: a download that starts in the other mode takes work from the queue at once.
-			prepared.downloader.demand.streamOnly = true;
+			const prepared = await prepareStoredDownloader(lishID, networkIDs, networkIDs, false, 'stream');
 			const downloader = await launchPreparedDownloader(lishID, prepared, false);
 			return { download: downloader, mode: downloader.demand.streamOnly ? 'stream' : 'save' };
 		} finally {
@@ -1327,8 +1327,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 	/** Data that was only being played becomes the user's download of the whole LISH. */
 	async function keepMediaDownload(lishID: LISHid): Promise<void> {
-		// With no lishnet joined this stores the request and reports no start; it is kept all the same.
-		await enableDownload({ lishID }, undefined, true);
+		const { success } = await enableDownload({ lishID }, undefined, true);
+		if (!success && !(networkSuspended.has(lishID) && dataServer.getDownloadEnabledLishs().has(lishID))) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, lishID);
 	}
 
 	const mediaSource: TransferHandlers['mediaSource'] = { acquire: acquireMediaDownload, release: releaseMediaDownload, keep: keepMediaDownload };

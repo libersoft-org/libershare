@@ -47,13 +47,16 @@ async function setup(options: { joined?: boolean; complete?: boolean; recovery?:
 	};
 	data.addDataset(lish, { kind: 'explicit', path: dir });
 	if (options.complete) for (const chunk of ['aaaa', 'bbbb']) data.markChunkDownloaded(ID, hash(chunk));
+	let joined: ((networkID: string) => void) | null = null;
 	const networks = {
 		getRunningNetwork: (): unknown => ({ onPeerDisconnect: (): (() => void) => () => {}, broadcast: async (): Promise<void> => {}, getTopicPeers: (): string[] => [], isRunning: (): boolean => true }),
 		getNetwork: (): unknown => ({ pauseLISHProtocolHandlersAndDrain: async (): Promise<void> => {}, resumeLISHProtocolHandlers: (): void => {} }),
 		getEnabled: (): unknown[] => [{ networkID: 'net-a' }],
 		isJoined: (): boolean => options.joined !== false,
 		set onNetworkLeft(_cb: unknown) {},
-		set onNetworkJoined(_cb: unknown) {},
+		set onNetworkJoined(cb: ((networkID: string) => void) | null) {
+			joined = cb;
+		},
 	} as unknown as Networks;
 	initUploadState(new Set(), () => {});
 	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as LISHid, enabled));
@@ -76,7 +79,7 @@ async function setup(options: { joined?: boolean; complete?: boolean; recovery?:
 		db.close();
 		await rm(base, { recursive: true, force: true });
 	});
-	return { data, dir, handlers, source: handlers.mediaSource, events };
+	return { data, dir, handlers, source: handlers.mediaSource, events, rejoin: () => joined?.('net-a') };
 }
 
 const code = (promise: Promise<unknown>): Promise<unknown> =>
@@ -130,6 +133,52 @@ describe('the download behind a media session', () => {
 
 		const alone = await setup({ joined: false });
 		expect(await code(alone.source.acquire(ID, 'stream'))).toBe(ErrorCodes.NETWORK_NOT_JOINED);
+	});
+
+	it('losing the network during stream setup never schedules a full download on rejoin', async () => {
+		const options = { joined: true };
+		const t = await setup(options);
+		const init = Downloader.prototype.initFromManifest;
+		const leaving = spyOn(Downloader.prototype, 'initFromManifest').mockImplementation(async function (this: Downloader, lish) {
+			await init.call(this, lish);
+			options.joined = false;
+		});
+		try {
+			await expect(t.source.acquire(ID, 'stream')).rejects.toThrow('lishnet left');
+		} finally {
+			leaving.mockRestore();
+		}
+		options.joined = true;
+		t.rejoin();
+		await t.handlers.pauseAll();
+		expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(false);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	});
+
+	it('reports a failed save when the partial download directory is gone', async () => {
+		const t = await setup();
+		t.data.changeMediaState(ID, null, 'temporary');
+		t.data.markChunkDownloaded(ID, hash('aaaa'));
+		const sessions = new MediaSessions({ dataServer: t.data, source: { ...t.source, removeData: async () => {} }, emit: () => {} });
+		try {
+			expect(await code(sessions.setKeep(ID))).toBe(ErrorCodes.DOWNLOAD_ERROR);
+			expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(false);
+			expect(t.data.getMediaState(ID)).toBe('kept');
+		} finally {
+			await sessions.shutdown();
+		}
+	});
+
+	it('remembers a save while offline so it can start on rejoin', async () => {
+		const options = { joined: false };
+		const t = await setup(options);
+		await t.source.keep(ID);
+		expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(true);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+		options.joined = true;
+		t.rejoin();
+		await t.handlers.pauseAll();
+		expect(getDownloadEnabledLishs().has(ID)).toBe(true);
 	});
 
 	it('is not needed for a complete LISH', async () => {
