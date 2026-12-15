@@ -545,14 +545,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	setLastManualIntentRef(lastManualIntent);
 	const requestEpoch = new Map<string, number>();
 	setRequestEpochRef(requestEpoch);
-	/**
-	 * File a resume claim, but only while the request that is filing it still stands.
-	 *
-	 * Every one of these writes happens after an await, and a delete landing in that await
-	 * has already cleared the claim it is about to recreate — leaving a deleted LISH in the
-	 * resume set, where the next lishnet join finds it and, for a re-import that was never
-	 * switched on, turns its download back on.
-	 */
+	/** A delete during an await revokes the old request. Recreating its claim would resume a later import on rejoin. */
 	function claimSuspension(lishID: string, networkIDs: Iterable<string>, scheduledAt: number): boolean {
 		if ((requestEpoch.get(lishID) ?? 0) !== scheduledAt) return false;
 		networkSuspended.set(lishID, new Set(networkIDs));
@@ -610,6 +603,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const downloader = prepared.downloader;
 		const refusal = storedStartRefusal(lishID, prepared, disabled);
 		if (refusal) return abandonStoredDownload(lishID, prepared, refusal);
+		// A manual start may have requested all files while both candidates were preparing.
+		// If the player registers first, its downloader must survive the last player closing.
+		if (downloader.demand?.streamOnly && pendingDownloads.has(lishID) && lastManualIntent.get(lishID) === true) downloader.demand.streamOnly = false;
 		const claim = await claimActiveDownloader(activeDownloaders, lishID, downloader);
 		if (!claim.claimed) return claim.downloader;
 		launchClaimedDownloader(downloader, client, true, disabled);

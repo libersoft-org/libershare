@@ -308,6 +308,46 @@ describe('a download the user stopped or asked for', () => {
 		expect(t.data.getMediaState(ID)).toBe('kept');
 	});
 
+	it('keeps downloading after the last player closes when its stream registered during a manual start', async () => {
+		const t = await setup();
+		t.data.changeMediaState(ID, null, 'temporary');
+		t.data.setFilesPrepared(ID, false);
+		const streamReady = Promise.withResolvers<void>();
+		const saveReady = Promise.withResolvers<void>();
+		const registerSave = Promise.withResolvers<void>();
+		const init = Downloader.prototype.initFromManifest;
+		let first = true;
+		const preparing = spyOn(Downloader.prototype, 'initFromManifest').mockImplementation(async function (this: Downloader, lish) {
+			await init.call(this, lish);
+			// Both starts saw an empty slot. Let the player register its downloader first.
+			if (first) {
+				first = false;
+				streamReady.resolve();
+				await saveReady.promise;
+			} else {
+				saveReady.resolve();
+				await registerSave.promise;
+			}
+		});
+		try {
+			const opening = t.source.acquire(ID, 'stream');
+			await streamReady.promise;
+			const enabling = t.handlers.enableDownload({ lishID: ID });
+			const acquired = await opening;
+			registerSave.resolve();
+			expect(await enabling).toEqual({ success: true });
+			await t.source.release(ID);
+			expect(acquired.download!.isDestroyed()).toBe(false);
+			expect(acquired.download!.demand.streamOnly).toBe(false);
+			expect(t.data.getUnpreparedFiles(ID)).toEqual([]);
+			expect(t.data.getDownloadEnabledLishs().has(ID)).toBe(true);
+		} finally {
+			saveReady.resolve();
+			registerSave.resolve();
+			preparing.mockRestore();
+		}
+	});
+
 	it('asked for with nothing running, it wants the files a player had left out', async () => {
 		const t = await setup({ joined: false });
 		t.data.setFilesPrepared(ID, false);
