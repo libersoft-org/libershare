@@ -96,6 +96,18 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 /** State of the app's player, `null` until it reports for the open session. */
 export const nativeState = writable<NativePlayerState | null>(null);
 
+// The element keeps moving between progress reports, including while the page is closing.
+type BrowserClock = Pick<HTMLMediaElement, 'currentTime' | 'duration'>;
+let browserClock: BrowserClock | undefined;
+
+export function attachBrowserClock(sessionID: string, clock: BrowserClock): void {
+	const open = get(player);
+	if (open && !open.native && open.session.sessionID === sessionID) browserClock = clock;
+}
+
+// A close can land before the app reports the tracks selected in its controls.
+const trackChoices = new Map<'aid' | 'sid', { id: number; accepted: boolean }>();
+
 /**
  * Whether playing can be offered for a file. A browser plays through a `<video>` element that
  * reads from the backend over HTTP; the desktop app, whose backend has no HTTP, plays with its
@@ -114,7 +126,21 @@ export function seekPlayer(seconds: number): void {
 
 /** Change one setting of the app's player. */
 export function setPlayer(name: 'pause' | 'volume' | 'mute' | 'aid' | 'sid' | 'sub-pos', value: string): void {
-	void invoke('player_set', { name, value }).catch(() => {});
+	const result = invoke('player_set', { name, value });
+	if ((name !== 'aid' && name !== 'sid') || !get(player)?.native) {
+		void result.catch(() => {});
+		return;
+	}
+	const choice = { id: value === 'no' ? 0 : Number(value), accepted: false };
+	trackChoices.set(name, choice);
+	void result.then(
+		() => {
+			choice.accepted = true;
+		},
+		() => {
+			if (trackChoices.get(name) === choice) trackChoices.delete(name);
+		}
+	);
 }
 
 /** A sound output the app's player can play to: `name` is what the setting keeps, `description` what is shown. */
@@ -153,15 +179,16 @@ const STORED_INTERVAL_MS = 2000;
  * there the next time. The app's player reports both itself; a browser's element gives `position`
  * and `duration` and has no tracks to choose, so what was remembered for them stays.
  */
-export function saveProgress(position?: number, duration?: number): Promise<void> {
+export function saveProgress(): Promise<void> {
 	const open = get(player);
 	const native = get(nativeState);
-	const at = position ?? native?.position;
-	const length = duration ?? native?.duration;
+	const at = native?.position ?? browserClock?.currentTime;
+	const length = native?.duration ?? browserClock?.duration;
 	if (!open || at == null || !length || !Number.isFinite(at) || !Number.isFinite(length)) return Promise.resolve();
 	const selected = (type: NativeTrack['type']): number | undefined => native?.tracks?.find(track => track.type === type && track.selected)?.id;
-	const tracks = native?.tracks ? { audio: selected('audio') ?? null, subtitles: selected('sub') ?? 0 } : { audio: open.session.resume?.audio ?? null, subtitles: open.session.resume?.subtitles ?? null };
-	return api.media.progress({ sessionID: open.session.sessionID, position: at, duration: length, ...tracks }).then(
+	const audio = trackChoices.get('aid')?.id ?? (native?.tracks ? selected('audio') : open.session.resume?.audio) ?? null;
+	const subtitles = trackChoices.get('sid')?.id ?? (native?.tracks ? (selected('sub') ?? 0) : open.session.resume?.subtitles) ?? null;
+	return api.media.progress({ sessionID: open.session.sessionID, position: at, duration: length, audio, subtitles }).then(
 		() => {},
 		() => {}
 	);
@@ -192,6 +219,10 @@ function listen(): void {
 			const open = get(player);
 			if (!open?.native || open.session.sessionID !== message.sessionID) return;
 			if (message.type === 'state') {
+				// Reports can arrive while a change is still on its way to the player.
+				if (message.tracks) {
+					for (const [name, choice] of trackChoices) if (choice.accepted) trackChoices.delete(name);
+				}
 				nativeState.set(message);
 				return;
 			}
@@ -235,6 +266,8 @@ function listen(): void {
 }
 
 function forget(): void {
+	browserClock = undefined;
+	trackChoices.clear();
 	clearInterval(keepaliveTimer);
 	keepaliveTimer = undefined;
 	clearInterval(progressTimer);

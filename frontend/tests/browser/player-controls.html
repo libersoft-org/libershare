@@ -14,7 +14,7 @@
 		import { currentLanguage, translations, t } from '/src/scripts/language.ts';
 		import { emit } from '/src/scripts/areas.ts';
 		import { connected, wsClient } from '/src/scripts/ws-client.ts';
-		import { player, nativeState, playerStored, playFile } from '/src/scripts/player.ts';
+		import { player, nativeState, playerStored, playFile, setPlayer } from '/src/scripts/player.ts';
 		import { notifications } from '/src/scripts/notifications.ts';
 		import PlayerHost from '/src/components/Player/PlayerHost.svelte';
 
@@ -299,18 +299,51 @@
 			await test('leaving the page releases the session without waiting for the progress reply', async () => {
 				const calls = [];
 				let saved;
+				let progress;
 				wsClient.call = async (method, params) => {
 					if (method === 'media.open') return session;
 					if (params?.sessionID === session.sessionID) calls.push(method);
-					if (method === 'media.progress') return new Promise(resolve => (saved = resolve));
+					if (method === 'media.progress') {
+						progress = params;
+						return new Promise(resolve => (saved = resolve));
+					}
 					return true;
 				};
 				await playFile(session.lishID, 0, 'stream');
-				report(playing);
+				report({ ...playing, tracks: [...tracks, { id: 2, type: 'audio' }] });
+				setPlayer('sid', 'no');
+				setPlayer('aid', '2');
 				window.dispatchEvent(new Event('pagehide'));
 				assert(get(player) === null, 'The old page still owns its player');
 				assert(calls.slice(-2).join() === 'media.progress,media.close', `Requests before unload: ${calls}`);
 				saved(true);
+				assert(progress.subtitles === 0 && progress.audio === 2, 'The last track choices were lost on close');
+			});
+			await test('a rejected track and a report sent before a change respect the latest choice', async () => {
+				let progress;
+				wsClient.call = async (method, params) => {
+					if (method === 'media.open') return session;
+					if (method === 'media.progress') progress = params;
+					return true;
+				};
+				const invoke = window.__TAURI__.core.invoke;
+				window.__TAURI__.core.invoke = async (command, args) => {
+					if (command === 'player_set' && args.name === 'aid') throw new Error('Track unavailable');
+					return invoke(command, args);
+				};
+				try {
+					await playFile(session.lishID, 0, 'stream');
+					const state = { type: 'state', sessionID: session.sessionID, ...playing };
+					window.__LIBERSHARE_PLAYER__(state);
+					setPlayer('aid', '2');
+					await settle();
+					setPlayer('sid', 'no');
+					window.__LIBERSHARE_PLAYER__(state);
+					window.dispatchEvent(new Event('pagehide'));
+					assert(progress.audio === 1 && progress.subtitles === 0, 'An older report or a rejected choice replaced the final tracks');
+				} finally {
+					window.__TAURI__.core.invoke = invoke;
+				}
 			});
 			await test('ending a session during native startup cannot bring the player back', async () => {
 				let opened;
@@ -333,7 +366,7 @@
 			if (component) await unmount(component);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 14 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 15 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

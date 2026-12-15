@@ -11,7 +11,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { get } from 'svelte/store';
 import type { MediaSessionInfo } from '@shared';
 import { api } from '../../src/scripts/api.ts';
-import { closePlayer, keepPlayedData, nativeState, player, playerPaused, playerStalled, playFile, saveProgress } from '../../src/scripts/player.ts';
+import { attachBrowserClock, closePlayer, keepPlayedData, nativeState, player, playerPaused, playerStalled, playFile, saveProgress } from '../../src/scripts/player.ts';
 import { connected } from '../../src/scripts/ws-client.ts';
 import { notifications } from '../../src/scripts/notifications.ts';
 
@@ -144,6 +144,29 @@ test('a late keep reply cannot reopen a closed player or replace another session
 	}
 });
 
+test('closing saves a short backward seek from the current browser element only', async () => {
+	const reports: unknown[] = [];
+	shared.media = {
+		open: async (id: string) => session(id),
+		close: async () => {},
+		keepalive: async () => {},
+		progress: async (request: unknown) => void reports.push(request),
+	};
+	await playFile('first', 0, 'stream');
+	const video = { currentTime: 60, duration: 600 };
+	attachBrowserClock('first', video);
+	await saveProgress();
+	video.currentTime = 56;
+	await closePlayer();
+	await playFile('second', 0, 'stream');
+	attachBrowserClock('first', video);
+	await closePlayer();
+	expect(reports).toEqual([
+		{ sessionID: 'first', position: 60, duration: 600, audio: null, subtitles: null },
+		{ sessionID: 'first', position: 56, duration: 600, audio: null, subtitles: null },
+	]);
+});
+
 test('progress carries the position and the chosen tracks of the open session', async () => {
 	const reports: unknown[] = [];
 	shared.media = {
@@ -156,7 +179,8 @@ test('progress carries the position and the chosen tracks of the open session', 
 	// Going on from where the file was left is said, not silent.
 	expect(get(notifications)[get(notifications).length - 1]?.text).toContain('resumed');
 	// A browser's element has its own clock and no tracks to choose: the remembered ones stay.
-	await saveProgress(42, 600);
+	attachBrowserClock('playing', { currentTime: 42, duration: 600 });
+	await saveProgress();
 	// The app's player reports the position and the tracks it plays; no subtitle chosen means off.
 	nativeState.set({
 		position: 77.5,
@@ -180,6 +204,6 @@ test('progress carries the position and the chosen tracks of the open session', 
 		{ sessionID: 'playing', position: 77.5, duration: 600, audio: 3, subtitles: 0 },
 	]);
 	// Nothing is open any more: nothing to write down.
-	await saveProgress(90, 600);
+	await saveProgress();
 	expect(reports).toHaveLength(2);
 });

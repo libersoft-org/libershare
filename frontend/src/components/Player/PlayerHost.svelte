@@ -7,7 +7,7 @@
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { createNavArea, type NavAction, type NavPos } from '../../scripts/navArea.svelte.ts';
 	import { addNotification } from '../../scripts/notifications.ts';
-	import { closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, playerStored, saveProgress, seekPlayer, setPlayer, trackName, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
+	import { attachBrowserClock, closePlayer, keepPlayedData, nativeState, playerPaused, playerStalled, playerStored, saveProgress, seekPlayer, setPlayer, trackName, type NativeTrack, type PlayerState } from '../../scripts/player.ts';
 	import { formatDuration } from '../../scripts/utils.ts';
 	import Button from '../Buttons/Button.svelte';
 	import Spinner from '../Spinner/Spinner.svelte';
@@ -293,15 +293,17 @@
 	let savedAt = 0;
 	function handleLoaded(event: Event): void {
 		loaded = true;
+		const video = event.currentTarget as HTMLVideoElement;
+		attachBrowserClock(player.session.sessionID, video);
 		const resume = player.session.resume?.position;
-		if (resume) (event.currentTarget as HTMLVideoElement).currentTime = savedAt = resume;
+		if (resume) video.currentTime = savedAt = resume;
 	}
 
 	function handleTime(event: Event): void {
 		const video = event.currentTarget as HTMLVideoElement;
 		if (Math.abs(video.currentTime - savedAt) < SAVE_EVERY_S) return;
 		savedAt = video.currentTime;
-		void saveProgress(video.currentTime, video.duration);
+		void saveProgress();
 	}
 
 	// A format the element cannot decode means this browser does not play the file. Any error after
