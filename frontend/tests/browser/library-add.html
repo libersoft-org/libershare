@@ -29,7 +29,8 @@
 			if (method === 'catalog.get') return stored;
 			if (method === 'catalog.update') {
 				updated.push(params);
-				stored = { ...stored, ...params.metadata, category: params.metadata.category || undefined };
+				stored = { ...stored, ...params.metadata };
+				if (stored.category === '') delete stored.category;
 				return stored;
 			}
 			if (method === 'lishnets.list') return [{ networkID: 'net', name: 'Home', enabled: true }];
@@ -196,6 +197,22 @@
 				const predefined = await save();
 				assert(predefined.contentType === 'audio' && predefined.category === '', `Saved with a predefined category: ${JSON.stringify(predefined)}`);
 			});
+			await test('editing a name keeps changes received while the form is open', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				stored = { ...stored, name: 'Film', description: 'First description', tags: ['old'], contentType: 'video' };
+				mounted.push(mount(Product, { target: root, props: { areaID: 'product', item: stored } }));
+				await tick();
+				buttonNamed(label('library.product.edit')).click();
+				await tick();
+				await type('library.product.name', 'New title');
+				stored = { ...stored, description: 'Updated elsewhere', tags: ['new'], category: FILMS };
+				catalogRevision.update(n => n + 1);
+				await new Promise(resolve => setTimeout(resolve, 0));
+				buttonNamed(label('common.save')).click();
+				await new Promise(resolve => setTimeout(resolve, 0));
+				assert(stored.name === 'New title', 'The edited name was not saved');
+				assert(stored.description === 'Updated elsewhere' && stored.tags[0] === 'new' && stored.category === FILMS, 'Saving the name overwrote a newer edit');
+			});
 			await test('download waits for the current request and the decision about an unsigned item', async () => {
 				for (const left of mounted.splice(0)) await unmount(left);
 				const call = wsClient.call;
@@ -258,7 +275,7 @@
 			connected.set(false);
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 5 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 6 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

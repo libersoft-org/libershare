@@ -6,7 +6,7 @@
 	import { t, tt, translateError } from '../../scripts/language.ts';
 	import { addNotification } from '../../scripts/notifications.ts';
 	import { api } from '../../scripts/api.ts';
-	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type IImageRef } from '@shared';
+	import { CATALOG_LIMITS, formatBytes, type ICatalogItem, type ICatalogItemMetadata, type IImageRef } from '@shared';
 	import { catalogImageURL, catalogRevision, holdCatalogImages, IMAGE_ACCEPT, itemCategory, LIBRARY_CATEGORIES, libraryCategories, readImageFile } from '../../scripts/catalog.ts';
 	import { unverifiedOffer, type UnverifiedOffer } from '../../scripts/lishVerification.ts';
 	import { answerUnverifiedOffers } from '../../scripts/lishUnverifiedAnswer.ts';
@@ -121,7 +121,10 @@
 		return customCategories.find(custom => custom.id === key)?.name ?? (LIBRARY_CATEGORIES.includes(key) ? $t(`library.category.${key}`) : key);
 	}
 
+	let editBase: ICatalogItem;
+
 	function startEdit(): void {
+		editBase = item;
 		name = item.name;
 		description = item.description ?? '';
 		tags = (item.tags ?? []).join(', ');
@@ -134,17 +137,26 @@
 		if (busy) return;
 		busy = true;
 		try {
-			saved = await api.catalog.update(item.networkID, item.lishID, {
-				name: name.trim(),
-				description: description.trim(),
-				tags: tags
+			// A refresh can replace the item while this draft is open. Leave untouched fields to the backend.
+			const changes: ICatalogItemMetadata = {};
+			if (name !== editBase.name) changes.name = name.trim();
+			if (description !== (editBase.description ?? '')) changes.description = description.trim();
+			if (tags !== (editBase.tags ?? []).join(', ')) {
+				changes.tags = tags
 					.split(',')
 					.map(tag => tag.trim())
-					.filter(Boolean),
+					.filter(Boolean);
+			}
+			if (category !== itemCategory(editBase)) {
 				// A custom category keeps the automatic one underneath, for when it is deleted.
-				...(category === item.category || customCategories.some(custom => custom.id === category) ? { category } : { contentType: category, category: '' }),
-				images,
-			});
+				if (LIBRARY_CATEGORIES.includes(category)) {
+					changes.contentType = category;
+					changes.category = '';
+				} else changes.category = category;
+			}
+			const previous = editBase.images ?? [];
+			if (images.length !== previous.length || images.some((image, i) => image.hash !== previous[i]?.hash)) changes.images = images;
+			if (Object.keys(changes).length) saved = await api.catalog.update(item.networkID, item.lishID, changes);
 			editing = false;
 			addNotification($t('library.product.saved'), 'success');
 		} catch (error) {
