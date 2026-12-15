@@ -179,6 +179,16 @@ export function itemCategory(item: ICatalogItem): string {
 	return item.category ?? (item.contentType && LIBRARY_CATEGORIES.includes(item.contentType) ? item.contentType : 'other');
 }
 
+// Merge pages in the same order as SQLite's COLLATE NOCASE, which folds only ASCII.
+function catalogOrder(a: ICatalogItem, b: ICatalogItem): number {
+	const fold = (code: number) => (code >= 65 && code <= 90 ? code + 32 : code);
+	for (let i = 0; i < Math.min(a.name.length, b.name.length); i++) {
+		const difference = fold(a.name.codePointAt(i)!) - fold(b.name.codePointAt(i)!);
+		if (difference) return difference;
+	}
+	return a.name.length - b.name.length || (a.lishID < b.lishID ? -1 : a.lishID > b.lishID ? 1 : 0);
+}
+
 /**
  * Items of the libraries of every followed network matching a search, optionally of one category
  * (automatic or custom). Each item carries its network, which a download from the library needs.
@@ -187,21 +197,32 @@ export async function libraryItems(networkIDs: readonly string[], query: string,
 	// The first `limit` of every library, so the first `limit` of them all together is among them.
 	const perNetwork = await Promise.all(
 		networkIDs.map(async networkID => {
-			const items: ICatalogItem[] = [];
+			const items = new Map<string, ICatalogItem>();
+			let offset = 0;
 			let total = 0;
-			do {
-				const page = await api.catalog.list(networkID, { query, offset: items.length, limit: Math.min(LIBRARY_PAGE, limit - items.length), ...(category ? { category } : {}) });
+			let retried = false;
+			while (offset < limit) {
+				const page = await api.catalog.list(networkID, { query, offset, limit: Math.min(LIBRARY_PAGE, limit - offset), ...(category ? { category } : {}) });
+				// A change between requests can shift a row across the page boundary.
+				// Restart once, then leave further changes to the next catalog event.
+				if (offset > 0 && !retried && (page.total !== total || page.items.some(item => items.has(item.lishID)))) {
+					retried = true;
+					items.clear();
+					offset = 0;
+					continue;
+				}
 				total = page.total;
-				items.push(...page.items);
-				if (page.items.length === 0) break;
-			} while (items.length < Math.min(limit, total));
-			return { items, total };
+				for (const item of page.items) items.set(item.lishID, item);
+				offset += page.items.length;
+				if (!page.items.length || offset >= total) break;
+			}
+			return { items: [...items.values()].slice(0, total), total };
 		})
 	);
 	return {
 		items: perNetwork
 			.flatMap(library => library.items)
-			.sort((a, b) => a.name.localeCompare(b.name))
+			.sort(catalogOrder)
 			.slice(0, limit),
 		total: perNetwork.reduce((sum, library) => sum + library.total, 0),
 	};
