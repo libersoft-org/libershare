@@ -38,7 +38,10 @@
 				if (locked) throw new Error('Locked');
 				return item;
 			}
-			if (method === 'catalog.list') return networkID === 'One' ? { items: [structuredClone(item)], total: 1 } : { items: [], total: 0 };
+			if (method === 'catalog.list') {
+				if (hold?.method === method && networkID === 'One') await hold.One.promise;
+				return networkID === 'One' ? { items: [structuredClone(item)], total: 1 } : { items: [], total: 0 };
+			}
 			if (method === 'catalog.image') return { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' };
 			if (hold?.method === method) await hold[networkID].promise;
 			const name = `Entry-${networkID}`;
@@ -92,6 +95,18 @@
 					assert(!mixed && root.textContent.includes('Entry-Two') && !root.textContent.includes('Entry-One'), `Old rows during load: ${mixed}, final content: ${root.textContent}`);
 				});
 			}
+			await test('a late error does not overwrite a newer successful search', Products, async () => {
+				const old = Promise.withResolvers();
+				hold = { method: 'catalog.list', One: old };
+				catalogRevision.update(n => n + 1);
+				await settle();
+				hold = undefined;
+				catalogRevision.update(n => n + 1);
+				await settle();
+				old.reject(new Error('Old request failed'));
+				await settle();
+				assert(root.querySelector('.items .item') && !root.querySelector('.message'), 'Stale error shown over current results');
+			});
 			await test('removing a poster clears a reused tile', Products, async () => {
 				item.images = [{ hash: 'sha256:example', mime: 'image/png', size: 70, width: 1, height: 1 }];
 				catalogRevision.update(n => n + 1);
@@ -129,7 +144,7 @@
 			wsClient.on = originalOn;
 			wsClient.call = originalCall;
 			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
-			document.documentElement.dataset.testStatus = results.length === 6 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 7 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

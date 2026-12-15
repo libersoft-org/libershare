@@ -55,8 +55,14 @@
 	// Searches and library updates overlap; only the newest load may write its result.
 	let generation = 0;
 
-	async function load(currentQuery: string): Promise<void> {
+	function load(currentQuery: string): Promise<void> {
 		const own = ++generation;
+		return loadResults(own, currentQuery, category).catch(error => {
+			if (own === generation) message = translateError(error);
+		});
+	}
+
+	async function loadResults(own: number, currentQuery: string, currentCategory: string | undefined): Promise<void> {
 		const limit = shown;
 		const all = await libraryStatuses();
 		const lockedStatuses = all.filter(status => status.locked);
@@ -74,7 +80,7 @@
 		const found = await libraryItems(
 			available.map(status => status.networkID),
 			currentQuery,
-			category,
+			currentCategory,
 			limit
 		);
 		if (own !== generation) return;
@@ -87,6 +93,7 @@
 	// A new search starts from the first page again.
 	$effect(() => {
 		void query;
+		void category;
 		shown = LIBRARY_PAGE;
 	});
 
@@ -94,7 +101,7 @@
 	$effect(() => {
 		void $catalogRevision;
 		void shown;
-		load(query).catch(error => (message = translateError(error)));
+		void load(query);
 	});
 
 	// Lock changes also increase catalogRevision, other reports only refresh the status lines.
@@ -112,7 +119,7 @@
 		} catch (error) {
 			addNotification(translateError(error), 'error');
 		}
-		await load(query).catch(error => (message = translateError(error)));
+		await load(query);
 	}
 
 	async function resetLibrary(networkID: string): Promise<void> {
@@ -123,7 +130,7 @@
 		} catch (error) {
 			addNotification(translateError(error), 'error');
 		}
-		await load(query).catch(error => (message = translateError(error)));
+		await load(query);
 	}
 
 	const searchNavHandle = createNavArea(() => ({
