@@ -520,7 +520,7 @@ describe('Downloader — download behavior with mocked peers', () => {
 	beforeEach(() => {
 		net = new MockNetwork();
 		ds = new MockDataServerForDownloader();
-		downloader = new Downloader('/tmp/dl', net as never, ds as never, 'net-001');
+		downloader = new Downloader(join(tmpdir(), 'dl'), net as never, ds as never, 'net-001');
 	});
 
 	// enable() arms the real discovery timer; only destroy() stops it for the next test.
