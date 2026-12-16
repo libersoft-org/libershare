@@ -25,6 +25,16 @@ export function parseBytes(value: string | number): number {
 }
 
 /**
+ * Wrap the handler of a progress event. The backend sends progress events that come close
+ * together in one message, as an array, so a handler takes one event or several.
+ */
+export function eachProgress<T>(handler: (event: T) => void): (events: T | T[]) => void {
+	return events => {
+		for (const event of Array.isArray(events) ? events : [events]) handler(event);
+	};
+}
+
+/**
  * Project the primary interface of a network state into the footer widget's shape.
  *
  * Every field is copied from what the OS reported — nothing is synthesized. When

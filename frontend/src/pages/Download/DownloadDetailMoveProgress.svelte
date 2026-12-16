@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { eachProgress } from '@shared';
 	import { onDestroy } from 'svelte';
 	import { t, translateError } from '../../scripts/language.ts';
 	import { type Position } from '../../scripts/navigationLayout.ts';
@@ -92,7 +93,7 @@
 		status = 'moving';
 		errorText = '';
 		allFiles = [];
-		unsubProgress = api.on('lishs:move:progress', handleProgressEvent) || null;
+		unsubProgress = api.on('lishs:move:progress', eachProgress(handleProgressEvent)) || null;
 		await api.subscribe('lishs:move:progress');
 		try {
 			await api.lishs.move(params.lishID, params.newDirectory, params.moveData, params.createSubdirectory);
