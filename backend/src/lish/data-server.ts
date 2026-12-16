@@ -9,7 +9,7 @@ import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.t
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
 import { type MediaState, canDiscardMedia as dbCanDiscardMedia, getMediaState as dbGetMediaState, changeMediaState as dbChangeMediaState, getLishsInMediaState as dbGetLishsInMediaState, getUnpreparedFiles as dbGetUnpreparedFiles, getPlayProgress as dbGetPlayProgress, setPlayProgress as dbSetPlayProgress, setFilePrepared as dbSetFilePrepared, setAllFilesPrepared as dbSetAllFilesPrepared } from '../db/lishs-media.ts';
-import { getFillableSlots as dbGetFillableSlots, markSlotPresent as dbMarkSlotPresent } from '../db/lishs-chunks.ts';
+import { getFillableSlots as dbGetFillableSlots, isFileTailStored, markSlotPresent as dbMarkSlotPresent } from '../db/lishs-chunks.ts';
 import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, type MediaProgress, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { type AddLISHOptions, type MissingChunk, type VerificationProgress, type FileVerificationProgress, type ChunkSlot, type FileForVerification, type TransferStats, getLISH, getLISHMeta, addLISH, deleteLISH as dbDeleteLISH, updateLISHDirectory as dbUpdateLISHDirectory, updateLISHFinalDirectory as dbUpdateLISHFinalDirectory, listLISHSummaries, getLISHDetail, listAllStoredLISHs, getDatasets as dbGetDatasets, isChunkDownloaded as dbIsChunkDownloaded, markChunkDownloaded as dbMarkChunkDownloaded, isComplete as dbIsComplete, getHaveChunks as dbGetHaveChunks, getMissingChunks as dbGetMissingChunks, getAllChunkSlots as dbGetAllChunkSlots, findChunkLocation, getVerificationProgress as dbGetVerificationProgress, getFileVerificationProgress as dbGetFileVerificationProgress, markChunkVerified as dbMarkChunkVerified, markChunkFailed as dbMarkChunkFailed, markAllFileChunksFailed as dbMarkAllFileChunksFailed, resetVerification as dbResetVerification, isVerified as dbIsVerified, getFilesForVerification as dbGetFilesForVerification, incrementUploadedBytes as dbIncrementUploadedBytes, incrementDownloadedBytes as dbIncrementDownloadedBytes, getTransferStats as dbGetTransferStats, setLISHError as dbSetLISHError, clearLISHError as dbClearLISHError, resetFileChunks as dbResetFileChunks, getFileInternalID as dbGetFileInternalID } from '../db/lishs.ts';
@@ -85,10 +85,10 @@ export class DataServer {
 	 * on Windows), and only when the path names the very file the dataset's own walk reaches, so no
 	 * link was put in its way. `null` otherwise: the caller then reads through the dataset.
 	 */
-	async filePath(lishID: LISHid, path: string, size: number): Promise<string | null> {
+	async filePath(lishID: LISHid, path: string, size: number, firstChunk: number): Promise<string | null> {
 		if (!PATH_CAN_CHANGE_WHILE_OPEN) return null;
 		const meta = getLISHMeta(this.db, lishID);
-		if (!meta?.directory) return null;
+		if (!meta?.directory || !isFileTailStored(this.db, meta.internalID, path, firstChunk)) return null;
 		const root = this.getDatasetRoot(lishID) ?? conservativeDatasetRoot(meta.directory);
 		const dataset = await this.openRoot(root).catch(() => null);
 		if (!dataset) return null;

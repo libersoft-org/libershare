@@ -4,6 +4,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
+import { markSlotPresent } from '../../../src/db/lishs-chunks.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { ChunkDemand } from '../../../src/protocol/chunk-demand.ts';
 import { MediaSessions, type MediaLimits, type MediaSource } from '../../../src/media/media-sessions.ts';
@@ -18,8 +19,8 @@ afterEach(async () => {
 	for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-/** A 10-byte file in three chunks and one open session on it; `stored` says how many chunks are there. */
-async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}, chunks = CHUNKS) {
+/** A file and one open session on it. An optional second file holds a single shared chunk. */
+async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}, chunks = CHUNKS, sharedChunk?: string) {
 	const base = await mkdtemp(join(tmpdir(), 'lish-media-http-'));
 	const db = openDatabase(base);
 	const data = new DataServer(db);
@@ -27,8 +28,14 @@ async function setup(stored = CHUNKS.length, limits: Partial<MediaLimits> = {}, 
 	await mkdir(dir);
 	const size = chunks.join('').length;
 	await writeFile(join(dir, 'film.mkv'), chunks.slice(0, stored).join('').padEnd(size, '\0'));
-	data.addDataset({ id: ID, name: 'film', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'film.mkv', size, checksums: chunks.map(hash) }] }, { kind: 'explicit', path: dir });
+	const files = [{ path: 'film.mkv', size, checksums: chunks.map(hash) }];
+	if (sharedChunk) {
+		await writeFile(join(dir, 'other.mkv'), sharedChunk);
+		files.push({ path: 'other.mkv', size: sharedChunk.length, checksums: [hash(sharedChunk)] });
+	}
+	data.addDataset({ id: ID, name: 'film', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files }, { kind: 'explicit', path: dir });
 	for (const chunk of chunks.slice(0, stored)) data.markChunkDownloaded(ID, hash(chunk));
+	if (sharedChunk) markSlotPresent(db, ID, 1, 0);
 	const demand = new ChunkDemand();
 	const source: MediaSource = { acquire: async (_id, mode) => ({ mode, download: { demand, prepareFile: async () => {}, findPeersNow: () => {}, isDestroyed: () => false, isDisabled: () => false, getPeerCount: () => 1 } }), release: async () => {}, keep: async () => {}, removeData: async () => {} };
 	const sessions = new MediaSessions({ dataServer: data, source, emit: () => {}, limits });
@@ -73,6 +80,15 @@ describe('media bytes over HTTP', () => {
 			expect(response.headers.get('content-length')).toBe(String(body.length));
 			expect(await response.text()).toBe(body);
 		}
+	});
+
+	it('reads a shared chunk from its stored copy instead of sending a hole in the requested file', async () => {
+		const t = await setup(0, {}, ['aaaa', 'bbbb'], 'aaaa');
+		await t.store(1);
+		expect(await (await t.get('bytes=1-7')).text()).toBe('aaabbbb');
+		expect(await (await t.get('bytes=1-')).text()).toBe('aaabbbb');
+		expect(await t.sessions.storedPath(t.session.sessionID, 1)).toBeNull();
+		if (process.platform !== 'win32') expect(await t.sessions.storedPath(t.session.sessionID, 4)).toEndWith('film.mkv');
 	});
 
 	it('serves an empty file without requesting a chunk and rejects every byte range on it', async () => {

@@ -27,6 +27,20 @@ export function isChunkDownloaded(db: Database, lishID: LISHid, chunkID: ChunkID
 	return row?.have === 1;
 }
 
+/** Sending a file directly requires every slot from the requested chunk on to be present in that file. */
+export function isFileTailStored(db: Database, internalID: number, path: string, firstChunk: number): boolean {
+	const row = db
+		.query<{ stored: number | null }, [number, string, number]>(
+			`SELECT MIN(have) AS stored FROM (
+				SELECT have FROM lishs_chunks
+				WHERE id_lishs_files = (SELECT id FROM lishs_files WHERE id_lishs = ? AND path = ?)
+				ORDER BY id LIMIT -1 OFFSET ?
+			)`
+		)
+		.get(internalID, path, firstChunk);
+	return row?.stored === 1;
+}
+
 /**
  * Marks every slot with this checksum as stored, in the files that are prepared. The caller has
  * written the content to exactly those slots (see getAllChunkSlots with `preparedOnly`); a file
