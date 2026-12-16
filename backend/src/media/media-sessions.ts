@@ -254,6 +254,7 @@ export class MediaSessions {
 				if (dataServer.isChunkDownloaded(session.lishID, chunkID)) {
 					const data = await session.reader.getChunk(session.lishID, chunkID, { from, length: want });
 					if (session.endReason) throw new CodedError(session.endReason, sessionID);
+					signal?.throwIfAborted();
 					if (data instanceof Uint8Array) {
 						session.bytesRead += data.length;
 						// Another read of the player may still wait; the stall ends with the last one.

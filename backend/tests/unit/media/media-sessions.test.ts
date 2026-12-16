@@ -179,6 +179,37 @@ describe('MediaSessions reads', () => {
 		expect(text(await t.sessions.read(s.sessionID, 0, 4))).toBe('aaaa');
 	});
 
+	for (const result of ['bytes', 'io_error'] as const) {
+		it(`ignores late ${result} from a disk read cancelled by a seek`, async () => {
+			const t = await setup();
+			await t.store(2);
+			const create = t.data.createChunkReader.bind(t.data);
+			const started = Promise.withResolvers<void>();
+			const pending = Promise.withResolvers<Uint8Array | 'io_error'>();
+			t.data.createChunkReader = () => {
+				const reader = create();
+				const get = reader.getChunk.bind(reader);
+				reader.getChunk = (id, chunk, range) => {
+					if (chunk !== hash('aaaa')) return get(id, chunk, range);
+					started.resolve();
+					return pending.promise;
+				};
+				return reader;
+			};
+			const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
+			const abort = new AbortController();
+			const slow = t.sessions.read(s.sessionID, 0, 4, abort.signal).catch(error => error);
+			await started.promise;
+			abort.abort();
+			expect(text(await t.sessions.read(s.sessionID, 8, 2))).toBe('cc');
+			const ahead = t.demand.ahead();
+			pending.resolve(result === 'bytes' ? new TextEncoder().encode('aaaa') : result);
+			expect(await slow).toBe(abort.signal.reason);
+			expect(t.sessions.status(s.sessionID).bytesRead).toBe(2);
+			expect(t.demand.ahead()).toEqual(ahead);
+		});
+	}
+
 	it('reports a read that makes no progress as stalled, and as running again when data comes', async () => {
 		const t = await setup({ stallMs: 30 });
 		const s = await t.sessions.open({ lishID: ID, fileIndex: 0, mode: 'stream' });
