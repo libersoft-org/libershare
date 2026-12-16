@@ -139,6 +139,22 @@ const errorCodes = [
 	// A chunk is larger than the whole in-flight budget, so it can never be requested.
 	'DOWNLOAD_CHUNK_EXCEEDS_BUDGET',
 
+	// Media sessions
+	// The dataset is being moved, verified or deleted; nothing new may start on it until that ends.
+	'DATASET_BUSY',
+	'MEDIA_SESSION_NOT_FOUND',
+	'MEDIA_TOO_MANY_SESSIONS',
+	// The data a session reads was moved, reset or replaced; the session ended and can be opened again.
+	'MEDIA_SOURCE_CHANGED',
+	// No message arrived from the player within the lease.
+	'MEDIA_LEASE_EXPIRED',
+	// The user paused this download; playing must not resume it behind their back.
+	'MEDIA_DOWNLOAD_PAUSED',
+	// Temporary data is already being removed and can no longer be kept.
+	'MEDIA_DELETING',
+	// The download that fed the session stopped for good, e.g. its last lishnet was left.
+	'MEDIA_DOWNLOAD_STOPPED',
+
 	// Internal (catch-all for uncoded errors)
 	'INTERNAL_ERROR',
 ] as const;

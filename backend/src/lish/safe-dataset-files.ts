@@ -12,6 +12,8 @@ export interface DatasetPreparation {
 	exclusive?: boolean;
 	writable?: boolean;
 	reserve?: boolean | 'directories';
+	/** Files that are checked like every other but never created: the ones a partial download leaves out. */
+	leftOut?: ReadonlySet<string>;
 	signal?: AbortSignal;
 }
 
@@ -281,6 +283,7 @@ export class SafeDataset {
 				}
 				for (const path of options.reserve === 'directories' ? [] : files) {
 					abort(options.signal);
+					if (options.leftOut?.has(path)) continue;
 					let file: DatasetFileHandle;
 					if (options.exclusive) {
 						file = await this.file(path, 'create', false);

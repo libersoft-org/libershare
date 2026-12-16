@@ -16,8 +16,10 @@
 		animated?: boolean | undefined;
 		el?: HTMLElement | undefined;
 		position?: NavPos | undefined;
+		/** What confirming the row does; a row without it only shows its file. */
+		onConfirm?: (() => void) | undefined;
 	}
-	let { name, type = 'file', progress, size, downloadedSize, selected = false, animated = false, el = $bindable(), position }: Props = $props();
+	let { name, type = 'file', progress, size, downloadedSize, selected = false, animated = false, el = $bindable(), position, onConfirm }: Props = $props();
 	// Show "downloaded / total" format when downloading (progress < 100 and downloadedSize is provided)
 	let sizeDisplay = $derived(downloadedSize ? `${downloadedSize} / ${size}` : size);
 	let isFile = $derived(type === 'file');
@@ -40,7 +42,7 @@
 	}
 </style>
 
-<TableRow {selected} {position} bind:el>
+<TableRow {selected} {position} {onConfirm} bind:el>
 	<TableCell><span class="name"><Icon img={typeIcon} size="1.6vh" padding="0" colorVariable={iconColor} />{name}</span></TableCell>
 	<TableCell align="center">{sizeDisplay}</TableCell>
 	<TableCell align="center">

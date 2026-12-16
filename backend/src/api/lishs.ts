@@ -5,10 +5,10 @@ import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, re
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
 import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
-import { setBusy, clearBusy, getBusyReason } from './busy.ts';
+import { setBusy, clearBusy, getBusyReason, closeDataset, datasetInUse, whenDatasetIdle } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, stat, access } from 'fs/promises';
+import { readdir, stat, access, rmdir } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
@@ -83,6 +83,7 @@ interface MoveParams {
 	moveData: boolean;
 	createSubdirectory?: boolean;
 }
+type DeleteParams = { lishID: string; deleteLISH: boolean; deleteData: boolean; deleteEmptyFolder?: boolean };
 interface LISHsHandlers {
 	list: (p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }) => ILISHListResult;
 	get: (p: { lishID: string }) => ILISHDetail | null;
@@ -90,7 +91,7 @@ interface LISHsHandlers {
 	exportAllToFile: (p: ExportAllToFileParams) => Promise<SuccessResponse>;
 	backup: () => IStoredLISH[];
 	create: (p: CreateLISHParams, client: any) => Promise<CreateLISHResponse>;
-	delete: (p: { lishID: string; deleteLISH: boolean; deleteData: boolean }) => Promise<boolean>;
+	delete: (p: DeleteParams) => Promise<boolean>;
 	importFromFile: (p: ImportFromFileParams) => Promise<ImportLISHResponse>;
 	importFromJSON: (p: ImportFromJSONParams) => Promise<ImportLISHResponse>;
 	importFromURL: (p: ImportFromURLParams) => Promise<ImportLISHResponse>;
@@ -305,7 +306,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			checkSigner?.();
 		}
 		console.log(`Creating LISH from: ${dataPath}, lishFile=${p.lishFile}, addToSharing=${addToSharing}, name=${p.name}, description=${p.description}`);
-		// 1. Create the LISH structure
 		let lish: IStoredLISH = await createLISH(dataPath, p.name, chunkSize, algorithm as any, threads, p.description, info => emit(client, 'lishs.create:progress', info), undefined, ac.signal);
 		// Nothing was listed at all: a receiver would take it for a placeholder and wait for a manifest forever.
 		if (isMetadataOnly(lish)) throw new CodedError(ErrorCodes.DIRECTORY_EMPTY);
@@ -317,7 +317,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await ManifestAdmission.requireUnattended(lish);
 			if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		}
-		// 2. Export to .lish(.gz) file if requested
 		let resultLISHFile: string | undefined;
 		if (p.lishFile) {
 			let lishFilePath = Utils.expandHome(p.lishFile);
@@ -346,7 +345,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm);
 			resultLISHFile = lishFilePath;
 		}
-		// 3. Save to data-server if requested (required for both sharing and downloading)
 		if (addToSharing || addToDownloading) {
 			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
@@ -355,18 +353,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}
 
-	async function del(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
-		return runMutation(() => deleteAdmitted(p));
+	async function del(p: DeleteParams): Promise<boolean> {
+		return runMutation(() => {
+			assert(p, ['lishID']);
+			return withLISHOwnership(p.lishID, () => deleteOwned(p));
+		});
 	}
 
-	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
-		assert(p, ['lishID']);
-		return withLISHOwnership(p.lishID, () => deleteOwned(p));
-	}
-
-	async function deleteOwned(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
+	async function deleteOwned(p: DeleteParams): Promise<boolean> {
 		const lish = dataServer.get(p.lishID);
 		if (!lish) return false;
+		// Cancelling a file choice must not remove an item another client has since taken over.
+		const discard = p.deleteLISH && p.deleteEmptyFolder && !p.deleteData;
+		if (discard && (datasetInUse(p.lishID) || !dataServer.canDiscardMedia(p.lishID))) return false;
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
@@ -375,12 +374,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
 			clearBusy(p.lishID);
-			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+			if (p.deleteData || datasetInUse(p.lishID)) {
+				await withChunkFilesClosed(p.lishID, async () => {
+					if (p.deleteData && lish.directory) await deleteDatasetData(lish, storedRoot(lish));
+				});
+			}
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
 				console.log(`✓ LISH deleted: ${p.lishID}`);
 				broadcast('lishs:remove', { lishID: p.lishID });
 			}
+			// rmdir removes only an empty folder and does not follow a link: whatever is in the folder stays.
+			if (deleted && discard && lish.directory) await rmdir(lish.directory).catch(() => {});
 			return deleted;
 		}
 		// Delete only data — use busy to temporarily block, verify, then restore original state
@@ -401,12 +406,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return true;
 	}
 
-	/**
-	 * Single entry point for adding any LISH (locally created, imported from .lish/JSON/URL,
-	 * or received as a manifest from a peer) into the data-server. Validates structure, persists,
-	 * broadcasts, applies sharing/downloading flags, and starts verification.
-	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
-	 */
+	/** Persist a local or imported LISH with resolved roots, apply its transfer flags and enqueue verification. */
 	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -870,11 +870,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. */
 	async function withChunkFilesClosed<T>(lishID: string, operation: () => Promise<T>): Promise<T> {
-		const release = await dataServer.holdChunkFiles(lishID as LISHid);
+		// Long reads of the dataset (media sessions) stop first; only then are the files let go.
+		const reopen = await closeDataset(lishID);
 		try {
-			return await operation();
+			const release = await dataServer.holdChunkFiles(lishID as LISHid);
+			try {
+				return await operation();
+			} finally {
+				release();
+			}
 		} finally {
-			release();
+			reopen();
 		}
 	}
 
@@ -965,6 +971,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
+		// The finished file is being played: the move would end the session, so it waits for it.
+		if (datasetInUse(lishID)) {
+			void whenDatasetIdle(lishID).then(() => finalizeDownload(lishID).catch(error => console.error(`[Finalize] ${lishID.slice(0, 8)}: deferred move failed`, error)));
+			return { success: true };
+		}
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
 		movingLISHs.add(lishID);

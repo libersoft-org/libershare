@@ -5,6 +5,8 @@ interface Waiter {
 	readonly bytes: number;
 	readonly grant: (release: () => void) => void;
 	readonly refuse: (error: CodedError) => void;
+	/** Goes before every waiter that is not urgent; see ByteBudget.reserve. */
+	readonly urgent: boolean;
 }
 
 /**
@@ -44,9 +46,10 @@ export class ByteBudget {
 	/**
 	 * Reserve `bytes`. Resolves with the release function — safe to call more than once. Rejects
 	 * with `signal.reason` if the signal aborts first, or with `DOWNLOAD_CHUNK_EXCEEDS_BUDGET` when
-	 * `bytes` is more than the whole capacity; nothing is reserved in either case.
+	 * `bytes` is more than the whole capacity; nothing is reserved in either case. An `urgent`
+	 * reservation (a chunk a reader is blocked on) is queued before the ordinary ones.
 	 */
-	reserve(bytes: number, signal?: AbortSignal): Promise<() => void> {
+	reserve(bytes: number, signal?: AbortSignal, urgent = false): Promise<() => void> {
 		if (signal?.aborted) return Promise.reject(signal.reason);
 		// Refused before queueing, so the answer does not wait behind reservations that do fit.
 		const tooLarge = this.tooLarge(bytes);
@@ -62,6 +65,7 @@ export class ByteBudget {
 			};
 			const waiter: Waiter = {
 				bytes,
+				urgent,
 				grant: release => {
 					signal?.removeEventListener('abort', onAbort);
 					resolve(release);
@@ -72,7 +76,11 @@ export class ByteBudget {
 				},
 			};
 			signal?.addEventListener('abort', onAbort, { once: true });
-			this.waiters.push(waiter);
+			// An urgent reservation waits only behind the urgent ones before it. Granted reservations are
+			// not taken back here: whoever holds one and has not used it yet gives it up on its own.
+			const behind = urgent ? this.waiters.findIndex(other => !other.urgent) : -1;
+			if (behind >= 0) this.waiters.splice(behind, 0, waiter);
+			else this.waiters.push(waiter);
 			this.pump();
 		});
 	}

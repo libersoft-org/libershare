@@ -86,16 +86,25 @@ export function addLISH(db: Database, lish: IStoredLISH, options: AddLISHOptions
 
 		// Replace child records only when replacement data is provided (prevents wiping download progress)
 		if (lish.files) {
+			// A file left out on purpose stays left out when its rows are written again, and holds no
+			// chunk: `chunks` names content, and that content sits in another file's slot.
+			const leftOut = new Set(
+				db
+					.query<{ path: string }, [number]>('SELECT path FROM lishs_files WHERE id_lishs = ? AND NOT prepared')
+					.all(internalID)
+					.map(r => r.path)
+			);
 			db.run('DELETE FROM lishs_files WHERE id_lishs = ?', [internalID]);
 			const haveChunks = new Set(lish.chunks ?? []);
 			for (const file of lish.files) {
+				const prepared = !leftOut.has(file.path);
 				const fileResult = db.run(
-					`INSERT INTO lishs_files (id_lishs, path, size, permissions, modified, created)
-					 VALUES (?, ?, ?, ?, ?, ?)`,
-					[internalID, file.path, file.size, file.permissions ?? null, file.modified ?? null, file.created ?? null]
+					`INSERT INTO lishs_files (id_lishs, path, size, permissions, modified, created, prepared)
+					 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+					[internalID, file.path, file.size, file.permissions ?? null, file.modified ?? null, file.created ?? null, prepared ? 1 : 0]
 				);
 				const fileID = Number(fileResult.lastInsertRowid);
-				for (const checksum of file.checksums) db.run('INSERT INTO lishs_chunks (id_lishs_files, checksum, have) VALUES (?, ?, ?)', [fileID, checksum, haveChunks.has(checksum) ? 1 : 0]);
+				for (const checksum of file.checksums) db.run('INSERT INTO lishs_chunks (id_lishs_files, checksum, have) VALUES (?, ?, ?)', [fileID, checksum, prepared && haveChunks.has(checksum) ? 1 : 0]);
 			}
 		}
 
@@ -130,3 +139,5 @@ export function updateLISHFinalDirectory(db: Database, lishID: LISHid, finalDire
 
 // Enabled-flag, transfer-stat, and error-state persistence live in lishs-flags.ts; re-exported via this barrel.
 export * from './lishs-flags.ts';
+// Media state of temporary data and the files left out of a partial download.
+export * from './lishs-media.ts';

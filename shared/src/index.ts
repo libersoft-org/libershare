@@ -849,3 +849,4 @@ export interface ConnectionStatus {
 }
 
 export { IPC_KIND, IPC_VERSION, IPC_HEADER_SIZE, IPC_MAX_PAYLOAD_SIZE, encodeIpcBody, encodeIpcFrame, decodeIpcBody, IpcFrameDecoder, type IpcKind, type IpcFrame } from './ipc-frame.ts';
+export * from './media.ts';

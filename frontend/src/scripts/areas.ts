@@ -131,8 +131,12 @@ function findAreaInDirection(layout: Record<string, Position>, currentPos: Posit
 	}
 }
 
+/** Goes up with every action of the keyboard or a gamepad: whoever hides while nothing is pressed watches it. */
+export const inputCount = writable(0);
+
 // Input emission - called by input system
 export function emit(action: InputAction): void {
+	inputCount.update(count => count + 1);
 	const current = get(activeArea);
 	if (!current) return;
 	const handlers = areaHandlers.get(current);

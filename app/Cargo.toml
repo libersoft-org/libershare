@@ -9,11 +9,24 @@ crate-type = ["lib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Compiles the macOS video layer of the player (src/player_macos.m).
+cc = "1"
+
+[features]
+# Test builds only: lets an end-to-end test run a script in the app's page (src/e2e.rs).
+e2e = []
 
 [dependencies]
 serde_json = "1"
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-window-state = "2"
+# libmpv is loaded when something is played first, so the app starts without it too.
+libloading = "0.7"
+
+# The player's picture goes into a GtkGLArea under the web view. Both crates already arrive with tauri.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+glib = "0.18"
 
 # macOS withholds every Wi-Fi network name from a process that has not been
 # granted Location Services access, so the network settings screen needs the app

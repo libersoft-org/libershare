@@ -30,6 +30,7 @@ export interface SpeedLimiterReservation {
 
 interface PendingThrottle {
 	bytes: number;
+	urgent: boolean;
 	resolve: (reservation: SpeedLimiterReservation | undefined) => void;
 	signal?: AbortSignal;
 	onAbort?: () => void;
@@ -72,10 +73,11 @@ export class SpeedLimiter {
 		return this.maxBytesPerSec;
 	}
 
-	async throttle(bytes: number, signal?: AbortSignal): Promise<SpeedLimiterReservation | undefined> {
+	/** An `urgent` caller (a chunk a reader is blocked on) takes the next slot before the ordinary ones waiting. */
+	async throttle(bytes: number, signal?: AbortSignal, urgent = false): Promise<SpeedLimiterReservation | undefined> {
 		if (this.maxBytesPerSec <= 0 || bytes <= 0 || signal?.aborted) return undefined;
 		return new Promise(resolve => {
-			const request: PendingThrottle = { bytes, resolve, ...(signal ? { signal } : {}) };
+			const request: PendingThrottle = { bytes, resolve, urgent, ...(signal ? { signal } : {}) };
 			if (signal) {
 				request.onAbort = () => {
 					const index = this.pending.indexOf(request);
@@ -87,7 +89,10 @@ export class SpeedLimiter {
 				};
 				signal.addEventListener('abort', request.onAbort, { once: true });
 			}
-			this.pending.push(request);
+			// The timer belongs to the next slot, not to a caller, so whoever is first when it fires gets it.
+			const behind = urgent ? this.pending.findIndex(other => !other.urgent) : -1;
+			if (behind >= 0) this.pending.splice(behind, 0, request);
+			else this.pending.push(request);
 			this.scheduleNext();
 		});
 	}

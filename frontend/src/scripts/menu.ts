@@ -3,7 +3,9 @@ import { derived, get } from 'svelte/store';
 import { productName } from '@shared';
 import { t, tt, currentLanguage, setLanguage, languages, getFlagURL } from './language.ts';
 import { audioEnabled, setAudioEnabled, cursorSize, setCursorSize, type CursorSize, timeFormat, setTimeFormat, showSeconds, setShowSeconds } from './settings.ts';
-import { footerPosition, setFooterPosition } from './settings.ts';
+import { footerPosition, setFooterPosition, playerSettings, setPlayerSetting, type PlayerSettings } from './settings.ts';
+import { audioDevices, forgetDecodingFailures, loadAudioDevices, type AudioDevice } from './player.ts';
+import { nativeBackend } from './ws-client.ts';
 import { type FooterPosition } from './footerWidgets.ts';
 import Items from '../pages/Products/Products.svelte';
 import Categories from '../pages/Categories/Categories.svelte';
@@ -50,6 +52,8 @@ export interface MenuItem {
 	action?: MenuAction;
 	orientation?: 'horizontal' | 'vertical';
 	onSelect?: () => void;
+	/** Called when the item's submenu or page is entered. */
+	onEnter?: () => void;
 	selected?: () => boolean;
 	hidden?: boolean; // Hidden from menu but navigable programmatically
 }
@@ -57,8 +61,138 @@ export interface MenuStructure {
 	title: string;
 	items: MenuItem[];
 }
+/** One entry of a list of choices: marked when `selected`, and chosen (or switched) by `onSelect`. */
+function choice(id: string, label: string, selected: () => boolean, onSelect: () => void): MenuItem {
+	return { id, label, iconPosition: 'left', iconSize: '2vh', selected, onSelect };
+}
+
+function backItem(): MenuItem {
+	return { id: 'back', label: tt('common.back'), iconPosition: 'left', iconSize: '2vh', icon: '/img/back.svg', action: 'back' };
+}
+
+// Sound formats a receiver can decode itself, as the player's setting names them.
+const PASSTHROUGH_FORMATS: ReadonlyArray<readonly [string, string]> = [
+	['ac3', 'AC-3'],
+	['eac3', 'E-AC-3'],
+	['dts', 'DTS'],
+	['dts-hd', 'DTS-HD'],
+	['truehd', 'TrueHD'],
+];
+// Languages a sound track can be preferred in; the app knows which track names go with each.
+const AUDIO_LANGUAGES = ['cs', 'en', 'sk', 'de', 'fr', 'es', 'it', 'pl'];
+
+/** How the app's player plays: decoding by the graphics card and where and how the sound goes. */
+function playerSettingsMenu(devices: AudioDevice[]): MenuItem {
+	const now = (): PlayerSettings => get(playerSettings);
+	const languageName = new Intl.DisplayNames([get(currentLanguage)], { type: 'language' });
+	return {
+		id: 'player',
+		label: tt('settings.player.title'),
+		icon: '/img/play.svg',
+		onEnter: loadAudioDevices,
+		submenu: [
+			{
+				id: 'player-decoding',
+				label: tt('settings.player.hardwareDecoding'),
+				submenu: [
+					choice(
+						'player-decoding-auto',
+						tt('common.yes'),
+						() => now().hardwareDecoding === 'auto',
+						() => setPlayerSetting('hardwareDecoding', 'auto')
+					),
+					choice(
+						'player-decoding-off',
+						tt('common.no'),
+						() => now().hardwareDecoding === 'off',
+						() => setPlayerSetting('hardwareDecoding', 'off')
+					),
+					choice('player-decoding-forget', tt('settings.player.forgetFailures'), () => false, forgetDecodingFailures),
+					backItem(),
+				],
+			},
+			{
+				id: 'player-device',
+				label: tt('settings.player.audioDevice'),
+				submenu: [
+					// The player lists "auto" itself; it is offered once, under the app's own name for it.
+					choice(
+						'player-device-auto',
+						tt('settings.player.automatic'),
+						() => now().audioDevice === 'auto',
+						() => setPlayerSetting('audioDevice', 'auto')
+					),
+					...devices
+						.filter(device => device.name !== 'auto')
+						.map((device, index) =>
+							choice(
+								`player-device-${index}`,
+								device.description || device.name,
+								() => now().audioDevice === device.name,
+								() => setPlayerSetting('audioDevice', device.name)
+							)
+						),
+					backItem(),
+				],
+			},
+			{
+				id: 'player-speakers',
+				label: tt('settings.player.speakers'),
+				submenu: [
+					...(['auto', 'stereo', '5.1', '7.1'] as const).map(speakers =>
+						choice(
+							`player-speakers-${speakers}`,
+							speakers === 'auto' ? tt('settings.player.byDevice') : speakers === 'stereo' ? 'Stereo' : speakers,
+							() => now().audioChannels === speakers,
+							() => setPlayerSetting('audioChannels', speakers)
+						)
+					),
+					backItem(),
+				],
+			},
+			{
+				id: 'player-passthrough',
+				label: tt('settings.player.passthrough'),
+				submenu: [
+					...PASSTHROUGH_FORMATS.map(([format, name]) =>
+						choice(
+							`player-passthrough-${format}`,
+							name,
+							() => now().audioPassthrough.includes(format),
+							() => setPlayerSetting('audioPassthrough', now().audioPassthrough.includes(format) ? now().audioPassthrough.filter(chosen => chosen !== format) : [...now().audioPassthrough, format])
+						)
+					),
+					backItem(),
+				],
+			},
+			{
+				id: 'player-language',
+				label: tt('settings.player.audioLanguage'),
+				submenu: [
+					choice(
+						'player-language-file',
+						tt('settings.player.fileChoice'),
+						() => now().audioLanguage === '',
+						() => setPlayerSetting('audioLanguage', '')
+					),
+					...AUDIO_LANGUAGES.map(code =>
+						choice(
+							`player-language-${code}`,
+							languageName.of(code) ?? code,
+							() => now().audioLanguage === code,
+							() => setPlayerSetting('audioLanguage', code)
+						)
+					),
+					backItem(),
+				],
+			},
+			backItem(),
+		],
+	};
+}
+
 // Reactive menu structure - updates when language changes
-export const menuStructure = derived(t, (): MenuStructure => ({
+export const menuStructure = derived([t, audioDevices], ([, $audioDevices]): MenuStructure => ({
 	title: productName,
 	items: [
 		{
@@ -467,6 +601,8 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 						},
 					],
 				},
+				// The settings of the app's own player; a browser plays with its own element.
+				...(nativeBackend ? [playerSettingsMenu($audioDevices)] : []),
 				{
 					id: 'cursor',
 					label: tt('settings.cursorSize.label'),

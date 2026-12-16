@@ -65,6 +65,16 @@ body {
 	cursor: none;
 }
 
+/* The app's own player draws under the page: while it plays, only the player's controls are shown. */
+html.native-player,
+html.native-player body {
+	background-color: transparent;
+}
+
+html.native-player .page {
+	visibility: hidden;
+}
+
 .cursor {
 	z-index: 9999;
 	position: fixed;

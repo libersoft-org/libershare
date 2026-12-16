@@ -728,6 +728,19 @@
 			"clock": "Clock"
 		},
 		"audio": "Sound effects",
+		"player": {
+			"title": "Player",
+			"hardwareDecoding": "Decode by the graphics card",
+			"forgetFailures": "Try again what failed",
+			"forgotten": "Every way of decoding by the graphics card will be tried again.",
+			"audioDevice": "Sound output",
+			"automatic": "Chosen by the system",
+			"speakers": "Speakers",
+			"byDevice": "As the output reports",
+			"passthrough": "Send to the receiver undecoded",
+			"audioLanguage": "Language of the sound",
+			"fileChoice": "As the file has it"
+		},
 		"cursorSize": {
 			"label": "Cursor size",
 			"sizes": {
@@ -882,5 +895,48 @@
 		"backendToken": "Backend token",
 		"backendTokenRequired": "Backend authorization token is required",
 		"backendTokenInvalid": "Backend authorization token is invalid"
+	},
+	"player": {
+		"play": "Play",
+		"playWithoutSaving": "Play without saving",
+		"nothingToPlay": "This item has no file the player can play.",
+		"stalled": "Waiting for a source…",
+		"notStored": "This part is not downloaded yet and no peer can send it now.",
+		"paused": "Waiting: this download is paused. Resume it to go on playing.",
+		"temporary": "Not saved: the data is removed after playing",
+		"keep": "Keep and download",
+		"kept": "\"{name}\" will be kept and downloaded whole.",
+		"ended": "Playing ended: {reason}",
+		"cannotPlay": "This browser cannot play \"{name}\". Download it and open it in a player.",
+		"interrupted": "Playing \"{name}\" stopped because the data stopped coming. Try playing it again.",
+		"failed": "Playing \"{name}\" failed. The file may be damaged, or of a kind the player does not know.",
+		"unavailable": "The player could not start on this computer.",
+		"noSound": "This computer has no sound output to play it through.",
+		"pause": "Pause",
+		"mute": "Mute",
+		"unmute": "Unmute",
+		"volume": "Volume",
+		"timeline": "Timeline",
+		"skipBack": "Back {seconds} s",
+		"skipForward": "Forward {seconds} s",
+		"fullscreen": "Full screen",
+		"buffering": "Loading…",
+		"resumed": "Playing goes on from {time}.",
+		"audio": "Audio",
+		"track": "Track {number}",
+		"subtitles": "Subtitles",
+		"subtitlesOff": "Off",
+		"hardwareDecoding": "Decoded by the graphics card ({name})",
+		"softwareDecoding": "Decoded by the processor",
+		"error": {
+			"busy": "This item is being moved, checked or deleted. Try again in a moment.",
+			"sessionNotFound": "Playing has already ended.",
+			"tooManySessions": "Too many files are being played at once.",
+			"sourceChanged": "The data being played was moved, checked again or deleted.",
+			"leaseExpired": "The player did not respond.",
+			"downloadPaused": "This download is paused. Resume it to play from it.",
+			"deleting": "The data is already being removed and can no longer be kept.",
+			"downloadStopped": "Its download stopped, for example because its network was left. Play it again."
+		}
 	}
 }

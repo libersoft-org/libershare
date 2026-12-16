@@ -2,7 +2,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir, totalmem } from 'os';
-import { pipelineDepth } from '../../../src/protocol/chunk-downloader.ts';
+import { PeerSpeed, pipelineDepth, playingDepth } from '../../../src/protocol/chunk-downloader.ts';
+import { PeerManager } from '../../../src/protocol/peer-manager.ts';
+import { MockLISHClient } from './downloader-test-helpers.ts';
 import { ByteBudget } from '../../../src/protocol/inflight-budget.ts';
 import { CHUNK_WINDOW_MAX_REQUESTS } from '../../../src/protocol/constants.ts';
 import { Settings, chunkInflightBudgetFor, defaultChunkInflightBudgetBytes, usableMemoryBytes, useMemorySource, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
@@ -39,6 +41,34 @@ describe('pipelineDepth', () => {
 		for (const size of [16 * MiB + 1, 17 * MiB, 64 * MiB, 100 * MiB, 1024 * MiB]) expect(pipelineDepth(size)).toBe(1);
 	});
 
+	it('shares one peer window across LISHs and releases it on pause, loss and shutdown', async () => {
+		withNetwork({});
+		const peer = 'shared-source';
+		const managers = [new PeerManager(), new PeerManager(), new PeerManager()];
+		try {
+			for (const manager of managers) {
+				manager.tryAdd(peer, new MockLISHClient() as never, 'DIRECT');
+				manager.markActive(peer);
+			}
+			expect(pipelineDepth(MiB, peer, 0)).toBe(1);
+			expect(pipelineDepth(MiB, peer, 2.5 * MiB)).toBe(2);
+			expect(pipelineDepth(MiB, peer, 100 * MiB)).toBe(5);
+			expect(pipelineDepth(MiB, 'another-source')).toBe(16);
+			expect(pipelineDepth(8 * MiB, peer)).toBe(1);
+			managers[0]!.closeAll('disable');
+			managers[0]!.markInactive(peer);
+			expect(pipelineDepth(MiB, peer, 100 * MiB)).toBe(8);
+			managers[1]!.remove(peer, 'disconnect');
+			expect(pipelineDepth(MiB, peer)).toBe(16);
+			await managers[2]!.closeAllAwait('destroy');
+			managers[0]!.tryAdd(peer, new MockLISHClient() as never, 'DIRECT');
+			managers[0]!.markActive(peer);
+			expect(pipelineDepth(MiB, peer)).toBe(16);
+		} finally {
+			for (const manager of managers) manager.closeAll('test');
+		}
+	});
+
 	it('caps tiny chunks at the request limit', () => {
 		withNetwork({});
 		expect(pipelineDepth(1024)).toBe(CHUNK_WINDOW_MAX_REQUESTS);
@@ -49,6 +79,62 @@ describe('pipelineDepth', () => {
 		expect(pipelineDepth(4 * MiB)).toBe(8);
 		withNetwork({ chunkWindowBytes: 4 * MiB });
 		expect(pipelineDepth(4 * MiB)).toBe(1);
+	});
+});
+
+describe('requests kept with a peer while something plays', () => {
+	// A peer that uploads 1.5 MiB a second in 1 MiB chunks, one every 667 ms.
+	const steady = (speed: PeerSpeed, from: number, chunks: number): number => {
+		let now = from;
+		for (let chunk = 0; chunk < chunks; chunk++) speed.arrived(MiB, (now += 667));
+		return now;
+	};
+
+	it('keeps two requests until the speed is known, then about two seconds of it', () => {
+		expect(playingDepth(16, 0, MiB)).toBe(2);
+		expect(playingDepth(16, 1.5 * MiB, MiB)).toBe(3);
+		expect(playingDepth(16, 100 * MiB, MiB)).toBe(16);
+		expect(playingDepth(16, 1000, MiB)).toBe(1);
+	});
+
+	it('does not take a peer for fast because its first chunks came at once', () => {
+		const speed = new PeerSpeed();
+		speed.start(0);
+		// Four chunks within a few milliseconds, the way a fresh stream delivers what the peer had ready.
+		for (let chunk = 1; chunk <= 4; chunk++) speed.arrived(MiB, chunk * 2);
+		expect(speed.bytesPerSecond).toBe(0);
+		expect(playingDepth(16, speed.bytesPerSecond, MiB)).toBe(2);
+		// The burst never shows: every measure from the first one on is the steady speed.
+		let now = 8;
+		for (let chunk = 0; chunk < 12; chunk++) {
+			speed.arrived(MiB, (now += 667));
+			if (speed.bytesPerSecond > 0) {
+				expect(speed.bytesPerSecond).toBeGreaterThan(1.4 * MiB);
+				expect(speed.bytesPerSecond).toBeLessThan(1.6 * MiB);
+				expect(playingDepth(16, speed.bytesPerSecond, MiB)).toBeLessThanOrEqual(3);
+			}
+		}
+		expect(speed.bytesPerSecond).toBeGreaterThan(0);
+	});
+
+	it('measures a busy stream even with only one outstanding request at a time', () => {
+		const speed = new PeerSpeed();
+		for (let i = 0; i < 10; i++) {
+			speed.start(i * 250);
+			speed.arrived(MiB, (i + 1) * 250);
+		}
+		expect(speed.bytesPerSecond).toBe(4 * MiB);
+		speed.start(20_000);
+		speed.arrived(MiB, 21_000);
+		expect(speed.bytesPerSecond).toBe(4 * MiB);
+	});
+
+	it('follows a peer that slows down within a few seconds', () => {
+		const speed = new PeerSpeed();
+		speed.start(0);
+		let now = steady(speed, 0, 6);
+		for (let chunk = 0; chunk < 2; chunk++) speed.arrived(MiB, (now += 4000));
+		expect(speed.bytesPerSecond).toBeCloseTo(MiB / 4, -3);
 	});
 });
 

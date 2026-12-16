@@ -3,7 +3,7 @@ import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
 import type { DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { isAbsolute } from 'node:path';
 import { datasetRootPath } from '../lish/dataset-root.ts';
-import { addLISH, type AddLISHOptions } from './lishs.ts';
+import { addLISH, changeMediaState, getMediaState, type AddLISHOptions } from './lishs.ts';
 
 function validatedRoot(value: unknown): DatasetRoot {
 	if (value && typeof value === 'object') {
@@ -36,9 +36,17 @@ export function getDatasetRoot(db: Database, lishID: string, final = false): Dat
 	}
 }
 
+// A cleanup belongs to the old files. Never transfer it to a directory the user selected.
+function protectNewRoot(db: Database, lishID: string): void {
+	const state = getMediaState(db, lishID);
+	if (state === 'deleting') throw new CodedError(ErrorCodes.MEDIA_DELETING, lishID);
+	if (state === 'temporary') changeMediaState(db, lishID, state, 'kept');
+}
+
 export function addDataset(db: Database, lish: IStoredLISH, root: DatasetRoot, finalRoot?: DatasetRoot, options: AddLISHOptions = {}): void {
 	db.transaction(() => {
 		addLISH(db, lish, options);
+		if (!options.requireNew) protectNewRoot(db, lish.id);
 		setDatasetRoot(db, lish.id, root);
 		setDatasetRoot(db, lish.id, finalRoot ?? null, true);
 	})();
@@ -50,6 +58,7 @@ export function relocateDataset(db: Database, lishID: string, root: DatasetRoot,
 	db.transaction(() => {
 		const result = db.run('UPDATE lishs SET directory = ? WHERE lish_id = ?', [datasetRootPath(checked), lishID]);
 		if (!result.changes) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
+		protectNewRoot(db, lishID);
 		setDatasetRoot(db, lishID, checked);
 		if (clearFinal) {
 			db.run('UPDATE lishs SET final_directory = NULL WHERE lish_id = ?', [lishID]);

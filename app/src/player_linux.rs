@@ -1,0 +1,202 @@
+//! Linux: the web view is moved into a GtkOverlay above a GtkGLArea that libmpv renders into.
+
+use super::{Core, RenderParam};
+use gtk::prelude::*;
+use std::cell::Cell;
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use tauri::WebviewWindow;
+
+type Lookup = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+static LOOKUP: OnceLock<Lookup> = OnceLock::new();
+
+const RENDER_PARAM_API_TYPE: c_int = 1;
+const RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+const RENDER_PARAM_OPENGL_FBO: c_int = 3;
+const RENDER_PARAM_FLIP_Y: c_int = 4;
+const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
+const GL_RENDERER: u32 = 0x1F01;
+
+#[repr(C)]
+struct GlInit {
+	get_proc: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+	context: *mut c_void,
+}
+
+#[repr(C)]
+struct GlFbo {
+	fbo: c_int,
+	width: c_int,
+	height: c_int,
+	internal_format: c_int,
+}
+
+unsafe extern "C" fn get_proc(_context: *mut c_void, name: *const c_char) -> *mut c_void {
+	LOOKUP
+		.get()
+		.map_or(std::ptr::null_mut(), |lookup| lookup(name))
+}
+
+/// Called on a thread of mpv when a frame is due: the area is asked for one render on the GTK thread.
+unsafe extern "C" fn on_update(context: *mut c_void) {
+	let area = (*(context as *const glib::SendWeakRef<gtk::GLArea>)).clone();
+	glib::MainContext::default().invoke(move || {
+		if let Some(area) = area.upgrade() {
+			area.queue_render();
+		}
+	});
+}
+
+pub fn before_start(_window: &WebviewWindow, core: &Core) -> Result<(), String> {
+	core.option("vo", "libmpv");
+	Ok(())
+}
+
+pub fn after_start(window: &WebviewWindow, core: &Arc<Core>) -> Result<(), String> {
+	// GTK 3 gives the area an EGL context under Wayland and a GLX one under X11.
+	let wayland =
+		gtk::gdk::Display::default().is_some_and(|display| display.type_().name().contains("Wayland"));
+	let (file, symbol): (&str, &[u8]) = if wayland {
+		("libEGL.so.1", b"eglGetProcAddress\0")
+	} else {
+		("libGL.so.1", b"glXGetProcAddressARB\0")
+	};
+	let lookup = unsafe {
+		let library = libloading::Library::new(file).map_err(|error| error.to_string())?;
+		let lookup = *library
+			.get::<Lookup>(symbol)
+			.map_err(|error| error.to_string())?;
+		// The graphics library stays loaded for the life of the process.
+		std::mem::forget(library);
+		lookup
+	};
+	let _ = LOOKUP.set(lookup);
+
+	let vbox = window.default_vbox().map_err(|error| error.to_string())?;
+	let overlay = gtk::Overlay::new();
+	let area = gtk::GLArea::new();
+	area.set_auto_render(false);
+	overlay.add(&area);
+	for child in vbox.children() {
+		vbox.remove(&child);
+		overlay.add_overlay(&child);
+	}
+	vbox.pack_start(&overlay, true, true, 0);
+
+	let render: Rc<Cell<*mut c_void>> = Rc::new(Cell::new(std::ptr::null_mut()));
+	let created = render.clone();
+	let player = core.clone();
+	area.connect_realize(move |area| {
+		area.make_current();
+		let mut api = *b"opengl\0";
+		let mut init = GlInit {
+			get_proc,
+			context: std::ptr::null_mut(),
+		};
+		let mut parameters = [
+			RenderParam {
+				kind: RENDER_PARAM_API_TYPE,
+				data: api.as_mut_ptr() as *mut c_void,
+			},
+			RenderParam {
+				kind: RENDER_PARAM_OPENGL_INIT_PARAMS,
+				data: &mut init as *mut GlInit as *mut c_void,
+			},
+			RenderParam {
+				kind: 0,
+				data: std::ptr::null_mut(),
+			},
+		];
+		let mut context = std::ptr::null_mut();
+		if unsafe {
+			(player.api.render_context_create)(&mut context, player.mpv, parameters.as_mut_ptr())
+		} < 0
+		{
+			return;
+		}
+		created.set(context);
+		// A software renderer (a virtual machine, a remote desktop) draws black into the float buffers mpv
+		// uses by default; plain 8-bit ones work everywhere.
+		let get_string = unsafe {
+			get_proc(
+				std::ptr::null_mut(),
+				b"glGetString\0".as_ptr() as *const c_char,
+			)
+		};
+		if !get_string.is_null() {
+			let renderer = unsafe {
+				let get_string: unsafe extern "C" fn(u32) -> *const c_char = std::mem::transmute(get_string);
+				let name = get_string(GL_RENDERER);
+				if name.is_null() {
+					String::new()
+				} else {
+					CStr::from_ptr(name).to_string_lossy().to_lowercase()
+				}
+			};
+			if ["llvmpipe", "softpipe", "swrast"]
+				.iter()
+				.any(|software| renderer.contains(software))
+			{
+				player.set_property("gpu-dumb-mode", "yes");
+				player.set_property("fbo-format", "rgba8");
+			}
+		}
+		// One area for the life of the window, so the reference the callback holds is never freed.
+		let weak: &'static glib::SendWeakRef<gtk::GLArea> = Box::leak(Box::new(area.downgrade().into()));
+		unsafe {
+			(player.api.render_context_set_update_callback)(
+				context,
+				Some(on_update),
+				weak as *const _ as *mut c_void,
+			)
+		};
+		player.view_ready();
+	});
+	let player = core.clone();
+	area.connect_render(move |area, _| {
+		let context = render.get();
+		if context.is_null() {
+			return glib::Propagation::Stop;
+		}
+		unsafe {
+			(player.api.render_context_update)(context);
+			let get_integer: unsafe extern "C" fn(u32, *mut c_int) = std::mem::transmute(get_proc(
+				std::ptr::null_mut(),
+				b"glGetIntegerv\0".as_ptr() as *const c_char,
+			));
+			let mut fbo: c_int = 0;
+			get_integer(GL_FRAMEBUFFER_BINDING, &mut fbo);
+			let scale = area.scale_factor();
+			let mut target = GlFbo {
+				fbo,
+				width: area.allocated_width() * scale,
+				height: area.allocated_height() * scale,
+				internal_format: 0,
+			};
+			let mut flip: c_int = 1;
+			let mut parameters = [
+				RenderParam {
+					kind: RENDER_PARAM_OPENGL_FBO,
+					data: &mut target as *mut GlFbo as *mut c_void,
+				},
+				RenderParam {
+					kind: RENDER_PARAM_FLIP_Y,
+					data: &mut flip as *mut c_int as *mut c_void,
+				},
+				RenderParam {
+					kind: 0,
+					data: std::ptr::null_mut(),
+				},
+			];
+			(player.api.render_context_render)(context, parameters.as_mut_ptr());
+		}
+		glib::Propagation::Stop
+	});
+	// The signals are connected first: showing the area realizes it at once.
+	overlay.show_all();
+	match area.error() {
+		Some(error) => Err(error.to_string()),
+		None => Ok(()),
+	}
+}

@@ -17,6 +17,9 @@ import { drainForShutdown, type ShutdownDeps } from './shutdown.ts';
 import { initUploadHandlers } from './upload.ts';
 import { initLISHsHandlers } from './lishs.ts';
 import { initTransferHandlers } from './transfer.ts';
+import { initMediaHandlers } from './media.ts';
+import { MEDIA_PATH, mediaResponse } from './media-http.ts';
+import type { MediaSessions } from '../media/media-sessions.ts';
 import { initEventsHandlers } from './events.ts';
 import { initSystemHandlers, restrictNetworkCapabilities } from './system.ts';
 import { createTimeApiHandlers, timeStatusForClient } from './system-time.ts';
@@ -282,6 +285,8 @@ export class APIServer {
 	private readonly apiToken: string;
 	private readonly dataDir: string;
 	private readonly dataServer: DataServer;
+	/** Media sessions; the HTTP transport reads their bytes. */
+	private mediaSessions!: MediaSessions;
 	private readonly networks: Networks;
 	private readonly _upload: ReturnType<typeof initUploadHandlers>;
 	/**
@@ -353,6 +358,18 @@ export class APIServer {
 		const _transfer = initTransferHandlers(this.networks, this.dataServer, this.dataDir, emitTo, broadcastFn, this.settings, _lishs.startVerification, _lishs.finalizeDownloadAdmitted);
 		// After the transfer handlers: a finished verification resumes the LISH's download through them.
 		_lishs.resumePendingVerifications();
+		// Media sessions take their downloads from the transfer handlers and remove temporary data
+		// the way the user's own "delete data" does, so neither has a second path.
+		const _media = initMediaHandlers(this.dataServer, { ..._transfer.mediaSource, removeData: async lishID => void (await _lishs.delete({ lishID, deleteLISH: false, deleteData: true })) }, broadcastFn);
+		this.mediaSessions = _media.sessions;
+		const resumingMedia = _media.sessions.resume().catch(error => console.error('[Media] cleanup after start failed:', error));
+		// Sessions end before the transfers under them are paused or taken away.
+		const pauseAllTransfers = async (): Promise<void> => {
+			await resumingMedia;
+			if (this.accepting) await _media.sessions.endAll();
+			else await _media.sessions.shutdown();
+			await _transfer.pauseAll();
+		};
 		const hasSubscribers = (event: string): boolean => {
 			for (const client of this.clients) {
 				if (client.data.subscribedEvents.has(event) || client.data.subscribedEvents.has('*')) return true;
@@ -376,7 +393,7 @@ export class APIServer {
 			startEnabledNetworks: () => this.networks.startEnabledNetworks(),
 			isRunning: () => this.networks.getNetwork().isRunning(),
 			appliedNetworkConfig: () => this.networks.getNetwork().getAppliedNetworkConfig(),
-			pauseTransfers: _transfer.pauseAll,
+			pauseTransfers: pauseAllTransfers,
 			pauseLISHMutations: _lishs.pauseForNetworkRestart,
 			resumeLISHMutations: _lishs.resumeMutations,
 			clearTransfers: () => _transfer.clearAll({ preserveRecovery: true }),
@@ -400,7 +417,7 @@ export class APIServer {
 			stopCreate: _lishs.stopAllCreates,
 			pauseAllLISHMutations: _lishs.pauseMutations,
 			resumeAllLISHMutations: _lishs.resumeMutations,
-			pauseAllTransfers: _transfer.pauseAll,
+			pauseAllTransfers,
 			clearAllTransfers: _transfer.clearAll,
 			clearUploadRuntime: _transfer.clearUploads,
 			restoreAllTransfers: _transfer.restoreAll,
@@ -418,7 +435,7 @@ export class APIServer {
 			stopAllCreates: _lishs.stopAllCreates,
 			drainAcceptedRequests: () => this.drainAcceptedRequests(),
 			prepareMaintenance: () => this.networks.prepareMaintenance(),
-			pauseAllTransfers: _transfer.pauseAll,
+			pauseAllTransfers,
 			pauseAllLISHMutations: _lishs.pauseMutations,
 			stopVerifyAll: _lishs.stopVerifyAll,
 			clearAllTransfers: _transfer.clearAll,
@@ -531,6 +548,13 @@ export class APIServer {
 			'transfer.unsubscribePeers': _transfer.unsubscribePeers,
 			'transfer.debugPeers': _transfer.debugPeers,
 			'transfer.findPeers': _transfer.findPeers,
+			// Media
+			'media.open': _media.open,
+			'media.keepalive': _media.keepalive,
+			'media.status': _media.status,
+			'media.close': _media.close,
+			'media.progress': _media.progress,
+			'media.setKeep': _media.setKeep,
 			// Datasets
 			'datasets.getDatasets': _datasets.getDatasets,
 			'datasets.getDataset': _datasets.getDataset,
@@ -599,6 +623,7 @@ export class APIServer {
 			close: client => this.closeClient(client),
 			message: (client, message) => this.handleMessage(client, message),
 			disconnect: failed => this.onIpcDisconnect(failed),
+			mediaRead: (sessionID, offset, length, signal) => this.mediaSessions.read(sessionID, offset, length, signal),
 		});
 		const stdio = this.stdio;
 		// Only the app process holds the Location Services grant that reveals macOS Wi-Fi names.
@@ -626,7 +651,7 @@ export class APIServer {
 		const serverConfig: Parameters<typeof Bun.serve<ClientData>>[0] = {
 			port: this.port,
 			hostname: this.host,
-			fetch(req, server): Response | undefined {
+			fetch(req, server): Response | Promise<Response> | undefined {
 				const url = new URL(req.url);
 				// Liveness probe used by docker-compose healthcheck and external
 				// orchestrators. Placed before auth + per-request log so probes
@@ -638,6 +663,13 @@ export class APIServer {
 				if (url.pathname === '/status') return self.statusResponse(url);
 				if (!self.isAuthorized(url)) return self.unauthorizedResponse();
 				if (!self.accepting) return new Response(SHUTTING_DOWN, { status: 503 });
+				// Bytes of a media session, for a player that reads over HTTP. Behind the same token as
+				// everything else; the session ID in the path is not a secret on its own.
+				if (url.pathname.startsWith(MEDIA_PATH)) {
+					// A read may wait for a chunk from the network for longer than the idle timeout of a request.
+					server.timeout(req, 0);
+					return mediaResponse(req, url.pathname.slice(MEDIA_PATH.length), self.mediaSessions);
+				}
 				const clientIP = server.requestIP(req)?.address ?? '';
 				const upgraded = server.upgrade(req, {
 					data: { subscribedEvents: new Set<string>(), isLocalClient: isLocalClientAddress(clientIP, getLocalAddresses()) },

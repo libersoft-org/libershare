@@ -13,7 +13,7 @@ import { Downloader } from '../../../src/protocol/downloader.ts';
 import { encode as codecEncode } from '../../../src/protocol/codec.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings, type SettingsData } from '../../../src/settings.ts';
 import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
-import { roundsEnded, settled, shortHaveGrace } from './downloader-test-helpers.ts';
+import { MockLISHClient, roundsEnded, settled, shortHaveGrace } from './downloader-test-helpers.ts';
 
 const CHUNK_LIMIT = 1024 * 1024;
 /** The chunk limit is read live from settings, so a test sets it by moving this. */
@@ -111,6 +111,27 @@ test('a probe answered with an over-limit manifest does not fail a running downl
 
 	expect(priv(dl)['state']).toBe('downloading');
 	expect(priv(dl)['errorCode']).toBeUndefined();
+});
+
+test('a late probe failure leaves the connection established by a newer HAVE intact', async () => {
+	chunkLimit = CHUNK_LIMIT;
+	const dl = makeDownloader();
+	priv(dl)['state'] = 'downloading';
+	priv(dl)['needsManifest'] = false;
+	priv(dl)['lish'] = validManifest();
+	const peer = 'peer-probe-0001';
+	const peers = priv(dl)['peerManager'];
+	const client = new MockLISHClient();
+	const probe = priv(dl)['probeTopicPeers']();
+	try {
+		expect(peers.tryAdd(peer, client, 'DIRECT')).toBe(true);
+		await probe;
+		expect(peers.has(peer)).toBe(true);
+		expect(peers.isDropped(peer)).toBe(false);
+		expect(client.closeCalled).toBe(false);
+	} finally {
+		peers.closeAll('test');
+	}
 });
 
 test('an over-limit answer from one topic peer does not stop the next peer serving the manifest', async () => {

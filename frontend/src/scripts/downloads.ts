@@ -19,6 +19,9 @@ export interface DownloadFileData {
 	totalChunks: number;
 	verifiedChunks: number;
 	downloadedSize?: string;
+	// Position of the file in the LISH itself, which is what the backend counts by. The list shown
+	// is sorted by name and has folders among the files, so a row's place in it is something else.
+	fileIndex?: number;
 	// Per-file ALLOCATION progress — shown instead of `progress` only while the LISH
 	// status is 'allocating'. Kept separate so allocation display never destroys the
 	// real download progress of files that receive no further progress events.
@@ -87,10 +90,10 @@ function overallProgress(doneChunks: number, totalChunks: number, entries: numbe
 	return entries > 0 ? 100 : 0;
 }
 
-//Convert a backend ILISHDetail to frontend DownloadData.
-function detailToDownload(detail: ILISHDetail): DownloadData {
+/** Convert a backend ILISHDetail to frontend DownloadData. */
+export function detailToDownload(detail: ILISHDetail): DownloadData {
 	let nextID = 0;
-	const files: DownloadFileData[] = detail.files.map(f => {
+	const files: DownloadFileData[] = detail.files.map((f, fileIndex) => {
 		const totalChunks = f.totalChunks > 0 ? f.totalChunks : Math.ceil(f.size / detail.chunkSize);
 		const verifiedChunks = f.verifiedChunks ?? 0;
 		const progress = totalChunks > 0 ? Math.round((verifiedChunks / totalChunks) * 10000) / 100 : 0;
@@ -105,6 +108,7 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 			totalChunks,
 			verifiedChunks,
 			downloadedSize,
+			fileIndex,
 		};
 	});
 	for (const d of detail.directories) files.push({ id: nextID++, name: d.path, type: 'directory', progress: 100, size: '-', rawSize: 0, totalChunks: 0, verifiedChunks: 0 });

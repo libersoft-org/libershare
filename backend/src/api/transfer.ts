@@ -2,7 +2,8 @@ import { destroyAllDownloaders, TransferTeardownError } from './transfer-teardow
 export { destroyAllDownloaders, TransferTeardownError } from './transfer-teardown.ts';
 import { type Networks } from '../lishnet/lishnets.ts';
 import { type DataServer } from '../lish/data-server.ts';
-import { type DownloadResponse, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
+import { type DownloadResponse, type LISHid, type MediaMode, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
+import type { MediaDownload, MediaSource } from '../media/media-sessions.ts';
 import { Downloader } from '../protocol/downloader.ts';
 import { conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
@@ -57,6 +58,8 @@ interface TransferHandlers {
 	restoreAll: (lishIDs: Set<string>, snapshot?: TransferRestoreSnapshot) => Promise<void>;
 	/** Re-open transfer admission after factory-reset orchestration finishes. */
 	resumeAll: () => void;
+	/** The downloads behind media sessions: this manager stays the only owner of every download. Not a WS endpoint. */
+	mediaSource: Pick<MediaSource, 'acquire' | 'release' | 'keep'>;
 }
 
 /**
@@ -169,7 +172,7 @@ export async function destroyActiveDownloader(lishID: string): Promise<void> {
 	const dl = _activeDownloaders?.get(lishID);
 	if (dl) {
 		await dl.destroy();
-		_activeDownloaders!.delete(lishID);
+		if (_activeDownloaders && _activeDownloaders.get(lishID) === dl) _activeDownloaders.delete(lishID);
 	}
 }
 
@@ -542,14 +545,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	setLastManualIntentRef(lastManualIntent);
 	const requestEpoch = new Map<string, number>();
 	setRequestEpochRef(requestEpoch);
-	/**
-	 * File a resume claim, but only while the request that is filing it still stands.
-	 *
-	 * Every one of these writes happens after an await, and a delete landing in that await
-	 * has already cleared the claim it is about to recreate — leaving a deleted LISH in the
-	 * resume set, where the next lishnet join finds it and, for a re-import that was never
-	 * switched on, turns its download back on.
-	 */
+	/** A delete during an await revokes the old request. Recreating its claim would resume a later import on rejoin. */
 	function claimSuspension(lishID: string, networkIDs: Iterable<string>, scheduledAt: number): boolean {
 		if ((requestEpoch.get(lishID) ?? 0) !== scheduledAt) return false;
 		networkSuspended.set(lishID, new Set(networkIDs));
@@ -564,6 +560,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (disabled) return undefined;
 		const networkIDs = prepared.downloader.getNetworkIDs();
 		if (!networkIDs.some(id => networks.isJoined(id))) {
+			if (prepared.downloader.demand?.streamOnly) return 'lishnet left while starting stream';
 			const original = prepared.downloader.getOriginalNetworkIDs();
 			downloadEnabledLishs.delete(lishID);
 			claimSuspension(lishID, original.length > 0 ? original : networkIDs, prepared.scheduledAt);
@@ -579,11 +576,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	}
 
 	async function startStoredDownloader(lishID: string, networkIDs: string[], originalNetworkIDs: string[], disabled: boolean, client?: any, requireEnabled = false, scheduledAt = requestEpoch.get(lishID) ?? 0): Promise<Downloader> {
-		return launchPreparedDownloader(lishID, await prepareStoredDownloader(lishID, networkIDs, originalNetworkIDs, disabled, requireEnabled, scheduledAt), disabled, client);
+		return launchPreparedDownloader(lishID, await prepareStoredDownloader(lishID, networkIDs, originalNetworkIDs, disabled, requireEnabled ? 'enabled' : 'restore', scheduledAt), disabled, client);
 	}
 
 	/** Prepared candidates retain the request epoch across the handoff and batch preparation. */
-	async function prepareStoredDownloader(lishID: string, networkIDs: string[], originalNetworkIDs: string[], disabled: boolean, requireEnabled = false, scheduledAt = requestEpoch.get(lishID) ?? 0): Promise<PreparedStoredDownloader> {
+	async function prepareStoredDownloader(lishID: string, networkIDs: string[], originalNetworkIDs: string[], disabled: boolean, mode: 'enabled' | 'restore' | 'stream' = 'restore', scheduledAt = requestEpoch.get(lishID) ?? 0): Promise<PreparedStoredDownloader> {
 		const lish = dataServer.get(lishID);
 		if (!lish) throw new Error(`Cannot restore download ${lishID}: LISH is missing`);
 		const downloadDir = lish.directory ?? join(dataDir, 'downloads', Date.now().toString());
@@ -594,7 +591,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 		const downloader = new Downloader(dataServer.getDatasetRoot(lishID) ?? conservativeDatasetRoot(downloadDir), networks.getRunningNetwork(), dataServer, networkIDs, originalNetworkIDs);
 		await downloader.initFromManifest(lish);
-		const prepared = { downloader, requireEnabled, scheduledAt, destroy: () => downloader.destroy() };
+		if (mode === 'stream') downloader.demand.streamOnly = true;
+		const prepared = { downloader, requireEnabled: mode === 'enabled', scheduledAt, destroy: () => downloader.destroy() };
 		const refusal = storedStartRefusal(lishID, prepared, disabled);
 		if (refusal) return abandonStoredDownload(lishID, prepared, refusal);
 		return prepared;
@@ -605,6 +603,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const downloader = prepared.downloader;
 		const refusal = storedStartRefusal(lishID, prepared, disabled);
 		if (refusal) return abandonStoredDownload(lishID, prepared, refusal);
+		// A manual start may have requested all files while both candidates were preparing.
+		// If the player registers first, its downloader must survive the last player closing.
+		if (downloader.demand?.streamOnly && pendingDownloads.has(lishID) && lastManualIntent.get(lishID) === true) downloader.demand.streamOnly = false;
 		const claim = await claimActiveDownloader(activeDownloaders, lishID, downloader);
 		if (!claim.claimed) return claim.downloader;
 		launchClaimedDownloader(downloader, client, true, disabled);
@@ -645,15 +646,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				downloadEnabledLishs.delete(lishID);
 				persistDownloadEnabled?.(lishID, false);
 				send('transfer.download:error', { error: code, errorDetail: detail, lishID });
-				startRecoveryIfEnabled(lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
+				// A retry creates a new downloader. Readers cannot keep waiting on this one.
+				if (!downloader.demand.streamOnly) startRecoveryIfEnabled(lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
+				return downloader.destroy();
 			});
 		trackDownloadLifecycle(lifecycle);
 	}
 
-	/**
-	 * `recoveryAttempt` is set only by the error recovery restarting this download: its success
-	 * must not stop recovery, which would supersede the very attempt that is running.
-	 */
+	/** A successful recovery must not stop the very attempt that started it. */
 	async function enableDownload(p: { lishID: string }, client?: any, manual = true, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
 		// A verification that failed before its end stays owed; only the user may start the download over it.
 		if (!manual && dataServer.isVerifyPending(p.lishID)) return { success: false };
@@ -663,6 +663,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) lastManualIntent.set(p.lishID, true);
 		try {
+			const state = dataServer.getMediaState(p.lishID as LISHid);
+			if (state === 'deleting') return { success: false };
+			// A later pause must not make a user's download eligible for automatic removal.
+			if (manual && state === 'temporary') dataServer.changeMediaState(p.lishID as LISHid, state, 'kept');
+			const widening = manual ? wantWholeLISH(p.lishID) : undefined;
+			if (widening) await widening;
 			return await enableDownloadAdmitted(p, client, recoveryAttempt);
 		} finally {
 			leave();
@@ -1051,7 +1057,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	function resumeUpload(lishID: string, recoveryAttempt?: () => boolean): boolean {
 		if (transferAdmission.isClosed) return false;
 		if (!dataServer.get(lishID)) return false;
-		if (isBusy(lishID)) return false;
+		if (isBusy(lishID) || dataServer.getMediaState(lishID as LISHid) === 'deleting') return false;
 		if (recoveryAttempt) {
 			if (!recoveryAttempt()) return false;
 		} else recovery.completeDirection(lishID, 'upload');
@@ -1261,5 +1267,67 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		recovery.resumeAll();
 	}
 
-	return { download, disableDownload, enableDownload, disableUpload: disableUploadHandler, enableUpload: enableUploadHandler, getActiveTransfers, subscribePeers: subscribePeersHandler, unsubscribePeers: unsubscribePeersHandler, debugPeers: debugPeersHandler, findPeers: findPeersHandler, pauseAll: pauseAllTransfers, clearAll: clearAllTransfers, clearUploads: clearUploadRuntime, restoreAll: restoreAllTransfers, resumeAll: resumeAllTransfers };
+	/** Saving promotes a stream to a full download. Playing never narrows an existing download. */
+	async function acquireMediaDownload(lishID: LISHid, mode: MediaMode): Promise<{ download?: MediaDownload; mode: MediaMode }> {
+		if (isStoredComplete(lishID)) {
+			if (mode === 'save') dataServer.changeMediaState(lishID, 'temporary', 'kept');
+			return { mode: 'save' };
+		}
+		const running = activeDownloaders.get(lishID);
+		if (running && !running.isDisabled() && (mode === 'stream' || !running.demand.streamOnly)) return { download: running, mode: running.demand.streamOnly ? 'stream' : 'save' };
+		if (isBusy(lishID) || dataServer.isVerifyPending(lishID)) throw new CodedError(ErrorCodes.DATASET_BUSY, lishID);
+		if (mode === 'save') {
+			if (!(await enableDownload({ lishID }, undefined, true)).success) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, lishID);
+			const started = activeDownloaders.get(lishID);
+			return started ? { download: started, mode: 'save' } : { mode: 'save' };
+		}
+		// Playing must not resume, behind the user's back, a download they stopped or one kept waiting
+		// for its lishnet. A stopped download is told by what is stored, not by the last request seen
+		// in this run (an import records "off" too, and a restart forgets it): the LISH holds data,
+		// all of its files are wanted, and it is not data fetched only for playing.
+		const holdsData = dataServer.getMissingChunks(lishID).length < dataServer.getAllChunkCount(lishID);
+		const playedOnly = dataServer.getMediaState(lishID) === 'temporary' || dataServer.getUnpreparedFiles(lishID).length > 0;
+		if (running || (holdsData && !playedOnly)) throw new CodedError(ErrorCodes.MEDIA_DOWNLOAD_PAUSED, lishID);
+		const leave = transferAdmission.tryEnter();
+		if (!leave) throw new CodedError(ErrorCodes.DATASET_BUSY, 'Transfers are paused during factory reset');
+		try {
+			const networkIDs = getJoinedEnabledNetworkIDs(networks);
+			if (networkIDs.length === 0) throw new CodedError(ErrorCodes.NETWORK_NOT_JOINED, lishID);
+			const prepared = await prepareStoredDownloader(lishID, networkIDs, networkIDs, false, 'stream');
+			const downloader = await launchPreparedDownloader(lishID, prepared, false);
+			return { download: downloader, mode: downloader.demand.streamOnly ? 'stream' : 'save' };
+		} finally {
+			leave();
+		}
+	}
+
+	/** The last session of a LISH ended: a download that only served the player stops. */
+	async function releaseMediaDownload(lishID: LISHid): Promise<void> {
+		if (activeDownloaders.get(lishID)?.demand.streamOnly) await destroyActiveDownloader(lishID);
+	}
+
+	/** Prepare the files a stream left out, reusing its peers. An ordinary download needs no wait. */
+	function wantWholeLISH(lishID: string): Promise<void> | undefined {
+		const running = activeDownloaders.get(lishID);
+		const leftOut = dataServer.getUnpreparedFiles(lishID as LISHid);
+		if (!running) {
+			if (leftOut.length > 0) dataServer.setFilesPrepared(lishID as LISHid, true);
+			return undefined;
+		}
+		if (leftOut.length === 0 && !running.demand.streamOnly) return undefined;
+		return (async (): Promise<void> => {
+			for (const fileIndex of leftOut) await running.prepareFile(fileIndex);
+			running.demand.streamOnly = false;
+		})();
+	}
+
+	/** Data that was only being played becomes the user's download of the whole LISH. */
+	async function keepMediaDownload(lishID: LISHid): Promise<void> {
+		const { success } = await enableDownload({ lishID }, undefined, true);
+		if (!success && !(networkSuspended.has(lishID) && dataServer.getDownloadEnabledLishs().has(lishID))) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, lishID);
+	}
+
+	const mediaSource: TransferHandlers['mediaSource'] = { acquire: acquireMediaDownload, release: releaseMediaDownload, keep: keepMediaDownload };
+
+	return { mediaSource, download, disableDownload, enableDownload, disableUpload: disableUploadHandler, enableUpload: enableUploadHandler, getActiveTransfers, subscribePeers: subscribePeersHandler, unsubscribePeers: unsubscribePeersHandler, debugPeers: debugPeersHandler, findPeers: findPeersHandler, pauseAll: pauseAllTransfers, clearAll: clearAllTransfers, clearUploads: clearUploadRuntime, restoreAll: restoreAllTransfers, resumeAll: resumeAllTransfers };
 }

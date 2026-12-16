@@ -100,6 +100,9 @@ function makeDataServer(duringInit: () => void = () => {}, directory: string | n
 			fireAt = reads + 1;
 		},
 		clearError: (): void => {},
+		// Every file is meant to be on disk and the data is the user's own.
+		getUnpreparedFiles: (): number[] => [],
+		getMediaState: (): null => null,
 		isVerifyPending: () => false,
 		setError: (): void => {},
 		getTransferStats: (): { downloadedBytes: number; uploadedBytes: number } => ({ downloadedBytes: 0, uploadedBytes: 0 }),
@@ -136,6 +139,8 @@ function makeCompleteDataServer(duringCheck: () => void): DataServer & { forget(
 			present = false;
 		},
 		clearError: (): void => {},
+		getUnpreparedFiles: (): number[] => [],
+		getMediaState: (): null => null,
 		isVerifyPending: () => false,
 		setError: (): void => {},
 		getTransferStats: (): { downloadedBytes: number; uploadedBytes: number } => ({ downloadedBytes: 0, uploadedBytes: 0 }),

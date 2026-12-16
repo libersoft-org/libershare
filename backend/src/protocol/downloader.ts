@@ -5,9 +5,11 @@ import { describePublisher } from '../db/lishs.ts';
 import type { ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { readLocalDownload, bindSignedDataset } from './local-download.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
+import { markSparseFile } from '../native/win32/sparse-file.ts';
+import { ChunkDemand } from './chunk-demand.ts';
 import { type Network } from './network.ts';
 import { downloadLimiter } from './speed-limiter.ts';
-import { lishTopic } from './constants.ts';
+import { BLOCKED_CHUNK_SECOND_ASK_MS, lishTopic } from './constants.ts';
 import { multiaddr, type Multiaddr } from '@multiformats/multiaddr';
 import { Circuit } from '@multiformats/multiaddr-matcher';
 import { type HaveAnnouncement, type HaveChunks, LISH_PROTOCOL, LISHClient, registerHaveAnnouncementHandler } from './lish-protocol.ts';
@@ -86,12 +88,13 @@ export class Downloader {
 	private workMutex = new Mutex();
 	private missingChunks: MissingChunk[] = [];
 	private readonly peerManager = new PeerManager();
-	// File allocation (zero-fill + directory layout). Stateless — only config is downloadDir;
-	// it's assigned in the constructor once downloadDir is known.
+	/** What readers of this LISH wait for, and whether the download serves only them; the media sessions that play it write here. */
+	readonly demand: ChunkDemand = new ChunkDemand();
+	private readonly filePreparation = new Mutex();
 	private fileAllocator: FileAllocator;
 	// Aborted in destroy(); passed to fileAllocator to stop in-progress zero-filling.
 	private readonly abortController = new AbortController();
-	private lastServingPeerCount = 0;
+	private probeController = new AbortController();
 	/**
 	 * Self-rescheduling timer for periodic peer discovery (callForPeers + probeTopicPeers).
 	 * Delay is adaptive based on current peer count — see getPeerDiscoveryDelay().
@@ -108,6 +111,8 @@ export class Downloader {
 	private localPublisher: string | null = null;
 	private disabled = false;
 	private destroyed = false;
+	/** When a stuck reader last made this download look for more peers; see findPeersNow. */
+	private lastStuckSearch = 0;
 	/** In-flight probes and HAVE attempts can still supply a manifest or another peer. */
 	private manifestDiscoveryInFlight = 0;
 	/** Last manifest refusal the user can act on, the discovery round under way or last begun when it came, and the peers that refused. */
@@ -120,6 +125,10 @@ export class Downloader {
 	private refusalGraceTimer: ReturnType<typeof setTimeout> | undefined;
 	// A seeder that is no gossip neighbour answers a WANT with a HAVE and has to dial in first; dials are cut off at 10 s.
 	private static readonly HAVE_GRACE_MS = 10_000;
+	/** Longest wait for the first peer after a call for peers, before the download backs off. */
+	private static readonly PEER_WAIT_MS = 2000;
+	/** Topic peers probed at the same time; see probeTopicPeersInternal. */
+	private static readonly PROBE_CONCURRENCY = 4;
 	private lastExhaustedTime = 0;
 	private downloadActive = false; // true while downloadChunks is running inside workMutex
 	/** Async work that must settle before this downloader no longer owns runtime state. */
@@ -234,7 +243,8 @@ export class Downloader {
 		}
 		trace(`[DL] ${this.lishID?.slice(0, 8) ?? '?'} ${from} → ${newState} (${reason})`);
 		this.state = newState;
-		// A finished download is dropped from the transfer map without destroy(), so nothing else would cancel these.
+		// Completion does not call destroy(). No pending probe should slow other transfers.
+		if (newState === 'downloaded' || newState === 'error') this.probeController.abort();
 		if (newState === 'downloaded') this.clearReconnectTimers();
 		return true;
 	}
@@ -259,7 +269,7 @@ export class Downloader {
 		return err;
 	}
 	getPeerCount(): number {
-		return this.lastServingPeerCount;
+		return this.peerManager.size();
 	}
 
 	/** True while the downloader is creating the directory layout and zero-filling files (pre-download). */
@@ -293,7 +303,6 @@ export class Downloader {
 		// Fire-and-forget close — stream may already be reset/aborted, which is benign.
 		// Log at trace so real bugs (e.g. TypeError) can still be spotted in debug logs.
 		this.peerManager.closeAll('setError');
-		this.lastServingPeerCount = 0;
 		const total = this.dataServer.getAllChunkCount(this.lishID) || 0;
 		const missing = this.dataServer.getMissingChunks(this.lishID).length;
 		this.progressReporter.emit({ downloadedChunks: total - missing, totalChunks: total, peers: 0, bytesPerSecond: 0 });
@@ -344,8 +353,8 @@ export class Downloader {
 	}
 
 	private scheduleRetry(): void {
-		if (this.retryTimer) clearTimeout(this.retryTimer);
-		// Fix D: exponential backoff — 10s, 20s, 40s, 80s, ... capped at 5 min
+		if (this.wantsNoPeers()) return;
+		this.clearRetryTimer();
 		const delay = Math.min(Downloader.BASE_NO_PEERS_RETRY_MS * Math.pow(2, this.noPeersRetryCount), Downloader.MAX_NO_PEERS_RETRY_MS);
 		this.noPeersRetryCount++;
 		console.log(`[DL] ${this.lishID.slice(0, 8)}: retry scheduled in ${Math.round(delay / 1000)}s (attempt ${this.noPeersRetryCount})`);
@@ -358,12 +367,9 @@ export class Downloader {
 		}, delay);
 	}
 
-	/** Fix D: reset exponential backoff counter on successful peer connection */
 	private resetRetryBackoff(): void {
-		if (this.noPeersRetryCount > 0) {
-			console.log(`[DL] ${this.lishID.slice(0, 8)}: retry backoff reset (was ${this.noPeersRetryCount})`);
-			this.noPeersRetryCount = 0;
-		}
+		this.clearRetryTimer();
+		this.noPeersRetryCount = 0;
 	}
 
 	private clearRetryTimer(): void {
@@ -375,11 +381,11 @@ export class Downloader {
 
 	disable(): void {
 		this.disabled = true;
-		this.clearRetryTimer();
+		this.probeController.abort();
+		this.resetRetryBackoff();
 		this.clearPeerDiscoveryTimer();
 		this.clearReconnectTimers();
 		this.peerManager.closeAll('disable');
-		this.lastServingPeerCount = 0;
 		this.pauseController.notifyStateChange();
 		console.log(`[DL] Disabled ${this.lishID.slice(0, 8)}`);
 	}
@@ -395,6 +401,7 @@ export class Downloader {
 			this.setError(code, this.downloadDir);
 			return;
 		}
+		if (this.probeController.signal.aborted) this.probeController = new AbortController();
 		this.disabled = false;
 		if (this.state === 'error') this.transitionTo(this.missingChunks.length > 0 ? 'downloading' : 'preparing', 'enable() retry from error');
 		this.errorCode = undefined;
@@ -415,6 +422,11 @@ export class Downloader {
 
 	isDisabled(): boolean {
 		return this.disabled;
+	}
+
+	/** Whether destroy() has run; a destroyed downloader never fetches again. */
+	isDestroyed(): boolean {
+		return this.destroyed;
 	}
 
 	/**
@@ -498,7 +510,7 @@ export class Downloader {
 		const ids = Array.isArray(networkIDs) ? [...networkIDs] : [networkIDs];
 		this.networkIDs = ids;
 		this.originalNetworkIDs = originalNetworkIDs ? [...originalNetworkIDs] : [...ids];
-		this.fileAllocator = new FileAllocator(this.datasetRoot);
+		this.fileAllocator = this.createFileAllocator();
 	}
 
 	/**
@@ -589,7 +601,7 @@ export class Downloader {
 		if (this.localPublisher !== null) {
 			({ lish: this.lish, root: this.datasetRoot } = await bindSignedDataset(this.dataServer, this.lish, dirname(this.downloadDir)));
 			this.downloadDir = datasetRootPath(this.datasetRoot);
-			this.fileAllocator = new FileAllocator(this.datasetRoot);
+			this.fileAllocator = this.createFileAllocator();
 		}
 		this.peerManager.setLishID(this.lishID);
 		this.chunkDownloader = this.createChunkDownloader();
@@ -619,7 +631,27 @@ export class Downloader {
 		this.transitionTo('initialized', 'initFromManifest() done');
 	}
 
-	/** Build ChunkDownloader deps. Called once lishID is set (in init/initFromManifest). */
+	/** Read file selection and temporary status at allocation time. */
+	private createFileAllocator(): FileAllocator {
+		return new FileAllocator(this.datasetRoot, {
+			leftOut: () => (this.lishID ? this.dataServer.getUnpreparedFiles(this.lishID) : []),
+			sparse: () => !!this.lishID && this.dataServer.getMediaState(this.lishID) === 'temporary',
+			// NTFS needs to be told; elsewhere setting the size is enough. Without the mark the file
+			// is an ordinary one, which costs time and space but nothing else.
+			...(process.platform === 'win32'
+				? {
+						markSparse: (directory: string, path: string): void => {
+							try {
+								markSparseFile(directory, path);
+							} catch (error) {
+								console.warn(`[DL] ${path}: not marked sparse: ${(error as Error).message}`);
+							}
+						},
+					}
+				: {}),
+		});
+	}
+
 	private createChunkDownloader(): ChunkDownloader {
 		return new ChunkDownloader({
 			lishID: this.lishID,
@@ -641,7 +673,33 @@ export class Downloader {
 			onPeerConnectionLost: (peerID): void => this.onPeerConnectionLost(peerID),
 			onChunkVerified: (peerID): void => this.onPeerDelivered(peerID),
 			announcedHave: (peerID): boolean => this.seederHave.has(peerID),
+			demand: this.demand,
 		});
+	}
+
+	/** A new file becomes a write target only after allocation. A concurrent save waits for it. */
+	prepareFile(fileIndex: number): Promise<void> {
+		const prepare = async (): Promise<void> => {
+			if (this.destroyed || !this.dataServer.getUnpreparedFiles(this.lishID).includes(fileIndex)) return;
+			await this.fileAllocator.allocateFile(this.lish, fileIndex, this.abortController.signal);
+			if (this.destroyed) return;
+			this.dataServer.setFilesPrepared(this.lishID, true, fileIndex);
+			this.chunkDownloader?.refreshWork();
+			await this.dataServer.fillSlotsFromContent(this.lishID, fileIndex, this.datasetRoot, this.abortController.signal);
+		};
+		return this.trackLifecycle(this.filePreparation.runExclusive(prepare));
+	}
+
+	/**
+	 * Look for peers now. A reader is waiting, and the retry of a download left without peers
+	 * backs off to minutes. A download that has peers looks for more only when the reader is stuck
+	 * on them (one went silent, another holder may be idle), and then at most every few seconds.
+	 */
+	findPeersNow(stuck = false): void {
+		if (this.peerManager.size() === 0) return this.triggerPeerDiscovery('reader');
+		if (!stuck || Date.now() - this.lastStuckSearch < BLOCKED_CHUNK_SECOND_ASK_MS) return;
+		this.lastStuckSearch = Date.now();
+		this.triggerPeerDiscovery('reader');
 	}
 
 	// Main download loop — returns only when fully downloaded (or throws on error)
@@ -819,6 +877,11 @@ export class Downloader {
 				} else {
 					trace(`[DL] skipping allocation for ${this.lishID.slice(0, 8)} (files exist)`);
 				}
+				if (hasDownloadedChunks && this.lish.chunks?.length) {
+					await this.dataServer.fillSharedSlots(this.lish, this.missingChunks, this.datasetRoot, this.abortController.signal);
+					if (this.destroyed) return;
+					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+				}
 				trace(`[DL] phase 2 done: ${this.lishID.slice(0, 8)}`);
 				this.progressReporter.emit({ downloadedChunks: downloadedForProgress, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0 });
 				this.transitionTo('downloading', 'doWork() phase 2 complete');
@@ -848,11 +911,14 @@ export class Downloader {
 					console.debug(`[DL] no peers, calling for peers (banned: ${this.peerManager.bannedSize()})`);
 					await this.callForPeers();
 					if (this.destroyed) return;
-					// Wait briefly for have responses via GossipSub before giving up
-					if (this.peerManager.size() === 0) await new Promise(r => setTimeout(r, 2000));
-					if (this.destroyed) return;
+					// Wait briefly for have responses via GossipSub before giving up. The wait ends with the
+					// first peer: a seeder that answers at once must not cost every start the full time.
+					await this.peerManager.waitForPeer(Downloader.PEER_WAIT_MS, this.abortController.signal);
+					if (this.wantsNoPeers()) return;
 					if (this.peerManager.size() === 0) {
-						console.debug(`[DL] no peers found, retry in 10s`);
+						// A recent seeder may ignore repeat WANTs for a minute. Try one small batch
+						// directly on the first miss. The regular timer still probes the entire topic.
+						if (!this.noPeersRetryCount && !this.manifestDiscoveryInFlight) this.probeTopicPeers(Downloader.PROBE_CONCURRENCY).catch(e => trace(`[DL] initial probe failed: ${e?.message ?? e}`));
 						this.lastExhaustedTime = Date.now();
 						this.scheduleRetry();
 						return;
@@ -865,9 +931,6 @@ export class Downloader {
 						await this.chunkDownloader!.run();
 					} finally {
 						this.downloadActive = false;
-						// Reset for next doWork iteration. Dead-code `lastServingPeerCount` never goes non-zero
-						// but stays reset here to preserve the original semantics (separate audit item).
-						this.lastServingPeerCount = 0;
 					}
 					if (this.destroyed) return;
 					const remaining = this.dataServer.getMissingChunks(this.lishID);
@@ -922,8 +985,6 @@ export class Downloader {
 			await this.network.broadcast(lishTopic(nid), msg).catch((err: any) => trace(`[DL] broadcast WANT on ${nid}: ${err?.message ?? err}`));
 			if (this.destroyed) return;
 		}
-		// probeTopicPeers runs only via the adaptive peer-discovery timer (scheduleNextPeerDiscovery), not here
-		// — avoids stale stream issues.
 		trace(`[DL] callForPeers done: ${this.peerManager.size()} peers`);
 		this.scheduleNextPeerDiscovery();
 	}
@@ -938,63 +999,75 @@ export class Downloader {
 		);
 	}
 
-	private probeTopicPeers(): Promise<void> {
-		return this.trackManifestDiscovery(() => this.probeTopicPeersInternal());
+	private probeTopicPeers(limit?: number): Promise<void> {
+		return this.trackManifestDiscovery(() => this.probeTopicPeersInternal(limit));
 	}
 
-	private async probeTopicPeersInternal(): Promise<void> {
-		if (this.destroyed) return;
+	private async probeTopicPeersInternal(limit?: number): Promise<void> {
+		const signal = AbortSignal.any([this.abortController.signal, this.probeController.signal]);
+		if (signal.aborted) return;
 		const topicPeers = new Set<string>();
 		for (const nid of this.networkIDs) {
 			for (const p of this.network.getTopicPeers(nid)) topicPeers.add(p);
 		}
 		console.debug(`[DL] probeTopicPeers: ${topicPeers.size} topic, ${this.peerManager.size()} connected, ${this.peerManager.bannedSize()} banned`);
-		let foundNew = false;
-		for (const peerID of topicPeers) {
-			if (this.destroyed) return;
-			if (!this.peerManager.hasCapacity()) {
-				trace(`[DL] probe skip: per-LISH peer cap reached`);
-				break;
+		// Probe in parallel so a silent peer cannot hold up the whole queue.
+		const candidates = [...topicPeers].slice(0, limit);
+		let next = 0;
+		let stop = false;
+		const worker = async (): Promise<void> => {
+			while (!stop && !signal.aborted && next < candidates.length) {
+				if (!this.peerManager.hasCapacity()) {
+					trace(`[DL] probe skip: per-LISH peer cap reached`);
+					return;
+				}
+				const peerID = candidates[next++]!;
+				if ((await this.peerManager.probeOnce(peerID, () => this.probeTopicPeer(peerID, signal))) === 'stop') stop = true;
 			}
+		};
+		await Promise.all(Array.from({ length: Math.min(Downloader.PROBE_CONCURRENCY, candidates.length) }, worker));
+	}
+
+	/** One peer of {@link probeTopicPeersInternal}; `stop` when the download no longer wants any. */
+	private async probeTopicPeer(peerID: string, signal: AbortSignal): Promise<'stop' | void> {
+		{
+			if (this.destroyed) return 'stop';
 			if (this.peerManager.has(peerID)) {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: connected`);
-				continue;
+				return;
 			}
 			if (this.peerManager.isBanned(peerID)) {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: banned`);
-				continue;
+				return;
 			}
 			if (this.peerManager.isDropped(peerID)) {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: dropped`);
-				continue;
+				return;
 			}
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
+				const previousHave = this.seederHave.get(peerID);
 				let manifest: import('@shared').IStoredLISH | null = null;
 				try {
-					manifest = await withLISHClient(this.network, peerID, this.abortController.signal, client => this.requestPeerManifest(client));
+					manifest = await withLISHClient(this.network, peerID, signal, client => this.requestPeerManifest(client));
 				} catch (error: any) {
-					// Any manifest error (unreachable, malformed, over-limit) → drop this peer and let
-					// another serve it. Keep over-limit and publisher refusals pending while any
-					// connected peer or discovery attempt remains (see reportManifestRefusal).
-					// Mid-download the probe is just a "do you have this LISH?" test, so it never fails
-					// the transfer there.
+					if (signal.aborted) return 'stop';
+					// Refusals only matter while the manifest is still missing.
 					if (this.needsManifest) this.noteManifestRefusal(error, peerID);
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
-					this.peerManager.remove(peerID, 'drop');
 				}
-				if (this.destroyed) return;
+				if (signal.aborted || this.wantsNoPeers()) return 'stop';
 
-				// A peer holding only a placeholder has nothing to give; probing it again never ends.
 				if (!manifest || isMetadataOnly(manifest)) {
-					this.peerManager.remove(peerID, 'drop');
-					continue;
+					// A newer HAVE may already have connected or still be dialing while this probe failed.
+					if (!this.peerManager.has(peerID) && this.seederHave.get(peerID) === previousHave) this.peerManager.remove(peerID, 'drop');
+					return;
 				}
 
 				if (this.needsManifest) {
 					// Protect manifest import with workMutex to prevent race with doWork()
 					await this.workMutex.runExclusive(async () => {
-						if (this.destroyed || !this.needsManifest) return; // double-check after acquiring lock
+						if (signal.aborted || !this.needsManifest) return;
 						if (!(await this.storeManifest(manifest))) return;
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
@@ -1004,13 +1077,11 @@ export class Downloader {
 						console.log(`[DL] Got manifest from ${peerID.slice(0, 12)}: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 					});
 				}
-				if (this.destroyed) return;
-
-				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, this.abortController.signal);
-				// Re-checked after the dial: the download may have been stopped or finished while it ran.
-				if (this.wantsNoPeers()) {
+				if (signal.aborted || this.wantsNoPeers()) return 'stop';
+				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, signal);
+				if (signal.aborted || this.wantsNoPeers()) {
 					dlStream.abort(new Error('download no longer wants peers'));
-					return;
+					return 'stop';
 				}
 				// Atomic add — if onHaveAnnouncement concurrently added this peer during our dial,
 				// tryAdd returns false and we close the duplicate stream. No check-then-act race.
@@ -1018,19 +1089,19 @@ export class Downloader {
 				if (!this.peerManager.tryAdd(peerID, dlClient, connectionType)) {
 					dlClient.abort(new Error('duplicate peer stream'));
 					trace(`[DL] probe ${peerID.slice(0, 12)}: already connected, closing duplicate`);
-					continue;
+					return;
 				}
 				this.lastExhaustedTime = 0;
-				foundNew = true;
 				console.debug(`[DL] probe: ${peerID.slice(0, 12)} connected [${connectionType}] (total: ${this.peerManager.size()})`);
+				// Started with the first peer found, not once the whole round is over.
+				if (!this.downloadActive && !this.destroyed) {
+					this.doWork().catch(e => {
+						if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
+					});
+				}
 			} catch (err: any) {
 				console.debug(`[DL] probe ${peerID.slice(0, 12)} unreachable: ${err.message?.slice(0, 80)}`);
 			}
-		}
-		if (foundNew && !this.downloadActive && !this.destroyed) {
-			this.doWork().catch(e => {
-				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
-			});
 		}
 	}
 
@@ -1155,19 +1226,15 @@ export class Downloader {
 		}, delay);
 	}
 
-	/**
-	 * Manually trigger an immediate peer-discovery cycle (e.g. user clicked "Find peers" in UI).
-	 * Cancels any pending scheduled cycle, runs immediately, then re-schedules normally.
-	 * Cheap by design — if the user clicks repeatedly, each click sends another `want` broadcast;
-	 * remote peers rate-limit their `have` responses so the spam is harmless.
-	 */
-	triggerPeerDiscovery(): void {
-		if (this.destroyed) return;
-		if (this.disabled) return;
-		if (this.state === 'downloaded' || this.state === 'error') return;
+	/** Search now, then resume the usual schedule. */
+	triggerPeerDiscovery(origin: 'manual' | 'reader' = 'manual'): void {
+		if (this.wantsNoPeers() || this.state === 'error') return;
+		// A source that stopped sharing can be back before its next HAVE. Only an explicit
+		// search retries dropped peers. A waiting player asks every second. Bans stay in force.
+		if (origin === 'manual') this.peerManager.clearAllDropped();
 		this.clearPeerDiscoveryTimer();
-		console.debug(`[DL] manual peer discovery trigger for ${this.lishID.slice(0, 8)}`);
-		this.runPeerDiscoveryCycle().catch(e => trace(`[DL] manual discovery cycle error: ${e?.message ?? e}`));
+		console.debug(`[DL] ${origin} peer discovery trigger for ${this.lishID.slice(0, 8)}`);
+		this.runPeerDiscoveryCycle().catch(e => trace(`[DL] ${origin} discovery cycle error: ${e?.message ?? e}`));
 	}
 
 	private runPeerDiscoveryCycle(): Promise<void> {

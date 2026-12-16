@@ -18,6 +18,8 @@
 	import { initNetworkEvents, subscribePeerCounts, refreshNodeInfo } from '../scripts/networks.ts';
 	import { detectLocalFilesystem } from '../scripts/localFilesystem.ts';
 	const { currentItems, currentComponent, currentTitle, currentOrientation, selectedID: selectedID, navigate, onBack: onBack } = createNavigation();
+	import { player } from '../scripts/player.ts';
+	import PlayerHost from '../components/Player/PlayerHost.svelte';
 	import NotificationContainer from '../components/Notification/NotificationContainer.svelte';
 	import Header from '../pages/Header/Header.svelte';
 	import NavigationBreadcrumb from '../components/Breadcrumb/NavigationBreadcrumb.svelte';
@@ -156,5 +158,10 @@
 			<Footer />
 		{/if}
 	</div>
+	{#if $player}
+		{#key $player.session.sessionID}
+			<PlayerHost state={$player} />
+		{/key}
+	{/if}
 	<NotificationContainer />
 {/if}

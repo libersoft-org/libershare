@@ -41,12 +41,18 @@ function maxDownloadPeersPerLISH(): number {
 export class PeerManager {
 	private lishID: LISHid | null = null;
 	private readonly peers = new Map<NodeID, LISHClient>();
-	private readonly activeLoops = new Set<NodeID>();
+	/** An idle loop keeps its stream for a reader without reserving any of the peer's window. */
+	private readonly activeLoops = new Map<NodeID, 'busy' | 'idle'>();
+	private static readonly downloadsPerPeer = new Map<NodeID, number>();
+	private static readonly probesPerPeer = new Map<NodeID, number>();
+	private readonly probing = new Set<NodeID>();
 	private readonly bannedPeers = new Set<NodeID>();
 	private readonly droppedPeers = new Set<NodeID>();
 	/** Wall-clock timestamp of the last droppedPeers reset. Drives maybeResetDroppedAfter5Min(). */
 	private lastDroppedReset = Date.now();
 	private callbacks: PeerManagerCallbacks = {};
+	/** Callers of waitForPeer() that have not been answered yet. */
+	private readonly peerWaiters = new Set<() => void>();
 
 	// ============ Lifecycle ============
 
@@ -126,7 +132,27 @@ export class PeerManager {
 			else registerDownloadPeer(this.lishID, peerID, connectionType);
 		}
 		this.callbacks.onPeerAdded?.(peerID, client);
+		for (const wake of [...this.peerWaiters]) wake();
 		return true;
+	}
+
+	/**
+	 * Resolves as soon as a peer is connected: at once when one already is, otherwise with the
+	 * next successful tryAdd(), after `timeoutMs`, or when `signal` aborts — whichever comes first.
+	 */
+	waitForPeer(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+		if (this.peers.size > 0 || signal?.aborted) return Promise.resolve();
+		return new Promise(resolve => {
+			const done = (): void => {
+				clearTimeout(timer);
+				signal?.removeEventListener('abort', done);
+				this.peerWaiters.delete(done);
+				resolve();
+			};
+			const timer = setTimeout(done, timeoutMs);
+			signal?.addEventListener('abort', done, { once: true });
+			this.peerWaiters.add(done);
+		});
 	}
 
 	/**
@@ -140,7 +166,7 @@ export class PeerManager {
 	remove(peerID: NodeID, reason: 'drop' | 'ban' | 'disconnect'): void {
 		const client = this.peers.get(peerID);
 		this.peers.delete(peerID);
-		this.activeLoops.delete(peerID);
+		this.markInactive(peerID);
 		if (this.lishID) unregisterDownloadPeer(this.lishID, peerID);
 		if (reason === 'drop') this.droppedPeers.add(peerID);
 		if (reason === 'ban') this.bannedPeers.add(peerID);
@@ -153,7 +179,7 @@ export class PeerManager {
 	async removeAwait(peerID: NodeID, reason: 'drop' | 'ban' | 'disconnect'): Promise<void> {
 		const client = this.peers.get(peerID);
 		this.peers.delete(peerID);
-		this.activeLoops.delete(peerID);
+		this.markInactive(peerID);
 		if (this.lishID) unregisterDownloadPeer(this.lishID, peerID);
 		if (reason === 'drop') this.droppedPeers.add(peerID);
 		if (reason === 'ban') this.bannedPeers.add(peerID);
@@ -176,12 +202,51 @@ export class PeerManager {
 
 	// ============ Active peerLoop tracking ============
 
+	/** All LISHs downloading from this peer share its connection and request window. */
+	static activeDownloads(peerID: NodeID): number {
+		return PeerManager.downloadsPerPeer.get(peerID) ?? 0;
+	}
+
+	/** A pending probe shares the transport with every other LISH fetched from this peer. */
+	static hasPendingProbe(peerID: NodeID): boolean {
+		return PeerManager.probesPerPeer.has(peerID);
+	}
+
+	/** Repeated searches from waiting readers need only one probe per LISH and peer. */
+	async probeOnce<T>(peerID: NodeID, probe: () => Promise<T>): Promise<T | undefined> {
+		if (this.probing.has(peerID)) return;
+		this.probing.add(peerID);
+		const counts = PeerManager.probesPerPeer;
+		counts.set(peerID, (counts.get(peerID) ?? 0) + 1);
+		try {
+			return await probe();
+		} finally {
+			this.probing.delete(peerID);
+			const left = counts.get(peerID)! - 1;
+			if (left) counts.set(peerID, left);
+			else counts.delete(peerID);
+		}
+	}
+
 	markActive(peerID: NodeID): void {
-		this.activeLoops.add(peerID);
+		if (this.activeLoops.has(peerID)) return;
+		this.setLoopState(peerID, 'busy');
 	}
 
 	markInactive(peerID: NodeID): void {
+		if (!this.activeLoops.has(peerID)) return;
+		this.setLoopState(peerID, 'idle');
 		this.activeLoops.delete(peerID);
+	}
+
+	setLoopState(peerID: NodeID, state: 'busy' | 'idle', client?: LISHClient): void {
+		// A worker may wake after its stream has been replaced.
+		if (client && (this.peers.get(peerID) !== client || !this.activeLoops.has(peerID))) return;
+		if (this.activeLoops.get(peerID) === state) return;
+		this.activeLoops.set(peerID, state);
+		const count = PeerManager.activeDownloads(peerID) + (state === 'busy' ? 1 : -1);
+		if (count > 0) PeerManager.downloadsPerPeer.set(peerID, count);
+		else PeerManager.downloadsPerPeer.delete(peerID);
 	}
 
 	isActive(peerID: NodeID): boolean {
@@ -233,7 +298,7 @@ export class PeerManager {
 	closeAll(reason: string): void {
 		const clients = [...this.peers.values()];
 		this.peers.clear();
-		this.activeLoops.clear();
+		for (const id of this.activeLoops.keys()) this.markInactive(id);
 		if (this.lishID) unregisterAllPeersForLISH(this.lishID);
 		for (const client of clients) client.abort(new Error(`closeAll(${reason})`));
 	}
@@ -246,7 +311,7 @@ export class PeerManager {
 	async closeAllAwait(reason: string, immediate = false): Promise<void> {
 		const clients = [...this.peers.values()];
 		this.peers.clear();
-		this.activeLoops.clear();
+		for (const id of this.activeLoops.keys()) this.markInactive(id);
 		if (this.lishID) unregisterAllPeersForLISH(this.lishID);
 		for (const client of clients) {
 			if (immediate) {

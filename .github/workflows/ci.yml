@@ -251,3 +251,89 @@ jobs:
         run: |
           docker rm -f lish-backend-ci || true
           docker network rm lish-backend-ci || true
+
+  # Media libraries of the built-in player (FFmpeg + libmpv under the LGPL, see app/media-libs).
+  # Prepared and switched off: remove the comment marks to build them here. Until then they are
+  # built by hand with the same scripts.
+  #
+  # media-libs-unix:
+  #   strategy:
+  #     fail-fast: false
+  #     matrix:
+  #       include:
+  #         - { name: linux-x64, runner: ubuntu-24.04, platform: linux, container: 'debian:bookworm' }
+  #         - { name: linux-arm64, runner: ubuntu-24.04-arm, platform: linux, container: 'debian:bookworm' }
+  #         - { name: macos-universal, runner: macos-15, platform: macos, container: '' }
+  #   runs-on: ${{ matrix.runner }}
+  #   # Debian 12 is the oldest system the app supports, so the Linux libraries are built on it.
+  #   container: ${{ matrix.container }}
+  #   timeout-minutes: 90
+  #   steps:
+  #     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+  #     - name: Build tools and libraries (Linux)
+  #       if: matrix.platform == 'linux'
+  #       run: |
+  #         apt-get update
+  #         apt-get install -y --no-install-recommends ca-certificates git build-essential pkg-config nasm ninja-build python3 python3-pip patchelf hwdata \
+  #           libdav1d-dev libass-dev libva-dev libdrm-dev libegl-dev libgl-dev libgbm-dev zlib1g-dev libasound2-dev libpulse-dev
+  #         pip install --break-system-packages meson
+  #     - name: Build tools (macOS)
+  #       if: matrix.platform == 'macos'
+  #       # meson from pip on the system's Python: Rosetta translates that one, so the Intel build sees an Intel machine.
+  #       run: |
+  #         brew install pkgconf nasm
+  #         /usr/bin/python3 -m venv "$RUNNER_TEMP/venv"
+  #         "$RUNNER_TEMP/venv/bin/pip" install meson ninja
+  #         echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+  #     - name: Build FFmpeg and libmpv (Linux)
+  #       if: matrix.platform == 'linux'
+  #       run: sh app/media-libs/build-unix.sh linux "$PWD/media-out"
+  #     - name: Bundle the libraries with what they need (Linux)
+  #       if: matrix.platform == 'linux'
+  #       run: sh app/media-libs/bundle-linux.sh "$PWD/media-out"
+  #     # macOS: both processors on one machine (the Intel build runs under Rosetta), joined into
+  #     # media-out/universal, which is what the universal app is packaged with.
+  #     - name: Build and bundle for Apple silicon and Intel (macOS)
+  #       if: matrix.platform == 'macos'
+  #       run: |
+  #         arch -arm64 sh app/media-libs/build-unix.sh macos "$PWD/media-out"
+  #         arch -x86_64 sh app/media-libs/build-unix.sh macos "$PWD/media-out-x86_64"
+  #         sh app/media-libs/bundle-macos.sh "$PWD/media-out-x86_64"
+  #         sh app/media-libs/bundle-macos.sh "$PWD/media-out" "$PWD/media-out-x86_64"
+  #     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  #       with:
+  #         name: media-libs-${{ matrix.name }}
+  #         path: |
+  #           media-out/prefix/lib
+  #           media-out/bundle
+  #           media-out/universal
+  #           media-out/*.log
+  #
+  # media-libs-windows:
+  #   runs-on: windows-latest
+  #   timeout-minutes: 120
+  #   defaults:
+  #     run:
+  #       shell: msys2 {0}
+  #   steps:
+  #     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+  #     - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+  #       with:
+  #         msystem: UCRT64
+  #         update: true
+  #         install: >-
+  #           git make diffutils coreutils
+  #           mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja
+  #           mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-dav1d mingw-w64-ucrt-x86_64-libass
+  #           mingw-w64-ucrt-x86_64-libplacebo mingw-w64-ucrt-x86_64-vulkan-headers mingw-w64-ucrt-x86_64-vulkan-loader
+  #           mingw-w64-ucrt-x86_64-ffnvcodec-headers mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-spirv-cross
+  #     - name: Build FFmpeg and libmpv
+  #       run: sh app/media-libs/build-win.sh "$PWD/media-out"
+  #     - name: Bundle the libraries with what they need
+  #       run: sh app/media-libs/bundle-win.sh "$PWD/media-out"
+  #     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+  #       with:
+  #         name: media-libs-windows-x64
+  #         path: |
+  #           media-out/bundle
+  #           media-out/*.log

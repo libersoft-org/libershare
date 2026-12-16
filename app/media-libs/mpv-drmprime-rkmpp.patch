@@ -1,0 +1,73 @@
+diff --git a/video/out/hwdec/hwdec_drmprime.c b/video/out/hwdec/hwdec_drmprime.c
+index 7869eb1..b19647c 100644
+--- a/video/out/hwdec/hwdec_drmprime.c
++++ b/video/out/hwdec/hwdec_drmprime.c
+@@ -39,6 +39,7 @@ extern const struct m_sub_options drm_conf;
+ 
+ struct priv_owner {
+     struct mp_hwdec_ctx hwctx;
++    struct mp_hwdec_ctx rkmpp_hwctx;
+     int *formats;
+ 
+     struct dmabuf_interop dmabuf_interop;
+@@ -50,6 +51,9 @@ static void uninit(struct ra_hwdec *hw)
+     if (p->hwctx.driver_name)
+         hwdec_devices_remove(hw->devs, &p->hwctx);
+     av_buffer_unref(&p->hwctx.av_device_ref);
++    if (p->rkmpp_hwctx.driver_name)
++        hwdec_devices_remove(hw->devs, &p->rkmpp_hwctx);
++    av_buffer_unref(&p->rkmpp_hwctx.av_device_ref);
+ }
+ 
+ static const dmabuf_interop_init interop_inits[] = {
+@@ -151,6 +155,24 @@ static int init(struct ra_hwdec *hw)
+     p->hwctx.driver_name = hw->driver->name;
+     hwdec_devices_add(hw->devs, &p->hwctx);
+ 
++    /*
++     * The ffmpeg-rockchip fork attaches its rkmpp decoders and rkrga filters to
++     * an "rkmpp" device type that only exists there; its frames are still
++     * DRM_PRIME, so the same interop maps them. Looked up by name to avoid a
++     * build time dependency on the fork.
++     */
++    enum AVHWDeviceType rkmpp_type = av_hwdevice_find_type_by_name("rkmpp");
++    if (rkmpp_type != AV_HWDEVICE_TYPE_NONE &&
++        av_hwdevice_ctx_create(&p->rkmpp_hwctx.av_device_ref, rkmpp_type,
++                               NULL, NULL, 0) == 0)
++    {
++        p->rkmpp_hwctx.hw_imgfmt = IMGFMT_DRMPRIME;
++        p->rkmpp_hwctx.supported_formats = p->formats;
++        p->rkmpp_hwctx.driver_name = hw->driver->name;
++        hwdec_devices_add(hw->devs, &p->rkmpp_hwctx);
++        MP_VERBOSE(hw, "Registered rkmpp hwdevice for DRM_PRIME frames\n");
++    }
++
+     return 0;
+ }
+ 
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index 399e1d5..7893b64 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -941,6 +941,21 @@ static int init_generic_hwaccel(struct AVCodecContext *avctx, enum AVPixelFormat
+     if (avcodec_get_hw_frames_parameters(avctx,
+                                 ctx->hwdec_dev, hw_fmt, &new_frames_ctx) < 0)
+     {
++        /*
++         * The rkmpp decoders of the ffmpeg-rockchip fork list the hw_frames_ctx
++         * method, but they are full decoders: libavcodec has no hwaccel to ask
++         * for the frame parameters, and the decoder allocates its own frames
++         * whatever it is given. It asks for the format when it is opened if
++         * the demuxer already knew the stream's pixel format (MPEG-TS, MPEG-PS,
++         * AVI); refusing here sent every such stream to software decoding.
++         */
++        enum AVHWDeviceType rkmpp_type = av_hwdevice_find_type_by_name("rkmpp");
++        if (rkmpp_type != AV_HWDEVICE_TYPE_NONE &&
++            ctx->hwdec.lavc_device == rkmpp_type)
++        {
++            MP_VERBOSE(ctx, "The rkmpp decoder allocates its own frames.\n");
++            return 0;
++        }
+         MP_VERBOSE(ctx, "Hardware decoding of this stream is unsupported?\n");
+         goto error;
+     }

@@ -325,6 +325,25 @@ LDDWRAPPER
 	macos) PLATFORM_CONFIG="--config tauri.macos.conf.json" ;;
 	esac
 
+	# The player's libraries (the output of media-libs/bundle-*.sh, copied to
+	# media-libs/dist/<os>-<arch>/) go into the package when they are there. Without
+	# them the app is built as before and tells the user that it cannot play.
+	MEDIA_DIR="media-libs/dist/$BUILD_OS-$BUILD_ARCH"
+	if [ -f "$MEDIA_DIR/LICENSES.txt" ]; then
+		if [ "$BUILD_OS" = "macos" ]; then
+			# As frameworks, not as plain files: Tauri signs those with the app's identity, and macOS
+			# loads no library into a signed app that another identity signed.
+			_media_files=$(for _lib in "$MEDIA_DIR"/*.dylib; do printf '"%s",' "$_lib"; done)
+			printf '{"bundle":{"macOS":{"frameworks":[%s],"files":{"Resources/media-libs/LICENSES.txt":"%s"}}}}\n' "${_media_files%,}" "$MEDIA_DIR/LICENSES.txt" >tauri.media.conf.json
+		else
+			printf '{"bundle":{"resources":{"%s/*":"media-libs/"}}}\n' "$MEDIA_DIR" >tauri.media.conf.json
+		fi
+		PLATFORM_CONFIG="$PLATFORM_CONFIG --config tauri.media.conf.json"
+		echo "=== Player libraries: $MEDIA_DIR ==="
+	else
+		echo "=== No player libraries in $MEDIA_DIR: this build cannot play media ==="
+	fi
+
 	if [ "$BUILD_OS" = "windows" ]; then
 		cargo tauri build --target "$RUST_TARGET" --runner cargo-xwin $PLATFORM_CONFIG $BUNDLE_ARGS || return $?
 	elif [ "$BUILD_OS" = "macos" ]; then

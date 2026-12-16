@@ -728,6 +728,19 @@
 			"clock": "Hodiny"
 		},
 		"audio": "Zvukové efekty",
+		"player": {
+			"title": "Přehrávač",
+			"hardwareDecoding": "Dekódovat grafickou kartou",
+			"forgetFailures": "Zkusit znovu, co selhalo",
+			"forgotten": "Všechny způsoby dekódování grafickou kartou se zkusí znovu.",
+			"audioDevice": "Zvukový výstup",
+			"automatic": "Podle systému",
+			"speakers": "Reproduktory",
+			"byDevice": "Podle výstupu",
+			"passthrough": "Posílat přijímači nedekódované",
+			"audioLanguage": "Jazyk zvuku",
+			"fileChoice": "Podle souboru"
+		},
 		"cursorSize": {
 			"label": "Velikost kurzoru",
 			"sizes": {
@@ -882,5 +895,48 @@
 		"backendToken": "Token backendu",
 		"backendTokenRequired": "Je vyžadován autorizační token backendu",
 		"backendTokenInvalid": "Autorizační token backendu není platný"
+	},
+	"player": {
+		"play": "Přehrát",
+		"playWithoutSaving": "Přehrát bez uložení",
+		"nothingToPlay": "Tato položka nemá žádný soubor, který přehrávač umí přehrát.",
+		"stalled": "Čekám na zdroj…",
+		"notStored": "Tahle část ještě není stažená a teď ji nemá kdo poslat.",
+		"paused": "Čekám: stahování je pozastavené. Obnovte ho a přehrávání bude pokračovat.",
+		"temporary": "Neukládá se: data se po přehrání smažou",
+		"keep": "Ponechat a stáhnout",
+		"kept": "„{name}“ se ponechá a stáhne celé.",
+		"ended": "Přehrávání skončilo: {reason}",
+		"cannotPlay": "Tento prohlížeč neumí „{name}“ přehrát. Stáhněte si ho a otevřete v přehrávači.",
+		"interrupted": "Přehrávání „{name}“ se zastavilo, protože přestala přicházet data. Zkuste ho spustit znovu.",
+		"failed": "Přehrávání „{name}“ selhalo. Soubor může být poškozený nebo v podobě, kterou přehrávač nezná.",
+		"unavailable": "Přehrávač se na tomto počítači nepodařilo spustit.",
+		"noSound": "Tento počítač nemá zvukový výstup, kterým by to šlo přehrát.",
+		"pause": "Pozastavit",
+		"mute": "Ztlumit",
+		"unmute": "Zapnout zvuk",
+		"volume": "Hlasitost",
+		"timeline": "Časová osa",
+		"skipBack": "O {seconds} s zpět",
+		"skipForward": "O {seconds} s vpřed",
+		"fullscreen": "Celá obrazovka",
+		"buffering": "Načítám…",
+		"resumed": "Přehrávání pokračuje od {time}.",
+		"audio": "Zvuk",
+		"track": "Stopa {number}",
+		"subtitles": "Titulky",
+		"subtitlesOff": "Vypnuté",
+		"hardwareDecoding": "Dekóduje grafická karta ({name})",
+		"softwareDecoding": "Dekóduje procesor",
+		"error": {
+			"busy": "Tato položka se právě přesouvá, ověřuje nebo maže. Zkuste to za chvíli.",
+			"sessionNotFound": "Přehrávání už skončilo.",
+			"tooManySessions": "Přehrává se příliš mnoho souborů najednou.",
+			"sourceChanged": "Přehrávaná data někdo přesunul, znovu ověřil nebo smazal.",
+			"leaseExpired": "Přehrávač se neozval.",
+			"downloadPaused": "Toto stahování je pozastavené. Obnovte ho, aby z něj šlo přehrávat.",
+			"deleting": "Data se už mažou a ponechat je nejde.",
+			"downloadStopped": "Stahování skončilo, třeba protože jste opustili síť. Spusťte přehrávání znovu."
+		}
 	}
 }
