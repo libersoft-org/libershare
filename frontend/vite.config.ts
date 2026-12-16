@@ -63,8 +63,10 @@ function countryFlags(): Plugin {
 		name: 'country-flags',
 		configureServer(server): void {
 			server.middlewares.use('/flags', (req, res, next) => {
-				const file = path.join(flagsDir, req.url || '');
-				if (fs.existsSync(file)) {
+				// Only a plain flag file name is served. A path in the address ("/flags/../../file") would otherwise read any file on the machine.
+				const name = /^\/([a-z0-9-]+\.svg)(?:\?.*)?$/.exec(req.url ?? '')?.[1];
+				const file = name ? path.join(flagsDir, name) : undefined;
+				if (file && fs.existsSync(file)) {
 					res.setHeader('Content-Type', 'image/svg+xml');
 					fs.createReadStream(file).pipe(res);
 				} else next();
@@ -116,8 +118,11 @@ export default defineConfig({
 				followRedirects: false,
 			},
 		},
+		// Only the frontend, the code shared with the backend and the installed packages may be served. The repository root holds the
+		// GitHub token (.secret_git), which Vite's own list of forbidden files does not cover; the list below repeats Vite's defaults and adds it.
 		fs: {
-			allow: [__dirname, path.resolve(__dirname, '..')],
+			allow: [__dirname, path.resolve(__dirname, '../shared'), path.resolve(__dirname, '../node_modules')],
+			deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**', '.secret*', '**/.vscode/**'],
 		},
 		watch: {
 			usePolling: true,
