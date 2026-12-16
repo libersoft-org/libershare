@@ -77,6 +77,7 @@ describe('media bytes over HTTP', () => {
 			const response = await t.get(range);
 			expect(response.status).toBe(206);
 			expect(response.headers.get('content-range')).toBe(contentRange);
+			expect(response.headers.get('connection')).toBe(range.endsWith('-') ? 'close' : null);
 			expect(response.headers.get('content-length')).toBe(String(body.length));
 			expect(await response.text()).toBe(body);
 		}

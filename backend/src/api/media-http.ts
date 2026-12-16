@@ -59,7 +59,14 @@ export async function mediaResponse(req: Request, sessionID: string, sessions: M
 		return new Response(null, { status: 416, headers: { ...common, 'Content-Range': `bytes */${size}` } });
 	}
 	if (!range.open) range.end = Math.min(range.end, range.start + limit - 1);
-	const headers = { ...common, 'Content-Length': String(range.end - range.start + 1), ...(range.partial ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}) };
+	const headers = {
+		...common,
+		// On seek, FFmpeg on Windows can try to reuse a connection with an unread response.
+		// Give the next seek a fresh connection, but allow reuse for bounded reads.
+		...(range.open && req.method === 'GET' ? { Connection: 'close' } : {}),
+		'Content-Length': String(range.end - range.start + 1),
+		...(range.partial ? { 'Content-Range': `bytes ${range.start}-${range.end}/${size}` } : {}),
+	};
 	const status = range.partial ? 206 : 200;
 	if (req.method === 'HEAD') {
 		sessions.keepalive(sessionID);
