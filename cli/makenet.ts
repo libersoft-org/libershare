@@ -26,14 +26,14 @@ function showHelp(): void {
 	console.log('  --help                   Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
-	console.log('  /ip4/192.168.0.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N');
+	console.log('  /ip4/192.0.2.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N');
 	console.log('  /dns4/bootstrap.example.com/tcp/7070/p2p/QmU3vQnXwYp7zRfKjLmN9BcDeTpRsWxYvZqNmLkJhGfTxP');
 	console.log('  /ip6/fd00::1/tcp/5050/p2p/QmV9wRyYzP8bNcMjDkLqTnWsXvZpRmLkJhGfTxPuOnXwYq');
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makenet.sh --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
-	console.log('  ./makenet.sh --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
-	console.log('  ./makenet.sh --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [ID].lishnet');
+	console.log('  ./makenet.sh --name "Open source network" --bootstrap "/ip4/192.0.2.10/tcp/9090/p2p/Qm..."');
+	console.log('  ./makenet.sh --name "Research network" --bootstrap "/ip4/192.0.2.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.0.2.11/tcp/7070/p2p/Qm..." --description "Private research network"');
+	console.log('  ./makenet.sh --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.0.2.10/tcp/9090/p2p/Qm..." --output [ID].lishnet');
 }
 
 function parseArgs(args: string[]): IArgs {
