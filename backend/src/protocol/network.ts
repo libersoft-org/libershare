@@ -1,13 +1,14 @@
 import { relayPeerIDs } from './relay-peer-ids.ts';
 import { createLibp2p } from 'libp2p';
 import { Mutex } from 'async-mutex';
+import sodium from 'libsodium-wrappers';
 import { KEEP_ALIVE } from '@libp2p/interface';
 import { SqliteDatastore } from './datastore.ts';
 import { privateKeyToProtobuf } from '@libp2p/crypto/keys';
 import { loadOrCreatePrivateKey, writeIdentityKey as writeIdentityKeyToDatastore, clearIdentityKey as clearIdentityKeyFromDatastore, clearDatastore as clearDatastoreDir, clearPeerstoreOnly } from './identity-store.ts';
 import { type Libp2p } from 'libp2p';
 import { type PeerId as PeerID, type PrivateKey, type Stream } from '@libp2p/interface';
-import { peerIdFromString as peerIDFromString } from '@libp2p/peer-id';
+import { peerIdFromPrivateKey, peerIdFromString as peerIDFromString } from '@libp2p/peer-id';
 import { join } from 'path';
 import { trace } from '../logger.ts';
 import { DataServer } from '../lish/data-server.ts';
@@ -17,7 +18,7 @@ import { LISH_PROTOCOL, handleLISHProtocol } from './lish-protocol.ts';
 import { buildLibp2pConfig, PEERSTORE_MAX_PEER_AGE_MS } from './network-config.ts';
 import { effectiveNetworkConfig, type EffectiveNetworkConfig } from './network-settings.ts';
 import { type WantMessage } from './downloader.ts';
-import { lishTopic, LISH_TOPIC_PREFIX } from './constants.ts';
+import { CATALOG_PROTOCOL, CATALOG_REPORT_PROTOCOL, lishTopic, LISH_TOPIC_PREFIX } from './constants.ts';
 import { getLocalCidrs, shouldDenyDial } from './address-filter.ts';
 import { canonicalMultiaddr, extractDestinationPeerID } from './multiaddr-utils.ts';
 import { CodedError, ErrorCodes, type ILISH, type NetworkNodeInfo, type PeerConnectionInfo, type IMeshHealth, type BootstrapStatus, type BootstrapPeerDialStatus, type BootstrapPeerOrigin } from '@shared';
@@ -82,6 +83,18 @@ interface PubsubEvent {
  * used for per-source rate-limiting in handleWant.
  */
 type TopicHandler = (data: Record<string, any>, from?: string) => void;
+
+/**
+ * What the network catalog needs from the node: its inbound protocol streams and the catalog
+ * messages of each lishnet topic, with the peer that forwarded them (the publisher may be far away,
+ * and rate limits must charge the neighbour that actually sent the bytes).
+ */
+export interface CatalogNetworkHooks {
+	onStream(stream: Stream, remotePeer: string, signal: AbortSignal): Promise<void>;
+	/** An inbound stream of the report protocol; one encrypted report per stream. */
+	onReportStream(stream: Stream, remotePeer: string, signal: AbortSignal): Promise<void>;
+	onGossip(networkID: string, message: Record<string, unknown>, publisher: string | undefined, forwarder: string | undefined): void;
+}
 const AUTODIAL_WORKAROUND = true;
 /** Minimum interval between two `have` responses sent to the same peer for the same LISH. */
 const WANT_RESPONSE_COOLDOWN_MS = 60_000;
@@ -483,6 +496,12 @@ export class Network {
 
 	// Topic handlers: topic -> Set of handler functions
 	private topicHandlers: Map<string, Set<TopicHandler>> = new Map();
+	/** The catalog's view of this node, installed once; survives restarts like the LISH handlers. */
+	private catalogHooks: CatalogNetworkHooks | null = null;
+	/** Forwarding neighbour of each delivered pubsub message, recorded by `gossipsub:message`. */
+	private readonly messageForwarders = new WeakMap<object, string>();
+	/** Forwarder of the message being dispatched right now (dispatch is synchronous). */
+	private dispatchingForwarder: string | undefined;
 
 	/**
 	 * Per-topic timestamp of the last mesh churn (GRAFT or PRUNE on that topic).
@@ -967,6 +986,8 @@ export class Network {
 		// Register lish protocol handler
 		await this.node.handle(LISH_PROTOCOL, (data: any) => this.handleInboundLISHProtocol(data), { runOnLimitedConnection: true });
 		console.log(`✓ Registered ${LISH_PROTOCOL} protocol handler`);
+		await this.node.handle(CATALOG_PROTOCOL, (data: any, connection?: any) => this.handleInboundCatalogProtocol(data, connection, false), { runOnLimitedConnection: true });
+		await this.node.handle(CATALOG_REPORT_PROTOCOL, (data: any, connection?: any) => this.handleInboundCatalogProtocol(data, connection, true), { runOnLimitedConnection: true });
 
 		// DHT removed; only bootstrap + gossipsub for discovery
 
@@ -1322,9 +1343,35 @@ export class Network {
 	}
 
 	private setupPubsubDispatch(): void {
+		// Emitted right before 'message' for the same message object, with the forwarding peer.
+		this.addListener(this.pubsub!, 'gossipsub:message', (evt: any) => {
+			const forwarder = evt.detail?.propagationSource?.toString?.();
+			if (evt.detail?.msg && forwarder) this.messageForwarders.set(evt.detail.msg, forwarder);
+		});
 		this.addListener(this.pubsub!, 'message', (evt: any) => {
 			this.handleMessage(evt.detail);
 		});
+	}
+
+	/** Install the network catalog's hooks; inbound catalog streams are refused until then. */
+	setCatalogHooks(hooks: CatalogNetworkHooks | null): void {
+		this.catalogHooks = hooks;
+	}
+
+	/** Hand an inbound catalog or report stream to the catalog under the same admission gate as LISH streams. */
+	private handleInboundCatalogProtocol(data: any, connection: any, report: boolean): void {
+		// libp2p hands the stream and its connection as two arguments; older shapes wrap both.
+		const stream = (data.stream ?? data) as Stream;
+		const remotePeer = (connection ?? data.connection)?.remotePeer?.toString?.();
+		const hooks = this.catalogHooks;
+		const signal = this.lishProtocolAbort.signal;
+		if (!hooks || !remotePeer || this.lishProtocolAdmissionClosed || signal.aborted) {
+			try {
+				stream.abort(new Error('catalog protocol admission is closed'));
+			} catch {}
+			return;
+		}
+		(report ? hooks.onReportStream : hooks.onStream)(stream, remotePeer, signal).catch(error => trace(`[NET] catalog stream from ${remotePeer.slice(0, 12)} failed: ${error?.message ?? error}`));
 	}
 
 	/**
@@ -3656,6 +3703,8 @@ export class Network {
 					});
 				} else if (data['type'] === 'searchLishs') {
 					if (!this.lishProtocolAdmissionClosed) this.lishHandlers.dispatchSearch(data as SearchLishsMessage, networkID, from);
+				} else if (data['type'] === 'catalog_event') {
+					if (!this.lishProtocolAdmissionClosed) this.catalogHooks?.onGossip(networkID, data, from, this.dispatchingForwarder);
 				}
 			};
 			// One handler per topic, replacing rather than joining any earlier one. The set is
@@ -3830,7 +3879,12 @@ export class Network {
 
 			// Dispatch to registered topic handlers
 			const handlers = this.topicHandlers.get(topic);
-			if (handlers) for (const handler of handlers) handler(message, from);
+			this.dispatchingForwarder = this.messageForwarders.get(msgEvent);
+			try {
+				if (handlers) for (const handler of handlers) handler(message, from);
+			} finally {
+				this.dispatchingForwarder = undefined;
+			}
 		} catch (error) {
 			console.error('Error in handleMessage:', error);
 		}
@@ -3950,6 +4004,34 @@ export class Network {
 		if (!key) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
 		if (key.type !== 'Ed25519') throw new CodedError(ErrorCodes.LISH_SIGNING_UNSUPPORTED_KEY, key.type);
 		return key;
+	}
+
+	/**
+	 * Sign bytes that name their signer (catalog events, network definitions) with the node
+	 * identity. `bytesFor` gets the signing Peer ID, so the bytes and the key always match. Same rules as
+	 * {@link signManifest}: a running node and an Ed25519 key, captured once so a concurrent
+	 * identity swap cannot sign with one key and report another. The private key never leaves.
+	 */
+	async signAsNode(bytesFor: (author: string) => Uint8Array): Promise<{ author: string; signature: Uint8Array }> {
+		const key = this.signingKey();
+		const author = peerIdFromPrivateKey(key).toString();
+		return { author, signature: await key.sign(bytesFor(author)) };
+	}
+
+	/**
+	 * Open a sealed box (libsodium `crypto_box_seal`) addressed to this node's Ed25519 identity, as
+	 * used for catalog reports. The private key stays here; only the plaintext leaves. Throws when
+	 * the box was not sealed for this node.
+	 */
+	async unsealAsNode(sealed: Uint8Array): Promise<Uint8Array> {
+		const key = this.signingKey();
+		await sodium.ready;
+		const secret = sodium.crypto_sign_ed25519_sk_to_curve25519(key.raw);
+		try {
+			return sodium.crypto_box_seal_open(sealed, sodium.crypto_sign_ed25519_pk_to_curve25519(key.publicKey.raw), secret);
+		} finally {
+			sodium.memzero(secret);
+		}
 	}
 
 	/**

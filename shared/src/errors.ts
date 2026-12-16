@@ -28,6 +28,11 @@ const errorCodes = [
 	'LISH_CREATE_CANCELLED',
 	'LISH_INVALID_SIGNATURE',
 	'LISH_PUBLISHER_MISMATCH',
+	// This LISH ID was already used here with another manifest (on this node outside any library,
+	// or in this network's library); an ID never carries other content there, not even after a delete.
+	'LISH_ID_CONFLICT',
+	// A LISH with this ID is stored on this node with other content; one ID holds one LISH.
+	'LISH_ID_STORED_CONFLICT',
 	'LISH_ID_MISMATCH',
 	'LISH_UNSIGNED',
 	'LISH_CONFIRMATION_EXPIRED',
@@ -48,6 +53,8 @@ const errorCodes = [
 	'NO_VALID_NETWORKS',
 	'NETWORK_NOT_STARTED',
 	'NETWORK_PORT_IN_USE',
+	// The network ID does not follow from the definition's owner and salt.
+	'NETWORK_ID_MISMATCH',
 
 	// Host network configuration (Settings -> Network). Distinct from the LISH
 	// network codes above: these are about the operating system's own interfaces.
@@ -72,6 +79,39 @@ const errorCodes = [
 	'PEER_LISTING_NOT_AUTHORIZED',
 	'PEER_LIST_TOO_LARGE',
 	'PEER_MANIFEST_TOO_LARGE',
+
+	// Catalog (shared network library)
+	'CATALOG_INVALID_EVENT',
+	'CATALOG_INVALID_SIGNATURE',
+	// The network has no catalog on this node: unknown, untrusted or not joined.
+	'CATALOG_NOT_FOUND',
+	// Writes wait until the whole log of at least one peer is loaded and was compared recently.
+	'CATALOG_NOT_LOADED',
+	// None of this node's live roles allows the change (or the change would be invalid in the replay).
+	'CATALOG_NOT_ALLOWED',
+	// An item with this LISH ID is already in the library.
+	'CATALOG_ITEM_EXISTS',
+	// This LISH ID was used for another manifest; an ID never carries other content.
+	'CATALOG_ID_USED',
+	// The LISH is unsigned under an ID only signing makes: its signature was taken off, and a library takes no such copy.
+	'CATALOG_SIGNATURE_REMOVED',
+	'CATALOG_ITEM_NOT_FOUND',
+	// The disk is below the catalog's free-space floor or the catalog reached its safety cap.
+	'CATALOG_FULL',
+	// The catalog hit a local limit and may miss revocations: its content is not served until it is unlocked or reset.
+	'CATALOG_LOCKED',
+	// An uploaded image is empty, too large or carries an invalid MIME type or dimensions.
+	'CATALOG_IMAGE_INVALID',
+	// No live item of the library refers to this image, or no peer delivered it intact.
+	'CATALOG_IMAGE_NOT_FOUND',
+	// An uploaded image is not PNG, JPEG, GIF, WebP or BMP by its bytes, the formats every WebView shows.
+	'CATALOG_IMAGE_UNSUPPORTED',
+	// The library has no live custom category with this ID.
+	'CATALOG_CATEGORY_NOT_FOUND',
+	// Nobody but this node holds a role that receives reports, so there is no one to send to.
+	'CATALOG_NO_REPORT_RECIPIENT',
+	// This node already sent as many undelivered reports as it may keep.
+	'CATALOG_REPORT_QUEUE_FULL',
 
 	// Downloader
 	'DOWNLOADER_NOT_INITIALIZED',

@@ -58,15 +58,16 @@ describe('addLISH keeps the stored publisher', () => {
 		expect(() => addLISH(db, manifest() as IStoredLISH, { requireNew: true })).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_ALREADY_EXISTS }));
 	});
 
-	it('replaces every collection of a signed body, so the reloaded body still verifies', async () => {
+	it('refuses a signed body that changes the collections of the same ID, so the stored body still verifies', async () => {
 		const { directories: _d, ...withoutCollections } = manifest();
 		for (const replacement of [withoutCollections, { ...withoutCollections, directories: [] }]) {
 			const db = createTestDB();
 			addLISH(db, (await sign(manifest({ directories: [{ path: 'old' }] }), keyA)) as IStoredLISH);
-			addLISH(db, (await sign(replacement as ILISH, keyA)) as IStoredLISH);
+			const signed = (await sign(replacement as ILISH, keyA)) as IStoredLISH;
+			expect(() => addLISH(db, signed)).toThrow(expect.objectContaining({ code: ErrorCodes.LISH_ID_STORED_CONFLICT }));
 			const stored = getLISH(db, ID)!;
-			expect(stored.directories ?? []).toEqual([]);
-			// Rebuilt from the rows: stale directories would change the signed bytes.
+			expect(stored.directories).toEqual([{ path: 'old' }]);
+			// Rebuilt from the rows: the refused body left the stored one as it was signed.
 			expect(await ManifestAdmission.check(stored)).toEqual(VERIFIED);
 		}
 	});

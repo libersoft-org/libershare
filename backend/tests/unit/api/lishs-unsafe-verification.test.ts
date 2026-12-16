@@ -71,7 +71,7 @@ test('import refuses a linked derived root without deleting the overwritten reco
 	const db = openDatabase(base);
 	const data = new DataServer(db);
 	const id = 'existing-import';
-	const old = { id, name: 'Original', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256' as const, directory: outside };
+	const old = { id, name: 'Dataset', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256' as const, directory: outside };
 	data.add(old);
 	const handlers = initLISHsHandlers(
 		data,
@@ -80,8 +80,8 @@ test('import refuses a linked derived root without deleting the overwritten reco
 		await Settings.create(base)
 	);
 	try {
-		await expect(handlers.importFromJSON({ json: JSON.stringify({ ...old, name: 'Dataset' }), downloadPath: destination, overwrite: true, acceptUnverified: true })).rejects.toMatchObject({ code: 'LISH_UNSAFE_PATH' });
-		expect(data.get(id)?.name).toBe('Original');
+		await expect(handlers.importFromJSON({ json: JSON.stringify(old), downloadPath: destination, overwrite: true, acceptUnverified: true })).rejects.toMatchObject({ code: 'LISH_UNSAFE_PATH' });
+		expect(data.get(id)?.directory).toBe(outside);
 		expect(await readFile(join(outside, 'sentinel'), 'utf8')).toBe('safe');
 	} finally {
 		await handlers.stopVerifyAll();

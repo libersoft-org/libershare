@@ -1,5 +1,15 @@
+<script lang="ts" module>
+	import { type ICatalogItem } from '@shared';
+	/** One tile of the library grid. */
+	export interface LibraryListItem {
+		id: string;
+		title: string;
+		item: ICatalogItem;
+	}
+</script>
+
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { createNavArea, type NavPos, type NavItem } from '../../scripts/navArea.svelte.ts';
 	import { createSubPage } from '../../scripts/subPage.svelte.ts';
@@ -10,11 +20,11 @@
 		areaID: string;
 		position: Position;
 		title: string;
-		items: { id: number; title: string }[];
+		items: LibraryListItem[];
 		onBack?: (() => void) | undefined;
 	}
 	let { areaID, position, title, items, onBack }: Props = $props();
-	let selectedItem = $state<{ id: number; title: string } | null>(null);
+	let selectedItem = $state<LibraryListItem | null>(null);
 	let itemElements: HTMLElement[] = $state([]);
 
 	function getItemPos(index: number): NavPos {
@@ -24,7 +34,7 @@
 
 	function openItem(index: number): void {
 		selectedItem = items[index]!;
-		detailSubPage.enter(items[index]!.title);
+		detailSubPage.enter(items[index]!.title, closeDetail);
 	}
 
 	async function closeDetail(): Promise<void> {
@@ -44,20 +54,26 @@
 		},
 	}));
 	const detailSubPage = createSubPage(navHandle, () => areaID);
+	onDestroy(detailSubPage.dispose);
 
-	onMount(() => {
-		const cleanups = items.map((_, idx) => {
-			const item: NavItem = {
-				get pos(): NavPos {
-					return getItemPos(idx);
-				},
-				get el(): HTMLElement | undefined {
-					return itemElements[idx];
-				},
-				onConfirm: (): void => openItem(idx),
-			};
-			return navHandle.controller.register(item);
-		});
+	// Items arrive and change after mount (search, library updates): register them again each time.
+	// Only the list is a dependency; registering writes navigation state the effect must not track.
+	$effect(() => {
+		const count = items.length;
+		const cleanups = untrack(() =>
+			Array.from({ length: count }, (_, idx) => {
+				const item: NavItem = {
+					get pos(): NavPos {
+						return getItemPos(idx);
+					},
+					get el(): HTMLElement | undefined {
+						return itemElements[idx];
+					},
+					onConfirm: (): void => openItem(idx),
+				};
+				return navHandle.controller.register(item);
+			})
+		);
 		return () => cleanups.forEach(c => c());
 	});
 </script>
@@ -98,11 +114,11 @@
 </style>
 
 {#if selectedItem}
-	<Product {areaID} category={title} itemTitle={selectedItem.title} itemID={selectedItem.id} onBack={() => void closeDetail()} />
+	<Product {areaID} category={title} item={selectedItem.item} onBack={() => void closeDetail()} />
 {:else}
 	<div class="items">
 		{#each items as item, index (item.id)}
-			<ProductsItem bind:el={itemElements[index]} title={item.title} image="https://picsum.photos/seed/{item.id}/400/225" isGamepadHovered={navHandle.controller.isSelected(getItemPos(index))} isAPressed={navHandle.controller.isPressed(getItemPos(index))} />
+			<ProductsItem bind:el={itemElements[index]} title={item.title} item={item.item} isGamepadHovered={navHandle.controller.isSelected(getItemPos(index))} isAPressed={navHandle.controller.isPressed(getItemPos(index))} />
 		{/each}
 	</div>
 {/if}

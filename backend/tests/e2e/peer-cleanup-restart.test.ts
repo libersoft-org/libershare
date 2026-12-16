@@ -147,8 +147,9 @@ describe('peer cleanup across a process restart', () => {
 		const a = node('settings', free(), free());
 		await ready(a);
 		const ac = await client(a.apiPort);
-		const networkID = crypto.randomUUID();
-		expect((await ac.call('lishnets.add', { network: { networkID, name: 'Settings test', description: '', bootstrapPeers: [], created: new Date().toISOString(), enabled: true } })).error).toBeUndefined();
+		const created = await ac.call('lishnets.create', { network: { name: 'Settings test', description: '', bootstrapPeers: [] }, enabled: true });
+		expect(created.error).toBeUndefined();
+		const networkID: string = created.result.networkID;
 		const originalIdentity = (await ac.call('lishnets.getNodeInfo')).result.peerID;
 		const starts = () => a.log().split('Node started').length - 1;
 		const before = starts();
@@ -177,13 +178,12 @@ describe('peer cleanup across a process restart', () => {
 	}, 120_000);
 
 	it('removes the peers of a lishnet whose leave never ran before the node starts again', async () => {
-		const NET = crypto.randomUUID();
-		const network = (bootstrapPeers: string[]) => ({ network: { networkID: NET, name: 'live-291', description: '', bootstrapPeers, created: new Date().toISOString(), enabled: true } });
-
 		const b = node('b', free(), free());
 		await ready(b);
 		const bc = await client(b.apiPort);
-		await bc.call('lishnets.add', network([]));
+		// b founds the network; a joins it with b as its own, unsigned bootstrap peer.
+		const { result: definition } = await bc.call('lishnets.create', { network: { name: 'live-291', description: '', bootstrapPeers: [] }, enabled: true });
+		const NET: string = definition.networkID;
 		const info = (await bc.call('lishnets.getNodeInfo')).result;
 		expect(typeof info?.peerID).toBe('string');
 		// The test chose this bound port; a public address may not be advertised until verified.
@@ -192,7 +192,7 @@ describe('peer cleanup across a process restart', () => {
 		const a = node('a', free(), free());
 		await ready(a);
 		const ac = await client(a.apiPort);
-		await ac.call('lishnets.add', network([bootstrap]));
+		await ac.call('lishnets.add', { network: { ...definition, enabled: true, bootstrapPeers: [bootstrap] } });
 		let connected = 0;
 		for (let i = 0; i < 80 && connected < 1; i++) {
 			connected = (await ac.call('lishnets.getStatus', { networkID: NET })).result?.connected ?? 0;

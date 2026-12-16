@@ -10,6 +10,7 @@
 	import { navigateTo } from '../../scripts/navigation.ts';
 	import { api } from '../../scripts/api.ts';
 	import { refreshNodeInfo } from '../../scripts/networks.ts';
+	import { ownedNetworkNames } from '../../scripts/catalog.ts';
 	import { type NetworkNodeInfo } from '@shared';
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
@@ -41,6 +42,10 @@
 	}
 
 	void loadNodeInfo();
+	let owned = $state<string[]>([]);
+	void ownedNetworkNames()
+		.then(names => (owned = names))
+		.catch(() => {});
 
 	const navHandle = createNavArea(() => ({ areaID, position, onBack, activate: true }));
 	const exportSubPage = createSubPage(navHandle, () => areaID);
@@ -113,6 +118,9 @@
 			<Button icon="/img/restart.svg" label={$t('settings.identity.regenerate')} disabled={busy} onConfirm={askRegenerate} />
 		</ButtonBar>
 		<div class="container">
+			{#if owned.length > 0}
+				<Alert type="warning" message={tt('settings.identity.founderWarning', { networks: owned.join(', ') })} />
+			{/if}
 			{#if errorMessage}
 				<Alert type="error" message={errorMessage} />
 			{/if}

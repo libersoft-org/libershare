@@ -9,7 +9,6 @@
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
-	import SwitchRow from '../../components/Switch/SwitchRow.svelte';
 	interface Props {
 		areaID: string;
 		position?: Position | undefined;
@@ -21,19 +20,19 @@
 	let name = $state(untrack(() => network?.name ?? ''));
 	let description = $state(untrack(() => network?.description ?? ''));
 	let isEditing = $derived(network !== null);
-	let autoGenerateID = $state(untrack(() => !network));
-	let networkID = $state(untrack(() => network?.id ?? ''));
+	// The ID is derived from the owner and a random salt by the backend, so it is never typed in.
+	let networkID = untrack(() => network?.id ?? '');
 	let bootstrapServers = $state<string[]>(untrack(() => (network?.bootstrapServers?.length ? [...network.bootstrapServers] : [''])));
 	let submitted = $state(false);
-	let errorMessage = $derived(!name.trim() ? $t('settings.lishNetwork.errorNameRequired') : !autoGenerateID && !networkID.trim() ? $t('settings.lishNetwork.errorNetworkIDRequired') : '');
+	let errorMessage = $derived(!name.trim() ? $t('settings.lishNetwork.errorNameRequired') : '');
 	let showError = $derived(submitted && errorMessage);
-	let bootstrapOffset = $derived(isEditing ? 3 : 4);
+	const bootstrapOffset = 2;
 
 	function handleSave(): void {
 		submitted = true;
 		if (!errorMessage) {
 			onSave?.({
-				id: autoGenerateID ? '' : networkID,
+				id: networkID,
 				name,
 				description,
 				bootstrapServers: bootstrapServers.filter(s => s.trim() !== ''),
@@ -47,11 +46,6 @@
 
 	function removeBootstrapServer(index: number): void {
 		bootstrapServers = bootstrapServers.filter((_, i) => i !== index);
-	}
-
-	function toggleAutoGenerateID(): void {
-		autoGenerateID = !autoGenerateID;
-		if (autoGenerateID) networkID = '';
 	}
 
 	createNavArea(() => ({ areaID, position, onBack, activate: true }));
@@ -98,18 +92,9 @@
 		<div role="group" data-mouse-activate-area={areaID}>
 			<Input bind:value={description} label={$t('common.description')} multiline rows={4} position={[0, 1]} />
 		</div>
-		{#if !isEditing}
-			<div role="group" data-mouse-activate-area={areaID}>
-				<SwitchRow label={$t('settings.lishNetwork.autoGenerate') + ':'} checked={autoGenerateID} position={[0, 2]} onToggle={toggleAutoGenerateID} />
-			</div>
-			{#key autoGenerateID}
-				<div role="group" data-mouse-activate-area={areaID}>
-					<Input bind:value={networkID} label={$t('settings.lishNetwork.networkID')} position={autoGenerateID ? undefined : [0, 3]} disabled={autoGenerateID} />
-				</div>
-			{/key}
-		{:else}
-			<div role="group" data-mouse-activate-area={areaID}>
-				<Input bind:value={networkID} label={$t('settings.lishNetwork.networkID')} position={[0, 2]} />
+		{#if isEditing}
+			<div role="group">
+				<Input value={networkID} label={$t('settings.lishNetwork.networkID')} disabled />
 			</div>
 		{/if}
 		<div class="label">{$t('settings.lishNetwork.bootstrapServers')}:</div>

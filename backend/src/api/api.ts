@@ -5,10 +5,16 @@ import { type DataServer } from '../lish/data-server.ts';
 import { type Networks } from '../lishnet/lishnets.ts';
 import type { PeerCountEntry } from '../protocol/network.ts';
 import { type Settings } from '../settings.ts';
-import { CodedError, type ErrorCode, ErrorCodes, MAX_API_MESSAGE_SIZE, MAX_UPLOAD_CHUNK_SIZE, formatBytes, type NetworkStateInfo, type SystemTimeStatus } from '@shared';
+import { CodedError, type ErrorCode, ErrorCodes, productName, MAX_API_MESSAGE_SIZE, MAX_UPLOAD_CHUNK_SIZE, formatBytes, type NetworkStateInfo, type SystemTimeStatus } from '@shared';
 import { unsubscribeAllPeers } from '../protocol/peer-tracker.ts';
 import { initSettingsHandlers } from './settings.ts';
 import { initLISHnetsHandlers } from './lishnets.ts';
+import { initCatalogHandlers } from './catalog.ts';
+import { withLISHClient } from '../protocol/lish-client-session.ts';
+import { CatalogService } from '../catalog/catalog-service.ts';
+import { catalogLimits } from '../catalog/catalog-limits.ts';
+import { getDatabase } from '../db/database.ts';
+import { statfs } from 'node:fs/promises';
 import { initIdentityHandlers } from './identity.ts';
 import { initDatasetsHandlers } from './datasets.ts';
 import { initFsHandlers } from './fs.ts';
@@ -21,7 +27,7 @@ import { initEventsHandlers } from './events.ts';
 import { initSystemHandlers, restrictNetworkCapabilities } from './system.ts';
 import { createTimeApiHandlers, timeStatusForClient } from './system-time.ts';
 import { initRelayHandlers } from './relay.ts';
-import { initSearchManager } from './search.ts';
+import { findLISHHolder, initSearchManager } from './search.ts';
 import { buildFactoryResetHandler } from './factory-reset-orchestrator.ts';
 import { NetworkRestartManager } from './network-restart.ts';
 import { applyNetworkLimits } from '../protocol/network-limits.ts';
@@ -284,6 +290,8 @@ export class APIServer {
 	private readonly dataServer: DataServer;
 	private readonly networks: Networks;
 	private readonly _upload: ReturnType<typeof initUploadHandlers>;
+	/** Replication and local writes of network catalogs; started by {@link startCatalog}. */
+	readonly catalog: CatalogService;
 	/**
 	 * Serialises parsing an import, however the file arrived. Parsing is where the
 	 * memory actually goes: the file is held as a buffer, decompressed into a
@@ -349,6 +357,36 @@ export class APIServer {
 			() => this.networks.getNetwork().assertCanSign()
 		);
 		const _lishnets = initLISHnetsHandlers(this.networks, this.dataServer, broadcastFn, this.settings, _lishs.importManifestAdmitted, _lishs.runMutation, this.peerReadAbort.signal);
+		this.catalog = new CatalogService({
+			db: getDatabase(),
+			getNetwork: () => this.networks.getNetwork(),
+			networks: this.networks,
+			freeDiskBytes: async () => {
+				const space = await statfs(dataDir);
+				return space.bavail * space.bsize;
+			},
+			emit: broadcastFn,
+			limits: () => catalogLimits(this.settings.get('catalog')),
+		});
+		const _catalog = initCatalogHandlers({
+			db: getDatabase(),
+			service: this.catalog,
+			getLISH: lishID => this.dataServer.get(lishID),
+			localPeerID: () => this.networks.getNetwork().getNodeInfo()?.peerID,
+			assertLishIDFree: (lishID, manifestHash, scope) => this.dataServer.assertLishIDFree(lishID, manifestHash, scope),
+			topicPeers: networkID => this.networks.getTopicPeers(networkID),
+			findHolder: (networkID, lishID, tryHolder) => findLISHHolder(this.networks.getRunningNetwork(), networkID, lishID, tryHolder),
+			fetchManifest: (peerID, lishID, expectedPublisher) => withLISHClient(this.networks.getRunningNetwork(), peerID, this.peerReadAbort.signal, client => client.requestManifest(lishID, undefined, expectedPublisher)),
+			importForDownload: (manifest, expectedPublisher, scope) =>
+				_lishs.runMutation(() =>
+					_lishs.importManifestAdmitted(manifest, this.settings.get('storage.downloadPath') ?? `~/${productName}/finished/`, {
+						enableSharing: this.settings.get('network.autoStartSharing') ?? true,
+						enableDownloading: true,
+						expectedPublisher,
+						catalog: { networkID: scope, get: _catalog.get },
+					})
+				),
+		});
 		const _identity = initIdentityHandlers(this.networks);
 		const _transfer = initTransferHandlers(this.networks, this.dataServer, this.dataDir, emitTo, broadcastFn, this.settings, _lishs.startVerification, _lishs.finalizeDownloadAdmitted);
 		// After the transfer handlers: a finished verification resumes the LISH's download through them.
@@ -463,6 +501,30 @@ export class APIServer {
 			'lishnets.get': _lishnets.get,
 			'lishnets.exists': _lishnets.exists,
 			'lishnets.add': _lishnets.add,
+			'lishnets.create': _lishnets.create,
+			'catalog.status': _catalog.status,
+			'catalog.list': _catalog.list,
+			'catalog.get': _catalog.get,
+			'catalog.roles': _catalog.roles,
+			'catalog.categories': _catalog.categories,
+			'catalog.createCategory': _catalog.createCategory,
+			'catalog.renameCategory': _catalog.renameCategory,
+			'catalog.deleteCategory': _catalog.deleteCategory,
+			'catalog.add': _catalog.add,
+			'catalog.update': _catalog.update,
+			'catalog.delete': _catalog.delete,
+			'catalog.grant': _catalog.grant,
+			'catalog.revoke': _catalog.revoke,
+			'catalog.renounce': _catalog.renounce,
+			'catalog.report': _catalog.report,
+			'catalog.reports': _catalog.reports,
+			'catalog.compare': _catalog.compare,
+			'catalog.rebuild': _catalog.rebuild,
+			'catalog.unlock': _catalog.unlock,
+			'catalog.reset': _catalog.reset,
+			'catalog.download': _catalog.download,
+			'catalog.addImage': _catalog.addImage,
+			'catalog.image': _catalog.image,
 			'lishnets.update': _lishnets.update,
 			'lishnets.delete': _lishnets.delete,
 			'lishnets.addIfNotExists': _lishnets.addIfNotExists,
@@ -688,13 +750,29 @@ export class APIServer {
 	 * admitted can touch the database any more; rejects when something did not stop, in which
 	 * case the caller must not close the database. Repeated calls share one result.
 	 */
+	/**
+	 * Start following the catalogs of joined networks, once the networks are up. Inbound catalog
+	 * streams and gossip reach the catalog only from here on.
+	 */
+	startCatalog(): void {
+		this.networks.getNetwork().setCatalogHooks({
+			onStream: (stream, remotePeer, signal) => this.catalog.serve(stream, remotePeer, signal),
+			onReportStream: (stream, remotePeer, signal) => this.catalog.reports.serve(stream, remotePeer, signal),
+			onGossip: (networkID, message, _publisher, forwarder) => this.catalog.onGossip(networkID, message, forwarder),
+		});
+		this.catalog.start();
+	}
+
 	stop(): Promise<void> {
 		if (!this.stopping) {
+			// Fixtures that build the server from its prototype have no catalog. Its rounds end
+			// before the drain finishes, so none of them writes after the database is closed.
+			const catalogStopped = this.catalog?.stop() ?? Promise.resolve();
 			this.accepting = false;
 			this.stdio?.beginShutdown();
 			this.peerReadAbort.abort(new Error(SHUTTING_DOWN));
 			this.networks.getNetwork().cancelRunOperations(true);
-			this.stopping = drainForShutdown(this.shutdownDeps);
+			this.stopping = Promise.all([catalogStopped, drainForShutdown(this.shutdownDeps)]).then(() => undefined);
 		}
 		return this.stopping;
 	}

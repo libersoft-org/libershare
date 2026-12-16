@@ -8,6 +8,7 @@ import { Networks } from '../../../src/lishnet/lishnets.ts';
 import { initLISHnetsTables, addLISHnet, lishnetExists } from '../../../src/db/lishnets.ts';
 import { lishTopic } from '../../../src/protocol/constants.ts';
 import { installBootstrapRegistry } from '../helpers/bootstrap-registry.ts';
+import { testNetwork, testNetworkID } from '../helpers/test-network.ts';
 
 /**
  * Reconciliation of the two independent "do not dial this peer" mechanisms that
@@ -27,7 +28,8 @@ import { installBootstrapRegistry } from '../helpers/bootstrap-registry.ts';
 
 const LEFT_PEER = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 const DEAD_PEER = '12D3KooWSHj3RRbBueoTHUJnWNfMTLJyRSyxsDcQ9NqPRTBGWZBP';
-const NET = 'net-a';
+const NET = testNetworkID('net-a');
+const NET_KEEP = testNetworkID('net-keep');
 const EVICT_MIN_MS = 30 * 60_000;
 const EVICT_FAILS = 6;
 const QUARANTINE_MS = 30 * 60_000;
@@ -553,7 +555,7 @@ describe('Networks.delete — suppression entries outlive the lishnet that keyed
 	function makeNetworksWithDB(clearedFor: string[], heldLock: boolean[] = []) {
 		const db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'Test', description: '', enabled: true, bootstrapPeers: [] } as any);
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'Test', enabled: true }));
 		const networks = new Networks(db, '.', {} as never, {} as never);
 		(networks as any).db = db;
 		(networks as any).joinedNetworks = new Set([NET]);
@@ -609,9 +611,9 @@ describe('Networks.delete — suppression entries outlive the lishnet that keyed
 		// so no rejoin can ever present the key that would release it.
 		const clearedFor: string[] = [];
 		const { networks, db } = makeNetworksWithDB(clearedFor);
-		addLISHnet(db, { networkID: 'net-keep', name: 'Keep', description: '', enabled: true, bootstrapPeers: [] } as any);
+		addLISHnet(db, testNetwork({ networkID: NET_KEEP, name: 'Keep', enabled: true }));
 
-		await networks.replace([{ networkID: 'net-keep', name: 'Keep', description: '', enabled: true, bootstrapPeers: [] } as any]);
+		await networks.replace([testNetwork({ networkID: NET_KEEP, name: 'Keep', enabled: true })]);
 
 		expect(lishnetExists(db, NET)).toBe(false);
 		expect(clearedFor).toEqual([NET]);
@@ -625,8 +627,8 @@ describe('Networks.delete — suppression entries outlive the lishnet that keyed
 		// decided.
 		const clearedFor: string[] = [];
 		const { networks, db } = makeNetworksWithDB(clearedFor);
-		const SLOW = 'net-slow';
-		addLISHnet(db, { networkID: SLOW, name: 'Slow', description: '', enabled: true, bootstrapPeers: [] } as any);
+		const SLOW = testNetworkID('net-slow');
+		addLISHnet(db, testNetwork({ networkID: SLOW, name: 'Slow', enabled: true }));
 		(networks as any).joinedNetworks = new Set([NET, SLOW]);
 		(networks as any).announcedJoined = new Map([
 			[NET, true],
@@ -649,7 +651,7 @@ describe('Networks.delete — suppression entries outlive the lishnet that keyed
 		await recreated;
 		// The concurrent writer: NET comes back and is left again, installing a fresh
 		// suppression under the same ID.
-		addLISHnet(db, { networkID: NET, name: 'Test', description: '', enabled: false, bootstrapPeers: [] } as any);
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'Test', enabled: false }));
 		clearedFor.length = 0;
 		await replacing;
 
@@ -667,16 +669,16 @@ describe('Networks.delete — suppression entries outlive the lishnet that keyed
 		const clearedFor: string[] = [];
 		const heldLock: boolean[] = [];
 		const { networks, db } = makeNetworksWithDB(clearedFor, heldLock);
-		addLISHnet(db, { networkID: 'net-keep', name: 'Keep', description: '', enabled: true, bootstrapPeers: [] } as any);
+		addLISHnet(db, testNetwork({ networkID: NET_KEEP, name: 'Keep', enabled: true }));
 
 		await networks.delete(NET);
 		expect(clearedFor).toEqual([NET]);
 
-		addLISHnet(db, { networkID: NET, name: 'Test', description: '', enabled: true, bootstrapPeers: [] } as any);
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'Test', enabled: true }));
 		(networks as any).joinedNetworks = new Set([NET]);
 		(networks as any).announcedJoined = new Map([[NET, true]]);
 		(networks as any).appliedBootstrap = new Map([[NET, { addresses: [], complete: true }]]);
-		await networks.replace([{ networkID: 'net-keep', name: 'Keep', description: '', enabled: true, bootstrapPeers: [] } as any]);
+		await networks.replace([testNetwork({ networkID: NET_KEEP, name: 'Keep', enabled: true })]);
 
 		expect(clearedFor).toEqual([NET, NET]);
 		expect(heldLock).toEqual([true, true]);
@@ -700,7 +702,7 @@ describe('Networks.delete — suppression entries outlive the lishnet that keyed
 		const deleting = networks.delete(NET);
 		await leaving;
 		// The concurrent writer: the user re-adds the same lishnet, disabled.
-		addLISHnet(db, { networkID: NET, name: 'Test', description: '', enabled: false, bootstrapPeers: [] } as any);
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'Test', enabled: false }));
 		expect(await deleting).toBe(true);
 
 		expect(clearedFor).toEqual([]);

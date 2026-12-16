@@ -66,6 +66,9 @@ export const notificationTimeout = writable(5);
 export const defaultMinifyJSON = writable(false);
 export const defaultCompress = writable(false);
 export const defaultCompressionAlgorithm = writable<CompressionAlgorithm>('gzip');
+/** History cap of each library on this node: stored events and their bytes. */
+export const catalogMaxEvents = writable(0);
+export const catalogMaxBytes = writable(0);
 export const defaultSign = writable(false);
 
 /**
@@ -175,6 +178,10 @@ export async function loadSettings(options: { throwOnError?: boolean } = {}): Pr
 		inputInitialDelay.set(settings.input.initialDelay);
 		inputRepeatDelay.set(settings.input.repeatDelay);
 		gamepadDeadzone.set(settings.input.gamepadDeadzone);
+
+		// Library
+		catalogMaxEvents.set(settings.catalog.maxEvents);
+		catalogMaxBytes.set(settings.catalog.maxBytes);
 	} catch (error) {
 		console.error('[Settings] Error loading settings:', error);
 		if (options.throwOnError) throw error;
@@ -288,6 +295,12 @@ export function chunkWindowLimitsError(windowBytes: number, budgetBytes: number)
 }
 
 /** Save the chunk window and budget; both apply to running downloads. */
+/** Save the history cap of the libraries; values that are not positive whole numbers are not sent. */
+export async function setCatalogCap(maxEvents: number, maxBytes: number): Promise<void> {
+	if (Number.isSafeInteger(maxEvents) && maxEvents > 0) await updateSetting(catalogMaxEvents, 'catalog.maxEvents', maxEvents);
+	if (Number.isSafeInteger(maxBytes) && maxBytes > 0) await updateSetting(catalogMaxBytes, 'catalog.maxBytes', maxBytes);
+}
+
 export async function setChunkWindowLimits(windowBytes: number, budgetBytes: number): Promise<void> {
 	const error = chunkWindowLimitsError(windowBytes, budgetBytes);
 	if (error) {

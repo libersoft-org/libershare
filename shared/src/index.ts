@@ -86,6 +86,8 @@ export function isCompressed(filePath: string): boolean {
 // LISH types
 export * from './lish.ts';
 export * from './lish-signature.ts';
+export * from './catalog.ts';
+export * from './catalog-content-type.ts';
 
 // API client
 export { API, type IRpcClient, type IWsClient } from './api.ts';
@@ -220,13 +222,27 @@ export interface ILISHFileInspection {
 	errorDetail?: string | undefined;
 }
 
-// LISH Network definition (pure network parameters)
+/**
+ * Network definition. `networkID` is derived from `owner` and `salt`, so no other node can found
+ * a network with the same ID; name, description and bootstrap peers are whatever this copy says.
+ */
 export interface LISHNetworkDefinition {
 	networkID: string;
+	/** Canonical Ed25519 Peer ID of the founder; fixed for the life of the network. */
+	owner: string;
+	/** Random salt the ID was derived with; fixed for the life of the network. */
+	salt: string;
 	name: string;
 	description: string;
 	bootstrapPeers: string[];
 	created: string;
+}
+
+/** Content of a new network; owner, salt and ID are made by the backend. */
+export interface LISHNetworkDraft {
+	name: string;
+	description: string;
+	bootstrapPeers: string[];
 }
 
 // LISH Network config (stored network with enabled state)
@@ -427,13 +443,23 @@ export interface DownloadResponse {
 	downloadDir: string;
 }
 
-// LISH Network file format (.lishnet) — fields may be optional in imported files
+/** The `.lishnet` form of a definition: its fields and nothing node-local. */
+export function toLISHNetworkFile(definition: LISHNetworkDefinition): ILISHNetwork {
+	const file: ILISHNetwork = { v: 1, networkID: definition.networkID, owner: definition.owner, salt: definition.salt, name: definition.name, bootstrapPeers: [...definition.bootstrapPeers], created: definition.created };
+	if (definition.description) file.description = definition.description;
+	return file;
+}
+
+/** LISH Network file format (.lishnet): the definition, an empty description left out. */
 export interface ILISHNetwork {
+	v: 1;
 	networkID: string;
+	owner: string;
+	salt: string;
 	name: string;
 	description?: string;
 	bootstrapPeers: string[];
-	created?: string;
+	created: string;
 }
 
 // System metrics

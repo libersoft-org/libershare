@@ -67,6 +67,14 @@ describe('settings writes are serialised', () => {
 		expect(({} as any).polluted).toBeUndefined();
 	});
 
+	it('does not let an imported library history cap of zero block every later write', async () => {
+		const settings = await makeSettings();
+		await settings.setMany([{ path: 'catalog.maxEvents', value: 0 }]);
+		expect(settings.get('catalog.maxEvents')).toBeGreaterThan(0);
+		await settings.set('network.incomingPort', 9091);
+		expect(settings.get('network.incomingPort')).toBe(9091);
+	});
+
 	it('keeps single writes from interleaving with a reset', async () => {
 		const settings = await makeSettings();
 		await settings.setMany([{ path: 'importProbe.k0', value: 0 }]);

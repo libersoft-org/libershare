@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { Mutex } from 'async-mutex';
 import { initLISHnetsTables, addLISHnet, deleteLISHnet, setLISHnetEnabled } from '../../../src/db/lishnets.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
+import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID } from '../helpers/test-network.ts';
 
 /**
  * Startup used to snapshot the enabled networks BEFORE the (slow) node start and then
@@ -11,7 +12,8 @@ import { Networks } from '../../../src/lishnet/lishnets.ts';
  * nothing to undo, and the loop went on to join the network from its stale list.
  */
 
-const NET = 'net-a';
+const NET = testNetworkID('net-a');
+const NET_B = testNetworkID('net-b');
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve!: () => void;
@@ -29,6 +31,7 @@ function makeMockNet(startGate: Promise<void>) {
 	// it overtook, which is the one ordering the real node cannot produce.
 	const lifecycle = new Mutex();
 	return {
+		getNodeInfo: () => ({ peerID: TEST_OWNER_PEER_ID }),
 		subscribed: [] as string[],
 		unsubscribed: [] as string[],
 		running: false,
@@ -132,7 +135,7 @@ function breakStop(net: ReturnType<typeof makeMockNet>, terminal: boolean): void
 /** Give the row a bootstrap peer, so a join has a dial to park on. Leaves it disabled. */
 function reseedWithBootstrap(db: Database): void {
 	deleteLISHnet(db, NET);
-	addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers: [BOOTSTRAP], enabled: false, created: '2026-01-01T00:00:00.000Z' });
+	addLISHnet(db, testNetwork({ networkID: NET, name: 'A', bootstrapPeers: [BOOTSTRAP] }));
 }
 
 /** Let the startup loop get past its awaits. */
@@ -146,7 +149,7 @@ describe('Networks.startEnabledNetworks — coordinated with concurrent changes'
 	beforeEach(() => {
 		db = new Database(':memory:');
 		initLISHnetsTables(db);
-		addLISHnet(db, { networkID: NET, name: 'A', description: '', bootstrapPeers: [], enabled: true, created: '2026-01-01T00:00:00.000Z' });
+		addLISHnet(db, testNetwork({ networkID: NET, name: 'A', enabled: true }));
 	});
 
 	it('does not join a network disabled while the node was starting', async () => {
@@ -499,8 +502,8 @@ describe('Networks.startEnabledNetworks — coordinated with concurrent changes'
 	});
 
 	it('rolls back every earlier membership when a later subscription fails', async () => {
-		const second = 'net-b';
-		addLISHnet(db, { networkID: second, name: 'B', description: '', bootstrapPeers: [], enabled: true, created: '2026-01-01T00:00:00.000Z' });
+		const second = NET_B;
+		addLISHnet(db, testNetwork({ networkID: second, name: 'B', enabled: true }));
 		const net = makeMockNet(Promise.resolve());
 		const realSubscribe = net.subscribeTopic.bind(net);
 		net.subscribeTopic = (id: string): boolean => {
@@ -519,8 +522,8 @@ describe('Networks.startEnabledNetworks — coordinated with concurrent changes'
 	});
 
 	it('announces a later real join after rollback on an already-running node', async () => {
-		const second = 'net-b';
-		addLISHnet(db, { networkID: second, name: 'B', description: '', bootstrapPeers: [], enabled: true, created: '2026-01-01T00:00:00.000Z' });
+		const second = NET_B;
+		addLISHnet(db, testNetwork({ networkID: second, name: 'B', enabled: true }));
 		const net = makeMockNet(Promise.resolve());
 		net.running = true;
 		const realSubscribe = net.subscribeTopic.bind(net);
@@ -549,8 +552,8 @@ describe('Networks.startEnabledNetworks — coordinated with concurrent changes'
 		// subscribeTopic still succeeds. Recording the join anyway leaves joinedNetworks
 		// claiming a membership with no subscription behind it, which the next startup reads
 		// as "already joined" and skips for the rest of the run.
-		const SECOND = 'net-b';
-		addLISHnet(db, { networkID: SECOND, name: 'B', description: '', bootstrapPeers: [], enabled: true, created: '2026-01-01T00:00:00.000Z' });
+		const SECOND = NET_B;
+		addLISHnet(db, testNetwork({ networkID: SECOND, name: 'B', enabled: true }));
 		const net = makeMockNet(Promise.resolve());
 		const networks = makeNetworks(net, db);
 		// A shutdown is requested while startup is between the two networks.
@@ -586,8 +589,8 @@ describe('Networks.startEnabledNetworks — coordinated with concurrent changes'
 		// The startup loop reads the enabled list once and then takes a lock per network, and
 		// every earlier network's turn is another await. Re-reading the row under the lock is
 		// what keeps a disable that landed in between from being joined anyway.
-		const SECOND = 'net-b';
-		addLISHnet(db, { networkID: SECOND, name: 'B', description: '', bootstrapPeers: [], enabled: true, created: '2026-01-01T00:00:00.000Z' });
+		const SECOND = NET_B;
+		addLISHnet(db, testNetwork({ networkID: SECOND, name: 'B', enabled: true }));
 		const net = makeMockNet(Promise.resolve());
 		const networks = makeNetworks(net, db);
 		const realSubscribe = net.subscribeTopic.bind(net);

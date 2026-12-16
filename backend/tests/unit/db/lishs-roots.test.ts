@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { resolve } from 'node:path';
 import { getDatasetRoot, setDatasetRoot, relocateDataset, addDataset } from '../../../src/db/lishs-roots.ts';
-import { addLISH, deleteLISH, getLISH } from '../../../src/db/lishs.ts';
-import { createTestDB, createTestLISH, TEST_LISH_ID } from '../helpers/fixtures.ts';
+import { addLISH, deleteLISH, getLISH, isChunkDownloaded } from '../../../src/db/lishs.ts';
+import { createTestDB, createTestLISH, TEST_CHUNK_IDS, TEST_LISH_ID } from '../helpers/fixtures.ts';
 
 const databases: ReturnType<typeof createTestDB>[] = [];
 afterEach(() => {
@@ -23,7 +23,7 @@ describe('local dataset roots', () => {
 		const final = { kind: 'explicit' as const, path: resolve('finished') };
 		setDatasetRoot(db, TEST_LISH_ID, root);
 		setDatasetRoot(db, TEST_LISH_ID, final, true);
-		addLISH(db, { ...createTestLISH(TEST_LISH_ID), name: 'Updated', datasetRoot: { kind: 'explicit', path: resolve('untrusted') } } as any);
+		addLISH(db, { ...createTestLISH(TEST_LISH_ID), datasetRoot: { kind: 'explicit', path: resolve('untrusted') } } as any);
 		expect(getDatasetRoot(db, TEST_LISH_ID)).toEqual(root);
 		expect(getDatasetRoot(db, TEST_LISH_ID, true)).toEqual(final);
 		expect(getLISH(db, TEST_LISH_ID)).not.toHaveProperty('datasetRoot');
@@ -51,8 +51,9 @@ describe('local dataset roots', () => {
 		expect(() => relocateDataset(db, TEST_LISH_ID, { kind: 'explicit', path: resolve('after') })).toThrow('root write rejected');
 		expect(getLISH(db, TEST_LISH_ID)?.directory).toBe(root.path);
 		expect(getDatasetRoot(db, TEST_LISH_ID)).toEqual(root);
-		expect(() => addDataset(db, { ...createTestLISH(TEST_LISH_ID), directory: resolve('after'), files: [] }, root)).toThrow('root write rejected');
+		expect(() => addDataset(db, { ...createTestLISH(TEST_LISH_ID), directory: resolve('after'), chunks: [TEST_CHUNK_IDS[0]] }, root)).toThrow('root write rejected');
 		expect(getLISH(db, TEST_LISH_ID)?.files).toHaveLength(2);
+		expect(isChunkDownloaded(db, TEST_LISH_ID, TEST_CHUNK_IDS[0])).toBe(false);
 		expect(getLISH(db, TEST_LISH_ID)?.directory).toBe(root.path);
 	});
 });

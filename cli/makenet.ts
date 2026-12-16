@@ -1,5 +1,7 @@
-import { formatBytes, type ILISHNetwork } from '@shared';
+import { API, DEFAULT_API_URL, formatBytes, toLISHNetworkFile } from '@shared';
+import { APIClient, displayURL, redactTokens, withToken } from './api-client';
 interface IArgs {
+	url?: string;
 	name?: string;
 	description?: string;
 	bootstrap?: string[];
@@ -9,25 +11,29 @@ interface IArgs {
 function showHelp(): void {
 	console.log('Usage: ./makenet.sh --name <network-name> --bootstrap <multiaddr> [options]');
 	console.log('');
+	console.log('The network is founded by the running node at --url: that node becomes its owner,');
+	console.log('derives the network ID from its Peer ID and a random salt.');
+	console.log('');
 	console.log('Options:');
 	console.log('  --name <text>            Network name (required)');
 	console.log('  --bootstrap <multiaddr>  Bootstrap peer multiaddr (required, can be specified multiple times)');
 	console.log('  --description <text>     Description for the network (optional)');
+	console.log('  --url <url>              Server WebSocket URL (default: ' + DEFAULT_API_URL + '); the API token is read from LISH_TOKEN');
 	console.log('  --output <path>          Output network file (optional, default: [NAME].lishnet)');
-	console.log('                           Supports placeholders: [UUID], [NAME]');
-	console.log('                           [UUID] will be replaced with network UUID');
+	console.log('                           Supports placeholders: [ID], [NAME]');
+	console.log('                           [ID] will be replaced with the network ID');
 	console.log('                           [NAME] will be replaced with network name');
 	console.log('  --help                   Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
-	console.log('  /ip4/192.168.0.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N');
+	console.log('  /ip4/192.0.2.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N');
 	console.log('  /dns4/bootstrap.example.com/tcp/7070/p2p/QmU3vQnXwYp7zRfKjLmN9BcDeTpRsWxYvZqNmLkJhGfTxP');
 	console.log('  /ip6/fd00::1/tcp/5050/p2p/QmV9wRyYzP8bNcMjDkLqTnWsXvZpRmLkJhGfTxPuOnXwYq');
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makenet.sh --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
-	console.log('  ./makenet.sh --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
-	console.log('  ./makenet.sh --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
+	console.log('  ./makenet.sh --name "Open source network" --bootstrap "/ip4/192.0.2.10/tcp/9090/p2p/Qm..."');
+	console.log('  ./makenet.sh --name "Research network" --bootstrap "/ip4/192.0.2.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.0.2.11/tcp/7070/p2p/Qm..." --description "Private research network"');
+	console.log('  ./makenet.sh --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.0.2.10/tcp/9090/p2p/Qm..." --output [ID].lishnet');
 }
 
 function parseArgs(args: string[]): IArgs {
@@ -38,6 +44,7 @@ function parseArgs(args: string[]): IArgs {
 		'--name': 'name',
 		'--description': 'description',
 		'--output': 'output',
+		'--url': 'url',
 	};
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
@@ -93,47 +100,47 @@ async function main(): Promise<void> {
 		}
 	}
 	const name = args.name;
-	const defaultOutput = '[NAME].lishnet';
-	const outputTemplate = args.output || defaultOutput;
-	const networkID = globalThis.crypto.randomUUID();
-	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, name);
-	if (outputTemplate.includes('[NAME]') && !name) {
-		console.error('Error: --output contains [NAME] placeholder but --name parameter is not provided');
+	const outputTemplate = args.output || '[NAME].lishnet';
+	// Signing needs the owner's private key, which never leaves its node: the node founds the network.
+	const serverURL = args.url ?? DEFAULT_API_URL;
+	const token = process.env['LISH_TOKEN'];
+	let client: APIClient;
+	try {
+		client = new APIClient(withToken(serverURL, token));
+		await client.connect();
+	} catch (error: any) {
+		console.error(`Error: cannot reach the node at ${displayURL(serverURL)}: ${redactTokens(String(error?.message ?? error), serverURL, token)}`);
 		process.exit(1);
 	}
 	try {
-		const network: ILISHNetwork = {
-			networkID: networkID,
-			name: name,
-			bootstrapPeers: args.bootstrap,
-			created: new Date().toISOString(),
-		};
-		if (args.description) network.description = args.description;
 		const startTime = Date.now();
+		const network = toLISHNetworkFile(await new API(client).lishnets.create({ name, description: args.description ?? '', bootstrapPeers: args.bootstrap }));
+		// [UUID] is the placeholder's earlier name; scripts written for it must not all write one literal path.
+		const outputFile = outputTemplate.replace(/\[(?:ID|UUID)\]/g, network.networkID).replace(/\[NAME\]/g, name);
 		console.log('\x1b[33mCreation time:\x1b[0m        ' + new Date().toLocaleString());
 		console.log('');
-		console.log('\x1b[33mNetwork ID:\x1b[0m           ' + networkID);
+		console.log('\x1b[33mNetwork ID:\x1b[0m           ' + network.networkID);
+		console.log('\x1b[33mOwner:\x1b[0m                ' + network.owner);
 		console.log('\x1b[33mName:\x1b[0m                 ' + name);
 		if (args.description) console.log('\x1b[33mDescription:\x1b[0m          ' + args.description);
-		console.log('\x1b[33mBootstrap peers:\x1b[0m      ' + args.bootstrap.length);
-		for (let i = 0; i < args.bootstrap.length; i++) {
+		console.log('\x1b[33mBootstrap peers:\x1b[0m      ' + network.bootstrapPeers.length);
+		for (let i = 0; i < network.bootstrapPeers.length; i++) {
 			const prefix = i === 0 ? '' : '                          ';
-			console.log(prefix + args.bootstrap[i]);
+			console.log(prefix + network.bootstrapPeers[i]);
 		}
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
 		await Bun.write(outputFile, JSON.stringify(network, null, '\t'));
-		const endTime = Date.now();
-		const elapsedMs = endTime - startTime;
-		const networkFile = Bun.file(outputFile);
-		const networkFileSize = networkFile.size;
-		console.log('\x1b[33mNetwork file size:\x1b[0m    ' + formatBytes(networkFileSize));
+		const elapsedMs = Date.now() - startTime;
+		console.log('\x1b[33mNetwork file size:\x1b[0m    ' + formatBytes(Bun.file(outputFile).size));
 		console.log('\x1b[33mElapsed time:\x1b[0m         ' + elapsedMs + 'ms');
 		console.log('');
 		console.log('\x1b[32mNetwork definition created successfully!\x1b[0m');
 	} catch (error) {
 		console.error('Error:', error);
 		process.exit(1);
+	} finally {
+		client.close();
 	}
 }
 

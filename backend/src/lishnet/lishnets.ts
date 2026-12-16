@@ -5,10 +5,11 @@ import { Network, normalizeMultiaddrForCompare, type BootstrapDialResult, type P
 import { Utils } from '../utils.ts';
 import { type DataServer } from '../lish/data-server.ts';
 import { type Settings } from '../settings.ts';
-import { type ILISHNetwork, type LISHNetworkConfig, type LISHNetworkDefinition, type PeerConnectionInfo, type IMeshHealth, type BootstrapStatus, type NetworkMutationOutcome, combineNetworkMutations, CodedError, ErrorCodes } from '@shared';
+import { type ILISHNetwork, type LISHNetworkConfig, type LISHNetworkDefinition, type LISHNetworkDraft, toLISHNetworkFile, type PeerConnectionInfo, type IMeshHealth, type BootstrapStatus, type NetworkMutationOutcome, combineNetworkMutations, CodedError, ErrorCodes } from '@shared';
 import { cleanBootstrapList, lishnetExists, getLISHnet, listLISHnets, listEnabledLISHnets, addLISHnet, updateLISHnet, deleteLISHnet, setLISHnetEnabled, addLISHnetIfNotExists, importLISHnets, upsertLISHnet, replaceLISHnets } from '../db/lishnets.ts';
 import { confirmPeerCleanup, listPeerCleanup } from '../db/peer-cleanup.ts';
 import { type PeerId } from '@libp2p/interface';
+import { createNetworkDefinition, verifyNetworkDefinition, type DefinitionContent } from './lishnet-definition.ts';
 
 /**
  * Outcome of {@link Networks.setEnabled}.
@@ -262,6 +263,11 @@ export class Networks {
 	// Callback fired after a lishnet is (re-)joined in-process. Lets higher layers
 	// resume downloads that were suspended when this lishnet was previously left.
 	private _onNetworkJoined: ((networkID: string) => void) | null = null;
+	/**
+	 * Further observers of joins and leaves; the two setters above stay with their single owner.
+	 * Created on first use, like {@link mutationAdmission}: focused fixtures build the prototype.
+	 */
+	private membershipListeners?: Set<{ joined?(networkID: string): void; left?(networkID: string): void }>;
 
 	constructor(db: Database, dataDir: string, dataServer: DataServer, settings: Settings) {
 		this.db = db;
@@ -311,6 +317,27 @@ export class Networks {
 	 */
 	set onNetworkJoined(cb: ((networkID: string) => void) | null) {
 		this._onNetworkJoined = cb;
+	}
+
+	/**
+	 * Observe settled joins and leaves without taking the single `onNetworkJoined`/`onNetworkLeft`
+	 * slot. Not called for the startup join, like those; returns the function that removes it.
+	 */
+	addMembershipListener(listener: { joined?(networkID: string): void; left?(networkID: string): void }): () => void {
+		const listeners = (this.membershipListeners ??= new Set());
+		listeners.add(listener);
+		return () => listeners.delete(listener);
+	}
+
+	/** IDs of the lishnets this node is in right now. */
+	joinedNetworkIDs(): string[] {
+		return [...this.joinedNetworks];
+	}
+
+	/** Owner of a stored network whose definition verifies, or undefined. */
+	trustedOwnerOf(networkID: string): string | undefined {
+		const network = this.get(networkID);
+		return network && Networks.isTrusted(network) ? network.owner : undefined;
 	}
 
 	init(): void {
@@ -385,7 +412,7 @@ export class Networks {
 						await this.operationLock(net.networkID).runExclusive(() => {
 							// Re-read under the lock as well: an earlier network's turn is another await.
 							const row = this.get(net.networkID);
-							if (row?.enabled !== true) return;
+							if (row?.enabled !== true || !Networks.isTrusted(row)) return;
 							if (this.joinedNetworks.has(row.networkID)) return;
 							// A stop between the start above and this subscribe leaves the call a no-op on
 							// a dead node, but `joinedNetworks` would still claim membership — the wrapper
@@ -398,7 +425,7 @@ export class Networks {
 							// Startup itself announces nothing, but a later disable has to have a joined
 							// state to change away from — otherwise its leave looks like a no-op.
 							this.announcedJoined.set(row.networkID, true);
-							const configured = Networks.cleanBootstrapList(row.bootstrapPeers);
+							const configured = row.bootstrapPeers;
 							// The startup join installs this list just as {@link joinNetwork} does, so it
 							// has to record it the same way or the first leave of the run finds nothing to
 							// take back off — see {@link appliedBootstrap}.
@@ -743,11 +770,11 @@ export class Networks {
 	 */
 	private async reconcileLocked(id: string): Promise<ReconcileOutcome> {
 		const next = this.get(id);
-		const wantJoined = next?.enabled === true;
+		const wantJoined = next?.enabled === true && Networks.isTrusted(next);
 		const joined = this.joinedNetworks.has(id);
 		const entry = this.appliedBootstrap.get(id);
 		const installed = entry?.addresses ?? [];
-		const after = Networks.cleanBootstrapList(next?.bootstrapPeers ?? []);
+		const after = next?.bootstrapPeers ?? [];
 		// Only for a membership that stays: a leave resets the whole status anyway and a dial
 		// on the way out is pure waste, and a join has nothing installed yet to reconcile.
 		if (joined && wantJoined && (installed.join('\n') !== after.join('\n') || entry?.complete === false)) this.syncBootstrapRuntime(id, installed, after);
@@ -785,6 +812,14 @@ export class Networks {
 			else this._onNetworkLeft?.(id);
 		} catch (err: any) {
 			console.error(`[Networks] ${joined ? 'onNetworkJoined' : 'onNetworkLeft'} observer for ${id} threw:`, err?.message ?? err);
+		}
+		for (const listener of this.membershipListeners ?? []) {
+			try {
+				if (joined) listener.joined?.(id);
+				else listener.left?.(id);
+			} catch (err: any) {
+				console.error(`[Networks] membership listener for ${id} threw:`, err?.message ?? err);
+			}
 		}
 		return true;
 	}
@@ -827,7 +862,7 @@ export class Networks {
 		this.network.clearRedialSuppressionForNetwork(id);
 
 		const net = this.get(id);
-		const configured = Networks.cleanBootstrapList(net?.bootstrapPeers ?? []);
+		const configured = net?.bootstrapPeers ?? [];
 		// Recorded BEFORE the dials, not after them: a dial that lands installs its address
 		// whether or not the loop ever reaches the end, so an abandoned or failed run must
 		// still leave a leave with something to clean up — see {@link appliedBootstrap}.
@@ -877,7 +912,7 @@ export class Networks {
 		const out = new Set<string>();
 		for (const nid of this.joinedNetworks) {
 			if (nid === exceptID) continue;
-			for (const pid of Networks.bootstrapPeerIDsOf(this.get(nid)?.bootstrapPeers ?? [])) out.add(pid);
+			for (const pid of Networks.bootstrapPeerIDsOf(Networks.dialListOf(this.get(nid)))) out.add(pid);
 		}
 		return out;
 	}
@@ -1179,35 +1214,34 @@ export class Networks {
 		return this.network.getMeshHealth(id);
 	}
 
-	// Validate a raw network object into a LISHNetworkDefinition (without storing).
-	validateNetwork(data: ILISHNetwork): LISHNetworkDefinition {
-		if (!data.networkID || !data.name) throw new CodedError(ErrorCodes.NETWORK_INVALID);
-		return {
-			networkID: data.networkID,
-			name: data.name,
-			description: data.description || '',
-			// Cleaned here as well as on write: this shape is also handed straight back to the
-			// caller as an import preview, and a preview that still shows the untrimmed value
-			// describes something other than what would be stored.
-			bootstrapPeers: Array.isArray(data.bootstrapPeers) ? cleanBootstrapList(data.bootstrapPeers) : [],
-			created: data.created || new Date().toISOString(),
-		};
+	/**
+	 * Verify a raw network object (a `.lishnet` entry) into a definition, without storing it:
+	 * closed shape and an ID derived from owner and salt. Every path that brings a network in goes
+	 * through here, the import preview included.
+	 */
+	validateNetwork(data: unknown): LISHNetworkDefinition {
+		return verifyNetworkDefinition(data);
 	}
 
-	async importFromLISHnet(data: ILISHNetwork, enabled: boolean = false): Promise<LISHNetworkConfig> {
+	async importFromLISHnet(data: unknown, enabled: boolean = false): Promise<LISHNetworkConfig> {
 		return (await this.inMutation(() => this.importFromLISHnetAdmitted(data, enabled))).config;
 	}
 
-	private async importFromLISHnetAdmitted(data: ILISHNetwork, enabled: boolean): Promise<{ config: LISHNetworkConfig; outcome: ReconcileOutcome }> {
+	/**
+	 * Store an imported definition. A known network takes the imported name, description and
+	 * bootstrap peers; its owner and salt cannot differ, because they are part of the ID.
+	 */
+	private async importFromLISHnetAdmitted(data: unknown, enabled: boolean): Promise<{ config: LISHNetworkConfig; outcome: ReconcileOutcome }> {
 		const definition = this.validateNetwork(data);
-		const config: LISHNetworkConfig = { ...definition, enabled };
 		// An upsert can bring a network into existence — see {@link catalogMutex}.
+		let config!: LISHNetworkConfig;
 		const job = await this.inCatalog(() => {
+			config = { ...definition, enabled };
 			this.db.transaction(() => {
 				// Switching an existing network off leaves it: queue its peers with the write, as
 				// update and setEnabled do, or an interrupted leave strands them.
 				if (this.get(config.networkID)?.enabled && !config.enabled) this.recordLeavingPeers([config.networkID], this.enabledIDsWithout([config.networkID]), crypto.randomUUID());
-				upsertLISHnet(this.db, config.networkID, config.name, config.description, config.bootstrapPeers, config.enabled, config.created);
+				upsertLISHnet(this.db, config);
 			})();
 			return this.reconcileLater(config.networkID);
 		});
@@ -1229,7 +1263,7 @@ export class Networks {
 			const configs: LISHNetworkConfig[] = [];
 			const items: Array<NetworkMutationOutcome<null> & { networkID: string }> = [];
 			for (const definition of definitions) {
-				const { config, outcome } = await this.importFromLISHnetAdmitted(definition as ILISHNetwork, enabled);
+				const { config, outcome } = await this.importFromLISHnetAdmitted(Networks.definitionOf(definition), enabled);
 				configs.push(config);
 				items.push({ ...Networks.outcomeOf(null, config, outcome), networkID: config.networkID });
 			}
@@ -1242,7 +1276,7 @@ export class Networks {
 		const data = Utils.safeJSONParse<unknown>(jsonString, 'network JSON import');
 		const items = Array.isArray(data) ? data : [data];
 		const results: LISHNetworkDefinition[] = [];
-		for (const item of items) results.push(this.validateNetwork(item as ILISHNetwork));
+		for (const item of items) results.push(this.validateNetwork(item));
 		if (results.length === 0) throw new CodedError(ErrorCodes.NO_VALID_NETWORKS);
 		return results;
 	}
@@ -1283,11 +1317,42 @@ export class Networks {
 
 	/** {@link add} with the outcome of this request — see {@link NetworkMutationOutcome}. */
 	async addDetailed(network: LISHNetworkConfig): Promise<NetworkMutationOutcome<boolean>> {
+		const config: LISHNetworkConfig = { ...this.validateNetwork(Networks.definitionOf(network)), enabled: network.enabled === true };
 		return await this.inMutation(async () => {
-			const staged = await this.inCatalog(() => (addLISHnet(this.db, network) ? { row: this.get(network.networkID), job: this.reconcileLater(network.networkID) } : undefined));
+			const staged = await this.inCatalog(() => (addLISHnet(this.db, config) ? { row: this.get(config.networkID), job: this.reconcileLater(config.networkID) } : undefined));
 			if (!staged) return Networks.notStored(false);
 			return Networks.outcomeOf(true, staged.row, await staged.job);
 		});
+	}
+
+	/**
+	 * Found a new network owned by this node: the backend picks the salt and derives the ID from it
+	 * and the node identity, so no caller can choose or collide an ID.
+	 */
+	async create(draft: LISHNetworkDraft, enabled: boolean = false): Promise<LISHNetworkConfig> {
+		return (await this.createDetailed(draft, enabled)).value;
+	}
+
+	/** {@link create} with the outcome of this request — see {@link NetworkMutationOutcome}. */
+	async createDetailed(draft: LISHNetworkDraft, enabled: boolean = false): Promise<NetworkMutationOutcome<LISHNetworkConfig>> {
+		// The founder is the identity of the running node; while it starts or stops there is none to name.
+		const owner = this.network.isRunning() ? this.network.getNodeInfo()?.peerID : undefined;
+		if (!owner) throw new CodedError(ErrorCodes.NETWORK_NOT_RUNNING);
+		const config: LISHNetworkConfig = { ...createNetworkDefinition(owner, Networks.contentOf(draft)), enabled };
+		return await this.inMutation(async () => {
+			const staged = await this.inCatalog(() => (addLISHnet(this.db, config) ? { row: this.get(config.networkID), job: this.reconcileLater(config.networkID) } : undefined));
+			// A fresh salt makes an existing ID practically impossible; refusing is still the honest answer.
+			if (!staged) throw new CodedError(ErrorCodes.NETWORK_INVALID, `network ${config.networkID} already exists`);
+			return Networks.outcomeOf(config, staged.row, await staged.job);
+		});
+	}
+
+	private static contentOf(source: Partial<DefinitionContent>, fallback?: DefinitionContent): DefinitionContent {
+		const name = typeof source.name === 'string' ? source.name : (fallback?.name ?? '');
+		const description = typeof source.description === 'string' ? source.description : (fallback?.description ?? '');
+		const bootstrapPeers = Array.isArray(source.bootstrapPeers) ? Networks.cleanBootstrapList(source.bootstrapPeers) : (fallback?.bootstrapPeers ?? []);
+		if (!name) throw new CodedError(ErrorCodes.NETWORK_INVALID, 'name is required');
+		return { name, description, bootstrapPeers };
 	}
 
 	async update(network: LISHNetworkConfig): Promise<boolean> {
@@ -1303,14 +1368,17 @@ export class Networks {
 		// the database and the live node would keep dialing the previous list — or stay in a
 		// network the edit had just disabled — until restart.
 		return await this.inMutation(async () => {
-			const job = await this.inCatalog(() => {
-				// Store the cleaned list, not the raw one: blank rows from the form would
-				// otherwise be persisted while the runtime worked from the filtered copy, and
-				// the two would disagree about what this network's bootstrap list even is.
-				const cleaned = Networks.cleanBootstrapList(network.bootstrapPeers ?? []);
+			// Queue on the catalog before anything else awaits: writes must land in the order
+			// they were asked for.
+			const job = await this.inCatalog(async () => {
+				const current = this.get(network.networkID);
+				if (!current) return undefined;
+				// Owner, salt and ID stay as stored; contentOf stores the cleaned bootstrap list, so
+				// blank rows from the form never reach the database or the runtime.
+				const definition = this.validateNetwork(Networks.definitionOf({ ...current, ...Networks.contentOf(network, current) }));
 				const updated = this.db.transaction(() => {
-					if (this.get(network.networkID)?.enabled && !network.enabled) this.recordLeavingPeers([network.networkID], this.enabledIDsWithout([network.networkID]), crypto.randomUUID());
-					return updateLISHnet(this.db, { ...network, bootstrapPeers: cleaned });
+					if (current.enabled && !network.enabled) this.recordLeavingPeers([network.networkID], this.enabledIDsWithout([network.networkID]), crypto.randomUUID());
+					return updateLISHnet(this.db, { ...definition, enabled: network.enabled === true });
 				})();
 				return updated ? { row: this.get(network.networkID), job: this.reconcileLater(network.networkID) } : undefined;
 			});
@@ -1380,7 +1448,8 @@ export class Networks {
 	 * its affected list from moved underneath it.
 	 */
 	async addIfNotExists(network: LISHNetworkDefinition): Promise<boolean> {
-		return await this.inMutation(() => this.inCatalog(() => addLISHnetIfNotExists(this.db, network)));
+		const definition = this.validateNetwork(Networks.definitionOf(network));
+		return await this.inMutation(() => this.inCatalog(() => addLISHnetIfNotExists(this.db, definition)));
 	}
 
 	/**
@@ -1390,7 +1459,8 @@ export class Networks {
 	 * {@link addIfNotExists} for why the write is still not the caller's to do unlocked.
 	 */
 	async importNetworks(networks: LISHNetworkDefinition[]): Promise<number> {
-		return await this.inMutation(() => this.inCatalog(() => importLISHnets(this.db, networks)));
+		const definitions = networks.map(network => this.validateNetwork(Networks.definitionOf(network)));
+		return await this.inMutation(() => this.inCatalog(() => importLISHnets(this.db, definitions)));
 	}
 
 	/**
@@ -1420,6 +1490,13 @@ export class Networks {
 			let affected: Array<{ networkID: string; desired: LISHNetworkConfig | undefined }> = [];
 			const jobs = await this.inCatalog(() => {
 				const rows = new Map(this.list().map(n => [n.networkID, n]));
+				// Only the order and the enabled flag come from the client. A known network keeps
+				// its stored definition; an unknown one has to verify on its own.
+				networks = networks.map(n => {
+					const row = rows.get(n.networkID);
+					if (row) return { ...row, enabled: n.enabled === true };
+					return { ...this.validateNetwork(Networks.definitionOf(n)), enabled: n.enabled === true };
+				});
 				const enabledAfter = new Set(networks.filter(n => n.enabled).map(n => n.networkID));
 				const leaving = [...rows.values()].filter(n => n.enabled && !enabledAfter.has(n.networkID)).map(n => n.networkID);
 				this.db.transaction(() => {
@@ -1489,11 +1566,12 @@ export class Networks {
 
 	/** {@link updateBootstrapPeers} with the outcome of this request — see {@link NetworkMutationOutcome}. */
 	async updateBootstrapPeersDetailed(id: string, bootstrapPeers: string[]): Promise<NetworkMutationOutcome<LISHNetworkConfig | null>> {
+		const cleaned = Networks.cleanBootstrapList(bootstrapPeers);
 		return await this.inMutation(async () => {
-			const staged = await this.inCatalog(() => {
+			const staged = await this.inCatalog(async () => {
 				const existing = this.get(id);
 				if (!existing) return undefined;
-				const next: LISHNetworkConfig = { ...existing, bootstrapPeers: Networks.cleanBootstrapList(bootstrapPeers) };
+				const next = { ...this.validateNetwork(Networks.definitionOf({ ...existing, bootstrapPeers: cleaned })), enabled: existing.enabled };
 				// Persist first and believe the answer. Switching the runtime over after a failed
 				// write would leave the node dialing a list the database never accepted, and the
 				// old one would come back at the next restart with nothing to explain the change.
@@ -1532,7 +1610,7 @@ export class Networks {
 
 	private recordLeavingPeers(leaving: readonly string[], remaining: ReadonlySet<string>, operationID: string): void {
 		this.flushPeerCleanupClaims();
-		recordLeavingPeerCleanup(this.db, this.network, leaving, remaining, operationID, id => [...(this.get(id)?.bootstrapPeers ?? []), ...(this.appliedBootstrap.get(id)?.addresses ?? [])]);
+		recordLeavingPeerCleanup(this.db, this.network, leaving, remaining, operationID, id => [...Networks.dialListOf(this.get(id)), ...(this.appliedBootstrap.get(id)?.addresses ?? [])]);
 	}
 
 	/**
@@ -1561,7 +1639,7 @@ export class Networks {
 	/** Whether two rows ask the node for the same thing: membership and bootstrap list. */
 	private static sameRuntimeState(a: LISHNetworkConfig | undefined, b: LISHNetworkConfig | undefined): boolean {
 		if (!a || !b) return a === b;
-		return a.enabled === b.enabled && Networks.cleanBootstrapList(a.bootstrapPeers ?? []).join('\n') === Networks.cleanBootstrapList(b.bootstrapPeers ?? []).join('\n');
+		return a.enabled === b.enabled && a.bootstrapPeers.join('\n') === b.bootstrapPeers.join('\n');
 	}
 
 	/**
@@ -1570,6 +1648,31 @@ export class Networks {
 	 */
 	private static cleanBootstrapList(peers: string[]): string[] {
 		return cleanBootstrapList(peers);
+	}
+
+	/** Every address this node dials for a stored network, or none for an unknown one. */
+	private static dialListOf(network: LISHNetworkConfig | undefined): string[] {
+		return network?.bootstrapPeers ?? [];
+	}
+
+	/**
+	 * Whether a stored row still carries a valid definition. Rows only enter through verified
+	 * paths, but a database from an older build holds networks without owner and salt: those stay
+	 * listed so the user can remove them, and are never joined.
+	 */
+	private static isTrusted(network: LISHNetworkConfig): boolean {
+		try {
+			verifyNetworkDefinition(Networks.definitionOf(network));
+			return true;
+		} catch (error) {
+			console.error(`[Networks] Not joining lishnet ${network.networkID}: ${error instanceof Error ? error.message : String(error)}`);
+			return false;
+		}
+	}
+
+	/** The definition of a stored network, in its `.lishnet` shape. */
+	static definitionOf(network: LISHNetworkDefinition): ILISHNetwork {
+		return toLISHNetworkFile(network);
 	}
 
 	/**

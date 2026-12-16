@@ -911,7 +911,7 @@ export function addCatalogDownload(entry: { lishID: string; name: string; totalS
 // Table columns definition
 export const DOWNLOAD_TABLE_COLUMNS = '1fr 5vw 11vw 9vw 8vw 7vw 7vw 5vw 11vw';
 // Toolbar action IDs for download detail view
-export type DownloadToolbarActionID = 'back' | 'copy-lish-id' | 'open-directory' | 'toggle-download' | 'toggle-upload' | 'find-peers' | 'verify' | 'stop-verify' | 'export' | 'move' | 'delete';
+export type DownloadToolbarActionID = 'back' | 'copy-lish-id' | 'open-directory' | 'toggle-download' | 'toggle-upload' | 'find-peers' | 'add-to-library' | 'verify' | 'stop-verify' | 'export' | 'move' | 'delete';
 export interface DownloadToolbarAction {
 	id: DownloadToolbarActionID;
 	icon: string | ((downloadPaused: boolean, uploadPaused: boolean) => string);
@@ -924,6 +924,7 @@ export const DOWNLOAD_TOOLBAR_ACTIONS: DownloadToolbarAction[] = [
 	{ id: 'toggle-download', icon: (dp): string => (dp ? '/img/play.svg' : '/img/pause.svg'), getLabel: (t, dp): string => (dp ? t('downloads.enableDownload') : t('downloads.disableDownload')) },
 	{ id: 'toggle-upload', icon: (_dp, up): string => (up ? '/img/play.svg' : '/img/pause.svg'), getLabel: (t, _dp, up): string => (up ? t('downloads.enableUpload') : t('downloads.disableUpload')) },
 	{ id: 'find-peers', icon: '/img/search.svg', getLabel: (t): string => t('downloads.findPeers') },
+	{ id: 'add-to-library', icon: '/img/online.svg', getLabel: (t): string => t('library.addToLibrary') },
 	{ id: 'verify', icon: '/img/check.svg', getLabel: (t): string => t('downloads.verify') },
 	{ id: 'stop-verify', icon: '/img/cross.svg', getLabel: (t): string => t('downloads.stopVerify') },
 	{ id: 'export', icon: '/img/upload.svg', getLabel: (t): string => t('common.export') },

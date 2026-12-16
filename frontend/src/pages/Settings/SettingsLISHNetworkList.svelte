@@ -9,7 +9,7 @@
 	import { navigateTo } from '../../scripts/navigation.ts';
 	import { type LISHNetworkConfig, type NetworkNodeInfo } from '@shared';
 	import { api } from '../../scripts/api.ts';
-	import { getNetworks, deleteNetwork as deleteNetworkFromAPI, updateNetwork as updateNetworkFromAPI, addNetwork as addNetworkFromAPI, formDataToNetwork, replaceNetworks, setNetworkEnabled, type NetworkFormData } from '../../scripts/lishNetwork.ts';
+	import { getNetworks, deleteNetwork as deleteNetworkFromAPI, updateNetwork as updateNetworkFromAPI, createNetwork, formDataToDraft, networkToFormData, replaceNetworks, setNetworkEnabled, type NetworkFormData } from '../../scripts/lishNetwork.ts';
 	import { peerCounts, subscribePeerCounts, unsubscribePeerCounts, bootstrapStatuses, subscribeBootstrapStatuses, unsubscribeBootstrapStatuses, networkMeshStates, type MeshState } from '../../scripts/networks.ts';
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
@@ -185,18 +185,16 @@
 	}
 
 	async function handleSave(savedNetwork: NetworkFormData): Promise<void> {
-		const network = formDataToNetwork(savedNetwork, editingNetwork ?? undefined);
+		const draft = formDataToDraft(savedNetwork);
 		if (editingNetwork) {
-			// Update existing
-			await updateNetworkFromAPI(network);
-			const index = networks.findIndex(n => n.networkID === editingNetwork!.networkID);
-			if (index !== -1) networks[index] = network;
+			await updateNetworkFromAPI({ ...editingNetwork, ...draft });
+			await loadNetworks();
 			await closeAddEdit();
 		} else {
-			// Add new - backend generates networkID and key if empty. Detect the new
-			// network by diffing IDs before/after, then prompt the user to connect.
+			// The backend founds the network: it derives the ID from this node and a random salt.
+			// Detect the new network by diffing IDs before/after, then prompt the user to connect.
 			const beforeIDs = new Set(networks.map(n => n.networkID));
-			await addNetworkFromAPI(network);
+			await createNetwork(draft);
 			await loadNetworks();
 			const newNet = networks.find(n => !beforeIDs.has(n.networkID));
 			await closeAddEdit();
@@ -329,10 +327,15 @@
 		flex-wrap: wrap;
 		gap: 1vh;
 	}
+
+	.network-invalid {
+		font-size: 1.8vh;
+		color: var(--color-warning);
+	}
 </style>
 
 {#if addEditSubPage.active}
-	{@const networkForEdit = editingNetwork ? { id: editingNetwork.networkID, name: editingNetwork.name, description: editingNetwork.description, bootstrapServers: editingNetwork.bootstrapPeers.length > 0 ? editingNetwork.bootstrapPeers : [''] } : null}
+	{@const networkForEdit = editingNetwork ? networkToFormData(editingNetwork) : null}
 	<LISHNetworkAddEdit {areaID} {position} network={networkForEdit} onBack={() => void closeAddEdit()} onSave={handleSave} />
 {:else if exportSubPage.active}
 	<LISHNetworkExport {areaID} {position} network={exportingNetwork ? { id: exportingNetwork.networkID, name: exportingNetwork.name } : null} onBack={() => void closeExport()} />
@@ -379,6 +382,9 @@
 								{/if}
 							</div>
 							<div class="network-id">{network.networkID}</div>
+							{#if !network.owner}
+								<div class="network-invalid">{$t('settings.lishNetwork.invalidLegacy')}</div>
+							{/if}
 							{#if network.description}
 								<div class="description">
 									{#each network.description.split('\n') as line, li}{#if li > 0}<br />{/if}{line}{/each}

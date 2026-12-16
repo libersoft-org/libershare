@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Library pagination</title>
+	<pre id="results"></pre>
+	<script type="module">
+		import '/src/scripts/language.ts';
+		import { wsClient } from '/src/scripts/ws-client.ts';
+		import { libraryItems, LIBRARY_PAGE } from '/src/scripts/catalog.ts';
+
+		const original = wsClient.call;
+		const errors = [];
+		const list = Array.from({ length: LIBRARY_PAGE }, (_, i) => ({ lishID: String(i), name: 'Film ' + String(i).padStart(3, '0') }));
+		const last = { lishID: 'last', name: 'Épisode' };
+		const inserted = { lishID: 'new', name: 'Arrival' };
+		const read = async limit => (await libraryItems(['One'], '', undefined, limit)).items.map(item => item.lishID);
+		const page = (rows, offset, limit) => ({ total: rows.length, items: rows.slice(offset, offset + limit) });
+		try {
+			// SQLite NOCASE puts a non-ASCII initial after ASCII names.
+			wsClient.call = async (method, { offset, limit }) => page([...list, last], offset, limit);
+			const first = await read(LIBRARY_PAGE);
+			const all = await read(2 * LIBRARY_PAGE);
+			if (all.at(-1) !== last.lishID || first.some((id, i) => all[i] !== id)) errors.push('Show more moved a previous result');
+
+			// A LISH offered by two networks needs both download choices.
+			wsClient.call = async (method, { networkID, offset, limit }) => page([{ ...list[0], networkID }], offset, limit);
+			const shared = await libraryItems(['One', 'Two'], '', undefined, LIBRARY_PAGE);
+			if (shared.total !== 2 || new Set(shared.items.map(item => item.networkID)).size !== 2) errors.push('Lost a network for the same item');
+
+			// An insertion before the second page shifts the last item of page one into it.
+			for (const sameTotal of [false, true]) {
+				let calls = 0;
+				const after = [inserted, ...list, ...(sameTotal ? [] : [last])];
+				wsClient.call = async (method, { offset, limit }) => {
+					if (++calls > 4) throw new Error('Unbounded retry');
+					return page(calls === 1 ? [...list, last] : after, offset, limit);
+				};
+				const result = await read(2 * LIBRARY_PAGE);
+				if (result.length !== after.length || after.some((item, i) => result[i] !== item.lishID)) errors.push('Changed page lost or repeated results, same total = ' + sameTotal);
+			}
+			let calls = 0;
+			wsClient.call = async (method, { offset, limit }) => {
+				if (++calls > 4) throw new Error('Continuous updates kept restarting the load');
+				return page(offset ? [inserted, ...list] : [...list, last], offset, limit);
+			};
+			const busy = await read(2 * LIBRARY_PAGE);
+			if (new Set(busy).size !== busy.length || busy.length < LIBRARY_PAGE) errors.push('Duplicate or empty rows during ongoing changes');
+		} catch (error) {
+			errors.push(String(error));
+		} finally {
+			wsClient.call = original;
+			document.querySelector('#results').textContent = JSON.stringify(errors);
+			document.documentElement.dataset.testStatus = errors.length ? 'failed' : 'passed';
+		}
+	</script>
+</html>

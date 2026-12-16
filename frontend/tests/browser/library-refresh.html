@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Library refresh</title>
+	<pre id="results"></pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import '/src/scripts/language.ts';
+		import { connected, wsClient } from '/src/scripts/ws-client.ts';
+		import { emit } from '/src/scripts/areas.ts';
+		import { executeBackHandler, hasBackHandler } from '/src/scripts/focus.ts';
+		import { breadcrumbItems, createNavigation } from '/src/scripts/navigation.ts';
+		import { catalogRevision, catalogReportsRevision, LIBRARY_PAGE } from '/src/scripts/catalog.ts';
+		import LibraryRoles from '/src/pages/Library/LibraryRoles.svelte';
+		import LibraryCategories from '/src/pages/Library/LibraryCategories.svelte';
+		import LibraryReports from '/src/pages/Library/LibraryReports.svelte';
+		import Products from '/src/pages/Products/Products.svelte';
+
+		const root = document.querySelector('#page');
+		const results = [];
+		const handlers = new Map();
+		const originalCall = wsClient.call;
+		const originalOn = wsClient.on;
+		const networks = ['One', 'Two'].map(networkID => ({ networkID, name: networkID, enabled: true }));
+		const item = { networkID: 'One', lishID: 'lish', name: 'Film', totalSize: 1, fileCount: 1, images: [] };
+		let locked = false;
+		let paginated = false;
+		let hold;
+		wsClient.on = (event, handler) => handlers.set(event, handler);
+		wsClient.call = async (method, { networkID } = {}) => {
+			if (method === 'events.subscribe') return true;
+			if (method === 'lishnets.list') return networks;
+			if (method === 'lishnets.getNodeInfo') return { peerID: 'self' };
+			if (method === 'catalog.status') return { networkID, locked: locked && networkID === 'One' };
+			if (method === 'catalog.get') {
+				if (locked) throw new Error('Locked');
+				return item;
+			}
+			if (method === 'catalog.list') {
+				if (hold?.method === method) await hold[networkID]?.promise;
+				if (networkID === 'One' && paginated) return { items: Array.from({ length: LIBRARY_PAGE }, (_, i) => ({ ...item, lishID: String(i) })), total: LIBRARY_PAGE + 1 };
+				return networkID === 'One' ? { items: [structuredClone(item)], total: 1 } : { items: [], total: 0 };
+			}
+			if (method === 'catalog.image') return { mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' };
+			if (hold?.method === method) await hold[networkID].promise;
+			const name = `Entry-${networkID}`;
+			if (method === 'catalog.roles') return [{ grant: name, subject: name, role: 'publisher' }];
+			if (method === 'catalog.categories') return [{ id: name, name }];
+			if (method === 'catalog.reports') return { inbox: [{ id: name, lishID: name, reason: name, receivedAt: 1 }], outbox: [] };
+			throw new Error(`Unexpected call: ${method}`);
+		};
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+		async function test(name, page, action) {
+			let component = mount(page, { target: root, props: { areaID: 'library', position: { x: 0, y: 0 } } });
+			async function leave() {
+				if (component) await unmount(component);
+				component = null;
+			}
+			try {
+				await settle();
+				await action(leave);
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			} finally {
+				hold = undefined;
+				locked = false;
+				paginated = false;
+				await leave();
+			}
+		}
+		async function openItem() {
+			emit('confirmDown');
+			emit('confirmUp');
+			await settle();
+			assert(root.querySelector('.detail .card'), 'The item did not open');
+		}
+		try {
+			connected.set(true);
+			for (const [page, method, revision] of [
+				[LibraryRoles, 'catalog.roles', catalogRevision],
+				[LibraryCategories, 'catalog.categories', catalogRevision],
+				[LibraryReports, 'catalog.reports', catalogReportsRevision],
+			]) {
+				await test(`${method} never shows another network's rows`, page, async () => {
+					assert(root.textContent.includes('Entry-One'), 'The first library did not load');
+					hold = { method, One: Promise.withResolvers(), Two: Promise.withResolvers() };
+					revision.update(n => n + 1);
+					await tick();
+					root.querySelector('.button').click();
+					await tick();
+					const mixed = root.textContent.includes('Entry-One');
+					hold.Two.resolve();
+					await settle();
+					hold.One.resolve();
+					await settle();
+					assert(!mixed && root.textContent.includes('Entry-Two') && !root.textContent.includes('Entry-One'), `Old rows during load: ${mixed}, final content: ${root.textContent}`);
+				});
+			}
+			await test('a late error does not overwrite a newer successful search', Products, async () => {
+				const old = Promise.withResolvers();
+				hold = { method: 'catalog.list', One: old };
+				catalogRevision.update(n => n + 1);
+				await settle();
+				hold = undefined;
+				catalogRevision.update(n => n + 1);
+				await settle();
+				old.reject(new Error('Old request failed'));
+				await settle();
+				assert(root.querySelector('.items .item') && !root.querySelector('.message'), 'Stale error shown over current results');
+			});
+			await test('a failed refresh removes the previous page after a library locks', Products, async () => {
+				paginated = true;
+				catalogRevision.update(n => n + 1);
+				await settle();
+				assert(root.querySelector('.items .item') && root.querySelector('.more'), 'Missing first page or show more button');
+				locked = true;
+				hold = { method: 'catalog.list', Two: Promise.withResolvers() };
+				catalogRevision.update(n => n + 1);
+				await settle();
+				const staleWhileLoading = !!root.querySelector('.items .item, .more');
+				hold.Two.reject(new Error('Other library failed'));
+				await settle();
+				assert(root.querySelector('.locked') && root.querySelector('.message'), 'Missing lock or error');
+				assert(!staleWhileLoading && !root.querySelector('.items .item, .more'), 'Old items or show more button stayed visible');
+				hold = undefined;
+				locked = false;
+				paginated = false;
+				catalogRevision.update(n => n + 1);
+				await settle();
+				assert(root.querySelector('.items .item') && !root.querySelector('.locked, .message'), 'The list did not recover');
+				hold = { method: 'catalog.list', One: Promise.withResolvers() };
+				catalogRevision.update(n => n + 1);
+				await settle();
+				hold.One.reject(new Error('Latest request failed'));
+				await settle();
+				assert(root.querySelector('.message') && !root.querySelector('.items .item'), 'The failed load left previous results visible');
+			});
+			await test('removing a poster clears a reused tile', Products, async () => {
+				item.images = [{ hash: 'sha256:example', mime: 'image/png', size: 70, width: 1, height: 1 }];
+				catalogRevision.update(n => n + 1);
+				const tile = root.querySelector('.items .item');
+				tile.scrollIntoView();
+				for (let i = 0; i < 100 && !tile.style.backgroundImage; i++) await new Promise(resolve => setTimeout(resolve, 20));
+				assert(tile.style.backgroundImage, 'The poster did not load');
+				item.images = [];
+				catalogRevision.update(n => n + 1);
+				await settle();
+				assert(!tile.style.backgroundImage && tile.querySelector('.placeholder'), 'The removed poster is still shown');
+			});
+			const navigation = createNavigation();
+			navigation.navigate('library');
+			navigation.navigate('library-all');
+			await test('global Back closes the detail with its breadcrumb after a library refresh', Products, async () => {
+				await openItem();
+				catalogRevision.update(n => n + 1);
+				await settle();
+				const path = get(breadcrumbItems);
+				assert(executeBackHandler(), 'Missing Back handler');
+				await settle();
+				assert(path.at(-1) === item.name && get(breadcrumbItems).length === path.length - 1, `Lost detail path: ${path}`);
+				assert(root.querySelector('.items .item') && !root.querySelector('.detail .card'), 'Back left the detail on screen');
+			});
+			await test('leaving the library with a detail open releases its path and Back handler', Products, async leave => {
+				const before = get(breadcrumbItems);
+				await openItem();
+				assert(hasBackHandler(), 'Missing Back handler on the detail');
+				await leave();
+				await settle();
+				assert(!hasBackHandler(), 'The next Back press still belongs to the old detail');
+				assert(JSON.stringify(get(breadcrumbItems)) === JSON.stringify(before), 'The closed detail stayed in the path');
+			});
+			await test('a lock reported during browsing closes the open detail', Products, async () => {
+				await openItem();
+				locked = true;
+				handlers.get('catalog:sync')({ networkID: 'One', locked: true, lockReason: 'cap' });
+				await settle();
+				assert(root.querySelector('.locked') && !root.querySelector('.detail .card'), 'The locked detail stayed visible');
+			});
+		} finally {
+			connected.set(false);
+			wsClient.on = originalOn;
+			wsClient.call = originalCall;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 9 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>

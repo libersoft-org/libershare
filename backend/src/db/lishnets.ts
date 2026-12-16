@@ -1,5 +1,6 @@
 import { type Database } from 'bun:sqlite';
 import { initPeerCleanupTable } from './peer-cleanup.ts';
+import { deleteCatalogsOfNetwork, initCatalogTables } from './catalog.ts';
 import { type LISHNetworkConfig, type LISHNetworkDefinition } from '@shared';
 import { canonicalMultiaddr } from '../protocol/multiaddr-utils.ts';
 
@@ -36,6 +37,8 @@ export function cleanBootstrapList(peers: string[]): string[] {
 export function initLISHnetsTables(db: Database): void {
 	// The cleanup queue of left lishnets lives with the catalog it is written together with.
 	initPeerCleanupTable(db);
+	// A network's library is deleted in the same transaction as the network, so its tables exist with it.
+	initCatalogTables(db);
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishnets (
 			id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,9 +47,15 @@ export function initLISHnetsTables(db: Database): void {
 			description     TEXT,
 			enabled         BOOL NOT NULL DEFAULT FALSE,
 			created         TIMESTAMP,
-			added           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+			added           TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			owner           TEXT NOT NULL DEFAULT '',
+			salt            TEXT NOT NULL DEFAULT '',
+			position        INTEGER NOT NULL DEFAULT 0
 		)
 	`);
+	const addedPosition = addMissingColumns(db, 'lishnets', { owner: "TEXT NOT NULL DEFAULT ''", salt: "TEXT NOT NULL DEFAULT ''", position: 'INTEGER NOT NULL DEFAULT 0' }).includes('position');
+	// Rows from before explicit positions keep the order they were listed in.
+	if (addedPosition) db.run('UPDATE lishnets SET position = id');
 
 	db.run(`
 		CREATE TABLE IF NOT EXISTS lishnets_peers (
@@ -61,6 +70,27 @@ export function initLISHnetsTables(db: Database): void {
 
 // -- Internal helpers --
 
+/**
+ * Bring a table created by an older build up to the current columns. A row from before the owner
+ * and salt existed gets empty values, which no definition check accepts, so such a network is
+ * kept for the user to delete but never joined.
+ */
+function addMissingColumns(db: Database, table: string, columns: Record<string, string>): string[] {
+	const existing = new Set(
+		db
+			.query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+			.all()
+			.map(c => c.name)
+	);
+	const added: string[] = [];
+	for (const [name, type] of Object.entries(columns)) {
+		if (existing.has(name)) continue;
+		db.run(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+		added.push(name);
+	}
+	return added;
+}
+
 function getInternalID(db: Database, networkID: string): number | null {
 	const row = db.query<{ id: number }, [string]>('SELECT id FROM lishnets WHERE lishnet_id = ?').get(networkID);
 	return row?.id ?? null;
@@ -72,10 +102,12 @@ function writeBootstrapPeers(db: Database, internalID: number, peers: string[]):
 }
 
 function getBootstrapPeers(db: Database, internalID: number): string[] {
-	return db
-		.query<{ address: string }, [number]>('SELECT address FROM lishnets_peers WHERE id_lishnets = ? ORDER BY id')
-		.all(internalID)
-		.map(r => r.address);
+	return cleanBootstrapList(
+		db
+			.query<{ address: string }, [number]>('SELECT address FROM lishnets_peers WHERE id_lishnets = ? ORDER BY id')
+			.all(internalID)
+			.map(r => r.address)
+	);
 }
 
 interface LISHnetRow {
@@ -85,17 +117,22 @@ interface LISHnetRow {
 	description: string | null;
 	enabled: number;
 	created: string | null;
+	owner: string;
+	salt: string;
 }
 
+const ROW_COLUMNS = 'id, lishnet_id, name, description, enabled, created, owner, salt';
+
 function buildConfig(db: Database, row: LISHnetRow): LISHNetworkConfig {
-	const peers = getBootstrapPeers(db, row.id);
 	return {
 		networkID: row.lishnet_id,
+		owner: row.owner,
+		salt: row.salt,
 		name: row.name,
 		description: row.description ?? '',
-		bootstrapPeers: peers,
-		enabled: row.enabled === 1,
+		bootstrapPeers: getBootstrapPeers(db, row.id),
 		created: row.created ?? '',
+		enabled: row.enabled === 1,
 	};
 }
 
@@ -107,39 +144,41 @@ export function lishnetExists(db: Database, networkID: string): boolean {
 }
 
 export function getLISHnet(db: Database, networkID: string): LISHNetworkConfig | undefined {
-	const row = db.query<LISHnetRow, [string]>('SELECT id, lishnet_id, name, description, enabled, created FROM lishnets WHERE lishnet_id = ?').get(networkID);
+	const row = db.query<LISHnetRow, [string]>(`SELECT ${ROW_COLUMNS} FROM lishnets WHERE lishnet_id = ?`).get(networkID);
 	if (!row) return undefined;
 	return buildConfig(db, row);
 }
 
 export function listLISHnets(db: Database): LISHNetworkConfig[] {
-	const rows = db.query<LISHnetRow, []>('SELECT id, lishnet_id, name, description, enabled, created FROM lishnets ORDER BY added ASC').all();
+	const rows = db.query<LISHnetRow, []>(`SELECT ${ROW_COLUMNS} FROM lishnets ORDER BY position, id`).all();
 	return rows.map(r => buildConfig(db, r));
 }
 
 export function listEnabledLISHnets(db: Database): LISHNetworkConfig[] {
-	const rows = db.query<LISHnetRow, []>('SELECT id, lishnet_id, name, description, enabled, created FROM lishnets WHERE enabled = TRUE ORDER BY added ASC').all();
+	const rows = db.query<LISHnetRow, []>(`SELECT ${ROW_COLUMNS} FROM lishnets WHERE enabled = TRUE ORDER BY position, id`).all();
 	return rows.map(r => buildConfig(db, r));
 }
 
+function insertLISHnet(db: Database, network: LISHNetworkConfig): void {
+	const result = db.run(
+		`INSERT INTO lishnets (lishnet_id, name, description, enabled, created, owner, salt, position)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM lishnets))`,
+		[network.networkID, network.name, network.description || null, network.enabled ? 1 : 0, network.created || null, network.owner, network.salt]
+	);
+	writeBootstrapPeers(db, Number(result.lastInsertRowid), network.bootstrapPeers);
+}
+
+/** Insert a network the caller has verified. The ID always comes from its definition, never invented here. */
 export function addLISHnet(db: Database, network: LISHNetworkConfig): boolean {
-	const networkID = network.networkID || crypto.randomUUID();
-	if (lishnetExists(db, networkID)) return false;
-
-	const tx = db.transaction(() => {
-		const result = db.run(
-			`INSERT INTO lishnets (lishnet_id, name, description, enabled, created)
-			 VALUES (?, ?, ?, ?, ?)`,
-			[networkID, network.name, network.description || null, network.enabled ? 1 : 0, network.created || null]
-		);
-		const internalID = Number(result.lastInsertRowid);
-
-		writeBootstrapPeers(db, internalID, network.bootstrapPeers);
-	});
-	tx();
+	if (!network.networkID || lishnetExists(db, network.networkID)) return false;
+	db.transaction(() => insertLISHnet(db, network))();
 	return true;
 }
 
+/**
+ * Rewrite a stored network from `network`. `owner` and `salt` are not written: they are part of
+ * the network ID and fixed from the insert on, whatever the caller passes.
+ */
 export function updateLISHnet(db: Database, network: LISHNetworkConfig): boolean {
 	const internalID = getInternalID(db, network.networkID);
 	if (internalID === null) return false;
@@ -159,9 +198,12 @@ export function updateLISHnet(db: Database, network: LISHNetworkConfig): boolean
 	return true;
 }
 
+/** Delete a network and its whole library in one transaction; downloads and downloaded LISHs stay. */
 export function deleteLISHnet(db: Database, networkID: string): boolean {
-	const result = db.run('DELETE FROM lishnets WHERE lishnet_id = ?', [networkID]);
-	return result.changes > 0;
+	return db.transaction(() => {
+		deleteCatalogsOfNetwork(db, networkID);
+		return db.run('DELETE FROM lishnets WHERE lishnet_id = ?', [networkID]).changes > 0;
+	})();
 }
 
 export function setLISHnetEnabled(db: Database, networkID: string, enabled: boolean): boolean {
@@ -180,30 +222,25 @@ export function importLISHnets(db: Database, networks: LISHNetworkDefinition[]):
 	return imported;
 }
 
-/**
- * Upsert a lishnet from an ILISHNetwork import (file or JSON).
- */
-export function upsertLISHnet(db: Database, networkID: string, name: string, description: string, bootstrapPeers: string[], enabled: boolean, created: string): void {
-	const config: LISHNetworkConfig = { networkID, name, description, bootstrapPeers, enabled, created };
-	if (lishnetExists(db, networkID)) updateLISHnet(db, config);
+/** Upsert a verified lishnet from an import (file or JSON). */
+export function upsertLISHnet(db: Database, config: LISHNetworkConfig): void {
+	if (lishnetExists(db, config.networkID)) updateLISHnet(db, config);
 	else addLISHnet(db, config);
 }
 
 /**
- * Replace all lishnets (for reordering). Deletes all existing, re-inserts in order.
+ * Make the stored list exactly `networks`, in that order (reordering, bulk edit). Rows that stay
+ * are updated in place, so their internal IDs and everything keyed to their network survive a
+ * reorder; only a network missing from the list is deleted, and its library with it.
  */
 export function replaceLISHnets(db: Database, networks: LISHNetworkConfig[]): void {
 	const tx = db.transaction(() => {
-		db.run('DELETE FROM lishnets');
-		for (const network of networks) {
-			const result = db.run(
-				`INSERT INTO lishnets (lishnet_id, name, description, enabled, created)
-				 VALUES (?, ?, ?, ?, ?)`,
-				[network.networkID, network.name, network.description || null, network.enabled ? 1 : 0, network.created || null]
-			);
-			const internalID = Number(result.lastInsertRowid);
-			writeBootstrapPeers(db, internalID, network.bootstrapPeers);
-		}
+		const kept = new Set(networks.map(n => n.networkID));
+		for (const { lishnet_id } of db.query<{ lishnet_id: string }, []>('SELECT lishnet_id FROM lishnets').all()) if (!kept.has(lishnet_id)) deleteLISHnet(db, lishnet_id);
+		networks.forEach((network, index) => {
+			if (!updateLISHnet(db, network)) insertLISHnet(db, network);
+			db.run('UPDATE lishnets SET position = ? WHERE lishnet_id = ?', [index + 1, network.networkID]);
+		});
 	});
 	tx();
 }

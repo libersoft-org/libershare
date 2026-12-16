@@ -13,6 +13,9 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
 import { initLISHnetsHandlers } from '../../../src/api/lishnets.ts';
+import { initCatalogHandlers } from '../../../src/api/catalog.ts';
+import { catalogGenesisHash, catalogManifestHash } from '../../../src/catalog/catalog-event.ts';
+import { writeCatalogDerived } from '../../../src/db/catalog.ts';
 import { setActiveDownloadersRef } from '../../../src/api/transfer.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../../../src/lish/lish-ownership.ts';
@@ -112,16 +115,23 @@ describe('import keeps the signature', () => {
 		}
 	});
 
+	it('re-importing the same signed manifest with overwrite works and keeps the publisher', async () => {
+		const lishs = handlers();
+		const signed = await sign(manifest(), keyA);
+		await lishs.importManifest(signed, downloadDir);
+		await lishs.importManifest(signed, await tempDir('lish-sig-again-'), { overwrite: true });
+		expect(dataServer.get(ID)).toMatchObject({ name: 'Signed', publisher: A, signature: signed.signature });
+	});
+
 	it('refuses an overwrite by another publisher before stopping the running work of the stored one', async () => {
 		const lishs = handlers();
 		await lishs.importManifest(await sign(manifest(), keyA), downloadDir);
 		let destroyed = false;
 		setActiveDownloadersRef(new Map([[ID, { destroy: async () => void (destroyed = true) }]]));
-		// Neither can replace A's item, so neither is put to the user: a manifest that is not
-		// verified would be kept without a publisher, and the stored one has A.
+		// Each is other content under the ID A's item is stored with, so none is put to the user.
 		for (const other of [await signKeepingID(manifest({ name: 'Q' }), keyQ), { ...(await sign(manifest(), keyA)), name: 'Changed' }, manifest({ name: 'unsigned' })]) {
 			for (const acceptUnverified of [false, true]) {
-				await expect(lishs.importManifest(other, downloadDir, { overwrite: true, acceptUnverified })).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+				await expect(lishs.importManifest(other, downloadDir, { overwrite: true, acceptUnverified })).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
 			}
 		}
 		expect(destroyed).toBe(false);
@@ -149,7 +159,7 @@ describe('import keeps the signature', () => {
 		importingQ.catch(() => {});
 		// From here on A has running work that only a passing Q would stop.
 		let destroyedByQ = false;
-		await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+		await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
 		expect(lishOwnershipUsers(ID)).toBe(1);
 		releaseA();
 		await importingA;
@@ -182,7 +192,7 @@ describe('import keeps the signature', () => {
 			dataServer.addDataset(signedA as never, rootA);
 			setActiveDownloadersRef(new Map([[ID, { destroy: async () => void (destroyedByQ = true) }]]));
 		});
-		await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_PUBLISHER_MISMATCH });
+		await expect(importingQ).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
 		expect(writes).toEqual([A]);
 		expect(destroyedByQ).toBe(false);
 		expect(dataServer.getDatasetRoot(ID)).toEqual(rootA);
@@ -249,6 +259,45 @@ describe('adding a manifest that is not verified', () => {
 		await expect(lishs.answerUnverified({ token: question.token!, accept: true })).rejects.toMatchObject({ code: ErrorCodes.LISH_CONFIRMATION_EXPIRED });
 	});
 
+	it('checks a library item again when the user confirms an unsigned download', async () => {
+		const lishs = handlers();
+		const networkID = 'a'.repeat(64);
+		const key = { networkID, genesis: catalogGenesisHash(networkID) };
+		const lish = manifest({ id: 'd0000000-0000-4000-8000-000000000005' });
+		const item = { lishID: lish.id, manifestHash: catalogManifestHash(lish), deleted: false };
+		let locked = false;
+		const catalog = initCatalogHandlers({
+			db,
+			service: { keyOf: () => key, locked: () => locked } as never,
+			getLISH: id => dataServer.get(id),
+			localPeerID: () => 'self',
+			assertLishIDFree: (id, hash, scope) => dataServer.assertLishIDFree(id, hash, scope),
+			topicPeers: () => ['holder'],
+			findHolder: async () => null,
+			fetchManifest: async () => lish,
+			importForDownload: (manifest, expectedPublisher, scope) => lishs.importManifest(manifest, downloadDir, { expectedPublisher, catalog: { networkID: scope, get: catalog.get } }),
+		});
+		writeCatalogDerived(db, key, [item], [], []);
+		const ask = () => asked(catalog.download({ networkID, lishID: item.lishID }));
+		const first = await ask();
+		locked = true;
+		await expect(lishs.answerUnverified({ token: first.token!, accept: true })).rejects.toMatchObject({ code: ErrorCodes.CATALOG_LOCKED });
+		locked = false;
+		const second = await ask();
+		writeCatalogDerived(db, key, [], [], []);
+		await expect(lishs.answerUnverified({ token: second.token!, accept: true })).rejects.toMatchObject({ code: ErrorCodes.CATALOG_ITEM_NOT_FOUND });
+		expect(dataServer.get(lish.id)).toBeFalsy();
+		writeCatalogDerived(db, key, [item], [], []);
+		dataServer.addDataset({ ...lish, files: [], directories: [], directory: downloadDir }, { kind: 'explicit', path: downloadDir });
+		const last = await ask();
+		expect(last?.code).toBe('LISH_UNSIGNED');
+		const confirm = () => lishs.answerUnverified({ token: last.token!, accept: true });
+		const accepted = confirm();
+		await expect(confirm()).rejects.toMatchObject({ code: ErrorCodes.LISH_CONFIRMATION_EXPIRED });
+		await expect(accepted).resolves.toMatchObject({ lishID: item.lishID });
+		expect(dataServer.get(lish.id)?.files).toEqual(lish.files);
+	});
+
 	it('adds nothing when the user refuses', async () => {
 		const lishs = handlers();
 		const question = await asked(lishs.importManifest(manifest(), downloadDir));
@@ -277,19 +326,20 @@ describe('adding a manifest that is not verified', () => {
 		expect(detail.publisher).toBeUndefined();
 	});
 
-	it('keeps for life the publisher a stored item names and whether it was verified', async () => {
+	it('keeps for life the manifest a stored item came with and whether it was verified', async () => {
 		const lishs = handlers();
 		const signed = await sign(manifest(), keyA);
 		const forged = { ...signed, name: 'Changed' };
-		const mismatch = { code: ErrorCodes.LISH_PUBLISHER_MISMATCH };
+		const conflict = { code: ErrorCodes.LISH_ID_STORED_CONFLICT };
 		await lishs.importManifest(forged, downloadDir, { acceptUnverified: true });
-		// Not the real one from the same publisher, not an unsigned one, whatever the user agreed to.
-		await expect(lishs.importManifest(signed, downloadDir, { overwrite: true })).rejects.toMatchObject(mismatch);
-		await expect(lishs.importManifest(manifest(), downloadDir, { overwrite: true, acceptUnverified: true })).rejects.toMatchObject(mismatch);
+		// Not the real one from the same publisher, not an unsigned one, not one changed again, whatever the user agreed to.
+		await expect(lishs.importManifest(signed, downloadDir, { overwrite: true })).rejects.toMatchObject(conflict);
+		await expect(lishs.importManifest(manifest(), downloadDir, { overwrite: true, acceptUnverified: true })).rejects.toMatchObject(conflict);
+		await expect(lishs.importManifest({ ...signed, name: 'Changed again' }, downloadDir, { overwrite: true, acceptUnverified: true })).rejects.toMatchObject(conflict);
 		expect(dataServer.get(ID)).toMatchObject({ name: 'Changed' });
-		// The same kind again may replace it.
-		await lishs.importManifest({ ...signed, name: 'Changed again' }, downloadDir, { overwrite: true, acceptUnverified: true });
-		expect(dataServer.get(ID)).toMatchObject({ name: 'Changed again', publisher: A });
+		// The very same manifest may be imported again.
+		await lishs.importManifest(forged, downloadDir, { overwrite: true, acceptUnverified: true });
+		expect(dataServer.get(ID)).toMatchObject({ name: 'Changed', publisher: A });
 		expect((await lishs.get({ lishID: ID }))!.checks).toEqual(failedSignature);
 	});
 
@@ -384,7 +434,8 @@ describe('adding a manifest that is not verified', () => {
 	it('does not ask about an ID that is already stored', async () => {
 		const lishs = handlers();
 		await lishs.importManifest(manifest(), downloadDir, { acceptUnverified: true });
-		await expect(lishs.importManifest(manifest({ name: 'Again' }), downloadDir)).rejects.toMatchObject({ code: ErrorCodes.LISH_ALREADY_EXISTS });
+		await expect(lishs.importManifest(manifest(), downloadDir)).rejects.toMatchObject({ code: ErrorCodes.LISH_ALREADY_EXISTS });
+		await expect(lishs.importManifest(manifest({ name: 'Again' }), downloadDir)).rejects.toMatchObject({ code: ErrorCodes.LISH_ID_STORED_CONFLICT });
 	});
 
 	it('lets no manifest fetched without a user take the place of one that failed a check', async () => {

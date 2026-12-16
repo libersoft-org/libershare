@@ -65,6 +65,10 @@ The 122 remaining bits are the check. A receiver recomputes the ID from `publish
 
 An unsigned LISH keeps a random version 4 UUID. A version 8 UUID without a signature is a manifest whose signature was taken off.
 
+### One ID, one manifest
+
+A node stores one LISH per ID: while it stores one, a manifest with other content under that ID is refused (`LISH_ID_STORED_CONFLICT`), on import with or without overwrite and on download alike. Each ID is also remembered with the exact manifest version it carried (the catalog manifest hash, see `LISH_NETWORK_PROTOCOL.md`), and that memory outlives deleting the LISH: a later manifest with other content under the ID is refused (`LISH_ID_CONFLICT`), also one its own publisher signed. The memory is kept per scope. Creating, importing or downloading a LISH outside any library uses the node's own scope; a download from a network's library uses that network's scope and is refused only by what that network took under the ID, never by another network or by a plain import. A changed dataset is a new LISH with a new ID. Two nodes that never met can still accept different content under one ID; the conflict is refused when they meet.
+
 **Signed bytes.** The signature covers the UTF-8 bytes of the canonical JSON of the manifest, with nothing before or after it:
 
 - the manifest without `signature` and without local fields (`directory`, `finalDirectory`, `chunks`); `version`, `id`, `publisher` and `nonce` are included

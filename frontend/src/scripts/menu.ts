@@ -7,6 +7,10 @@ import { footerPosition, setFooterPosition } from './settings.ts';
 import { type FooterPosition } from './footerWidgets.ts';
 import Items from '../pages/Products/Products.svelte';
 import Categories from '../pages/Categories/Categories.svelte';
+import LibraryRoles from '../pages/Library/LibraryRoles.svelte';
+import LibraryCategories from '../pages/Library/LibraryCategories.svelte';
+import { libraryCategories, libraryCategoryLabel } from './catalog.ts';
+import LibraryReports from '../pages/Library/LibraryReports.svelte';
 import Storage from '../pages/Storage/Storage.svelte';
 import Download from '../pages/Download/Download.svelte';
 import DownloadLISHCreate from '../pages/Download/DownloadLISHCreate.svelte';
@@ -58,7 +62,7 @@ export interface MenuStructure {
 	items: MenuItem[];
 }
 // Reactive menu structure - updates when language changes
-export const menuStructure = derived(t, (): MenuStructure => ({
+export const menuStructure = derived([t, libraryCategories], ([, customCategories]): MenuStructure => ({
 	title: productName,
 	items: [
 		{
@@ -68,8 +72,15 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 			component: Categories,
 			submenu: [
 				{
-					id: 'video',
-					label: 'Video',
+					id: 'library-all',
+					label: tt('library.category.all'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+				},
+				{
+					id: 'library-video',
+					label: tt('library.category.video'),
 					iconPosition: 'left',
 					iconSize: '2vh',
 					component: Items,
@@ -78,14 +89,95 @@ export const menuStructure = derived(t, (): MenuStructure => ({
 					},
 				},
 				{
-					id: 'software',
-					label: 'Software',
+					id: 'library-audio',
+					label: tt('library.category.audio'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'audio',
+					},
+				},
+				{
+					id: 'library-image',
+					label: tt('library.category.image'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'image',
+					},
+				},
+				{
+					id: 'library-document',
+					label: tt('library.category.document'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'document',
+					},
+				},
+				{
+					id: 'library-archive',
+					label: tt('library.category.archive'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'archive',
+					},
+				},
+				{
+					id: 'library-software',
+					label: tt('library.category.software'),
 					iconPosition: 'left',
 					iconSize: '2vh',
 					component: Items,
 					props: {
 						category: 'software',
 					},
+				},
+				{
+					id: 'library-other',
+					label: tt('library.category.other'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: 'other',
+					},
+				},
+				...customCategories.map(category => ({
+					id: `library-custom-${category.networkID}-${category.id}`,
+					label: libraryCategoryLabel(category, customCategories),
+					iconPosition: 'left' as const,
+					iconSize: '2vh',
+					component: Items,
+					props: {
+						category: category.id,
+					},
+				})),
+				{
+					id: 'library-categories',
+					label: tt('library.categories.title'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: LibraryCategories,
+				},
+				{
+					id: 'library-roles',
+					label: tt('library.roles.title'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: LibraryRoles,
+				},
+				{
+					id: 'library-reports',
+					label: tt('library.reports.title'),
+					iconPosition: 'left',
+					iconSize: '2vh',
+					component: LibraryReports,
 				},
 				{
 					id: 'back',

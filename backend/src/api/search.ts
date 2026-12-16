@@ -5,6 +5,7 @@ import { lishTopic, MAX_SEARCH_QUERY_LENGTH } from '../protocol/constants.ts';
 import { trace } from '../logger.ts';
 import { LISH_PROTOCOL, LISHClient, registerSearchResultHandler, unregisterSearchResultHandler, type SearchResultAnnouncement } from '../protocol/lish-protocol.ts';
 import { CodedError, ErrorCodes, MAX_MANIFEST_ID_BYTES, MAX_MANIFEST_NAME_BYTES, type LishSearchResult } from '@shared';
+import { type Network } from '../protocol/network.ts';
 import { listEntryHolds } from '../protocol/lish-list-pages.ts';
 
 /**
@@ -24,6 +25,8 @@ export const LISTING_REFUSAL_RETRY_MS = 1_500;
 /** Spread added to each retry delay so peers refused in the same moment do not retry in lockstep. */
 export const LISTING_REFUSAL_RETRY_JITTER_MS = 500;
 export const MAX_LISTING_REFUSAL_RETRIES = 3;
+/** How long {@link findLISHHolder} waits for holders to answer. */
+export const HOLDER_SEARCH_TIMEOUT_MS = 10_000;
 /**
  * Result rows one peer may hand to one search, over every channel and every message together.
  * A peer can repeat `searchResult` for as long as the search runs, and each row with a fresh
@@ -112,6 +115,51 @@ export interface SearchManager {
 	startSearch: (p: { query: string }) => Promise<{ searchID: string }>;
 	cancelSearch: (p: { searchID: string }) => { ok: true };
 	stopAll: () => void;
+}
+
+/**
+ * Ask the topic of `networkID` who shares `lishID`, with the same `searchLishs` query the network
+ * search sends, and hand each peer that answers with that ID to `tryHolder` in turn until it returns
+ * a result or `timeoutMs` passes. A holder answers by dialing this node, so this reaches holders it
+ * has no connection to and no address of. Answers stay unverified claims: `tryHolder` decides.
+ */
+export async function findLISHHolder<T>(network: Network, networkID: string, lishID: string, tryHolder: (peerID: string) => Promise<T | null>, timeoutMs: number = HOLDER_SEARCH_TIMEOUT_MS): Promise<T | null> {
+	const searchID = randomUUID();
+	const holders: string[] = [];
+	// Each answering peer is tried once, however many answers it sends.
+	const answered = new Set<string>();
+	let wake = (): void => {};
+	registerSearchResultHandler(searchID, ann => {
+		if (answered.has(ann.peerID) || !ann.lishs.some(lish => lish.id === lishID)) return;
+		answered.add(ann.peerID);
+		holders.push(ann.peerID);
+		wake();
+	});
+	const deadline = Date.now() + timeoutMs;
+	try {
+		await network.broadcast(lishTopic(networkID), { type: 'searchLishs', searchID, query: lishID });
+		for (;;) {
+			const holder = holders.shift();
+			// No holder is started after the time is up, whatever is still queued.
+			if (holder !== undefined && Date.now() < deadline) {
+				const result = await tryHolder(holder);
+				if (result !== null) return result;
+				continue;
+			}
+			const left = deadline - Date.now();
+			if (left <= 0) return null;
+			await new Promise<void>(resolve => {
+				const timer = setTimeout(resolve, left);
+				wake = (): void => {
+					clearTimeout(timer);
+					resolve();
+				};
+			});
+			wake = (): void => {};
+		}
+	} finally {
+		unregisterSearchResultHandler(searchID);
+	}
 }
 
 /**

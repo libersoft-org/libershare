@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Add to library</title>
+	<pre id="results">Running...</pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import { t } from '/src/scripts/language.ts';
+		import { connected, wsClient } from '/src/scripts/ws-client.ts';
+		import { catalogRevision } from '/src/scripts/catalog.ts';
+		import DownloadDetailAddToLibrary from '/src/pages/Download/DownloadDetailAddToLibrary.svelte';
+		import Product from '/src/pages/Product/Product.svelte';
+
+		const root = document.querySelector('#page');
+		const results = [];
+		const FILMS = 'c'.repeat(32);
+		let added = [];
+		let updated = [];
+		let addedImages = [];
+		let stored = null;
+		// A 1×1 PNG, as a user would pick it.
+		const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), c => c.charCodeAt(0));
+		const originalCall = wsClient.call;
+		wsClient.call = async (method, params) => {
+			if (method === 'events.subscribe') return true;
+			if (method === 'catalog.get') return stored;
+			if (method === 'catalog.update') {
+				updated.push(params);
+				stored = { ...stored, ...params.metadata };
+				if (stored.category === '') delete stored.category;
+				return stored;
+			}
+			if (method === 'lishnets.list') return [{ networkID: 'net', name: 'Home', enabled: true }];
+			if (method === 'catalog.status') return { networkID: 'net', locked: false };
+			// A film with its subtitles and a poster: the video holds most of the bytes.
+			if (method === 'catalog.addImage') {
+				addedImages.push(params);
+				return { hash: `sha256:${'1'.repeat(64)}`, mime: params.mime, size: 70, width: params.width, height: params.height };
+			}
+			if (method === 'lishs.get')
+				return {
+					id: 'lish',
+					name: 'Santa Claus 2',
+					description: 'Vánoční film',
+					files: [
+						{ path: 'film.mkv', size: 4e9 },
+						{ path: 'film.srt', size: 5e4 },
+						{ path: 'poster.jpg', size: 2e5 },
+					],
+				};
+			if (method === 'catalog.categories') return [{ id: FILMS, name: 'Films' }];
+			if (method === 'catalog.add') {
+				added.push(params);
+				return {};
+			}
+			throw new Error(`Unexpected API: ${method}`);
+		};
+		function assert(value, message) {
+			if (!value) throw new Error(message);
+		}
+		async function test(name, action) {
+			try {
+				await action();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			}
+		}
+		const label = key => get(t)(key);
+		const buttons = () => [...root.querySelectorAll('.button')];
+		const buttonNamed = text => buttons().find(button => button.textContent.trim() === text);
+		const picker = () => root.querySelector('select');
+		/** Pick a category in the list the way a user does: the value changes and the list says so. */
+		async function pick(value) {
+			picker().value = value;
+			picker().dispatchEvent(new Event('change', { bubbles: true }));
+			await tick();
+		}
+		const field = key => [...root.querySelectorAll('.input-field')].find(found => found.querySelector('.label')?.textContent.trim() === `${label(key)}:`)?.querySelector('input, textarea');
+		/** Type into a form field the way a user does. */
+		async function type(key, value) {
+			field(key).value = value;
+			field(key).dispatchEvent(new Event('input', { bubbles: true }));
+			await tick();
+		}
+		const mounted = [];
+		/** Open the dialog alone: one left by a failed test must not answer for the next. */
+		async function opened() {
+			for (const left of mounted.splice(0)) await unmount(left);
+			let closed = false;
+			const component = mount(DownloadDetailAddToLibrary, { target: root, props: { lishID: 'lish', position: { x: 0, y: 0 }, onBack: () => (closed = true) } });
+			mounted.push(component);
+			for (let i = 0; i < 100 && !picker(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+			assert(picker(), `No category list: ${root.textContent}`);
+			return { component, closed: () => closed };
+		}
+		try {
+			// The texts load from the language file: wait for them, or labels stay keys on a cold start.
+			for (let i = 0; i < 250 && label('common.cancel') === '{common.cancel}'; i++) await new Promise(resolve => setTimeout(resolve, 20));
+			await test('the form starts from the LISH with the category preselected, and name, description, tags, category and images can be set before adding', async () => {
+				added = [];
+				addedImages = [];
+				const dialog = await opened();
+				assert(field('library.product.name')?.value === 'Santa Claus 2', `Name: ${field('library.product.name')?.value}`);
+				assert(field('library.product.description')?.value === 'Vánoční film', `Description: ${field('library.product.description')?.value}`);
+				assert(root.textContent.includes('Home'), `The list does not name the library: ${root.textContent}`);
+				const offered = [...picker().options].map(option => option.value);
+				assert(offered.join(',') === `video,audio,image,document,archive,software,other,${FILMS}`, `Offered: ${offered.join(',')}`);
+				assert(picker().value === 'video' && picker().selectedOptions[0].textContent === label('library.category.video'), `Preselected: ${picker().value}`);
+				await type('library.product.name', 'Santa 2');
+				await type('library.product.tags', 'vánoce, rodina');
+				await pick('audio');
+				const files = new DataTransfer();
+				files.items.add(new File([PNG], 'plakat.png', { type: 'image/png' }));
+				const picked = root.querySelector('input[type=file]');
+				picked.files = files.files;
+				picked.dispatchEvent(new Event('change', { bubbles: true }));
+				for (let i = 0; i < 100 && !buttonNamed('plakat.png'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+				assert(
+					buttonNamed('plakat.png'),
+					`The picked image is not listed: ${buttons()
+						.map(button => button.textContent.trim())
+						.join('|')}`
+				);
+				buttonNamed(label('library.addToLibrary')).click();
+				for (let i = 0; i < 100 && !dialog.closed(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+				assert(dialog.closed(), 'The dialog stayed open after adding');
+				assert(addedImages.length === 1 && addedImages[0].networkID === 'net' && addedImages[0].mime === 'image/png' && addedImages[0].width === 1, `Images uploaded: ${JSON.stringify(addedImages)}`);
+				const sent = added[0]?.metadata ?? {};
+				assert(added.length === 1 && added[0].networkID === 'net' && added[0].lishID === 'lish', `Added: ${JSON.stringify(added)}`);
+				assert(sent.name === 'Santa 2' && sent.description === 'Vánoční film' && sent.tags.join('|') === 'vánoce|rodina' && sent.contentType === 'audio' && sent.category === undefined && sent.images?.length === 1, `Metadata: ${JSON.stringify(sent)}`);
+			});
+			await test('a custom category of the library can be picked, and cancel adds nothing', async () => {
+				added = [];
+				const dialog = await opened();
+				await pick(FILMS);
+				assert(picker().selectedOptions[0].textContent === 'Films', `Picked: ${picker().selectedOptions[0]?.textContent}`);
+				buttonNamed(label('library.addToLibrary')).click();
+				for (let i = 0; i < 100 && !dialog.closed(); i++) await new Promise(resolve => setTimeout(resolve, 20));
+				assert(added.length === 1 && added[0].metadata.category === FILMS && added[0].metadata.contentType === undefined, `Added: ${JSON.stringify(added)}`);
+				added = [];
+				const cancelled = await opened();
+				buttonNamed(label('common.cancel')).click();
+				assert(cancelled.closed() && added.length === 0, `Cancel: closed ${cancelled.closed()}, added ${JSON.stringify(added)}`);
+			});
+			await test('editing an item picks its category from the same list, predefined or custom', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				// The custom categories of the followed libraries load once the backend is there.
+				connected.set(true);
+				stored = { networkID: 'net', lishID: 'lish', name: 'Film', totalSize: 4e9, fileCount: 3, contentType: 'video', manifestHash: `sha256:${'0'.repeat(64)}`, owner: 'peer', editor: 'peer', addedAs: 'publisher', protected: false };
+				updated = [];
+				mounted.push(mount(Product, { target: root, props: { areaID: 'product', item: stored } }));
+				const list = () => root.querySelector('.edit select');
+				async function edit() {
+					for (let i = 0; i < 100 && !buttonNamed(label('library.product.edit')); i++) await new Promise(resolve => setTimeout(resolve, 20));
+					assert(
+						buttonNamed(label('library.product.edit')),
+						`No edit button among: ${buttons()
+							.map(button => button.textContent.trim())
+							.join('|')}`
+					);
+					buttonNamed(label('library.product.edit')).click();
+					for (let i = 0; i < 100 && ![...(list()?.options ?? [])].some(option => option.value === FILMS); i++) await new Promise(resolve => setTimeout(resolve, 20));
+					assert(list(), 'Editing shows no category list');
+				}
+				async function save() {
+					const before = updated.length;
+					assert(
+						buttonNamed(label('common.save')),
+						`No save button among: ${buttons()
+							.map(button => button.textContent.trim())
+							.join('|')}`
+					);
+					buttonNamed(label('common.save')).click();
+					// Saved once the form closes: the next edit must not press the button while it still saves.
+					for (let i = 0; i < 100 && (updated.length === before || list()); i++) await new Promise(resolve => setTimeout(resolve, 20));
+					assert(updated.length === before + 1 && !list(), `Saving sent ${updated.length - before} changes, form open: ${!!list()}`);
+					return updated.at(-1).metadata;
+				}
+				await edit();
+				const offered = [...list().options].map(option => option.value);
+				assert(offered.join(',') === `video,audio,image,document,archive,software,other,${FILMS}`, `Offered: ${offered.join(',')}`);
+				assert(list().value === 'video', `Preselected: ${list().value}`);
+				list().value = FILMS;
+				list().dispatchEvent(new Event('change', { bubbles: true }));
+				await tick();
+				const custom = await save();
+				assert(custom.category === FILMS && custom.contentType === undefined, `Saved with a custom category: ${JSON.stringify(custom)}`);
+				await edit();
+				assert(list().value === FILMS, `Edited again from: ${list().value}`);
+				list().value = 'audio';
+				list().dispatchEvent(new Event('change', { bubbles: true }));
+				await tick();
+				const predefined = await save();
+				assert(predefined.contentType === 'audio' && predefined.category === '', `Saved with a predefined category: ${JSON.stringify(predefined)}`);
+			});
+			await test('editing a name keeps changes received while the form is open', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				stored = { ...stored, name: 'Film', description: 'First description', tags: ['old'], contentType: 'video' };
+				mounted.push(mount(Product, { target: root, props: { areaID: 'product', item: stored } }));
+				await tick();
+				buttonNamed(label('library.product.edit')).click();
+				await tick();
+				await type('library.product.name', 'New title');
+				stored = { ...stored, description: 'Updated elsewhere', tags: ['new'], category: FILMS };
+				catalogRevision.update(n => n + 1);
+				await new Promise(resolve => setTimeout(resolve, 0));
+				buttonNamed(label('common.save')).click();
+				await new Promise(resolve => setTimeout(resolve, 0));
+				assert(stored.name === 'New title', 'The edited name was not saved');
+				assert(stored.description === 'Updated elsewhere' && stored.tags[0] === 'new' && stored.category === FILMS, 'Saving the name overwrote a newer edit');
+			});
+			await test('download and the edit or report form cannot interrupt each other', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				const call = wsClient.call;
+				const pending = Promise.withResolvers();
+				let attempts = 0;
+				wsClient.call = (method, params) => {
+					if (method !== 'catalog.download') return call(method, params);
+					attempts++;
+					return pending.promise;
+				};
+				try {
+					mounted.push(mount(Product, { target: root, props: { areaID: 'product', item: stored } }));
+					await tick();
+					const download = buttonNamed(label('library.product.download'));
+					const edit = buttonNamed(label('library.product.edit'));
+					const report = buttonNamed(label('library.product.report'));
+					download.click();
+					await tick();
+					edit.click();
+					report.click();
+					await tick();
+					assert(attempts === 1 && !root.querySelector('.edit'), 'A form opened while the manifest was loading');
+					pending.resolve({ lishID: stored.lishID });
+					await new Promise(resolve => setTimeout(resolve, 0));
+					for (const [button, key] of [
+						[edit, 'library.product.name'],
+						[report, 'library.product.reportReason'],
+					]) {
+						button.click();
+						await tick();
+						await type(key, 'Draft');
+						download.click();
+						await tick();
+						assert(attempts === 1 && field(key)?.value === 'Draft', 'Download interrupted a draft');
+						buttonNamed(label('common.cancel')).click();
+						await tick();
+					}
+					download.click();
+					await tick();
+					assert(attempts === 2, 'Cancelling the form did not release download');
+				} finally {
+					pending.resolve({ lishID: stored.lishID });
+					wsClient.call = call;
+				}
+			});
+			await test('download waits for the current request and the decision about an unsigned item', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				const call = wsClient.call;
+				let attempts = 0;
+				let refuse;
+				wsClient.call = async (method, params) => {
+					if (method !== 'catalog.download') return call(method, params);
+					attempts++;
+					return new Promise((resolve, reject) => (refuse = reject));
+				};
+				try {
+					mounted.push(mount(Product, { target: root, props: { areaID: 'product', item: stored } }));
+					await tick();
+					const download = buttonNamed(label('library.product.download'));
+					download.click();
+					download.click();
+					await tick();
+					assert(attempts === 1 && download.classList.contains('disabled'), 'A download in progress was still offered');
+					refuse({ code: 'LISH_UNSIGNED', detail: JSON.stringify({ checks: { signed: false } }) });
+					await new Promise(resolve => setTimeout(resolve, 0));
+					assert(!buttonNamed(label('common.no')) && !download.classList.contains('disabled'), 'A response without a confirmation token blocked retry');
+					download.click();
+					assert(attempts === 2, 'The failed download could not be retried');
+					refuse({ code: 'LISH_UNSIGNED', detail: JSON.stringify({ token: 'example', checks: { signed: false } }) });
+					await new Promise(resolve => setTimeout(resolve, 0));
+					assert(buttonNamed(label('common.no')), 'No confirmation for an unsigned item');
+					download.click();
+					assert(attempts === 2 && download.classList.contains('disabled'), 'A second download replaced the pending decision');
+				} finally {
+					wsClient.call = call;
+				}
+			});
+			await test('a stale library reply cannot close the latest detail or navigate after leaving', async () => {
+				for (const left of mounted.splice(0)) await unmount(left);
+				const call = wsClient.call;
+				const pending = [];
+				wsClient.call = (method, params) => (method === 'catalog.get' ? new Promise(resolve => pending.push(resolve)) : call(method, params));
+				try {
+					let closed = 0;
+					const component = mount(Product, { target: root, props: { areaID: 'product', item: stored, onBack: () => closed++ } });
+					await tick();
+					catalogRevision.update(n => n + 1);
+					await tick();
+					pending.at(-1)({ ...stored, name: 'Updated item' });
+					await tick();
+					pending[0](null);
+					await tick();
+					assert(closed === 0 && root.textContent.includes('Updated item'), 'An older reply closed the item');
+					catalogRevision.update(n => n + 1);
+					await tick();
+					await unmount(component);
+					pending.at(-1)(null);
+					await tick();
+					assert(closed === 0, 'A reply for a closed item navigated back again');
+				} finally {
+					wsClient.call = call;
+				}
+			});
+		} finally {
+			connected.set(false);
+			wsClient.call = originalCall;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 7 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>

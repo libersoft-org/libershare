@@ -12,6 +12,7 @@ import type { ProbeCommand, ProbeRequest } from './transfer-probe.ts';
  */
 export interface TestNode {
 	readonly dataDir: string;
+	readonly token: string;
 	readonly listenAddresses: string[];
 	/** Set once the node reports its API port; empty while it is still starting. */
 	url: string;
@@ -89,6 +90,53 @@ async function waitForApiPort(proc: ReturnType<typeof Bun.spawn>, log: string[])
 	throw new Error(`backend was not ready within ${READY_TIMEOUT_MS} ms:\n${log.slice(-20).join('\n')}`);
 }
 
+/** Spawn one backend on `dataDir`; it is not ready until {@link waitUntilReady} resolves. */
+function launchNode(dataDir: string, token: string): TestNode {
+	const env: Record<string, string> = { ...(process.env as Record<string, string>), MEMTRACE: '0', HEAP_TRIGGER: '0', LISH_TOKEN: token };
+	const listenAddresses: string[] = [];
+	const probes = new Map<number, (error?: string) => void>();
+	const proc = Bun.spawn([process.execPath, 'run', 'backend/tests/e2e/helpers/backend-process.ts', '--datadir', dataDir, '--port', '0', '--host', '127.0.0.1'], {
+		cwd: REPO,
+		env,
+		stdout: 'pipe',
+		stderr: 'inherit',
+		ipc(message: unknown) {
+			const report = message as { type?: string; addresses?: unknown; id?: number; error?: string };
+			if (report?.type === 'listening' && Array.isArray(report.addresses) && report.addresses.every(address => typeof address === 'string')) listenAddresses.splice(0, listenAddresses.length, ...report.addresses);
+			if (report?.type === 'transfer-probe' && typeof report.id === 'number') probes.get(report.id)?.(report.error);
+		},
+	});
+	void proc.exited.then(() => {
+		for (const finish of [...probes.values()]) finish('Backend exited while waiting for transfer probe');
+	});
+	return { dataDir, listenAddresses, probes, url: '', token, process: proc, log: [] };
+}
+
+async function waitUntilReady(node: TestNode): Promise<void> {
+	const port = await waitForApiPort(node.process, node.log);
+	node.url = `ws://127.0.0.1:${port}?token=${node.token}`;
+}
+
+/** Stop one backend and wait for its exit; its data stays for {@link restartNode}. */
+export async function stopNode(index: number): Promise<void> {
+	const node = nodes[index];
+	if (!node) throw new Error(`no test node ${index}`);
+	node.process.kill();
+	await Promise.race([node.process.exited, Bun.sleep(10_000)]);
+	if (node.process.exitCode === null) node.process.kill(9);
+	await node.process.exited;
+}
+
+/** Start a stopped backend again on the same data directory; its API port and listen addresses change. */
+export async function restartNode(index: number): Promise<void> {
+	const old = nodes[index];
+	if (!old) throw new Error(`no test node ${index}`);
+	await stopNode(index);
+	const node = launchNode(old.dataDir, old.token);
+	nodes[index] = node;
+	await waitUntilReady(node);
+}
+
 /**
  * Start `count` isolated backends; on any failure the ones already started are stopped.
  * Node `i` uses `tokens[i]` as its API token, or {@link TEST_API_TOKEN} when none is given.
@@ -100,31 +148,11 @@ export async function startNodes(count: number = 3, tokens: readonly string[] = 
 			const dataDir = join(root, `node${i}`);
 			mkdirSync(dataDir, { recursive: true });
 			writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(isolatedSettings(dataDir)));
-			const env: Record<string, string> = { ...(process.env as Record<string, string>), MEMTRACE: '0', HEAP_TRIGGER: '0' };
-			const token = tokens[i] ?? TEST_API_TOKEN;
-			env['LISH_TOKEN'] = token;
-			const listenAddresses: string[] = [];
-			const probes = new Map<number, (error?: string) => void>();
-			const proc = Bun.spawn([process.execPath, 'run', 'backend/tests/e2e/helpers/backend-process.ts', '--datadir', dataDir, '--port', '0', '--host', '127.0.0.1'], {
-				cwd: REPO,
-				env,
-				stdout: 'pipe',
-				stderr: 'inherit',
-				ipc(message: unknown) {
-					const report = message as { type?: string; addresses?: unknown; id?: number; error?: string };
-					if (report?.type === 'listening' && Array.isArray(report.addresses) && report.addresses.every(address => typeof address === 'string')) listenAddresses.splice(0, listenAddresses.length, ...report.addresses);
-					if (report?.type === 'transfer-probe' && typeof report.id === 'number') probes.get(report.id)?.(report.error);
-				},
-			});
+			const node = launchNode(dataDir, tokens[i] ?? TEST_API_TOKEN);
 			// Tracked from the spawn, so a node that never gets ready is stopped — and waited
 			// for — like every other one before its directory is removed.
-			const node: TestNode = { dataDir, listenAddresses, probes, url: '', process: proc, log: [] };
-			void proc.exited.then(() => {
-				for (const finish of [...probes.values()]) finish('Backend exited while waiting for transfer probe');
-			});
 			nodes.push(node);
-			const port = await waitForApiPort(proc, node.log);
-			node.url = `ws://127.0.0.1:${port}?token=${token}`;
+			await waitUntilReady(node);
 		}
 	} catch (error) {
 		await stopNodes();
@@ -184,7 +212,7 @@ export function getNodeListenAddresses(index: number): string[] {
 	return [...node.listenAddresses];
 }
 
-export function nodeTransferProbe(index: number, command: ProbeCommand, lishID?: string): Promise<void> {
+export function nodeTransferProbe(index: number, command: ProbeCommand, lishID?: string, address?: string): Promise<void> {
 	const node = nodes[index];
 	if (!node || node.process.exitCode !== null) return Promise.reject(new Error(`node${index} is not running`));
 	const id = ++probeID;
@@ -198,7 +226,7 @@ export function nodeTransferProbe(index: number, command: ProbeCommand, lishID?:
 		const timer = setTimeout(() => finish(`node${index} transfer probe ${command} timed out`), 30_000);
 		node.probes.set(id, finish);
 		try {
-			const request: ProbeRequest = { type: 'transfer-probe', id, command, lishID };
+			const request: ProbeRequest = { type: 'transfer-probe', id, command, lishID, address };
 			node.process.send(request);
 		} catch (error) {
 			finish(String(error));

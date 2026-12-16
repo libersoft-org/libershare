@@ -17,7 +17,7 @@ const EVENT_TIMEOUT = 60_000;
 const PAYLOAD_SIZE = 2 * 1024 * 1024;
 const CHUNK_SIZE = 64 * 1024;
 const SMALL_FILE_COUNT = 200;
-const NETWORK_ID = crypto.randomUUID();
+let NETWORK_ID = '';
 
 let nodes: TestClient[] = [];
 let lishID = '';
@@ -131,8 +131,10 @@ beforeAll(async () => {
 
 	// One private network, bootstrapped from node0's bound address. Loopback would be simpler, but
 	// the dial filter deliberately refuses 127.0.0.0/8 (a remote peer can never reach it).
-	const network = (bootstrapPeers: string[]) => ({ network: { networkID: NETWORK_ID, name: 'e2e', description: '', bootstrapPeers, created: new Date().toISOString(), enabled: true } });
-	await nodes[0]!.call('lishnets.add', network([]));
+	// node0 founds the network; the others join its definition with their own bootstrap peers.
+	const definition = await nodes[0]!.call('lishnets.create', { network: { name: 'e2e', description: '', bootstrapPeers: [] }, enabled: true });
+	NETWORK_ID = definition.networkID;
+	const network = (bootstrapPeers: string[]) => ({ network: { ...definition, enabled: true, bootstrapPeers } });
 	const isDialable = (a: string): boolean => a.startsWith('/ip4/') && !a.startsWith('/ip4/127.') && !a.startsWith('/ip4/0.0.0.0/') && !a.includes('/p2p-circuit') && /\/tcp\/[1-9]\d*(\/|$)/.test(a);
 	const info = await nodes[0]!.call('lishnets.getNodeInfo');
 	seederPeerID = info.peerID;

@@ -91,12 +91,26 @@ function checkSafeCount(where: string, key: string, value: unknown): void {
  * column as a number), octal permissions, plain JSON values only.
  */
 export function validateSignedLISHShape(lish: ILISH): void {
-	if (!isPlainObject(lish)) reject('signed manifest is not a plain object');
+	checkStableShape(lish, true);
+}
+
+/**
+ * The shape of {@link validateSignedLISHShape} for a manifest that may be unsigned, so a hash over
+ * its signed payload stays the same after the manifest was stored and read back.
+ */
+export function validateStableLISHShape(lish: ILISH): void {
+	checkStableShape(lish, isPlainObject(lish) && isSignedLISH(lish));
+}
+
+function checkStableShape(lish: ILISH, signed: boolean): void {
+	if (!isPlainObject(lish)) reject(`${signed ? 'signed manifest' : 'manifest'} is not a plain object`);
 	checkFields('manifest', lish as unknown as Record<string, unknown>, ROOT_FIELDS);
-	if (lish.version !== LISH_FORMAT_VERSION) reject(`signed manifest needs version ${LISH_FORMAT_VERSION}, got ${formatUntrustedValue(lish.version)}`);
-	if (typeof lish.publisher !== 'string' || !PEER_ID_SHAPE.test(lish.publisher)) reject(`invalid publisher ${formatUntrustedValue(lish.publisher)}`);
-	if (typeof lish.signature !== 'string' || !SIGNATURE_SHAPE.test(lish.signature)) reject('invalid signature encoding');
-	if (!isNonceShape(lish.nonce)) reject(`invalid nonce ${formatUntrustedValue(lish.nonce)}`);
+	if (signed) {
+		if (lish.version !== LISH_FORMAT_VERSION) reject(`signed manifest needs version ${LISH_FORMAT_VERSION}, got ${formatUntrustedValue(lish.version)}`);
+		if (typeof lish.publisher !== 'string' || !PEER_ID_SHAPE.test(lish.publisher)) reject(`invalid publisher ${formatUntrustedValue(lish.publisher)}`);
+		if (typeof lish.signature !== 'string' || !SIGNATURE_SHAPE.test(lish.signature)) reject('invalid signature encoding');
+		if (!isNonceShape(lish.nonce)) reject(`invalid nonce ${formatUntrustedValue(lish.nonce)}`);
+	}
 	if (typeof lish.created !== 'string' || !TIMESTAMP.test(lish.created)) reject(`invalid created ${formatUntrustedValue(lish.created)}`);
 	// Normalization drops any falsy name/description, so a non-string one would ride along unsigned.
 	checkOptionalText('manifest', 'name', lish.name);

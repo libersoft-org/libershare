@@ -26,6 +26,7 @@
 	import DownloadFile from './DownloadFile.svelte';
 	import Alert from '../../components/Alert/Alert.svelte';
 	import DownloadDetailDelete from './DownloadDetailDelete.svelte';
+	import DownloadDetailAddToLibrary from './DownloadDetailAddToLibrary.svelte';
 	import DownloadDetailPeer from './DownloadDetailPeer.svelte';
 	import DownloadLISHExport from './DownloadLISHExport.svelte';
 	import DownloadDetailMove from './DownloadDetailMove.svelte';
@@ -112,6 +113,7 @@
 	// Delete dialog state
 	let now = $state(Date.now());
 	let showDeleteDialog = $state(false);
+	let showAddToLibrary = $state(false);
 	let deleteError = $state('');
 	// Peer detail dialog state
 	let showPeerDialog = $state(false);
@@ -282,6 +284,10 @@
 			api.call('transfer.findPeers', { lishID: download.id }).catch(err => console.error('Find peers failed:', err));
 			return;
 		}
+		if (actionID === 'add-to-library' && download) {
+			showAddToLibrary = true;
+			return;
+		}
 		if (actionID === 'copy-lish-id' && download) {
 			copyToClipboard(download.id, $t('common.lishIDCopied'));
 			return;
@@ -309,6 +315,11 @@
 			resetVerifyState(download.id);
 			api.lishs.verify(download.id).catch(err => console.error('Verification failed:', err));
 		}
+	}
+
+	function handleAddToLibraryClose(): void {
+		showAddToLibrary = false;
+		activateArea(toolbarAreaID);
 	}
 
 	function handleDeleteCancel(): void {
@@ -709,6 +720,9 @@
 			</div>
 		{/if}
 	</div>
+	{#if showAddToLibrary && download}
+		<DownloadDetailAddToLibrary lishID={download.id} {position} onBack={handleAddToLibraryClose} />
+	{/if}
 	{#if showDeleteDialog && download}
 		<DownloadDetailDelete lishID={download.id} lishName={download.name} {position} onResult={handleDeleteResult} onBack={handleDeleteCancel} />
 	{/if}

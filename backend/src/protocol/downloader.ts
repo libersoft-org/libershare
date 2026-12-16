@@ -532,7 +532,7 @@ export class Downloader {
 	 * when this downloader is destroyed, so an import that owns the ID and is destroying us never
 	 * waits on us in turn. The database refuses a publisher different from the stored one.
 	 */
-	private async storeManifest(manifest: IStoredLISH): Promise<boolean> {
+	private async storeManifest(manifest: IStoredLISH, peerID: string): Promise<boolean> {
 		try {
 			return await withLISHOwnership(
 				this.lishID,
@@ -552,6 +552,15 @@ export class Downloader {
 			if (this.destroyed) return false;
 			if (error instanceof CodedError && error.code === ErrorCodes.LISH_PUBLISHER_MISMATCH) {
 				console.warn(`[DL] ${this.lishID.slice(0, 8)}: manifest refused, ${error.detail}`);
+				// Its manifest carries another publisher; asking it again on every pass never ends.
+				this.peerManager.remove(peerID, 'drop');
+				return false;
+			}
+			// Another manifest under an ID this node already knows: that peer serves other content,
+			// so it is dropped and the next pass asks someone else instead of the same peer again.
+			if (error instanceof CodedError && (error.code === ErrorCodes.LISH_ID_CONFLICT || error.code === ErrorCodes.LISH_ID_STORED_CONFLICT)) {
+				console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${peerID.slice(0, 12)} offers other content under this ID`);
+				this.peerManager.remove(peerID, 'drop');
 				return false;
 			}
 			throw error;
@@ -751,9 +760,11 @@ export class Downloader {
 						continue;
 					}
 					if (manifest) {
-						// Refused only when destroyed or when an import stored another publisher meanwhile;
-						// that import disables this download (forceDisableDownload → destroy), so the peer is not dropped.
-						if (!(await this.storeManifest(manifest))) return;
+						// A refused manifest (another publisher, another content under the ID): ask the next peer.
+						if (!(await this.storeManifest(manifest, peerID))) {
+							if (this.destroyed) return;
+							continue;
+						}
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
@@ -995,7 +1006,7 @@ export class Downloader {
 					// Protect manifest import with workMutex to prevent race with doWork()
 					await this.workMutex.runExclusive(async () => {
 						if (this.destroyed || !this.needsManifest) return; // double-check after acquiring lock
-						if (!(await this.storeManifest(manifest))) return;
+						if (!(await this.storeManifest(manifest, peerID))) return;
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
@@ -1003,6 +1014,8 @@ export class Downloader {
 						this.transitionTo('preparing', 'probeTopicPeers() got manifest');
 						console.log(`[DL] Got manifest from ${peerID.slice(0, 12)}: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 					});
+					// Its manifest was refused: no chunks from this peer, try the next one.
+					if (this.needsManifest && !this.destroyed) continue;
 				}
 				if (this.destroyed) return;
 

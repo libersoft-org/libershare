@@ -110,8 +110,9 @@ export function getFilesForVerification(db: Database, lishID: LISHid): FileForVe
 	const internalID = getInternalID(db, lishID);
 	if (internalID === null) return null;
 	const files = db.query<{ id: number; path: string }, [number]>('SELECT id, path FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
+	using chunks = db.prepare<{ id: number; checksum: string }, [number]>('SELECT id, checksum FROM lishs_chunks WHERE id_lishs_files = ? ORDER BY id');
 	return files.map(f => {
-		const rows = db.query<{ id: number; checksum: string }, [number]>('SELECT id, checksum FROM lishs_chunks WHERE id_lishs_files = ? ORDER BY id').all(f.id);
+		const rows = chunks.all(f.id);
 		return { fileInternalID: f.id, path: f.path, checksums: rows.map(r => r.checksum), chunkRowIDs: rows.map(r => r.id) };
 	});
 }

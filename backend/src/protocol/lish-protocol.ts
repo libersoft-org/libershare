@@ -909,7 +909,8 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 
 const PROTOCOL_READ_ABORTED = Symbol('protocol-read-aborted');
 
-async function nextProtocolMessage<T>(iterator: AsyncIterator<T>, abortSignal?: AbortSignal): Promise<IteratorResult<T>> {
+/** Next message of a stream iterator, or done as soon as `abortSignal` aborts (a stream abort does not always wake the iterator). */
+export async function nextProtocolMessage<T>(iterator: AsyncIterator<T>, abortSignal?: AbortSignal): Promise<IteratorResult<T>> {
 	if (!abortSignal) return await iterator.next();
 	if (abortSignal.aborted) return { done: true, value: undefined as T };
 
@@ -946,7 +947,7 @@ function encodeNotification(request: LISHAnnounceHaveRequest | LISHSearchResultR
  * `onDrain()`: in @libp2p/utils 7.4.1 the drain promise is created once and never reset, so after
  * the first drain every later wait returns at once; and 'drain' only means some window opened.
  */
-function waitForWriteBuffer(stream: Stream, signal?: AbortSignal): Promise<void> {
+export function waitForWriteBuffer(stream: Stream, signal?: AbortSignal): Promise<void> {
 	const queued = (): boolean => stream.writeBufferLength > 0 && stream.status === 'open' && !signal?.aborted;
 	if (!queued()) return Promise.resolve();
 	return new Promise<void>(resolve => {

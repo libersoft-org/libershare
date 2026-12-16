@@ -355,7 +355,7 @@ describe('late manifest answers against the real store', () => {
 		});
 	}
 
-	it('connected: a newer signed body of the same publisher replaces old directories', async () => {
+	it('connected: a newer signed body of the same publisher is refused as another manifest, keeping old directories', async () => {
 		const ds = new DataServer(createTestDB());
 		ds.add((await sign(manifest({ directories: [{ path: 'old' }] }), keyA)) as IStoredLISH);
 		const stored = ds.get(ID as never)!;
@@ -365,7 +365,7 @@ describe('late manifest answers against the real store', () => {
 		// Only the manifest write matters here; the chunk transfer that follows has no engine in this harness.
 		await dl.doWork().catch(() => {});
 		const reloaded = ds.get(ID as never)!;
-		expect(reloaded.directories ?? []).toEqual([]);
+		expect(reloaded.directories).toEqual([{ path: 'old' }]);
 		expect(await ManifestAdmission.check(reloaded)).toEqual(VERIFIED);
 		await dl.destroy();
 	});

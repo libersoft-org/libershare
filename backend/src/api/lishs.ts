@@ -11,7 +11,9 @@ import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, 
 import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
-import { describePublisher } from '../db/lishs.ts';
+import { describePublisher, LOCAL_LISH_SCOPE } from '../db/lishs.ts';
+import { catalogManifestHash } from '../catalog/catalog-event.ts';
+import type { CatalogHandlers } from './catalog.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
@@ -43,6 +45,8 @@ export interface ImportManifestOptions {
 	expectedPublisher?: ExpectedPublisher;
 	/** The user already agreed to add the manifest even when it is not verified. */
 	acceptUnverified?: boolean | undefined;
+	/** Library downloads retain their network and a live lookup through the confirmation prompt. */
+	catalog?: { networkID: string; get: CatalogHandlers['get'] };
 }
 interface ImportParams extends ImportManifestOptions {
 	downloadPath: string;
@@ -401,13 +405,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return true;
 	}
 
-	/**
-	 * Single entry point for adding any LISH (locally created, imported from .lish/JSON/URL,
-	 * or received as a manifest from a peer) into the data-server. Validates structure, persists,
-	 * broadcasts, applies sharing/downloading flags, and starts verification.
-	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
-	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks }): Promise<void> {
+	/** Persist a local or imported LISH with resolved roots, apply its transfer flags and enqueue verification. */
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; scope?: string; assertCurrent?: () => void }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
@@ -416,7 +415,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			await dataset.close();
 		}
-		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
+		opts.assertCurrent?.();
+		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, scope: opts.scope ?? LOCAL_LISH_SCOPE, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
@@ -433,7 +433,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
-		const overwrite = opts.overwrite ?? false;
+		const scope = opts.catalog?.networkID ?? LOCAL_LISH_SCOPE;
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -442,19 +442,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		validateDatasetNamespace(lish);
 		datasetRootName(lish);
 		const refuseStored = (checks: LISHChecks): void => {
+			dataServer.assertLishIDFree(lish.id as LISHid, catalogManifestHash(lish), scope);
 			if (dataServer.getNamedPublisher(lish.id) === undefined) return;
-			if (!overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+			if (!opts.overwrite && !(opts.catalog && isMetadataOnly(dataServer.get(lish.id)!))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 			assertStoredPublisher(lish, checks);
 		};
-		// Owning the ID from there on: the stored state is re-read and a conflicting publisher refused
-		// before any existing work is stopped or any directory prepared.
-		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading)), refuseStored);
+		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, opts, scope)), refuseStored);
 	}
 
-	/**
-	 * A stored item keeps for life the publisher its manifest names and whether that publisher was
-	 * verified: refuse a manifest that differs in either from what the ID is stored with.
-	 */
+	/** A stored item keeps its publisher and verification status for life. */
 	function assertStoredPublisher(lish: ILISH, checks: LISHChecks): void {
 		const named = dataServer.getNamedPublisher(lish.id);
 		if (named === undefined) return;
@@ -463,9 +459,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (named !== publisher || verified !== isVerifiedLISH(checks)) throw new CodedError(ErrorCodes.LISH_PUBLISHER_MISMATCH, `stored ${describePublisher(named, verified)}, received ${describePublisher(publisher, isVerifiedLISH(checks))}`);
 	}
 
-	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
+	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, { overwrite, enableSharing, enableDownloading, catalog }: ImportManifestOptions, scope: string): Promise<ImportLISHResponse> {
 		const existing = dataServer.get(lish.id);
-		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+		const hash = catalogManifestHash(lish);
+		// The catalog may change while waiting for confirmation or preparing the dataset.
+		const assertCurrent = (): void => {
+			if (!catalog) return;
+			const item = catalog.get({ networkID: scope, lishID: lish.id });
+			if (item?.manifestHash !== hash || item.manifestPublisher !== lish.publisher) throw new CodedError(ErrorCodes.CATALOG_ITEM_NOT_FOUND, lish.id);
+		};
+		assertCurrent();
+		dataServer.assertLishIDFree(lish.id as LISHid, hash, scope);
+		if (existing && !overwrite && !(catalog && isMetadataOnly(existing))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		assertStoredPublisher(lish, checks);
 		const dirName = datasetRootName(lish);
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
@@ -511,7 +516,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
+		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, scope, assertCurrent });
 		return { lishID: lish.id, directory };
 	}
 

@@ -3,10 +3,11 @@ import { Database } from 'bun:sqlite';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
 import { addLISHnet, initLISHnetsTables } from '../../../src/db/lishnets.ts';
 import { listPeerCleanup } from '../../../src/db/peer-cleanup.ts';
+import { TEST_OWNER_PEER_ID, testNetwork, testNetworkID } from '../helpers/test-network.ts';
 
 const peer = '12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo';
 const bootstrap = `/ip4/192.0.2.1/tcp/9090/p2p/${peer}`;
-const row = { networkID: 'network-a', name: 'A', description: '', created: '2026-01-01T00:00:00.000Z', enabled: true, bootstrapPeers: [bootstrap] };
+const row = testNetwork({ networkID: testNetworkID('network-a'), name: 'A', enabled: true, bootstrapPeers: [bootstrap] });
 
 test('catalog reset queues stored bootstrap peers even after the node lost its memberships', () => {
 	const db = new Database(':memory:');
@@ -15,7 +16,7 @@ test('catalog reset queues stored bootstrap peers even after the node lost its m
 		addLISHnet(db, row);
 		const networks = new Networks(db, '.', {} as never, {} as never);
 		networks.recordPeersForCatalogReset();
-		expect(listPeerCleanup(db).map(item => [item.networkID, item.peerID])).toEqual([['network-a', peer]]);
+		expect(listPeerCleanup(db).map(item => [item.networkID, item.peerID])).toEqual([[row.networkID, peer]]);
 	} finally {
 		db.close();
 	}
@@ -28,6 +29,7 @@ test('a bootstrap edit while reconciliation is closed reports stored but not app
 		addLISHnet(db, row);
 		const networks = new Networks(db, '.', {} as never, {} as never);
 		const state = networks as any;
+		Object.assign(state.network, { isRunning: () => true, getNodeInfo: () => ({ peerID: TEST_OWNER_PEER_ID }) });
 		state.joinedNetworks.add(row.networkID);
 		state.reconcileAdmissionClosed = true;
 		state.appliedBootstrap.set(row.networkID, { addresses: [bootstrap], complete: true });
