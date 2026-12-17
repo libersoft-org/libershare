@@ -257,7 +257,8 @@ async function makeLISH(args: IArgs): Promise<void> {
 		console.error('\x1b[31mError creating LISH:\x1b[0m ' + (error.message || error));
 		process.exit(1);
 	} finally {
-		await api.unsubscribe('lishs.create:progress').catch(() => {});
+		// No unsubscribe first: the backend drops a client's subscriptions when its socket closes,
+		// and waiting for that answer would hold a finished run for as long as the request limit.
 		client.close();
 	}
 }
