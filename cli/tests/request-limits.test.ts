@@ -71,7 +71,7 @@ interface Running {
 	send(line: string): void;
 	/** Everything printed so far, both streams. */
 	output(): string;
-	/** Wait until the output contains the text; fails the test when it never does. */
+	/** Wait until the text is printed after whatever was awaited before; fails the test when it never is. */
 	waitFor(text: string): Promise<void>;
 	/** Close the input and wait for the program to end. */
 	exit(): Promise<number>;
@@ -83,6 +83,8 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 	if (options.home) env['HOME'] = env['USERPROFILE'] = options.home;
 	const proc = Bun.spawn([process.execPath, entry, ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'pipe', ...(options.cwd ? { cwd: options.cwd } : {}) });
 	let output = '';
+	// Where the last awaited text ended, so that a text printed twice is awaited twice.
+	let awaited = 0;
 	const pump = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
 		const decoder = new TextDecoder();
 		for await (const chunk of stream) output += decoder.decode(chunk, { stream: true });
@@ -97,9 +99,11 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 		},
 		output: () => output,
 		waitFor: async text => {
-			for (let waited = 0; !output.includes(text) && waited < 1_000 && proc.exitCode === null; waited++) await Bun.sleep(10);
-			if (!output.includes(text)) await Bun.sleep(100);
-			expect(output).toContain(text);
+			for (let waited = 0; !output.includes(text, awaited) && waited < 1_000 && proc.exitCode === null; waited++) await Bun.sleep(10);
+			// A program that has just ended may still have its last lines on the way.
+			if (!output.includes(text, awaited)) await Bun.sleep(100);
+			expect(output.slice(awaited)).toContain(text);
+			awaited = output.indexOf(text, awaited) + text.length;
 		},
 		exit: async () => {
 			try {
@@ -148,7 +152,7 @@ it('cli: reports a message it cannot read and stays at the prompt', async () => 
 	await cli.waitFor(`Error: ${UNREADABLE}`);
 	// The connection is gone; the next command says why instead of waiting.
 	cli.send('fs.info');
-	await cli.waitFor(`fs.info\n✗ Error: ${UNREADABLE}`.slice('fs.info\n'.length));
+	await cli.waitFor(`Error: ${UNREADABLE}`);
 	cli.send('quit');
 	await cli.waitFor('Bye!');
 	expect(await cli.exit()).toBe(0);
