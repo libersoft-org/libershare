@@ -5,6 +5,7 @@ import { tt } from '../language.ts';
 import { windowActive } from './focus.ts';
 import { mergeGamepads } from './gamepad-merge.ts';
 type GamepadCallback = () => void;
+const SELECT_DIRECTIONS: Record<string, string> = { up: 'pageUp', down: 'pageDown', left: 'home', right: 'end' };
 let globalGamepadManager: GamepadManager | null = null;
 export const gamepadConnected = writable(false);
 
@@ -193,11 +194,14 @@ export class GamepadManager {
 		if (buttons[13]) directions.push('down');
 		if (buttons[14]) directions.push('left');
 		if (buttons[15]) directions.push('right');
-		// Analog stick
-		if (stickY < -this.deadzone) directions.push('up');
-		else if (stickY > this.deadzone) directions.push('down');
-		if (stickX < -this.deadzone) directions.push('left');
-		else if (stickX > this.deadzone) directions.push('right');
+		// Analog stick. With SELECT held a direction pages, and a stick pushed diagonally would move by a
+		// page and jump to an end in the same step: only the axis pushed further counts then.
+		const vertical = !buttons[8] || Math.abs(stickY) >= Math.abs(stickX);
+		const horizontal = !buttons[8] || !vertical;
+		if (vertical && stickY < -this.deadzone) directions.push('up');
+		else if (vertical && stickY > this.deadzone) directions.push('down');
+		if (horizontal && stickX < -this.deadzone) directions.push('left');
+		else if (horizontal && stickX > this.deadzone) directions.push('right');
 		// Deduplicate
 		const uniqueDirections = [...new Set(directions)];
 		if (uniqueDirections.length === 0) {
@@ -207,7 +211,11 @@ export class GamepadManager {
 		// Check repeat timing
 		const delay = this.firstInputTime > 0 && now - this.firstInputTime > get(inputInitialDelay) ? get(inputRepeatDelay) : get(inputInitialDelay);
 		if (now - this.lastInputTime >= delay) {
-			for (const dir of uniqueDirections) this.emit(dir);
+			// SELECT turns a direction into paging: up / down move by a page, left / right jump to the start / end.
+			// One direction at a time then: two at once (a diagonal on the D-pad, or the D-pad with the
+			// stick) would move by a page and jump to an end in the same step. The D-pad comes first.
+			if (buttons[8]) this.emit(SELECT_DIRECTIONS[uniqueDirections[0]!]!);
+			else for (const dir of uniqueDirections) this.emit(dir);
 			this.lastInputTime = now;
 			if (this.firstInputTime === 0) this.firstInputTime = now;
 		}
