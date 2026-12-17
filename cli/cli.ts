@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { join } from 'path';
 import { APIClient, withToken, redactTokens, displayURL } from './api-client';
+import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
@@ -68,17 +68,6 @@ Options:
 ${HELP}`);
 		process.exit(0);
 	}
-}
-
-function expandHome(p: string): string {
-	if (p.startsWith('~')) return p.replace('~', process.env['HOME'] || '/');
-	return p;
-}
-
-function resolvePath(x: string): string {
-	x = expandHome(x);
-	if (!x.startsWith('/')) x = join(process.cwd(), x);
-	return x;
 }
 
 /** One line about a network write: done, saved but not applied, or nothing saved. */
