@@ -152,7 +152,8 @@ function readMessage(data: unknown): ServerResponse | ServerEvent | null {
 	} catch {
 		return null;
 	}
-	if (!message || typeof message !== 'object' || Array.isArray(message)) return null;
+	// An array passes as an object here and fails below, having neither an id nor an event.
+	if (!message || typeof message !== 'object') return null;
 	const { id, event, error } = message as Record<string, unknown>;
 	if (typeof id === 'string') return error == null || typeof error === 'string' ? (message as ServerResponse) : null;
 	return typeof event === 'string' && event !== '' ? (message as ServerEvent) : null;
