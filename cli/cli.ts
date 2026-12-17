@@ -151,10 +151,12 @@ async function main(): Promise<void> {
 	console.log('Type "help" for commands\n');
 
 	rl.on('line', async (line: string) => {
-		const parts = line.trim().split(/\s+/);
+		const text = line.trim();
+		const parts = text.split(/\s+/);
 		const command = parts[0];
-		const arg = parts.slice(1).join(' ');
 		if (!command) return;
+		// The text after the command, not its words joined back: a path may hold several spaces in a row.
+		const arg = text.slice(command.length).trimStart();
 		try {
 			switch (command) {
 				// ============ Networks ============
@@ -427,7 +429,7 @@ async function main(): Promise<void> {
 				// ============ Top-level ============
 				case 'download': {
 					const acceptUnverified = parts[1] === ACCEPT_UNVERIFIED;
-					const lishPath = acceptUnverified ? parts.slice(2).join(' ') : arg;
+					const lishPath = acceptUnverified ? arg.slice(ACCEPT_UNVERIFIED.length).trimStart() : arg;
 					if (!lishPath) {
 						console.log(`Usage: download [${ACCEPT_UNVERIFIED}] <lishPath>`);
 						break;

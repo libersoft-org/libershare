@@ -186,6 +186,26 @@ it('cli: sends datasets.import the path the user meant', async () => {
 	expect(cli.output()).toContain(`Importing: ${input}`);
 }, 30_000);
 
+it('cli: keeps the spacing inside a path as it was typed', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'lishnets.list') return answer(ws, request, [{ networkID: 'test-network', enabled: true }]);
+		answer(ws, request, { lishID: 'test-item', downloadDir: 'test-directory' });
+	};
+	const cli = start(CLI, ['--url', url], { cwd: fixture });
+	await cli.waitFor('Connected!');
+	cli.send('  datasets.import   two  spaces   in a name.txt  ');
+	await cli.waitFor('Import complete');
+	cli.send('download my  list.lish');
+	await cli.waitFor('Download started');
+	cli.send(`download   --accept-unverified   my  list.lish`);
+	await cli.waitFor('Download started');
+	cli.send('quit');
+	expect(await cli.exit()).toBe(0);
+	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual([join(fixture, 'two  spaces   in a name.txt')]);
+	expect(sent('transfer.download').map(request => request.params['lishPath'])).toEqual(['my  list.lish', 'my  list.lish']);
+	expect(sent('transfer.download').map(request => request.params['acceptUnverified'])).toEqual([undefined, true]);
+}, 30_000);
+
 /**
  * Make the stand-in report the progress of a creation the way the backend does: only to a client
  * that subscribed to it. Each creation reports `reports(request)` times, 50 ms apart, then answers.
