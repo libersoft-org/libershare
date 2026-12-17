@@ -158,6 +158,11 @@ function readMessage(data: unknown): ServerResponse | ServerEvent | null {
 	return typeof event === 'string' && event !== '' ? (message as ServerEvent) : null;
 }
 
+/** An answer carries the id of its request; an event may carry an empty one or none. */
+function isResponse(message: ServerResponse | ServerEvent): message is ServerResponse {
+	return typeof (message as ServerResponse).id === 'string';
+}
+
 /** A limit that a timer can take, or `undefined` for a value that would disable or break it. */
 function usableTimeout(timeoutMs: number | undefined): number | undefined {
 	return timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.ceil(timeoutMs), MAX_TIMEOUT_MS) : undefined;
@@ -297,7 +302,7 @@ export class APIClient {
 			this.disconnected(socket, new CodedError(ErrorCodes.PARSE_ERROR, 'the server sent a message this client cannot read'));
 			return;
 		}
-		if ('id' in msg) {
+		if (isResponse(msg)) {
 			// Response to a request; one that already timed out is not waited for any more.
 			const request = this.take(msg.id);
 			if (!request) return;

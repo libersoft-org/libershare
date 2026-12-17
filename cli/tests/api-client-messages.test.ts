@@ -103,6 +103,7 @@ it('keeps accepting every well-formed message until the first malformed one', as
 			ws.send(JSON.stringify({ id: 'no-such-request', result: 'for somebody else' }));
 			ws.send(JSON.stringify({ event: 'known:event', data: { value: 3 } }));
 			ws.send(JSON.stringify({ event: 'known:event' }));
+			ws.send(JSON.stringify({ id: null, event: 'known:event', data: 'with an empty id' }));
 			answer({ result: 4 });
 		} else ws.send('{');
 	};
@@ -115,7 +116,7 @@ it('keeps accepting every well-formed message until the first malformed one', as
 	expect(await client.call('null-error')).toBe(2);
 	expect(await client.call('coded-error').catch(error => error)).toMatchObject({ message: 'LISH_NOT_FOUND', code: 'LISH_NOT_FOUND', detail: 'test-item' });
 	expect(await client.call('after-noise')).toBe(4);
-	expect(seen).toEqual([{ value: 3 }, undefined]);
+	expect(seen).toEqual([{ value: 3 }, undefined, 'with an empty id']);
 	await expect(client.call('malformed')).rejects.toThrow(UNREADABLE);
 }, 5_000);
 
