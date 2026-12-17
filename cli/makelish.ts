@@ -1,5 +1,5 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, formatBytes, parseBytes, eachProgress, API } from '@shared';
-import { APIClient, displayURL } from './api-client.ts';
+import { APIClient, displayURL, parseTimeoutMs, CREATE_TIMEOUT_MS } from './api-client.ts';
 interface IArgs {
 	input?: string;
 	name?: string;
@@ -14,6 +14,7 @@ interface IArgs {
 	sign?: boolean;
 	compress?: boolean;
 	compressionAlgorithm?: CompressionAlgorithm;
+	timeoutMs?: number;
 }
 
 function showHelp(): void {
@@ -32,6 +33,8 @@ function showHelp(): void {
 	console.log('  --algo <algorithm>      Hash algorithm (optional, default: sha256)');
 	console.log('  --threads <number>      Number of worker threads (optional, default: 0 = auto detect by CPU cores)');
 	console.log('  --url <url>             Backend WebSocket URL (default: ' + DEFAULT_API_URL + '); reads LISH_TOKEN');
+	console.log('  --timeout-ms <ms>       Give up when the backend has sent neither progress nor the result for this long');
+	console.log('                          (default: ' + CREATE_TIMEOUT_MS + '). The backend is not told to stop and may still finish.');
 	console.log('  --add-to-sharing        Add to sharing after creation (default: false)');
 	console.log('  --sign                  Sign the manifest with the backend node identity (default: false)');
 	console.log('                          The signature publicly links the LISH to the node Peer ID');
@@ -84,6 +87,15 @@ function parseArgs(args: string[]): IArgs {
 		}
 		if (arg === '--compress-gzip' || arg === '--compress') {
 			parsed.compress = true;
+			continue;
+		}
+		if (arg === '--timeout-ms') {
+			try {
+				parsed.timeoutMs = parseTimeoutMs(args[++i]);
+			} catch (error) {
+				console.error(error instanceof Error ? error.message : String(error));
+				process.exit(1);
+			}
 			continue;
 		}
 		if (arg === '--compression' && i + 1 < args.length) {
@@ -156,7 +168,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 	const description = args.description;
 	const threads = args.threads !== undefined ? args.threads : 0;
 	const serverURL = args.url || DEFAULT_API_URL;
-	const client = new APIClient(serverURL);
+	const client = new APIClient(serverURL, { requestTimeoutMs: args.timeoutMs });
 	const addToSharing = args.addToSharing || false;
 	const minifyJSON = args.minifyJSON || false;
 	const sign = args.sign || false;

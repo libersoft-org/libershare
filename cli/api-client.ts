@@ -86,6 +86,21 @@ export const CREATE_TIMEOUT_MS = 3_600_000;
 /** The longest delay a timer takes; a longer one fires at once. */
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
+/** What both programs print for a `--timeout-ms` they cannot use. The value is not repeated. */
+export const INVALID_TIMEOUT = `Invalid --timeout-ms: expected an integer from 1 to ${MAX_TIMEOUT_MS}.`;
+
+/**
+ * Read the value of `--timeout-ms`: whole milliseconds, written in plain digits. Zero and "no
+ * limit" are not offered, since waiting without a limit is what the option exists to prevent.
+ *
+ * @throws an error carrying {@link INVALID_TIMEOUT} for anything else, a missing value included.
+ */
+export function parseTimeoutMs(value: string | undefined): number {
+	const timeoutMs = value !== undefined && /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
+	if (!(timeoutMs <= MAX_TIMEOUT_MS)) throw new Error(INVALID_TIMEOUT);
+	return timeoutMs;
+}
+
 /** Requests that report progress while they run, and the event that carries it. */
 const PROGRESS_EVENTS: Readonly<Record<string, string>> = {
 	'lishs.create': 'lishs.create:progress',
@@ -268,7 +283,7 @@ export class APIClient {
 		request.timer = setTimeout(() => {
 			if (this.pending.get(id) !== request) return;
 			this.pending.delete(id);
-			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got no answer for ${request.timeoutMs} ms; the server may still be working on it`));
+			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got no answer for ${request.timeoutMs} ms; the server may still be working on it (--timeout-ms sets the limit)`));
 		}, request.timeoutMs);
 	}
 

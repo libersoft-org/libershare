@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { APIClient, withToken, redactTokens, displayURL } from './api-client';
+import { APIClient, withToken, redactTokens, displayURL, parseTimeoutMs, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
 import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
@@ -51,11 +51,19 @@ Commands:
 
 const args = process.argv.slice(2);
 let serverURL = DEFAULT_API_URL;
+let requestTimeoutMs: number | undefined;
 
 for (let i = 0; i < args.length; i++) {
 	if ((args[i] === '--url' || args[i] === '-u') && i + 1 < args.length) {
 		serverURL = args[i + 1]!;
 		i++;
+	} else if (args[i] === '--timeout-ms') {
+		try {
+			requestTimeoutMs = parseTimeoutMs(args[++i]);
+		} catch (error: any) {
+			console.error(error.message);
+			process.exit(1);
+		}
 	} else if (args[i] === '--help' || args[i] === '-h') {
 		console.log(`
 CLI - Connect to a running server
@@ -63,8 +71,11 @@ CLI - Connect to a running server
 Usage: bun cli.ts [options]
 
 Options:
-  -u, --url <url>   Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
-  -h, --help        Show this help message
+  -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
+      --timeout-ms <ms>  Give up on a command the server has not answered for this long
+                         (default: ${REQUEST_TIMEOUT_MS}; ${CREATE_TIMEOUT_MS} for datasets.import). The server is not
+                         told to stop, so check what it did before repeating the command.
+  -h, --help             Show this help message
 ${HELP}`);
 		process.exit(0);
 	}
@@ -92,7 +103,7 @@ async function main(): Promise<void> {
 		process.exit(1);
 	}
 	console.log(`Connecting to ${displayURL(serverURL)}...`);
-	const client = new APIClient(connectURL);
+	const client = new APIClient(connectURL, { requestTimeoutMs });
 	try {
 		await client.connect();
 	} catch (error: any) {
