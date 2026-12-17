@@ -110,6 +110,39 @@ interface PendingRequest {
 	timer: ReturnType<typeof setTimeout> | undefined;
 }
 
+/** An answer to a request, as the server sends it. */
+interface ServerResponse {
+	readonly id: string;
+	readonly result?: unknown;
+	readonly error?: string | null;
+	readonly errorDetail?: unknown;
+}
+
+/** A notification the server sends on its own. */
+interface ServerEvent {
+	readonly event: string;
+	readonly data?: unknown;
+}
+
+/**
+ * Read one message from the server, or `null` when it is neither an answer nor an event. Only
+ * the envelope is checked — what a result or an event carries is up to whoever asked for it, and
+ * fields this version does not know are left alone.
+ */
+function readMessage(data: unknown): ServerResponse | ServerEvent | null {
+	if (typeof data !== 'string') return null;
+	let message: unknown;
+	try {
+		message = JSON.parse(data);
+	} catch {
+		return null;
+	}
+	if (!message || typeof message !== 'object' || Array.isArray(message)) return null;
+	const { id, event, error } = message as Record<string, unknown>;
+	if (typeof id === 'string') return error == null || typeof error === 'string' ? (message as ServerResponse) : null;
+	return typeof event === 'string' && event !== '' ? (message as ServerEvent) : null;
+}
+
 /** A limit that a timer can take, or `undefined` for a value that would disable or break it. */
 function usableTimeout(timeoutMs: number | undefined): number | undefined {
 	return timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.ceil(timeoutMs), MAX_TIMEOUT_MS) : undefined;
@@ -241,19 +274,31 @@ export class APIClient {
 
 	private receive(socket: WebSocket, data: unknown): void {
 		if (this.ws !== socket) return;
-		const msg = JSON.parse(data as string);
-
-		if (msg.id !== undefined) {
+		const msg = readMessage(data);
+		if (!msg) {
+			// Nothing says which request such a message was meant for, so none of them can be
+			// left waiting for an answer that may have just been lost. The text of the message
+			// and of the parser's complaint about it stay out of the error: both quote the server.
+			this.disconnected(socket, new CodedError(ErrorCodes.PARSE_ERROR, 'the server sent a message this client cannot read'));
+			return;
+		}
+		if ('id' in msg) {
 			// Response to a request; one that already timed out is not waited for any more.
 			const request = this.take(msg.id);
 			if (!request) return;
-			if (msg.error) request.reject(Object.assign(this.error(String(msg.error)), { code: msg.error, detail: msg.errorDetail }));
+			if (msg.error) request.reject(Object.assign(this.error(msg.error), { code: msg.error, detail: msg.errorDetail }));
 			else request.resolve(msg.result);
-		} else if (msg.event) {
-			// Progress restarts the limit of the request it belongs to and of no other.
-			for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
-			const handlers = this.eventHandlers.get(msg.event) || [];
-			handlers.forEach(h => h(msg.data));
+			return;
+		}
+		// Progress restarts the limit of the request it belongs to and of no other.
+		for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
+		for (const handler of [...(this.eventHandlers.get(msg.event) || [])]) {
+			try {
+				handler(msg.data);
+			} catch {
+				// An exception leaving this callback ends the process. A handler that only displays
+				// progress must not take a creation that runs for hours down with it.
+			}
 		}
 	}
 
