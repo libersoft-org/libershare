@@ -5,6 +5,7 @@ import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
+const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
 
 /** One line saying why a LISH is not verified. */
 function unverifiedReason(unverified: UnverifiedLISH & { code: UnverifiedLISHCode }): string {
@@ -73,8 +74,9 @@ Usage: bun cli.ts [options]
 Options:
   -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
       --timeout-ms <ms>  Give up on a command the server has not answered for this long
-                         (default: ${REQUEST_TIMEOUT_MS}; ${CREATE_TIMEOUT_MS} for datasets.import). The server is not
-                         told to stop, so check what it did before repeating the command.
+                         (default: ${REQUEST_TIMEOUT_MS}; for datasets.import ${CREATE_TIMEOUT_MS} since its last
+                         progress). The server is not told to stop, so check what it did before
+                         repeating the command.
   -h, --help             Show this help message
 ${HELP}`);
 		process.exit(0);
@@ -121,6 +123,23 @@ async function main(): Promise<void> {
 			return null;
 		}
 		return enabled[0]!.networkID;
+	}
+
+	/** Imports that have not ended yet. Commands overlap, so the progress subscription is shared between them. */
+	let importsRunning = 0;
+
+	/**
+	 * Create a LISH from a path. Progress is asked for only so that the limit of the request counts
+	 * from the server's last sign of life, as it does in makelish; none of it is shown.
+	 */
+	async function importDataset(dataPath: string): Promise<string> {
+		try {
+			if (importsRunning++ === 0) await api.subscribe(CREATE_PROGRESS_EVENT);
+			return (await api.lishs.create(dataPath)).lishID;
+		} finally {
+			// Not awaited: the import has ended either way, and a silent server would hold the command for one more limit.
+			if (--importsRunning === 0) void api.unsubscribe(CREATE_PROGRESS_EVENT).catch(() => {});
+		}
 	}
 
 	const rl = readline.createInterface({
@@ -345,8 +364,7 @@ async function main(): Promise<void> {
 					}
 					const resolvedArg = resolvePath(arg);
 					console.log(`Importing: ${resolvedArg}`);
-					const result = await api.lishs.create(resolvedArg);
-					console.log(`✓ Import complete. LISH ID: ${result.lishID}`);
+					console.log(`✓ Import complete. LISH ID: ${await importDataset(resolvedArg)}`);
 					break;
 				}
 

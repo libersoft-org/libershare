@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, it } from 'bun:test';
-import { join, parse } from 'node:path';
+import { basename, join, parse } from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
@@ -184,6 +184,60 @@ it('cli: sends datasets.import the path the user meant', async () => {
 	expect(await cli.exit()).toBe(0);
 	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(expected.map(([, path]) => path));
 	expect(cli.output()).toContain(`Importing: ${input}`);
+}, 30_000);
+
+/**
+ * Make the stand-in report the progress of a creation the way the backend does: only to a client
+ * that subscribed to it. Each creation reports `reports(request)` times, 50 ms apart, then answers.
+ */
+function reportProgress(reports: (request: TestRequest) => number): void {
+	let subscribed = false;
+	onRequest = (ws, request) => {
+		if (request.method === 'events.subscribe' || request.method === 'events.unsubscribe') {
+			subscribed = request.method === 'events.subscribe';
+			return answer(ws, request, true);
+		}
+		if (request.method !== 'lishs.create') return;
+		let left = reports(request);
+		const timer = setInterval(() => {
+			if (left-- > 0) {
+				if (subscribed) ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: 1, total: 12 }] }));
+				return;
+			}
+			clearInterval(timer);
+			answer(ws, request, { lishID: `item-${basename(String(request.params['dataPath']))}` });
+		}, 50);
+	};
+}
+
+it('cli: keeps an import waiting past the limit while the server reports progress', async () => {
+	reportProgress(() => 12);
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '250']);
+	await cli.waitFor('Connected!');
+	cli.send(`datasets.import ${input}`);
+	await cli.waitFor('Import complete. LISH ID: item-payload.txt');
+	// Once nothing is being imported, the server is told to stop reporting.
+	for (let waited = 0; sent('events.unsubscribe').length === 0 && waited < 100; waited++) await Bun.sleep(10);
+	cli.send('quit');
+	expect(await cli.exit()).toBe(0);
+	expect(cli.output()).not.toContain('REQUEST_TIMEOUT');
+	expect(sent('events.subscribe').map(request => request.params['events'])).toEqual([['lishs.create:progress']]);
+	expect(sent('events.unsubscribe').map(request => request.params['events'])).toEqual([['lishs.create:progress']]);
+}, 30_000);
+
+it('cli: keeps the progress of an import while another one ends', async () => {
+	// The second import answers at once; the first one reports for longer than twice the limit.
+	reportProgress(request => (String(request.params['dataPath']).endsWith('short.txt') ? 0 : 12));
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '250']);
+	await cli.waitFor('Connected!');
+	cli.send(`datasets.import ${input}`);
+	cli.send(`datasets.import ${join(fixture, 'short.txt')}`);
+	await cli.waitFor('Import complete. LISH ID: item-short.txt');
+	await cli.waitFor('Import complete. LISH ID: item-payload.txt');
+	cli.send('quit');
+	expect(await cli.exit()).toBe(0);
+	expect(cli.output()).not.toContain('REQUEST_TIMEOUT');
+	expect(sent('events.subscribe').length).toBe(1);
 }, 30_000);
 
 for (const [name, entry, args] of [
