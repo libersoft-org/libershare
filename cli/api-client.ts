@@ -3,6 +3,8 @@
  * we should partly unify this with the
  */
 
+import { CodedError, ErrorCodes } from '@shared';
+
 interface Request {
 	id: string;
 	method: string;
@@ -75,71 +77,213 @@ export function displayURL(url: string): string {
 	return parsed.toString();
 }
 
+/** How long connecting may take. A server that accepts the TCP connection and then says nothing reports no error on its own. */
+export const CONNECT_TIMEOUT_MS = 10_000;
+/** How long a request may stay unanswered. */
+export const REQUEST_TIMEOUT_MS = 60_000;
+/** How long a LISH creation may stay silent: it scans and hashes all of its data before it answers. */
+export const CREATE_TIMEOUT_MS = 3_600_000;
+/** The longest delay a timer takes; a longer one fires at once. */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/** Requests that report progress while they run, and the event that carries it. */
+const PROGRESS_EVENTS: Readonly<Record<string, string>> = {
+	'lishs.create': 'lishs.create:progress',
+	'lishs.createSigned': 'lishs.create:progress',
+};
+
+/** Limits of one {@link APIClient}; the defaults apply where a field is left out. */
+export interface APIClientOptions {
+	/** Limit for connecting, in milliseconds. */
+	readonly connectTimeoutMs?: number | undefined;
+	/** Limit for every request, in milliseconds, in place of {@link REQUEST_TIMEOUT_MS} and {@link CREATE_TIMEOUT_MS}. */
+	readonly requestTimeoutMs?: number | undefined;
+}
+
+interface PendingRequest {
+	readonly method: string;
+	readonly timeoutMs: number;
+	/** The event whose arrival shows that the server is still working on this request. */
+	readonly progressEvent: string | undefined;
+	readonly resolve: (value: any) => void;
+	readonly reject: (error: Error) => void;
+	timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** A limit that a timer can take, or `undefined` for a value that would disable or break it. */
+function usableTimeout(timeoutMs: number | undefined): number | undefined {
+	return timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.ceil(timeoutMs), MAX_TIMEOUT_MS) : undefined;
+}
+
+/**
+ * WebSocket client of the backend API for the command-line tools.
+ *
+ * Nothing waits without a limit: connecting and every request end in an error when the server
+ * stays silent. A timed-out request is only given up on locally — the server is not told to stop.
+ */
 export class APIClient {
 	private readonly url: string;
 	private readonly envToken = process.env['LISH_TOKEN'];
+	private readonly connectTimeoutMs: number;
+	private readonly requestTimeoutMs: number | undefined;
 	private ws: WebSocket | null = null;
-	private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+	private connecting: Promise<void> | null = null;
+	/** Ends the connection attempt in progress with the given error. */
+	private abortConnect: ((error: Error) => void) | null = null;
+	/** Why the connection ended, for requests made after it did. */
+	private lost: Error | null = null;
+	private pending = new Map<string, PendingRequest>();
 	private eventHandlers = new Map<string, ((data: any) => void)[]>();
 
-	constructor(url: string) {
+	constructor(url: string, options: APIClientOptions = {}) {
 		try {
 			this.url = withToken(url, this.envToken);
 		} catch (error) {
 			throw new Error('Invalid --url: ' + redactTokens(String(error instanceof Error ? error.message : error), url, this.envToken));
 		}
+		this.connectTimeoutMs = usableTimeout(options.connectTimeoutMs) ?? CONNECT_TIMEOUT_MS;
+		this.requestTimeoutMs = usableTimeout(options.requestTimeoutMs);
 	}
 
-	async connect(): Promise<void> {
-		return new Promise((resolve, reject) => {
-			try {
-				this.ws = new WebSocket(this.url);
-			} catch {
-				// Runtime constructor errors may quote arbitrary URL encodings and credentials.
-				reject(new Error('WebSocket connection could not be created'));
-				return;
-			}
-
-			this.ws.onopen = () => resolve();
-			this.ws.onerror = err => reject(this.error(`WebSocket error: ${err}`));
-
-			this.ws.onmessage = event => {
-				const msg = JSON.parse(event.data as string);
-
-				if (msg.id !== undefined) {
-					// Response to a request
-					const pending = this.pending.get(msg.id);
-					if (pending) {
-						this.pending.delete(msg.id);
-						if (msg.error) pending.reject(Object.assign(this.error(String(msg.error)), { code: msg.error, detail: msg.errorDetail }));
-						else pending.resolve(msg.result);
-					}
-				} else if (msg.event) {
-					// Event notification
-					const handlers = this.eventHandlers.get(msg.event) || [];
-					handlers.forEach(h => h(msg.data));
-				}
+	/** Open the connection. Calls made while it is opening share one attempt; an open connection is kept. */
+	connect(): Promise<void> {
+		if (this.connecting) return this.connecting;
+		if (this.ws) return Promise.resolve();
+		let socket: WebSocket;
+		try {
+			socket = new WebSocket(this.url);
+		} catch {
+			// Runtime constructor errors may quote arbitrary URL encodings and credentials.
+			return Promise.reject(new Error('WebSocket connection could not be created'));
+		}
+		this.ws = socket;
+		this.lost = null;
+		this.connecting = new Promise<void>((resolve, reject) => {
+			let opened = false;
+			const finish = (error?: Error): void => {
+				clearTimeout(timer);
+				this.connecting = null;
+				this.abortConnect = null;
+				if (!error) return resolve();
+				this.drop(socket);
+				reject(error);
 			};
-
-			this.ws.onclose = () => {
-				// Reject all pending requests
-				for (const [, pending] of this.pending) pending.reject(new Error('Connection closed'));
-				this.pending.clear();
+			const timer = setTimeout(() => finish(new Error(`Connection timed out after ${this.connectTimeoutMs} ms`)), this.connectTimeoutMs);
+			this.abortConnect = finish;
+			socket.onopen = () => {
+				opened = true;
+				finish();
 			};
+			// The event's own text quotes the URL with its credentials, so it is not passed on.
+			socket.onerror = () => {
+				if (!opened) finish(new Error('WebSocket connection failed'));
+			};
+			socket.onclose = () => {
+				if (opened) this.disconnected(socket, new Error('Connection closed'));
+				else finish(new Error('Connection closed before it was established'));
+			};
+			socket.onmessage = event => this.receive(socket, event.data);
 		});
+		return this.connecting;
 	}
 
 	private error(message: string): Error {
 		return new Error(redactTokens(message, this.url, this.envToken));
 	}
 
-	async call<T = any>(method: string, params?: Record<string, any>): Promise<T> {
-		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('Not connected');
+	/** Detach from a socket and close it, so that nothing it reports later reaches this client. */
+	private drop(socket: WebSocket): void {
+		socket.onopen = null;
+		socket.onerror = null;
+		socket.onclose = null;
+		socket.onmessage = null;
+		try {
+			socket.close();
+		} catch {}
+		if (this.ws === socket) this.ws = null;
+	}
+
+	/** The connection is gone: every waiting request ends with the reason, and later ones are told it too. */
+	private disconnected(socket: WebSocket, error: Error): void {
+		if (this.ws !== socket) return;
+		this.drop(socket);
+		this.lost = error;
+		this.failAll(error);
+	}
+
+	private failAll(error: Error): void {
+		const requests = [...this.pending.values()];
+		this.pending.clear();
+		for (const request of requests) {
+			clearTimeout(request.timer);
+			request.reject(error);
+		}
+	}
+
+	/** Remove a request from the waiting ones, with its timer; `undefined` when it already ended. */
+	private take(id: string): PendingRequest | undefined {
+		const request = this.pending.get(id);
+		if (!request) return undefined;
+		this.pending.delete(id);
+		clearTimeout(request.timer);
+		return request;
+	}
+
+	/** Start the limit of a request, or start it again from now. */
+	private arm(id: string, request: PendingRequest): void {
+		clearTimeout(request.timer);
+		request.timer = setTimeout(() => {
+			if (this.pending.get(id) !== request) return;
+			this.pending.delete(id);
+			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got no answer for ${request.timeoutMs} ms; the server may still be working on it`));
+		}, request.timeoutMs);
+	}
+
+	private receive(socket: WebSocket, data: unknown): void {
+		if (this.ws !== socket) return;
+		const msg = JSON.parse(data as string);
+
+		if (msg.id !== undefined) {
+			// Response to a request; one that already timed out is not waited for any more.
+			const request = this.take(msg.id);
+			if (!request) return;
+			if (msg.error) request.reject(Object.assign(this.error(String(msg.error)), { code: msg.error, detail: msg.errorDetail }));
+			else request.resolve(msg.result);
+		} else if (msg.event) {
+			// Progress restarts the limit of the request it belongs to and of no other.
+			for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
+			const handlers = this.eventHandlers.get(msg.event) || [];
+			handlers.forEach(h => h(msg.data));
+		}
+	}
+
+	/**
+	 * Send a request and wait for its answer.
+	 *
+	 * @param timeoutMs limit for this request; otherwise the one of the client, otherwise the default
+	 * for the method. A creation counts it from its last progress message, which arrives only when
+	 * the caller subscribed to it.
+	 */
+	async call<T = any>(method: string, params?: Record<string, any>, timeoutMs?: number): Promise<T> {
+		const socket = this.ws;
+		if (!socket || socket.readyState !== WebSocket.OPEN) throw this.lost ?? new Error('Not connected');
 		const id = crypto.randomUUID();
 		const request: Request = { id, method, params };
+		// Serialized before the request is registered: a value JSON cannot carry then leaves nothing behind.
+		const frame = JSON.stringify(request);
+		const progressEvent = PROGRESS_EVENTS[method];
+		const limit = usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? (progressEvent ? CREATE_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
 		return new Promise((resolve, reject) => {
-			this.pending.set(id, { resolve, reject });
-			this.ws!.send(JSON.stringify(request));
+			const waiting: PendingRequest = { method, timeoutMs: limit, progressEvent, resolve, reject, timer: undefined };
+			// Registered before sending, so an answer cannot arrive ahead of the request it belongs to.
+			this.pending.set(id, waiting);
+			this.arm(id, waiting);
+			try {
+				socket.send(frame);
+			} catch {
+				this.take(id);
+				reject(new Error('The request could not be sent'));
+			}
 		});
 	}
 
@@ -155,10 +299,12 @@ export class APIClient {
 		if (index !== -1) handlers.splice(index, 1);
 	}
 
+	/** Close the connection and end everything that waits on it, without waiting for the server. Safe to repeat. */
 	close(): void {
-		if (this.ws) {
-			this.ws.close();
-			this.ws = null;
-		}
+		const error = new Error('Connection closed');
+		this.abortConnect?.(error);
+		if (this.ws) this.drop(this.ws);
+		this.lost = null;
+		this.failAll(error);
 	}
 }
