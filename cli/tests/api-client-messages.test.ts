@@ -66,7 +66,8 @@ const malformed: Array<[string, (request: TestRequest) => string | Uint8Array]> 
 	['an answer whose error is not a code', request => JSON.stringify({ id: request.id, error: { code: MARKER } })],
 	['an event whose name is not text', () => JSON.stringify({ event: 5, data: MARKER })],
 	['an event without a name', () => JSON.stringify({ event: '', data: MARKER })],
-	['a binary frame', () => new TextEncoder().encode(`{"${MARKER}":1}`)],
+	// Its bytes spell a well-formed answer: the protocol is text frames, whatever a binary one holds.
+	['a binary frame', request => new TextEncoder().encode(JSON.stringify({ id: request.id, result: MARKER }))],
 ];
 
 for (const [name, frame] of malformed) {
