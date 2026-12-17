@@ -8,6 +8,9 @@ import type { IDirectoryEntry, IFileEntry, ILISH } from './lish.ts';
  */
 export const LISH_FORMAT_VERSION = 1;
 
+/** Format version a manifest without `version` follows: it was made before the field existed. */
+export const LISH_UNVERSIONED_FORMAT_VERSION = 1;
+
 const ROOT_FIELDS = new Set(['version', 'id', 'publisher', 'nonce', 'signature', 'name', 'description', 'created', 'chunkSize', 'checksumAlgo', 'directories', 'files', 'directory', 'finalDirectory', 'chunks']);
 const DIRECTORY_FIELDS = new Set(['path', 'permissions', 'modified', 'created']);
 const FILE_FIELDS = new Set(['path', 'size', 'permissions', 'modified', 'created', 'checksums']);

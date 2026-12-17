@@ -323,6 +323,7 @@
 		"signedBy": "Podepsal",
 		"unsigned": "Nepodepsáno",
 		"reportedPublisher": "Uváděný vydavatel",
+		"formatVersion": "Verze formátu LISH",
 		"publishersDiffer": "Pod stejným ID nabízejí různí vydavatelé",
 		"otherPublisherOnPeer": "Tento uzel nabízí pod stejným ID jiného vydavatele",
 		"errorInvalidSignature": "Podpis manifestu nesedí. Obsah se po podepsání změnil, nebo ho uvedený vydavatel nepodepsal.",

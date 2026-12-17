@@ -78,7 +78,7 @@
 		kind: InfoRowKind;
 		value?: string;
 	}
-	let infoRows = $derived<InfoRow[]>(download ? [{ label: $t('downloads.id'), kind: 'text' as InfoRowKind, value: download.id }, { label: $t('common.name'), kind: 'text' as InfoRowKind, value: download.name }, ...(download.description ? [{ label: $t('common.description'), kind: 'description' as InfoRowKind, value: download.description }] : []), ...(download.checks ? [{ label: $t('lish.checks.verification'), kind: 'text' as InfoRowKind, value: $t(verificationKey(download.checks)) }, ...checkRows(download.checks).map(row => ({ label: $t(row.labelKey), kind: 'check' as InfoRowKind, value: row.passed ? 'passed' : '' }))] : []), ...(download.publisher ? [{ label: $t('lish.signedBy'), kind: 'text' as InfoRowKind, value: download.publisher }] : []), { label: $t('downloads.targetDirectory'), kind: 'text' as InfoRowKind, value: download.directory ?? '-' }, { label: $t('common.size'), kind: 'text' as InfoRowKind, value: download.downloadedSize ? `${download.downloadedSize} / ${download.size}` : download.size }, { label: $t('downloads.chunks'), kind: 'text' as InfoRowKind, value: `${download.totalChunks} (${formatSize(download.chunkSize)})` }, { label: $t('common.progress'), kind: 'progress' as InfoRowKind }, { label: $t('common.status'), kind: 'status' as InfoRowKind }, { label: $t('downloads.allowed'), kind: 'allowed' as InfoRowKind }, { label: $t('downloads.downloadingFrom'), kind: 'text' as InfoRowKind, value: String(download.downloadPeers) }, { label: $t('downloads.uploadingTo'), kind: 'text' as InfoRowKind, value: String(download.uploadPeers) }, { label: $t('downloads.downloadSpeed'), kind: 'text' as InfoRowKind, value: download.downloadSpeed }, { label: $t('downloads.uploadSpeed'), kind: 'text' as InfoRowKind, value: download.uploadSpeed }, { label: $t('downloads.downloaded'), kind: 'text' as InfoRowKind, value: formatSize(download.totalDownloadedBytes) }, { label: $t('downloads.uploaded'), kind: 'text' as InfoRowKind, value: formatSize(download.totalUploadedBytes) }] : []);
+	let infoRows = $derived<InfoRow[]>(download ? [{ label: $t('downloads.id'), kind: 'text' as InfoRowKind, value: download.id }, { label: $t('common.name'), kind: 'text' as InfoRowKind, value: download.name }, ...(download.description ? [{ label: $t('common.description'), kind: 'description' as InfoRowKind, value: download.description }] : []), ...(download.checks ? [{ label: $t('lish.checks.verification'), kind: 'text' as InfoRowKind, value: $t(verificationKey(download.checks)) }, ...checkRows(download.checks).map(row => ({ label: $t(row.labelKey), kind: 'check' as InfoRowKind, value: row.passed ? 'passed' : '' }))] : []), ...(download.publisher ? [{ label: $t('lish.signedBy'), kind: 'text' as InfoRowKind, value: download.publisher }] : []), { label: $t('downloads.targetDirectory'), kind: 'text' as InfoRowKind, value: download.directory ?? '-' }, { label: $t('common.size'), kind: 'text' as InfoRowKind, value: download.downloadedSize ? `${download.downloadedSize} / ${download.size}` : download.size }, { label: $t('downloads.chunks'), kind: 'text' as InfoRowKind, value: `${download.totalChunks} (${formatSize(download.chunkSize)})` }, ...(download.version !== undefined ? [{ label: $t('lish.formatVersion'), kind: 'text' as InfoRowKind, value: String(download.version) }] : []), { label: $t('common.progress'), kind: 'progress' as InfoRowKind }, { label: $t('common.status'), kind: 'status' as InfoRowKind }, { label: $t('downloads.allowed'), kind: 'allowed' as InfoRowKind }, { label: $t('downloads.downloadingFrom'), kind: 'text' as InfoRowKind, value: String(download.downloadPeers) }, { label: $t('downloads.uploadingTo'), kind: 'text' as InfoRowKind, value: String(download.uploadPeers) }, { label: $t('downloads.downloadSpeed'), kind: 'text' as InfoRowKind, value: download.downloadSpeed }, { label: $t('downloads.uploadSpeed'), kind: 'text' as InfoRowKind, value: download.uploadSpeed }, { label: $t('downloads.downloaded'), kind: 'text' as InfoRowKind, value: formatSize(download.totalDownloadedBytes) }, { label: $t('downloads.uploaded'), kind: 'text' as InfoRowKind, value: formatSize(download.totalUploadedBytes) }] : []);
 	// Per-peer data for this LISH
 	let currentPeers = $derived([...($peerDetails.get(lishID) ?? [])].sort((a, b) => a.peerID.localeCompare(b.peerID)));
 	let peerSnapshotLoaded = $derived($peerSnapshotReceived.get(lishID) === true);
@@ -423,6 +423,12 @@
 		display: inline-block;
 	}
 
+	/* The icon centres itself in whatever it is given, so give it only its own width. */
+	.info .mark {
+		display: inline-flex;
+		vertical-align: middle;
+	}
+
 	.container {
 		flex: 1;
 		border: 0.4vh solid var(--secondary-softer-background);
@@ -615,7 +621,7 @@
 									{:else if row.kind === 'allowed'}
 										<Cell align="right"><AllowedBadge mode={enabledMode} size="3vh" downloadColorVariable={rowSelected ? '--primary-background' : '--mode-download-fg'} uploadColorVariable={rowSelected ? '--primary-background' : '--mode-upload-fg'} disabledColorVariable={rowSelected ? '--primary-background' : '--mode-disabled-fg'} /></Cell>
 									{:else if row.kind === 'check'}
-										<Cell align="right"><Icon img={row.value ? '/img/check.svg' : '/img/cross.svg'} alt={$t(row.value ? 'common.yes' : 'common.no')} size="2.4vh" padding="0" colorVariable={rowSelected ? '--primary-background' : row.value ? '--color-success' : '--color-error'} /></Cell>
+										<Cell align="right"><span class="mark"><Icon img={row.value ? '/img/check.svg' : '/img/cross.svg'} alt={$t(row.value ? 'common.yes' : 'common.no')} size="2.4vh" padding="0" colorVariable={rowSelected ? '--primary-background' : row.value ? '--color-success' : '--color-error'} /></span></Cell>
 									{:else}
 										<Cell align="right">{row.value}</Cell>
 									{/if}

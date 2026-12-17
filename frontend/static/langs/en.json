@@ -323,6 +323,7 @@
 		"signedBy": "Signed by",
 		"unsigned": "Unsigned",
 		"reportedPublisher": "Reported publisher",
+		"formatVersion": "LISH format version",
 		"publishersDiffer": "Different publishers offer items under the same ID",
 		"otherPublisherOnPeer": "This node offers a different publisher under the same ID",
 		"errorInvalidSignature": "The manifest signature does not match. The content changed after signing, or the stated publisher did not sign it.",

@@ -1,6 +1,6 @@
 import * as fsPromises from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { type HashAlgorithm, type IInvalidEntryFields, type ILISH, type IPeerLishDetail, type IStoredLISH, type IDirectoryEntry, type IFileEntry, SUPPORTED_ALGOS, CodedError, ErrorCodes, formatUntrustedValue, isISODate, isVerifiedLISH, LISH_FORMAT_VERSION, type LISHChecks } from '@shared';
+import { type HashAlgorithm, type IInvalidEntryFields, type ILISH, type IPeerLishDetail, type IStoredLISH, type IDirectoryEntry, type IFileEntry, SUPPORTED_ALGOS, CodedError, ErrorCodes, formatUntrustedValue, isISODate, isVerifiedLISH, LISH_FORMAT_VERSION, LISH_UNVERSIONED_FORMAT_VERSION, type LISHChecks } from '@shared';
 import { type CompressionAlgorithm } from '@shared';
 import { calculateChecksum } from './checksum.ts';
 import { Utils } from '../utils.ts';
@@ -481,6 +481,7 @@ export function summarizeManifest(manifest: ILISH, checks: LISHChecks): IPeerLis
 	const files = (manifest.files ?? []).map(f => ({ path: f.path, size: f.size, ...entryMetadata(f, ['permissions', 'modified', 'created']) }));
 	return {
 		id: manifest.id,
+		version: manifest.version ?? LISH_UNVERSIONED_FORMAT_VERSION,
 		name: manifest.name,
 		description: manifest.description,
 		created: manifest.created,

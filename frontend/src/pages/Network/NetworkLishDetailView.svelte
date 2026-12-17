@@ -98,6 +98,7 @@
 		rows.push({ labelKey: 'network.chunkSize', value: formatSize(d.chunkSize), kind: 'text' });
 		rows.push({ labelKey: 'downloads.chunks', value: d.totalChunks, kind: 'text' });
 		rows.push({ labelKey: 'network.checksumAlgo', value: d.checksumAlgo, kind: 'text' });
+		rows.push({ labelKey: 'lish.formatVersion', value: d.version, kind: 'text' });
 		rows.push({ labelKey: 'common.files', value: d.fileCount, kind: 'text' });
 		rows.push({ labelKey: 'network.directories', value: d.directoryCount, kind: 'text' });
 		return rows;
