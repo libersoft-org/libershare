@@ -4,8 +4,8 @@
 	<vendor>LiberSoft</vendor>
 	<vendor_url>https://libershare.com</vendor_url>
 	<action id="org.libersoft.libershare.network.configure">
-		<description>Change host network settings</description>
-		<message>Authentication is required to change host network settings</message>
+		<description>Change host network and time settings</description>
+		<message>Authentication is required to change host network or time settings</message>
 		<defaults>
 			<allow_any>no</allow_any>
 			<allow_inactive>no</allow_inactive>

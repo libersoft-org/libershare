@@ -92,8 +92,9 @@ async function waitForApiPort(proc: ReturnType<typeof Bun.spawn>, log: string[])
 /**
  * Start `count` isolated backends; on any failure the ones already started are stopped.
  * Node `i` uses `tokens[i]` as its API token, or {@link TEST_API_TOKEN} when none is given.
+ * `extraArgs` are added to every node's command line.
  */
-export async function startNodes(count: number = 3, tokens: readonly string[] = []): Promise<void> {
+export async function startNodes(count: number = 3, tokens: readonly string[] = [], extraArgs: readonly string[] = []): Promise<void> {
 	root = mkdtempSync(join(tmpdir(), 'lish-e2e-'));
 	try {
 		for (let i = 0; i < count; i++) {
@@ -105,7 +106,7 @@ export async function startNodes(count: number = 3, tokens: readonly string[] = 
 			env['LISH_TOKEN'] = token;
 			const listenAddresses: string[] = [];
 			const probes = new Map<number, (error?: string) => void>();
-			const proc = Bun.spawn([process.execPath, 'run', 'backend/tests/e2e/helpers/backend-process.ts', '--datadir', dataDir, '--port', '0', '--host', '127.0.0.1'], {
+			const proc = Bun.spawn([process.execPath, 'run', 'backend/tests/e2e/helpers/backend-process.ts', '--datadir', dataDir, '--port', '0', '--host', '127.0.0.1', ...extraArgs], {
 				cwd: REPO,
 				env,
 				stdout: 'pipe',
