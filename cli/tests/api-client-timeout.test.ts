@@ -130,8 +130,9 @@ it('waits a minute for an ordinary request and an hour for a creation by default
 	try {
 		const client = await connected();
 		expect(timers.armed.size).toBe(0);
-		const waiting = [client.call('lishs.list'), client.call('lishs.create', { dataPath: 'demo' }), client.call('lishs.createSigned', { dataPath: 'demo' })].map(call => call.catch(error => error));
-		expect([...timers.armed.values()]).toEqual([60_000, 3_600_000, 3_600_000]);
+		// `toString` is on every object: a method with such a name is still an ordinary request.
+		const waiting = [client.call('lishs.list'), client.call('toString'), client.call('lishs.create', { dataPath: 'demo' }), client.call('lishs.createSigned', { dataPath: 'demo' })].map(call => call.catch(error => error));
+		expect([...timers.armed.values()]).toEqual([60_000, 60_000, 3_600_000, 3_600_000]);
 		client.close();
 		// Nothing may keep the process alive, or fire into a closed client, after close().
 		expect(timers.armed.size).toBe(0);

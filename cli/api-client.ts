@@ -102,10 +102,10 @@ export function parseTimeoutMs(value: string | undefined): number {
 }
 
 /** Requests that report progress while they run, and the event that carries it. */
-const PROGRESS_EVENTS: Readonly<Record<string, string>> = {
-	'lishs.create': 'lishs.create:progress',
-	'lishs.createSigned': 'lishs.create:progress',
-};
+const PROGRESS_EVENTS: ReadonlyMap<string, string> = new Map([
+	['lishs.create', 'lishs.create:progress'],
+	['lishs.createSigned', 'lishs.create:progress'],
+]);
 
 /** Limits of one {@link APIClient}; the defaults apply where a field is left out. */
 export interface APIClientOptions {
@@ -336,7 +336,7 @@ export class APIClient {
 		const request: Request = { id, method, params };
 		// Serialized before the request is registered: a value JSON cannot carry then leaves nothing behind.
 		const frame = JSON.stringify(request);
-		const progressEvent = PROGRESS_EVENTS[method];
+		const progressEvent = PROGRESS_EVENTS.get(method);
 		const limit = usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? (progressEvent ? CREATE_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
 		return new Promise((resolve, reject) => {
 			const waiting: PendingRequest = { method, timeoutMs: limit, progressEvent, resolve, reject, timer: undefined };
