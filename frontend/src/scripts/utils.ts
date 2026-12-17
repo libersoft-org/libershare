@@ -76,20 +76,6 @@ export function splitPeerID(id: string | null | undefined, head = 11, tail = 11)
 	return { head: id.slice(0, head), tail: `…${id.slice(-tail)}` };
 }
 
-// Scroll an element into view with smooth animation.
-// @param elements - Array of elements to scroll within
-// @param index - Index of the element to scroll to
-// @param instant - Use instant scroll instead of smooth animation
-export function scrollToElement(elements: (HTMLElement | undefined)[], index: number, instant = false): void {
-	const element = elements[index];
-	if (element) {
-		element.scrollIntoView({
-			behavior: instant ? 'instant' : 'smooth',
-			block: 'center',
-		});
-	}
-}
-
 // Open an external URL in a new browser tab/window
 export function openExternalURL(url: string): void {
 	window.open(url, '_blank');

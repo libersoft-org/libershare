@@ -1,3 +1,4 @@
+import { type FsListResult } from '@shared';
 import { api } from './api.ts';
 import { type StorageItemData } from './storage.ts';
 import { formatDate } from './utils.ts';
@@ -141,12 +142,78 @@ export interface LoadDirectoryResult {
 	permissionDenied?: boolean;
 }
 
+/** How far a listing got: `done` of `total` entries read. */
+export interface ListProgress {
+	done: number;
+	total: number;
+}
+
+/**
+ * Listings kept for going back: at most this many folders and this many entries in all, the oldest dropped
+ * first. A kept folder of 100 000 entries took about 9 MB of heap in Chrome, and the app also runs on small boards.
+ */
+const CACHE_MAX_FOLDERS = 8;
+const CACHE_MAX_ENTRIES = 200_000;
+/**
+ * A kept listing younger than this is shown without reading the folder again. In and out of a folder of
+ * 100 000 entries would otherwise read it on every return, 20 MB each time, and the reads pile up.
+ */
+export const LISTING_FRESH_MS = 10_000;
+const listingCache = new Map<string, { result: FsListResult; at: number }>();
+
+function cacheListing(key: string, result: FsListResult): void {
+	listingCache.delete(key);
+	listingCache.set(key, { result, at: performance.now() });
+	let entries = 0;
+	for (const cached of listingCache.values()) entries += cached.result.entries.length;
+	for (const [oldest, cached] of listingCache) {
+		if (listingCache.size <= CACHE_MAX_FOLDERS && entries <= CACHE_MAX_ENTRIES) break;
+		if (oldest === key) continue;
+		listingCache.delete(oldest);
+		entries -= cached.result.entries.length;
+	}
+}
+
+/**
+ * The last listing of `path` this page read, if it still keeps one, shown at once on the way back. A listing
+ * that is not `fresh` any more is read again behind it.
+ */
+export function cachedListing(path: string | undefined): { result: FsListResult; fresh: boolean } | undefined {
+	const cached = path ? listingCache.get(path) : undefined;
+	return cached && { result: cached.result, fresh: performance.now() - cached.at < LISTING_FRESH_MS };
+}
+
+/** Read a folder from the backend, reporting progress of a long listing, and keep the result for {@link cachedListing}. */
+export async function listDirectory(path: string | undefined, onProgress?: (progress: ListProgress) => void): Promise<FsListResult> {
+	const requestID = crypto.randomUUID();
+	const listener = (event: ListProgress & { requestID: string }): void => {
+		if (event.requestID === requestID) onProgress?.({ done: event.done, total: event.total });
+	};
+	api.on('fs.list:progress', listener);
+	try {
+		// Sent before the listing on the same connection, so the backend has it before the first report.
+		if (onProgress) void api.subscribe('fs.list:progress').catch(() => {});
+		const result = await api.fs.list(path, onProgress ? requestID : undefined);
+		if (!result.error) {
+			cacheListing(result.path, result);
+			if (path && path !== result.path) cacheListing(path, result);
+		}
+		return result;
+	} finally {
+		api.off('fs.list:progress', listener);
+	}
+}
+
 /**
  * Load directory contents from API
  */
-export async function loadDirectoryFromAPI(path: string | undefined, separator: string, options: LoadDirectoryOptions = {}): Promise<LoadDirectoryResult> {
+export async function loadDirectoryFromAPI(path: string | undefined, separator: string, options: LoadDirectoryOptions = {}, onProgress?: (progress: ListProgress) => void): Promise<LoadDirectoryResult> {
+	return directoryResult(await listDirectory(path, onProgress), separator, options);
+}
+
+/** The rows of a listing for the browser: filtered by `options`, with ".." when the folder has a parent. */
+export function directoryResult(result: FsListResult, separator: string, options: LoadDirectoryOptions = {}): LoadDirectoryResult {
 	const { directoriesOnly: directoriesOnly = false, filesOnly = false, fileFilter } = options;
-	const result = await api.fs.list(path);
 	if (result.error) {
 		const currentPath = result.path;
 		const parentPath = getParentPath(currentPath, separator);
