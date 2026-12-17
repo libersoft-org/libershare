@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, it } from 'bun:test';
 import { basename, join, parse } from 'node:path';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 /**
@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 
 const CLI = join(import.meta.dir, '..', 'cli.ts');
 const MAKELISH = join(import.meta.dir, '..', 'makelish.ts');
-const fixture = mkdtempSync(join(tmpdir(), 'libershare-cli-limits-'));
+// The real path: where the temporary directory is a link, a program started in it reports the target.
+const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'libershare-cli-limits-')));
 const input = join(fixture, 'payload.txt');
 writeFileSync(input, 'CLI request limit fixture');
 const MARKER = 'payload-marker';
