@@ -1,0 +1,276 @@
+import { afterAll, beforeEach, expect, it } from 'bun:test';
+import { join, parse } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
+/**
+ * Both programs as real processes against a stand-in server that misbehaves on request: it stays
+ * silent, sends what cannot be read, or ignores a call. Neither program may wait without a limit
+ * or die of what the server sent.
+ */
+
+const CLI = join(import.meta.dir, '..', 'cli.ts');
+const MAKELISH = join(import.meta.dir, '..', 'makelish.ts');
+const fixture = mkdtempSync(join(tmpdir(), 'libershare-cli-limits-'));
+const input = join(fixture, 'payload.txt');
+writeFileSync(input, 'CLI request limit fixture');
+const MARKER = 'payload-marker';
+const INVALID_TIMEOUT = 'Invalid --timeout-ms: expected an integer from 1 to 2147483647.';
+const UNREADABLE = 'PARSE_ERROR: the server sent a message this client cannot read';
+
+interface TestRequest {
+	id: string;
+	method: string;
+	params: Record<string, unknown>;
+}
+interface TestSocket {
+	send(data: string): unknown;
+}
+
+const requests: TestRequest[] = [];
+let handshakes = 0;
+/** What the stand-in server does with a request; by default it answers nothing. */
+let onRequest: (ws: TestSocket, request: TestRequest) => void = () => {};
+const server = Bun.serve({
+	port: 0,
+	hostname: '127.0.0.1',
+	fetch(req, s) {
+		handshakes++;
+		return s.upgrade(req, { data: {} }) ? undefined : new Response('expected websocket', { status: 400 });
+	},
+	websocket: {
+		message(ws, frame) {
+			const request = JSON.parse(String(frame)) as TestRequest;
+			requests.push(request);
+			onRequest(ws, request);
+		},
+	},
+});
+const url = `ws://127.0.0.1:${server.port}`;
+// Not awaited: after its sockets have closed, the promise from stop() may never settle.
+afterAll(() => {
+	void server.stop(true);
+	rmSync(fixture, { recursive: true });
+});
+beforeEach(() => {
+	requests.length = 0;
+	handshakes = 0;
+	onRequest = () => {};
+});
+
+function answer(ws: TestSocket, request: TestRequest, result: unknown): void {
+	ws.send(JSON.stringify({ id: request.id, result }));
+}
+
+function sent(method: string): TestRequest[] {
+	return requests.filter(request => request.method === method);
+}
+
+interface Running {
+	/** Type one line into the program. */
+	send(line: string): void;
+	/** Everything printed so far, both streams. */
+	output(): string;
+	/** Wait until the output contains the text; fails the test when it never does. */
+	waitFor(text: string): Promise<void>;
+	/** Close the input and wait for the program to end. */
+	exit(): Promise<number>;
+}
+
+function start(entry: string, args: string[], options: { cwd?: string; home?: string } = {}): Running {
+	const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+	delete env['LISH_TOKEN'];
+	if (options.home) env['HOME'] = env['USERPROFILE'] = options.home;
+	const proc = Bun.spawn([process.execPath, entry, ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'pipe', ...(options.cwd ? { cwd: options.cwd } : {}) });
+	let output = '';
+	const pump = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
+		const decoder = new TextDecoder();
+		for await (const chunk of stream) output += decoder.decode(chunk, { stream: true });
+	};
+	const drained = Promise.all([pump(proc.stdout), pump(proc.stderr)]);
+	// A program that waits without a limit is ended here, and its exit code then fails the test.
+	const killer = setTimeout(() => proc.kill(), 15_000);
+	return {
+		send: line => {
+			proc.stdin.write(`${line}\n`);
+			proc.stdin.flush();
+		},
+		output: () => output,
+		waitFor: async text => {
+			for (let waited = 0; !output.includes(text) && waited < 1_000 && proc.exitCode === null; waited++) await Bun.sleep(10);
+			if (!output.includes(text)) await Bun.sleep(100);
+			expect(output).toContain(text);
+		},
+		exit: async () => {
+			try {
+				proc.stdin.end();
+			} catch {}
+			const code = await proc.exited;
+			await drained;
+			clearTimeout(killer);
+			return code;
+		},
+	};
+}
+
+/** Run a program that takes no input to its end. */
+async function run(entry: string, args: string[]): Promise<{ code: number; output: string }> {
+	const program = start(entry, args);
+	const code = await program.exit();
+	return { code, output: program.output() };
+}
+
+function makelishArgs(...extra: string[]): string[] {
+	return ['--url', url, '--input', input, ...extra];
+}
+
+it('cli: ends a command the server never answers and takes the next one', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'fs.info') answer(ws, request, { platform: 'test-platform', separator: '/', home: '/home/test', roots: ['/'] });
+	};
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '200']);
+	await cli.waitFor('Connected!');
+	cli.send('lishnets.list');
+	await cli.waitFor('REQUEST_TIMEOUT');
+	expect(cli.output()).toContain('lishnets.list got no answer for 200 ms');
+	expect(cli.output()).toContain('--timeout-ms');
+	cli.send('fs.info');
+	await cli.waitFor('Platform: test-platform');
+	cli.send('quit');
+	expect(await cli.exit()).toBe(0);
+}, 30_000);
+
+it('cli: reports a message it cannot read and stays at the prompt', async () => {
+	onRequest = ws => ws.send(`{"id":"x","result":"${MARKER}"`);
+	const cli = start(CLI, ['--url', url]);
+	await cli.waitFor('Connected!');
+	cli.send('lishnets.list');
+	await cli.waitFor(`Error: ${UNREADABLE}`);
+	// The connection is gone; the next command says why instead of waiting.
+	cli.send('fs.info');
+	await cli.waitFor(`fs.info\n✗ Error: ${UNREADABLE}`.slice('fs.info\n'.length));
+	cli.send('quit');
+	await cli.waitFor('Bye!');
+	expect(await cli.exit()).toBe(0);
+	expect(cli.output().split(UNREADABLE).length - 1).toBe(2);
+	expect(cli.output()).not.toContain(MARKER);
+	expect(cli.output()).not.toContain('SyntaxError');
+}, 30_000);
+
+it('cli: sends datasets.import the path the user meant', async () => {
+	onRequest = (ws, request) => answer(ws, request, { lishID: 'test-item' });
+	const cli = start(CLI, ['--url', url], { cwd: fixture, home: fixture });
+	await cli.waitFor('Connected!');
+	const expected: Array<[string, string]> = [
+		[input, input],
+		['payload.txt', input],
+		['~/payload.txt', `${fixture}/payload.txt`],
+	];
+	if (process.platform === 'win32') {
+		const drive = parse(fixture).root.slice(0, 2);
+		expected.push(['\\\\server\\share\\demo.txt', '\\\\server\\share\\demo.txt'], [input.replaceAll('\\', '/'), input.replaceAll('\\', '/')], ['\\data\\demo.txt', `${drive}\\data\\demo.txt`], ['/data/demo.txt', `${drive}\\data\\demo.txt`], ['~\\payload.txt', input]);
+	}
+	for (const [typed] of expected) {
+		const before = sent('lishs.create').length;
+		cli.send(`datasets.import ${typed}`);
+		for (let waited = 0; sent('lishs.create').length === before && waited < 500; waited++) await Bun.sleep(10);
+	}
+	await Bun.sleep(100);
+	cli.send('quit');
+	expect(await cli.exit()).toBe(0);
+	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(expected.map(([, path]) => path));
+	expect(cli.output()).toContain(`Importing: ${input}`);
+}, 30_000);
+
+for (const [name, entry, args] of [
+	['cli', CLI, ['--url', url]],
+	['makelish', MAKELISH, makelishArgs()],
+] as const) {
+	it(`${name}: refuses a --timeout-ms that is not a usable limit, before connecting`, async () => {
+		for (const value of ['0', '-1', '1.5', 'abc', 'NaN', 'Infinity', '2147483648', '', ' ', '1e3', '0x10', '100ms']) {
+			const { code, output } = await run(entry, [...args, '--timeout-ms', value]);
+			expect(output).toContain(INVALID_TIMEOUT);
+			expect(code).toBe(1);
+		}
+		// Given last, the option has no value at all.
+		const missing = await run(entry, [...args, '--timeout-ms']);
+		expect(missing.output).toContain(INVALID_TIMEOUT);
+		expect(missing.code).toBe(1);
+		expect(handshakes).toBe(0);
+	}, 120_000);
+}
+
+it('makelish: gives up on a creation the server never answers, without calling it cancelled', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'events.subscribe') answer(ws, request, true);
+	};
+	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '200'));
+	expect(code).toBe(1);
+	expect(output).toContain('REQUEST_TIMEOUT');
+	expect(output).toContain('lishs.create got no answer for 200 ms');
+	expect(output).toContain('may still be working on it');
+	expect(output).toContain('--timeout-ms');
+	expect(output).not.toContain('LISH created successfully');
+	expect(sent('lishs.create').length).toBe(1);
+}, 30_000);
+
+it('makelish: gives up when the server does not confirm the subscription, and creates nothing', async () => {
+	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '200'));
+	expect(code).toBe(1);
+	expect(output).toContain('REQUEST_TIMEOUT');
+	expect(output).toContain('events.subscribe got no answer for 200 ms');
+	expect(sent('lishs.create')).toEqual([]);
+}, 30_000);
+
+it('makelish: keeps waiting past the limit while the creation reports progress', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'events.subscribe') return answer(ws, request, true);
+		if (request.method !== 'lishs.create') return;
+		let reported = 0;
+		const timer = setInterval(() => {
+			if (++reported < 12) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: reported, total: 12 }] }));
+			clearInterval(timer);
+			answer(ws, request, { lishID: 'test-item' });
+		}, 50);
+	};
+	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '250'));
+	expect(output).toContain('LISH created successfully');
+	expect(code).toBe(0);
+}, 30_000);
+
+it('makelish: ends after the result without waiting for an answer to anything else', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'events.subscribe') answer(ws, request, true);
+		if (request.method === 'lishs.create') answer(ws, request, { lishID: 'test-item' });
+	};
+	const started = performance.now();
+	const { code, output } = await run(MAKELISH, makelishArgs());
+	expect(output).toContain('LISH created successfully');
+	expect(code).toBe(0);
+	expect(performance.now() - started).toBeLessThan(10_000);
+}, 30_000);
+
+it('makelish: survives progress it cannot display', async () => {
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.create') return answer(ws, request, true);
+		for (const data of [null, 7, [null], { type: 'chunk', path: 5 }, [{ type: 'file-start', path: 'payload.txt', size: 'large', chunks: 1 }]]) ws.send(JSON.stringify({ event: 'lishs.create:progress', data }));
+		answer(ws, request, { lishID: 'test-item' });
+	};
+	const { code, output } = await run(MAKELISH, makelishArgs());
+	expect(output).toContain('LISH created successfully');
+	expect(output).not.toContain('TypeError');
+	expect(code).toBe(0);
+}, 30_000);
+
+it('makelish: fails with a plain message on a message it cannot read', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'events.subscribe') return answer(ws, request, true);
+		ws.send(`{"id":"${request.id}","result":"${MARKER}"`);
+	};
+	const { code, output } = await run(MAKELISH, makelishArgs());
+	expect(code).toBe(1);
+	expect(output).toContain(UNREADABLE);
+	expect(output).not.toContain(MARKER);
+	expect(output).not.toContain('SyntaxError');
+	expect(output).not.toContain('LISH created successfully');
+}, 30_000);
