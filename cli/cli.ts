@@ -10,15 +10,15 @@ import { cleanLines } from './output';
 const ACCEPT_UNVERIFIED = '--accept-unverified';
 const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
 
-/**
- * An argument without the one pair of quotes that wraps all of it: a path copied from a file
- * manager or dropped into a terminal arrives that way. Quotes anywhere else belong to the name.
- */
 /** Print what a command gave. The names, paths and messages in it were written by others: what would steer the terminal is written out. */
 function say(text: string): void {
 	console.log(cleanLines(text));
 }
 
+/**
+ * An argument without the one pair of quotes that wraps all of it: a path copied from a file
+ * manager or dropped into a terminal arrives that way. Quotes anywhere else belong to the name.
+ */
 function unquoted(argument: string): string {
 	return /^"[^"]*"$|^'[^']*'$/.test(argument) ? argument.slice(1, -1) : argument;
 }
