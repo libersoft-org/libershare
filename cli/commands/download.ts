@@ -34,7 +34,6 @@ interface Reports {
 	next(): Promise<{ event: string; data: Record<string, unknown> } | Error | null>;
 	/** Whether a report about the LISH waits to be read; with events given, one of those. */
 	has(lishID: string, events?: readonly string[]): boolean;
-	stop(): void;
 }
 
 /**
@@ -48,10 +47,8 @@ async function listen({ api, client }: Connection): Promise<Reports> {
 		queue.push(item);
 		wake?.();
 	};
-	const handlers = DOWNLOAD_EVENTS.map(event => [event, (data: unknown) => push({ event, data: (data ?? {}) as Record<string, unknown> })] as const);
-	for (const [event, handler] of handlers) api.on(event, handler);
-	const interrupted = (): void => push(null);
-	process.once('SIGINT', interrupted);
+	for (const event of DOWNLOAD_EVENTS) api.on(event, (data: unknown) => push({ event, data: (data ?? {}) as Record<string, unknown> }));
+	process.once('SIGINT', () => push(null));
 	client.onLost(push);
 	await api.subscribe(...DOWNLOAD_EVENTS);
 	return {
@@ -60,10 +57,6 @@ async function listen({ api, client }: Connection): Promise<Reports> {
 			return queue.shift()!;
 		},
 		has: (lishID, events) => queue.some(item => item !== null && !(item instanceof Error) && item.data['lishID'] === lishID && (events === undefined || events.includes(item.event))),
-		stop: () => {
-			for (const [event, handler] of handlers) api.off(event, handler);
-			process.off('SIGINT', interrupted);
-		},
 	};
 }
 
@@ -186,31 +179,27 @@ const start: Command = {
 		const watch = invocation.has('--watch');
 		const connection = await invocation.connect();
 		const reports = watch ? await listen(connection) : undefined;
-		try {
-			const added = await addLISH(invocation, true, 'download start');
-			// With --watch the lines of the download follow, so JSON goes out as lines too.
-			if (watch && invocation.json) console.log(JSON.stringify({ event: 'started', data: added }));
-			else
-				invocation.show(added, added =>
-					fields([
-						['Download started', added.lishID],
-						['Downloading to', added.directory],
-						['Then moved into', added.downloadPath],
-						['Sharing', added.sharing ? 'on' : 'off'],
-					])
-				);
-			if (!reports) return 0;
-			const list = await connection.api.lishs.list();
-			const lish = list.items.find(item => item.id === added.lishID);
-			// What is already here needs no download: the backend found the data in place.
-			if (lish && isComplete(lish) && !reports.has(lish.id)) {
-				if (!invocation.json) console.log(`${labelOf(lish)}: complete`);
-				return 0;
-			}
-			return await follow(connection, reports, list, added.lishID, invocation.json);
-		} finally {
-			reports?.stop();
+		const added = await addLISH(invocation, true, 'download start');
+		// With --watch the lines of the download follow, so JSON goes out as lines too.
+		if (watch && invocation.json) console.log(JSON.stringify({ event: 'started', data: added }));
+		else
+			invocation.show(added, added =>
+				fields([
+					['Download started', added.lishID],
+					['Downloading to', added.directory],
+					['Then moved into', added.downloadPath],
+					['Sharing', added.sharing ? 'on' : 'off'],
+				])
+			);
+		if (!reports) return 0;
+		const list = await connection.api.lishs.list();
+		const lish = list.items.find(item => item.id === added.lishID);
+		// What is already here needs no download: the backend found the data in place.
+		if (lish && isComplete(lish) && !reports.has(lish.id)) {
+			if (!invocation.json) console.log(`${labelOf(lish)}: complete`);
+			return 0;
 		}
+		return await follow(connection, reports, list, added.lishID, invocation.json);
 	},
 };
 
@@ -271,18 +260,14 @@ const watch: Command = {
 	run: async invocation => {
 		const connection = await invocation.connect();
 		const reports = await listen(connection);
-		try {
-			const typed = invocation.args[0];
-			if (typed === undefined) return await follow(connection, reports, await connection.api.lishs.list(), undefined, invocation.json);
-			const { lish, list } = await findLISH(connection.api, typed);
-			if (isComplete(lish)) {
-				console.log(invocation.json ? JSON.stringify({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
-				if (!list.moving.includes(lish.id)) return 0;
-			} else if (!list.downloadEnabled.includes(lish.id) && !reports.has(lish.id)) throw new Error(`${lish.id} is paused; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
-			return await follow(connection, reports, list, lish.id, invocation.json);
-		} finally {
-			reports.stop();
-		}
+		const typed = invocation.args[0];
+		if (typed === undefined) return await follow(connection, reports, await connection.api.lishs.list(), undefined, invocation.json);
+		const { lish, list } = await findLISH(connection.api, typed);
+		if (isComplete(lish)) {
+			console.log(invocation.json ? JSON.stringify({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
+			if (!list.moving.includes(lish.id)) return 0;
+		} else if (!list.downloadEnabled.includes(lish.id) && !reports.has(lish.id)) throw new Error(`${lish.id} is paused; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
+		return await follow(connection, reports, list, lish.id, invocation.json);
 	},
 };
 
