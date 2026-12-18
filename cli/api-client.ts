@@ -3,6 +3,8 @@
  * we should partly unify this with the
  */
 
+import { CodedError, ErrorCodes } from '@shared';
+
 interface Request {
 	id: string;
 	method: string;
@@ -133,14 +135,21 @@ export class APIClient {
 		return new Error(redactTokens(message, this.url, this.envToken));
 	}
 
-	async call<T = any>(method: string, params?: Record<string, any>): Promise<T> {
+	async call<T = any>(method: string, params?: Record<string, any>, timeoutMs?: number): Promise<T> {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('Not connected');
 		const id = crypto.randomUUID();
 		const request: Request = { id, method, params };
-		return new Promise((resolve, reject) => {
-			this.pending.set(id, { resolve, reject });
-			this.ws!.send(JSON.stringify(request));
-		});
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await new Promise<T>((resolve, reject) => {
+				this.pending.set(id, { resolve, reject });
+				if (timeoutMs && timeoutMs > 0) timer = setTimeout(() => reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT)), timeoutMs);
+				this.ws!.send(JSON.stringify(request));
+			});
+		} finally {
+			if (timer) clearTimeout(timer);
+			this.pending.delete(id);
+		}
 	}
 
 	on(event: string, handler: (data: any) => void): void {

@@ -1,0 +1,64 @@
+import type { IRpcClient } from './api.ts';
+import { isNewerVersion, isReleaseVersion, type UpdateStatus } from './updates.ts';
+
+const event = 'system:updateStatus';
+const params = { events: [event] };
+const statusTimeout = 5000;
+const checkTimeout = 20000; // The server can spend up to 15 seconds fetching the manifest.
+
+export function readUpdateStatus(value: UpdateStatus): UpdateStatus {
+	if (!value || !isReleaseVersion(value.serverVersion) || (value.latestVersion !== null && !isReleaseVersion(value.latestVersion)) || !Number.isSafeInteger(value.revision) || value.revision < 0 || !['disabled', 'unknown', 'checking', 'ok', 'error'].includes(value.state) || typeof value.available !== 'boolean' || typeof value.enabled !== 'boolean' || (value.checkedAt !== null && (typeof value.checkedAt !== 'string' || !Number.isFinite(Date.parse(value.checkedAt))))) throw new Error('Invalid update status');
+	return value;
+}
+
+/** A separately deployed web or CLI client can be older or newer than its server. */
+export function updateTargets(status: UpdateStatus, clientVersion: string | null): ('client' | 'server')[] {
+	const targets: ('client' | 'server')[] = [];
+	if (!status.available || status.state !== 'ok' || !status.latestVersion) return targets;
+	if (clientVersion && isNewerVersion(status.latestVersion, clientVersion)) targets.push('client');
+	if (isNewerVersion(status.latestVersion, status.serverVersion)) targets.push('server');
+	return targets;
+}
+
+export async function checkForUpdates(api: Pick<IRpcClient, 'call'>, timeoutMs?: number): Promise<UpdateStatus> {
+	return readUpdateStatus(await api.call<UpdateStatus>('system.updateCheck', {}, Math.min(timeoutMs ?? checkTimeout, checkTimeout)));
+}
+
+/** Owns one connection only. Never send an unsubscribe on a replacement connection. */
+export function watchUpdates(api: IRpcClient, onStatus: (status: UpdateStatus) => void, unavailable: () => void, timeoutMs?: number): (connected?: boolean) => void {
+	const limit = Math.min(timeoutMs ?? statusTimeout, statusTimeout);
+	let active = true;
+	let revision = -1;
+	function stop(connected = true): void {
+		if (!active) return;
+		active = false;
+		api.off(event, receive);
+		if (connected) void api.call('events.unsubscribe', params, limit).catch(() => {});
+	}
+	function receive(value: UpdateStatus): void {
+		if (!active) return;
+		let status: UpdateStatus;
+		try {
+			status = readUpdateStatus(value);
+		} catch {
+			unavailable();
+			return;
+		}
+		if (status.revision <= revision) return;
+		revision = status.revision;
+		onStatus(status);
+	}
+	async function start(): Promise<void> {
+		api.on(event, receive);
+		try {
+			if ((await api.call('events.subscribe', params, limit)) !== true) throw new Error('Update subscription refused');
+			if (active) receive(await api.call<UpdateStatus>('system.updateStatus', {}, limit));
+		} catch {
+			if (!active) return;
+			stop();
+			if (revision < 0) unavailable();
+		}
+	}
+	void start();
+	return stop;
+}

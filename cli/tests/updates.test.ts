@@ -1,0 +1,81 @@
+import { afterAll, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import { API } from '@shared';
+import { checkForUpdates } from '@shared/watch-updates.ts';
+import { APIClient } from '../api-client';
+
+const requests: string[] = [];
+const status = { available: true, enabled: false, state: 'ok', revision: 1, checkedAt: '2026-12-17T22:00:00Z', latestVersion: '1.10.0', serverVersion: '1.9.9' };
+const server = Bun.serve({
+	port: 0,
+	hostname: '127.0.0.1',
+	fetch(req, s) {
+		if (!s.upgrade(req)) return new Response('Expected WebSocket', { status: 400 });
+	},
+	websocket: {
+		message(ws, data) {
+			const { id, method } = JSON.parse(String(data));
+			requests.push(method);
+			if (method === 'system.updateCheck') setTimeout(() => ws.send(JSON.stringify({ id, result: status })), 150);
+			else if (method === 'lishnets.list') ws.send(JSON.stringify({ id, result: [] }));
+		},
+	},
+});
+afterAll(() => {
+	void server.stop(true);
+});
+const url = 'ws://127.0.0.1:' + server.port;
+
+test('a late check and an unanswered subscription release their pending requests and leave the socket usable', async () => {
+	const client = new APIClient(url);
+	try {
+		await client.connect();
+		const api = new API(client);
+		await expect(checkForUpdates(api, 40)).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' });
+		await expect(api.call('events.subscribe', { events: ['system:updateStatus'] }, 40)).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' });
+		await Bun.sleep(175);
+		expect(client['pending'].size).toBe(0);
+		expect(await api.call('lishnets.list', {}, 500)).toEqual([]);
+	} finally {
+		client.close();
+	}
+});
+
+async function piped(command: string, marker: string) {
+	requests.length = 0;
+	const proc = Bun.spawn([process.execPath, join(import.meta.dir, '..', 'cli.ts'), '--url', url], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+	const timer = setTimeout(() => proc.kill(), 10000);
+	const err = new Response(proc.stderr).text();
+	const decoder = new TextDecoder();
+	let out = '';
+	let done = false;
+	try {
+		proc.stdin.write(command + '\n');
+		for await (const chunk of proc.stdout) {
+			out += decoder.decode(chunk, { stream: true });
+			if (!done && out.includes(marker)) {
+				done = true;
+				proc.stdin.write('quit\n');
+				proc.stdin.end();
+			}
+		}
+		expect(await proc.exited).toBe(0);
+		expect(await err).toBe('');
+		expect(out).toContain(marker);
+		expect(out).toContain('Bye!');
+		expect(requests).toEqual([command === 'update.check' ? 'system.updateCheck' : command]);
+		return out;
+	} finally {
+		clearTimeout(timer);
+		if (proc.exitCode === null) proc.kill();
+	}
+}
+
+test('piped commands never subscribe, only an explicit check asks for release information', async () => {
+	const list = await piped('lishnets.list', '(none)');
+	expect(list).not.toContain('version:');
+	const result = await piped('update.check', 'Latest release: 1.10.0');
+	expect(result).toContain('CLI version:');
+	expect(result).toContain('Server version: 1.9.9');
+	expect(result).toContain('/releases/tag/v1.10.0');
+}, 25000);
