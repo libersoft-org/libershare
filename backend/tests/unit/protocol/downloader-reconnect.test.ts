@@ -1,4 +1,7 @@
 import { describe, it, expect, afterEach } from 'bun:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import type { ChunkID } from '@shared';
@@ -37,11 +40,11 @@ class DialingNetwork extends MockNetwork {
 
 const RELAYED = '/ip4/198.51.100.7/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo/p2p-circuit';
 
-async function setup(): Promise<{ dl: Downloader; net: DialingNetwork }> {
+async function setup(directory = '/tmp/dl'): Promise<{ dl: Downloader; net: DialingNetwork }> {
 	const net = new DialingNetwork();
 	const ds = new MockDataServer();
 	ds.missingChunks = [];
-	const dl = new Downloader('/tmp/dl', net as never, ds as never, 'net-001');
+	const dl = new Downloader(directory, net as never, ds as never, 'net-001');
 	await dl.initFromManifest(makeLISH());
 	// No real chunk transfer: a reconnect only has to put the peer back.
 	(dl as any).doWork = async (): Promise<void> => {};
@@ -146,6 +149,24 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		await settle(1300);
 
 		expect(s.net.dials).toEqual([]);
+	});
+
+	it('dials again on resume the peer its pause closed, without waiting a minute for the next HAVE', async () => {
+		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		dl = s.dl;
+		const client = Object.assign(new MockLISHClient(), { abort(): void {} });
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', client, 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+
+		dl.disable();
+		// Disabling twice finds no peer the second time; the resume still owes the one of the first.
+		dl.disable();
+		expect(peerManager(dl).has('peer-paused')).toBe(false);
+		await dl.enable();
+		await settle(50);
+
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+		expect(peerManager(dl).has('peer-paused')).toBe(true);
 	});
 
 	it('cancels a pending reconnect when another seeder completes the download', async () => {

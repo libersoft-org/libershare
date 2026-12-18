@@ -146,6 +146,8 @@ export class Downloader {
 	/** Recent reconnect attempts per peer, to give up on one whose connection keeps dying. */
 	private readonly reconnectAttempts = new Map<NodeID, number[]>();
 	private readonly reconnectTimers = new Set<ReturnType<typeof setTimeout>>();
+	/** Peers the pause in effect closed; a resume dials them again. */
+	private pausedPeers: NodeID[] = [];
 	private static readonly RECONNECT_MAX_ATTEMPTS = 3;
 	private static readonly RECONNECT_WINDOW_MS = 120_000;
 	// Fix D: exponential backoff for no-peers retry
@@ -374,6 +376,8 @@ export class Downloader {
 	}
 
 	disable(): void {
+		// A second call finds no peer left; the resume still owes the ones the first call closed.
+		if (!this.disabled) this.pausedPeers = this.peerManager.snapshot().map(([peerID]) => peerID);
 		this.disabled = true;
 		this.clearRetryTimer();
 		this.clearPeerDiscoveryTimer();
@@ -406,6 +410,9 @@ export class Downloader {
 		this.pauseController.notifyStateChange();
 		this.scheduleNextPeerDiscovery();
 		if (this.state === 'downloading' || this.state === 'awaiting-manifest' || this.state === 'preparing') {
+			// A seeder answers a WANT once a minute, so the call below alone would leave the download
+			// that long without the peers its pause closed.
+			for (const peerID of this.pausedPeers.splice(0)) this.reconnectPeer(peerID).catch(e => trace(`[DL] resume reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
 			this.callForPeers().catch((err: any) => trace(`[DL] enable callForPeers failed (will retry): ${err?.message ?? err}`));
 			this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
