@@ -231,6 +231,35 @@ it('cli: has the server keep and share what datasets.import creates', async () =
 	expect(sent('lishs.create').map(request => request.params)).toEqual([{ dataPath: input, addToSharing: true }]);
 }, 30_000);
 
+it('cli: takes an argument in quotes without them', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'lishnets.list') return answer(ws, request, [{ networkID: 'test-network', enabled: true }]);
+		answer(ws, request, { lishID: 'test-item', downloadDir: 'test-directory' });
+	};
+	const cli = start(CLI, ['--url', url], { cwd: fixture });
+	// A file manager copies a path in double quotes, a terminal drops one in single quotes.
+	cli.send(`datasets.import "${input}"`);
+	cli.send(`datasets.import 'two  spaces.txt'`);
+	// Quotes that do not wrap the whole argument belong to the name.
+	cli.send(`datasets.import "open.txt`);
+	cli.send(`datasets.import "a" and "b"`);
+	cli.send(`download "my  list.lish"`);
+	cli.send(`download --accept-unverified  'other list.lish'`);
+	expect(await cli.exit()).toBe(0);
+	// Sorted: the commands overlap, so their requests leave in no fixed order.
+	const paths = [input, join(fixture, 'two  spaces.txt'), join(fixture, '"open.txt'), join(fixture, '"a" and "b"')];
+	expect(
+		sent('lishs.create')
+			.map(request => String(request.params['dataPath']))
+			.sort()
+	).toEqual(paths.sort());
+	expect(
+		sent('transfer.download')
+			.map(request => `${request.params['lishPath']} ${request.params['acceptUnverified']}`)
+			.sort()
+	).toEqual(['my  list.lish undefined', 'other list.lish true']);
+}, 30_000);
+
 it('cli: keeps the spacing inside a path as it was typed', async () => {
 	onRequest = (ws, request) => {
 		if (request.method === 'lishnets.list') return answer(ws, request, [{ networkID: 'test-network', enabled: true }]);

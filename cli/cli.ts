@@ -7,6 +7,14 @@ import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResp
 const ACCEPT_UNVERIFIED = '--accept-unverified';
 const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
 
+/**
+ * An argument without the one pair of quotes that wraps all of it: a path copied from a file
+ * manager or dropped into a terminal arrives that way. Quotes anywhere else belong to the name.
+ */
+function unquoted(argument: string): string {
+	return /^"[^"]*"$|^'[^']*'$/.test(argument) ? argument.slice(1, -1) : argument;
+}
+
 /** One line saying why a LISH is not verified. */
 function unverifiedReason(unverified: UnverifiedLISH & { code: UnverifiedLISHCode }): string {
 	if (unverified.code === 'LISH_INVALID_SIGNATURE') return `the signature does not match: the content changed after signing, or ${unverified.publisher ?? 'the stated publisher'} did not sign it`;
@@ -47,7 +55,10 @@ Commands:
                                    Download from .lish file; the flag says you agree to
                                    download a LISH that is unsigned or fails a signature check
   help                              Show this help
-  quit                              Exit
+  quit                              Exit once the running commands have ended
+
+An argument is all the text after the command, spaces included. One pair of quotes around
+the whole of it is dropped.
 `;
 
 const args = process.argv.slice(2);
@@ -161,7 +172,8 @@ async function main(): Promise<void> {
 		const command = parts[0];
 		if (!command) return;
 		// The text after the command, not its words joined back: a path may hold several spaces in a row.
-		const arg = text.slice(command.length).trimStart();
+		const typed = text.slice(command.length).trimStart();
+		const arg = unquoted(typed);
 		try {
 			switch (command) {
 				// ============ Networks ============
@@ -434,7 +446,7 @@ async function main(): Promise<void> {
 				// ============ Top-level ============
 				case 'download': {
 					const acceptUnverified = parts[1] === ACCEPT_UNVERIFIED;
-					const lishPath = acceptUnverified ? arg.slice(ACCEPT_UNVERIFIED.length).trimStart() : arg;
+					const lishPath = acceptUnverified ? unquoted(typed.slice(ACCEPT_UNVERIFIED.length).trimStart()) : arg;
 					if (!lishPath) {
 						console.log(`Usage: download [${ACCEPT_UNVERIFIED}] <lishPath>`);
 						break;
