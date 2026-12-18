@@ -102,6 +102,8 @@ export function checkMain(commit: string): void {
 export function checkTag(tag: string, commit: string, original?: string, cwd?: string): string {
 	version(tag);
 	const ref = 'refs/tags/' + tag;
+	// On a tag push actions/checkout fetches the tag again by its commit, which turns an annotated tag into a lightweight one.
+	run(['git', 'fetch', '--quiet', '--no-tags', 'origin', '+' + ref + ':' + ref], cwd);
 	const oid = sha(run(['git', 'rev-parse', '--verify', ref], cwd));
 	if (original) assert.equal(oid, sha(original), 'Tag was replaced');
 	assert.equal(run(['git', 'ls-remote', '--refs', '--exit-code', 'origin', ref], cwd), oid + '\t' + ref, 'Remote tag changed');

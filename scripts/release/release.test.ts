@@ -99,6 +99,32 @@ test('resolve lightweight and annotated tags and notice a replaced annotation', 
 	expect(() => checkTag(tag, sha, undefined, cwd)).toThrow();
 });
 
+test('read an annotated tag again after the checkout left a lightweight copy', () => {
+	const origin = temp();
+	const clone = temp();
+	const git = (cwd: string, ...args: string[]) => run(['git', ...args], cwd);
+	const object = (type: string, data: string) => {
+		const path = join(origin, 'object');
+		writeFileSync(path, data);
+		return git(origin, 'hash-object', '-t', type, '-w', path);
+	};
+	git(origin, 'init', '-q');
+	const who = 'Fixture <fixture@example.org> 1000000000 +0000';
+	const commit = object('commit', 'tree ' + object('tree', '') + '\nauthor ' + who + '\ncommitter ' + who + '\n\nfixture\n');
+	const ref = 'refs/tags/' + tag;
+	const annotated = object('tag', 'object ' + commit + '\ntype commit\ntag ' + tag + '\ntagger ' + who + '\n\nrelease\n');
+	git(origin, 'update-ref', ref, annotated);
+	git(clone, 'init', '-q');
+	git(clone, 'remote', 'add', 'origin', origin);
+	git(clone, 'fetch', '-q', 'origin', '+refs/tags/*:refs/tags/*');
+	// On a tag push the checkout action fetches the tag once more by its commit.
+	git(clone, 'update-ref', ref, commit);
+	expect(checkTag(tag, commit, undefined, clone)).toBe(annotated);
+	expect(checkTag(tag, commit, annotated, clone)).toBe(annotated);
+	git(origin, 'update-ref', ref, commit);
+	expect(() => checkTag(tag, commit, annotated, clone)).toThrow('Tag was replaced');
+});
+
 test('stamp one local package with LF or CRLF and reject mismatched inputs before writes', () => {
 	for (const [eol, tag] of [
 		['\n', 'v0.0.1'],
