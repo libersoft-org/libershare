@@ -95,6 +95,28 @@ it('refuses a command a group does not have', async () => {
 	expect(code).toBe(1);
 });
 
+it('refuses an option of the tool it does not know', async () => {
+	const { code, out, err } = await server.bare(['--bogus', 'lish', 'list']);
+	expect(err.trim().split('\n')).toEqual(['Error: Unknown option --bogus', 'See "libershare-cli --help".']);
+	expect(out).toBe('');
+	expect(code).toBe(1);
+});
+
+it('says in the help of a command that the options of the tool apply to it', async () => {
+	const { out } = await server.bare(['lish', 'list', '--help']);
+	expect(out).toContain('The options of the tool apply too: --url, --timeout-ms, --json (see "libershare-cli --help").');
+});
+
+it('refuses --json for the programs it carries, which print text only', async () => {
+	for (const path of ['console', 'lish create', 'network create']) {
+		const { code, out, err } = await server.run('--json', ...path.split(' '));
+		expect(err.trim().split('\n')).toEqual([`Error: --json is not available for ${path}`, `See "libershare-cli ${path} --help".`]);
+		expect(out).toBe('');
+		expect(code).toBe(1);
+	}
+	expect(server.handshakes).toHaveLength(0);
+});
+
 it('refuses an option the command does not have, before it connects', async () => {
 	const { code, out, err } = await server.run('lish', 'list', '--sorted');
 	expect(err).toContain('Error: Unknown option --sorted');
@@ -223,6 +245,12 @@ it('network create writes the network file without a backend', async () => {
 	expect(server.handshakes).toHaveLength(0);
 });
 
+it('network create is not handed the address of a backend it does not use', async () => {
+	const { code } = await server.runWith({ cwd: fixture }, '--timeout-ms', '500', 'network', 'create', '--name', 'Addressed', '--bootstrap', PEER);
+	expect(code).toBe(0);
+	expect(existsSync(join(fixture, 'Addressed.lishnet'))).toBe(true);
+});
+
 it('names itself in the help of the programs it carries', async () => {
 	expect((await server.bare(['network', 'create', '--help'])).out).toContain('Usage: libershare-cli network create --name');
 	expect((await server.bare(['lish', 'create', '--help'])).out).toContain('Usage: libershare-cli lish create --input');
@@ -286,10 +314,15 @@ it('takes the options of the tool between a group and its command', async () => 
 	expect(unknown.code).toBe(1);
 });
 
-it('shows the version when --version follows a command', async () => {
-	const { code, out } = await server.run('lish', 'list', '--version');
-	expect(out.trim()).toBe(`libershare-cli ${productVersion}`);
-	expect(code).toBe(0);
+it('shows the version when --version follows a command or a group', async () => {
+	for (const line of [
+		['lish', 'list', '--version'],
+		['lish', '--version'],
+	]) {
+		const { code, out } = await server.run(...line);
+		expect(out.trim()).toBe(`libershare-cli ${productVersion}`);
+		expect(code).toBe(0);
+	}
 	expect(server.handshakes).toHaveLength(0);
 });
 

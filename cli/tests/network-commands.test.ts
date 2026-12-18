@@ -81,6 +81,14 @@ it('network export has the backend write the network file', async () => {
 	expect(code).toBe(0);
 });
 
+it('network export fails when the backend did not write the file', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.exportToFile': { success: false } });
+	const { code, out, err } = await server.run('network', 'export', '1111', '/nets/lab.lishnet');
+	expect(err.trim()).toBe(`Error: The backend did not write the network file of ${LAB.networkID}`);
+	expect(out).toBe('');
+	expect(code).toBe(1);
+});
+
 it('network enable and disable ask the backend and report what it applied', async () => {
 	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': APPLIED });
 	const enabled = await server.run('network', 'enable', '1122');
@@ -99,10 +107,17 @@ it('network enable fails when the change was saved but not applied, or not confi
 	const saved = await server.run('network', 'enable', HOME.networkID);
 	expect(saved.err.trim()).toBe(`Error: Saved as enabled, but the running node has not applied it yet: ${HOME.networkID}`);
 	expect(saved.code).toBe(1);
-	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': { success: false, applied: false } });
-	const unconfirmed = await server.run('network', 'enable', HOME.networkID);
-	expect(unconfirmed.err.trim()).toBe(`Error: The backend did not confirm the change of ${HOME.networkID}`);
-	expect(unconfirmed.code).toBe(1);
+	// An older backend does not say whether it saved the change: only one it both took and applied counts.
+	for (const answer of [
+		{ success: false, applied: false },
+		{ success: true, applied: false },
+		{ success: false, applied: true },
+	]) {
+		server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': answer });
+		const unconfirmed = await server.run('network', 'enable', HOME.networkID);
+		expect(unconfirmed.err.trim()).toBe(`Error: The backend did not confirm the change of ${HOME.networkID}`);
+		expect(unconfirmed.code).toBe(1);
+	}
 	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': { ...APPLIED, stored: false } });
 	const missing = await server.run('network', 'enable', HOME.networkID);
 	expect(missing.err.trim()).toBe(`Error: No network with the ID ${HOME.networkID}`);

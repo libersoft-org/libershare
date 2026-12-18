@@ -161,11 +161,21 @@ it('lish import has the backend fetch an address', async () => {
 });
 
 it('lish import fails when the settings name no directory and none was given', async () => {
-	server.answer({ 'settings.list': { storage: {}, network: {} } });
-	const { code, err } = await server.run('lish', 'import', 'archive.lish');
-	expect(err).toContain('Error: The backend has no download directory set; give --to <directory>');
-	expect(code).toBe(1);
+	for (const storage of [{}, { downloadPath: '' }, { downloadPath: 7 }]) {
+		server.answer({ 'settings.list': { storage, network: {} }, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/archive' } });
+		const { code, err } = await server.run('lish', 'import', 'archive.lish');
+		expect(err).toContain('Error: The backend has no download directory set; give --to <directory>');
+		expect(code).toBe(1);
+	}
 	expect(server.sent('lishs.importFromFile')).toHaveLength(0);
+});
+
+it('lish import reports an error of the backend that is not about the signature as it came', async () => {
+	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('LISH_ALREADY_EXISTS', ARCHIVE.id) });
+	const { code, err } = await server.run('lish', 'import', 'archive.lish');
+	expect(err.trim()).toBe(`Error: LISH_ALREADY_EXISTS: ${ARCHIVE.id}`);
+	expect(code).toBe(1);
+	expect(server.sent('lishs.answerUnverified')).toHaveLength(0);
 });
 
 it('lish import says why a LISH that is not verified was not added, and lets the backend drop it', async () => {
@@ -248,9 +258,19 @@ it('lish verify queues one LISH or all of them, and stops the same way', async (
 });
 
 it('fails when the backend answers that it did not do it', async () => {
-	server.answer({ 'lishs.list': LIST, 'lishs.verify': { success: false } });
-	const { code, err } = await server.run('lish', 'verify', 'aaaa');
-	expect(err.trim()).toBe(`Error: The backend did not queue the verification of ${FILM.id}`);
+	const refused = { success: false };
+	server.answer({ 'lishs.list': LIST, 'lishs.verify': refused, 'lishs.verifyAll': refused, 'lishs.stopVerifyAll': refused, 'lishs.exportToFile': refused });
+	const runs = [await server.run('lish', 'verify', 'aaaa'), await server.run('lish', 'verify'), await server.run('lish', 'verify', '--stop'), await server.run('lish', 'export', 'aaaa', 'film.lish')];
+	expect(runs.map(run => run.err.trim())).toEqual([`Error: The backend did not queue the verification of ${FILM.id}`, 'Error: The backend did not queue the verification', 'Error: The backend did not stop the verification', `Error: The backend did not write the LISH file of ${FILM.id}`]);
+	expect(runs.map(run => run.out)).toEqual(['', '', '', '']);
+	expect(runs.map(run => run.code)).toEqual([1, 1, 1, 1]);
+});
+
+it('lish show fails for a LISH the backend lists and then does not have', async () => {
+	server.answer({ 'lishs.list': LIST, 'lishs.get': null });
+	const { code, out, err } = await server.run('lish', 'show', 'aaaa');
+	expect(err.trim()).toBe(`Error: No LISH with the ID ${FILM.id}`);
+	expect(out).toBe('');
 	expect(code).toBe(1);
 });
 
@@ -268,6 +288,12 @@ it('prints the name of a LISH without letting it steer the terminal', async () =
 	expect(lines).toHaveLength(2);
 	expect(lines[1]).toContain('Film\\x1b[2J\\x0abbbb2222  Fake\\u202e  1.5 GB');
 	expect(out).not.toMatch(/[\u001b\u202e]/);
+});
+
+it('prints the name of a LISH it deleted without letting it steer the terminal', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...FILM, name: 'Film\u001b[2J\nDeleted everything' }] }, 'lishs.delete': true });
+	const { out } = await server.run('lish', 'delete', FILM.id);
+	expect(out.trim()).toBe(`Deleted ${FILM.id} (Film\\x1b[2J\\x0aDeleted everything); its data was kept.`);
 });
 
 it('prints an error of the backend without letting its detail steer the terminal', async () => {

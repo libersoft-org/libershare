@@ -28,6 +28,14 @@ it('node connect has the node dial an address', async () => {
 	expect(code).toBe(0);
 });
 
+it('node connect fails when the node did not connect', async () => {
+	server.answer({ 'lishnets.connect': { success: false } });
+	const { code, out, err } = await server.run('node', 'connect', PEER);
+	expect(err.trim()).toBe(`Error: The backend did not connect to ${PEER}`);
+	expect(out).toBe('');
+	expect(code).toBe(1);
+});
+
 it('settings list prints every setting on a line with its path', async () => {
 	server.answer({ 'settings.list': { storage: { downloadPath: '/data/finished' }, network: { maxUploadSpeed: 0, autoStartSharing: true, announceAddresses: ['/ip4/192.0.2.1/tcp/9090'], relay: {} } } });
 	const { code, out } = await server.run('settings', 'list');
