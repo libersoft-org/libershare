@@ -237,3 +237,21 @@ it('lish create and console get the address given before the command', async () 
 	expect(consoleRun.out).toContain('Connected!');
 	expect(consoleRun.code).toBe(0);
 });
+
+it('takes the options of the tool between a group and its command', async () => {
+	const answer = { items: [], verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [] };
+	server.answer({ 'lishs.list': answer });
+	const { code, out } = await server.bare(['lish', '--url', server.url, '--json', 'list']);
+	expect(JSON.parse(out)).toEqual(answer);
+	expect(code).toBe(0);
+	const unknown = await server.bare(['lish', '--bogus', 'list']);
+	expect(unknown.err.trim().split('\n')).toEqual(['Error: Unknown option --bogus', 'See "libershare-cli lish --help".']);
+	expect(unknown.code).toBe(1);
+});
+
+it('shows the version when --version follows a command', async () => {
+	const { code, out } = await server.run('lish', 'list', '--version');
+	expect(out.trim()).toBe(`libershare-cli ${productVersion}`);
+	expect(code).toBe(0);
+	expect(server.handshakes).toHaveLength(0);
+});

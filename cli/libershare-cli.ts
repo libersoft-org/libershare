@@ -7,6 +7,11 @@ import { ENTRIES } from './commands.ts';
 /** A failure with a message that is complete as it stands: no "Error:" in front of it. */
 class Plain extends Error {}
 
+function showVersion(): number {
+	console.log(`${TOOL_NAME} ${productVersion}`);
+	return 0;
+}
+
 function isGroup(entry: Entry): entry is Group {
 	return 'commands' in entry;
 }
@@ -50,6 +55,7 @@ async function runCommand(command: Command, path: string, words: readonly string
 		console.log(commandHelp(command, path));
 		return 0;
 	}
+	if (tool.version) return showVersion();
 	let connection: Promise<Connection> | undefined;
 	const invocation: Invocation = {
 		args: line.args,
@@ -110,10 +116,7 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 			if (taken === 0) throw new Refusal(`Unknown option ${argv[at]}`);
 			at += taken;
 		}
-		if (tool.version) {
-			console.log(`${TOOL_NAME} ${productVersion}`);
-			return 0;
-		}
+		if (tool.version) return showVersion();
 		let words = argv.slice(at);
 		if (words[0] === 'help') {
 			words = words.slice(1);
@@ -127,15 +130,23 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		const entry = ENTRIES.find(entry => entry.name === name);
 		if (!entry) throw new Refusal(`Unknown command "${name}"`);
 		if (!isGroup(entry)) return await (isProgram(entry) ? startProgram(entry, name, words.slice(1), tool) : runCommand(entry, name, words.slice(1), tool));
-		const sub = words[1];
-		if (sub === undefined || sub === '--help' || sub === '-h') {
+		// The options of the tool may stand between the group and its command, too.
+		let next = 1;
+		while (next < words.length && words[next]!.startsWith('-')) {
+			const taken = takeToolOption(words, next, known, tool, name);
+			if (taken === 0) throw new Refusal(`Unknown option ${words[next]}`, name);
+			next += taken;
+		}
+		if (tool.version) return showVersion();
+		const sub = words[next];
+		if (sub === undefined) {
 			console.log(groupHelp(entry));
-			return tool.help || sub !== undefined ? 0 : 1;
+			return tool.help ? 0 : 1;
 		}
 		const command = entry.commands.find(command => command.name === sub);
 		if (!command) throw new Refusal(`Unknown command "${name} ${sub}"`, name);
 		const path = `${name} ${sub}`;
-		return await (isProgram(command) ? startProgram(command, path, words.slice(2), tool) : runCommand(command, path, words.slice(2), tool));
+		return await (isProgram(command) ? startProgram(command, path, words.slice(next + 1), tool) : runCommand(command, path, words.slice(next + 1), tool));
 	} catch (error) {
 		if (error instanceof Refusal) {
 			console.error(`Error: ${error.message}`);

@@ -145,7 +145,7 @@ export interface ReadLine {
  * arguments. Everything after `--` is an argument, whatever it starts with.
  *
  * @throws a {@link Refusal} for an unknown option, a value left out, or a wrong number of arguments;
- * the count is not checked when help was asked for.
+ * the count is not checked when the help or the version was asked for.
  */
 export function readCommandLine(command: Command, words: readonly string[], tool: ToolOptions, helpOf: string): ReadLine {
 	const own = new Map((command.options ?? []).map(option => [option.name, option]));
@@ -172,7 +172,7 @@ export function readCommandLine(command: Command, words: readonly string[], tool
 		if (option.value) options.set(word, valueAt(words, i++, known, helpOf));
 		else options.set(word, true);
 	}
-	if (tool.help) return { args, options };
+	if (tool.help || tool.version) return { args, options };
 	const expected = command.args ?? [];
 	const missing = expected.find((name, index) => name.startsWith('<') && args[index] === undefined);
 	if (missing) throw new Refusal(`Missing ${missing}`, helpOf);
