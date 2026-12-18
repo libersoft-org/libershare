@@ -4,6 +4,15 @@ import { join } from 'node:path';
 /** The tool's entry point, run by the tests as a real process. */
 export const TOOL = join(import.meta.dir, '..', 'libershare-cli.ts');
 
+/** The built binary the tests run in place of the sources, when `LIBERSHARE_CLI_BINARY` names one. */
+export const BINARY = process.env['LIBERSHARE_CLI_BINARY'] || undefined;
+
+/** The command that starts the tool: the built binary an environment names, or the sources under the running Bun. */
+export function toolCommand(env: Record<string, string | undefined>): string[] {
+	const binary = env['LIBERSHARE_CLI_BINARY'];
+	return binary ? [binary] : [process.execPath, TOOL];
+}
+
 /** One request the stand-in server received. */
 export interface TestRequest {
 	id: string;
@@ -98,7 +107,7 @@ export function standIn() {
 		delete env['LISH_TOKEN'];
 		delete env['LISH_URL'];
 		Object.assign(env, options.env);
-		const proc = Bun.spawn([process.execPath, TOOL, ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', ...(options.cwd ? { cwd: options.cwd } : {}) });
+		const proc = Bun.spawn([...toolCommand(process.env), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', ...(options.cwd ? { cwd: options.cwd } : {}) });
 		// A run that waits without a limit is ended here, and its exit code then fails the test.
 		options.onSpawn?.(proc);
 		const killer = setTimeout(() => proc.kill(), 15_000);
