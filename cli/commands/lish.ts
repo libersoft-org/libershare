@@ -2,6 +2,7 @@ import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, ty
 import { Refusal, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
 import { runMakelish } from '../makelish.ts';
+import { matchID } from '../match.ts';
 import { fields, percent, size, table } from '../output.ts';
 
 const SORT_FIELDS: Readonly<Record<string, LISHSortField>> = { created: 'created', name: 'name', size: 'totalSize', files: 'fileCount' };
@@ -38,15 +39,7 @@ export function stateOf(lish: ILISHSummary, list: ILISHListResult): string {
  */
 export async function findLISH(api: API, typed: string, whole?: string): Promise<{ lish: ILISHSummary; list: ILISHListResult }> {
 	const list = await api.lishs.list();
-	const exact = list.items.find(item => item.id === typed);
-	if (exact) return { lish: exact, list };
-	const matches = typed === '' ? [] : list.items.filter(item => item.id.startsWith(typed));
-	if (matches.length === 0) throw new Error(`No LISH with the ID ${typed}`);
-	// The first few are enough to see what to type; a node can keep thousands.
-	const shown = matches.slice(0, 5).map(match => match.id);
-	if (matches.length > 1) throw new Error(`${matches.length} LISHs have an ID that starts with ${typed}: ${shown.join(', ')}${matches.length > shown.length ? ', ...' : ''}`);
-	if (whole) throw new Error(`Give the whole ID to ${whole}: ${matches[0]!.id}`);
-	return { lish: matches[0]!, list };
+	return { lish: matchID(list.items, item => item.id, typed, ['LISH', 'LISHs'], whole), list };
 }
 
 /** The answer `{ success }` of the backend, turned into a failure when it says no. */
