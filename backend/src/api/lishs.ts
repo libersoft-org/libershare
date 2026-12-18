@@ -231,7 +231,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
-			moving: [...movingLISHs],
+			moving: [...movingLISHs.keys()],
 			uploadEnabled: [...getEnabledUploads()],
 			downloadEnabled: [...getDownloadEnabledLishs()],
 		};
@@ -488,6 +488,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+		// Nothing revokes the move that ends a download: it writes its destination into the item it finds when it ends.
+		if (movingLISHs.get(lish.id) === 'final') throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, 'A dataset move is already running');
 		assertStoredPublisher(lish, checks);
 		const dirName = datasetRootName(lish);
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
@@ -689,8 +691,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const verificationQueue: string[] = [];
 	let stoppingAllVerifications = false;
 
-	// Track LISHs currently being moved
-	const movingLISHs = new Set<string>();
+	// LISHs being moved: at a request, or as the last step of a download
+	const movingLISHs = new Map<string, 'requested' | 'final'>();
 	const moveRecoveryTokens = new Map<string, object>();
 
 	function enqueueVerification(lishID: string): void {
@@ -924,7 +926,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		let recover = false;
 		let verifyMovedData = false;
 		moveRecoveryTokens.set(p.lishID, recoveryToken);
-		movingLISHs.add(p.lishID);
+		movingLISHs.set(p.lishID, 'requested');
 		const assertOwner = (): void => {
 			if (moveRecoveryTokens.get(p.lishID) !== recoveryToken || dataServer.get(p.lishID)?.directory !== lish.directory) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 		};
@@ -990,7 +992,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (movingLISHs.has(lishID)) return { success: false };
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
-		movingLISHs.add(lishID);
+		movingLISHs.set(lishID, 'final');
 		setBusy(lishID, 'moving');
 		broadcast('lishs:move:status', { lishID, moving: true });
 		try {
