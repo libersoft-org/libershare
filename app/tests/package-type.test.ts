@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'bun:test';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkArch, label, verifyType } from '../scripts/package-type.ts';
@@ -67,14 +67,21 @@ afterEach(() => {
 it('marks independent Linux copies in parallel without changing portable files', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'lish-bundle-'));
 	dirs.push(root);
-	const input = join(root, 'input');
+	mkdirSync(join(root, 'input/usr/bin'), { recursive: true });
+	const input = join(root, 'input/usr/bin/demo');
 	writeFileSync(input, original);
 	const formats = ['deb', 'rpm', 'appimage'] as const;
+	const shell = `
+		set -eu
+		SCRIPT_DIR=$1 PKG_STAGING=$PWD/input PRODUCT_NAME_LOWER=demo BUILD_ARCH=x86_64
+		. "$SCRIPT_DIR/build-packages.sh"
+		_stage_linux_package "$PWD/$2" "$2"
+	`;
 	await Promise.all(
 		formats.map(async format => {
-			const file = join(root, format);
-			copyFileSync(input, file);
-			const proc = Bun.spawn([process.execPath, script, 'linux', 'x86_64', input, format, file]);
+			mkdirSync(join(root, format));
+			const file = join(root, format, 'usr/bin/demo');
+			const proc = Bun.spawn(['sh', '-c', shell, 'sh', resolve(import.meta.dir, '..').replaceAll('\\', '/'), format], { cwd: root });
 			expect(await proc.exited).toBe(0);
 			const bytes = readFileSync(file);
 			expect(bytes.length).toBe(original.length);

@@ -67,7 +67,9 @@ SPEC_EOF
 		--buildroot "$WORK/BUILDROOT" \
 		--target "$PKG_RPM_ARCH" \
 		"$WORK/SPECS/${PRODUCT_NAME_LOWER}.spec"
-	RPM_BUILT=$(find "$WORK/RPMS" -name "*.rpm" | head -1)
+	set -- "$WORK/RPMS"/*/*.rpm
+	[ "$#" = 1 ] && [ -s "$1" ] || { echo "Expected exactly one RPM" >&2; return 1; }
+	RPM_BUILT="$1"
 	# Proof rather than trust: compare what the package carries with what was built.
 	for _rpm_file in /usr/bin/"$PRODUCT_NAME_LOWER" /usr/bin/lish-backend /usr/libexec/libershare/lish-network-helper; do
 		_rpm_packed=$(rpm -qp --dump "$RPM_BUILT" | awk -v p="$_rpm_file" '$1 == p { print $4 }')

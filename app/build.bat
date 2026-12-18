@@ -214,6 +214,15 @@ if "!_NEEDS_WINDOWS!"=="1" (
     cargo tauri --version >nul 2>&1 || ( echo Error: cargo-tauri is required. Run: cargo install tauri-cli & exit /b 1 )
 )
 
+rem Vite and SvelteKit must see the same path even when a checkout uses a junction.
+if "!_NEEDS_WINDOWS!"=="1" (
+    set "_real_app="
+    for /f "delims=" %%d in ('bun -e "process.stdout.write(require('fs').realpathSync(process.argv[1]))" "!SCRIPT_DIR!."') do set "_real_app=%%d"
+    if not defined _real_app exit /b 1
+    set "SCRIPT_DIR=!_real_app!\"
+    set "ROOT_DIR=!SCRIPT_DIR!.."
+)
+
 rem Check if Docker is needed (for Linux builds)
 set "_NEEDS_DOCKER=0"
 for %%o in (!OS_LIST!) do if "%%o"=="linux" set "_NEEDS_DOCKER=1"
@@ -362,6 +371,7 @@ for %%o in (!OS_LIST!) do (
                 rem ── Read per-format results from inner build ──
                 set "_results_file=!SCRIPT_DIR!build\release\bundle\.build-results-!_os!-!_target!"
                 set "_got_results=0"
+                set "_failed_before=!_fail_count!"
                 if exist "!_results_file!" (
                     set "_got_results=1"
                     rem Read EXPECTED line
@@ -391,9 +401,11 @@ for %%o in (!OS_LIST!) do (
                     call :print_box "Done: OS=!_os!  ARCH=!_target!  ^(!_elapsed!^)"
                 ) else (
                     call :print_box "FAILED: OS=!_os!  ARCH=!_target!  ^(!_elapsed!^)"
-                    set /a _build_count+=1
-                    set /a _fail_count+=1
-                    set "_build_fail=!_build_fail! !_os!/!_target!"
+                    if "!_fail_count!"=="!_failed_before!" (
+                        set /a _build_count+=1
+                        set /a _fail_count+=1
+                        set "_build_fail=!_build_fail! !_os!/!_target!"
+                    )
                 )
                 )
             )
@@ -782,7 +794,8 @@ rem extracted. Host network settings are read-only in this bundle.
 rem Create Debug.bat from template
 powershell -NoProfile -Command "$ErrorActionPreference='Stop'; (Get-Content '!SCRIPT_DIR!bundle-scripts\Debug.bat' -Raw) -replace '\{\{product_name\}\}','!PRODUCT_NAME!' | Set-Content '!ZIP_STAGING!\Debug.bat' -NoNewline"
 if errorlevel 1 exit /b 1
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Compress-Archive -Path '!ZIP_STAGING!\*' -DestinationPath '!FINAL_DIR!\!PRODUCT_NAME!_!PRODUCT_VERSION!_windows_!_arch!.zip' -CompressionLevel !ZIP_PS_LEVEL! -Force"
+set "ZIP_ARCHIVE=!FINAL_DIR!\!PRODUCT_NAME!_!PRODUCT_VERSION!_windows_!_arch!.zip"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:ZIP_STAGING, $env:ZIP_ARCHIVE, [System.IO.Compression.CompressionLevel]::!ZIP_PS_LEVEL!, $false)"
 if errorlevel 1 exit /b 1
 call bun "!SCRIPT_DIR!scripts\windows-package.ts" "!_arch!" "!BUILD_RELEASE_DIR!" "!FINAL_DIR!" zip
 if errorlevel 1 exit /b 1

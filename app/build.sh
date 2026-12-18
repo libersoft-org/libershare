@@ -895,6 +895,7 @@ for os in $OS_LIST; do
 		# ── Read per-format results from inner build ──
 		_results_file="$SCRIPT_DIR/build/release/bundle/.build-results-${os}-${target}"
 		_got_results=0
+		_failed_before=$_fail_count
 		if [ -f "$_results_file" ]; then
 			_expected_line=$(head -1 "$_results_file")
 			_expected="${_expected_line#EXPECTED }"
@@ -919,9 +920,11 @@ for os in $OS_LIST; do
 			print_box "Done: OS=$os  ARCH=$target  (${_build_elapsed})"
 		else
 			print_box "FAILED: OS=$os  ARCH=$target  (${_build_elapsed})"
-			_build_count=$((_build_count + 1))
-			_build_fail="${_build_fail} ${os}/${target}"
-			_fail_count=$((_fail_count + 1))
+			if [ "$_fail_count" = "$_failed_before" ]; then
+				_build_count=$((_build_count + 1))
+				_build_fail="${_build_fail} ${os}/${target}"
+				_fail_count=$((_fail_count + 1))
+			fi
 		fi
 	done
 done
