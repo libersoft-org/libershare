@@ -163,6 +163,7 @@ pub fn run() {
 	let debug_mode = std::env::args().any(|a| a == "--debug" || a == "/debug");
 
 	let app = tauri::Builder::default()
+		.plugin(tauri_plugin_updater::Builder::new().build())
 		.plugin(tauri_plugin_window_state::Builder::default().build())
 		.manage(PendingHostAction(Mutex::new(None)))
 		.invoke_handler(tauri::generate_handler![
