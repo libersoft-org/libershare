@@ -574,6 +574,14 @@ impl BackendBridge {
 		}
 	}
 
+	pub fn update_readiness(&self) -> Result<(bool, bool), ()> {
+		let state = self.0.state.lock().unwrap();
+		if state.failed || state.exited || state.shutdown.is_some() {
+			return Err(());
+		}
+		Ok((state.ready, state.session.as_ref().is_some_and(|s| s.opened)))
+	}
+
 	pub fn shutdown_exit_code(&self) -> Option<i32> {
 		let state = self.0.state.lock().unwrap();
 		(state.shutdown.is_some() && state.exited).then_some(state.exit_code)
