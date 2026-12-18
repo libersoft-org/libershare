@@ -1,6 +1,7 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
 import { APIClient, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
 import { refuse, valueOf } from './arguments.ts';
+import { clean } from './output.ts';
 
 /** How long an interrupted run waits for the backend to confirm that it stopped the creation. */
 const STOP_TIMEOUT_MS = 5_000;
@@ -237,7 +238,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 	console.log('Connected.');
 	console.log('');
 
-	// Track progress
+	// Track progress. The paths are names of files in the input, which somebody else may have chosen.
 	let lastProgress = '';
 	const processedFiles = new Map<string, { size: number; chunks: number }>();
 
@@ -248,12 +249,12 @@ async function makeLISH(args: IArgs): Promise<void> {
 				lastProgress = '';
 			}
 			processedFiles.set(info.path, { size: info.size, chunks: info.chunks });
-			lastProgress = '\x1b[33mCreating checksums:\x1b[0m   ' + info.path + ' (' + formatBytes(info.size) + ')';
+			lastProgress = '\x1b[33mCreating checksums:\x1b[0m   ' + clean(info.path) + ' (' + formatBytes(info.size) + ')';
 			process.stdout.write(lastProgress);
 		} else if (info.type === 'chunk' && info.path && info.current && info.total) {
 			const fileInfo = processedFiles.get(info.path);
 			if (fileInfo) {
-				const prefix = '\x1b[33mCreating checksums:\x1b[0m   ' + info.path + ' (' + formatBytes(fileInfo.size) + ')';
+				const prefix = '\x1b[33mCreating checksums:\x1b[0m   ' + clean(info.path) + ' (' + formatBytes(fileInfo.size) + ')';
 				lastProgress = prefix + ' - ' + info.current + '/' + info.total;
 				process.stdout.write('\r' + lastProgress);
 			}
@@ -300,7 +301,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 
 		console.log('');
 		console.log('\x1b[33mLISH ID:\x1b[0m              ' + result.lishID);
-		if (result.lishFile) console.log('\x1b[33mLISH file:\x1b[0m            ' + result.lishFile);
+		if (result.lishFile) console.log('\x1b[33mLISH file:\x1b[0m            ' + clean(result.lishFile));
 		if (result.publisher) console.log('\x1b[33mSigned by:\x1b[0m            ' + result.publisher);
 		console.log('');
 		console.log('\x1b[33mEnd time:\x1b[0m             ' + new Date().toLocaleString());

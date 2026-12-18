@@ -246,6 +246,19 @@ it('lish create and console get the address given before the command', async () 
 	expect(consoleRun.code).toBe(0);
 });
 
+it('lish create writes out the control characters of the files the backend names', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.create': { lishID: 'made-id', lishFile: '/out/\u001b[31mmade.lish' } });
+	server.afterRequest(request => {
+		if (request.method === 'events.subscribe') server.emit('lishs.create:progress', { type: 'file-start', path: 'evil\u001b[2Jname\u202e.bin', size: 10, chunks: 1 });
+	});
+	const { code, out } = await server.run('lish', 'create', '--input', 'data', '--output', '/out');
+	expect(out).toContain('evil\\x1b[2Jname\\u202e.bin');
+	expect(out).toContain('/out/\\x1b[31mmade.lish');
+	// The colours of the program itself stay; nothing the backend named reaches the terminal as it came.
+	expect(out).not.toMatch(/\u001b\[2J|\u202e|\u001b\[31mmade/);
+	expect(code).toBe(0);
+});
+
 it('console writes out the control characters of what the backend names', async () => {
 	server.answer({ 'lishnets.list': [{ networkID: 'n1', name: 'net\u001b[2Jwork\u202e', description: '', bootstrapPeers: [], created: '', enabled: true }] });
 	const { code, out } = await server.runWith({ input: 'lishnets.list\nexit\n' }, 'console');
