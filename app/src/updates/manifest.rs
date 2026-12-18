@@ -471,6 +471,24 @@ mod tests {
 	}
 
 	#[test]
+	fn a_repeated_manual_check_is_limited_without_being_refused() {
+		use crate::updates::Inner;
+		use std::time::Instant;
+
+		let mut inner = Inner::default();
+		assert!(inner.checking_allowed(true));
+		inner.attempt = Some(Instant::now());
+		assert!(!inner.checking_allowed(true) && !inner.occupied(true));
+		inner.status.recovery = Some("pending");
+		assert!(inner.occupied(true));
+		inner.status.recovery = Some("failed");
+		inner.status.error = Some(Failure::Backend);
+		assert!(inner.occupied(true));
+		inner.status.error = Some(Failure::Install);
+		assert!(!inner.occupied(true) && inner.occupied(false));
+	}
+
+	#[test]
 	fn only_clean_shutdown_of_a_verified_package_reaches_the_installer() {
 		use crate::updates::{install_verified, recovery, Lifecycle, Status};
 

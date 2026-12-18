@@ -140,12 +140,16 @@ impl Inner {
 		self.status.latest_version = Some(candidate.version);
 	}
 
-	fn checking_allowed(&self, manual: bool) -> bool {
-		if self.check.is_some() || self.download.is_some()
+	// Work in progress or an unconfirmed update leaves no room for another check.
+	fn occupied(&self, manual: bool) -> bool {
+		self.check.is_some() || self.download.is_some()
 			|| matches!(self.status.state, "stopping" | "installing")
 			|| self.status.recovery == Some("pending")
 			|| (self.status.recovery == Some("failed") && !(manual && self.status.error == Some(Failure::Install)))
-		{
+	}
+
+	fn checking_allowed(&self, manual: bool) -> bool {
+		if self.occupied(manual) {
 			return false;
 		}
 		if manual {
@@ -230,10 +234,11 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 	{
 		let mut inner = updates.inner.lock().unwrap();
 		if !inner.checking_allowed(manual) {
-			if !manual || inner.check.is_some() || inner.offer.is_some() {
+			// A manual check repeated within the limit keeps the last result, as on the server.
+			if !manual || inner.check.is_some() || !inner.occupied(manual) {
 				return Ok(inner.status.clone());
 			}
-			return Err("UPDATE_TOO_SOON".into());
+			return Err("UPDATE_BUSY".into());
 		}
 		inner.attempt = Some(Instant::now());
 		inner.check = Some(handle.clone());
