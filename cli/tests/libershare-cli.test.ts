@@ -118,7 +118,7 @@ it('refuses an option left without its value', async () => {
 
 it('refuses a command line with an argument missing or left over', async () => {
 	const missing = await server.run('lish', 'show');
-	expect(missing.err).toContain('Error: Missing <lish-id>');
+	expect(missing.err).toContain('Error: Missing <lish>');
 	expect(missing.code).toBe(1);
 	const extra = await server.run('lish', 'show', 'one', 'two');
 	expect(extra.err).toContain('Error: Unexpected argument two');
@@ -127,9 +127,9 @@ it('refuses a command line with an argument missing or left over', async () => {
 });
 
 it('takes what follows -- as arguments, not options', async () => {
-	server.answer({ 'lishs.get': null });
+	server.answer({ 'lishs.list': { items: [], verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [] } });
 	const { err } = await server.run('lish', 'show', '--', '--odd-id');
-	expect(server.sent('lishs.get')[0]!.params).toEqual({ lishID: '--odd-id' });
+	expect(server.sent('lishs.list')).toHaveLength(1);
 	expect(err).toContain('No LISH with the ID --odd-id');
 });
 

@@ -1,9 +1,21 @@
-import type { ILISHDetail, ILISHListResult, ILISHSummary, LISHSortField } from '@shared';
-import { Refusal, type Command, type Group } from '../command.ts';
+import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type ILISHSummary, type ImportLISHResponse, type LISHSortField } from '@shared';
+import { Refusal, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
+import { unverifiedReason } from '../describe.ts';
 import { runMakelish } from '../makelish.ts';
 import { fields, percent, size, table } from '../output.ts';
 
 const SORT_FIELDS: Readonly<Record<string, LISHSortField>> = { created: 'created', name: 'name', size: 'totalSize', files: 'fileCount' };
+
+/** What the help of a command says about a path it passes on. */
+export const PATH_NOTE = 'The backend reads a path on its own machine; a relative one starts in its working directory.';
+
+/** What the help of a command says about naming a LISH. */
+export const LISH_NOTE = 'A LISH is named by its ID, or by the start of the ID when no other LISH begins the same way.';
+
+/** Whether every chunk of the LISH is here and verified. */
+export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks'>): boolean {
+	return lish.verifiedChunks >= lish.totalChunks;
+}
 
 /** What a LISH is doing, in a few words: the list of the backend says it in five separate sets. */
 export function stateOf(lish: ILISHSummary, list: ILISHListResult): string {
@@ -12,11 +24,34 @@ export function stateOf(lish: ILISHSummary, list: ILISHListResult): string {
 	if (list.verifying === lish.id) parts.push('verifying');
 	else if (list.pendingVerification.includes(lish.id)) parts.push('waiting to verify');
 	if (list.moving.includes(lish.id)) parts.push('moving');
-	const complete = lish.verifiedChunks >= lish.totalChunks;
-	if (!complete) parts.push(list.downloadEnabled.includes(lish.id) ? 'downloading' : 'paused');
+	if (!isComplete(lish)) parts.push(list.downloadEnabled.includes(lish.id) ? 'downloading' : 'paused');
 	if (list.uploadEnabled.includes(lish.id)) parts.push('sharing');
-	else if (complete) parts.push('not shared');
+	else if (isComplete(lish)) parts.push('not shared');
 	return parts.join(', ');
+}
+
+/**
+ * The LISH a typed name stands for: the one with that ID, or the only one whose ID starts with it.
+ * The list comes back with it, because the state of a LISH is told there and not in its detail.
+ *
+ * @param whole what the command does that cannot be undone; given, the start of an ID is refused.
+ */
+export async function findLISH(api: API, typed: string, whole?: string): Promise<{ lish: ILISHSummary; list: ILISHListResult }> {
+	const list = await api.lishs.list();
+	const exact = list.items.find(item => item.id === typed);
+	if (exact) return { lish: exact, list };
+	const matches = typed === '' ? [] : list.items.filter(item => item.id.startsWith(typed));
+	if (matches.length === 0) throw new Error(`No LISH with the ID ${typed}`);
+	// The first few are enough to see what to type; a node can keep thousands.
+	const shown = matches.slice(0, 5).map(match => match.id);
+	if (matches.length > 1) throw new Error(`${matches.length} LISHs have an ID that starts with ${typed}: ${shown.join(', ')}${matches.length > shown.length ? ', ...' : ''}`);
+	if (whole) throw new Error(`Give the whole ID to ${whole}: ${matches[0]!.id}`);
+	return { lish: matches[0]!, list };
+}
+
+/** The answer `{ success }` of the backend, turned into a failure when it says no. */
+export function mustSucceed(response: { success?: boolean } | null | undefined, what: string): void {
+	if (response?.success !== true) throw new Error(`The backend did not ${what}`);
 }
 
 const list: Command = {
@@ -42,15 +77,24 @@ const list: Command = {
 	},
 };
 
-function describe(lish: ILISHDetail, withFiles: boolean): string[] {
+/** Who published a LISH and whether that was checked. The backend names a publisher only once it is verified. */
+function publisherOf(lish: ILISHDetail): string {
+	if (!lish.checks?.signed) return 'none, the LISH is not signed';
+	if (isVerifiedLISH(lish.checks)) return `${lish.publisher ?? 'unknown'} (verified)`;
+	return lish.checks.signatureValid === true ? 'not verified: the ID does not belong to the one who signed' : 'not verified: the signature does not hold';
+}
+
+function describe(lish: ILISHDetail, summary: ILISHSummary, state: string, withFiles: boolean): string[] {
 	const lines = fields([
 		['ID', lish.id],
 		['Name', lish.name],
 		['Description', lish.description],
 		['Created', lish.created],
-		['Publisher', lish.publisher],
+		['Publisher', publisherOf(lish)],
 		['Size', `${size(lish.totalSize)} in ${lish.fileCount} ${lish.fileCount === 1 ? 'file' : 'files'}`],
 		['Chunks', `${lish.verifiedChunks} of ${lish.totalChunks} verified (${percent(lish.verifiedChunks, lish.totalChunks)}), ${size(lish.chunkSize)} each, ${lish.checksumAlgo}`],
+		['State', state],
+		['Error', summary.errorCode ? [summary.errorCode, summary.errorDetail].filter(Boolean).join(': ') : undefined],
 		['Directory', lish.directory],
 		['Downloaded', size(lish.totalDownloadedBytes)],
 		['Uploaded', size(lish.totalUploadedBytes)],
@@ -69,14 +113,144 @@ function describe(lish: ILISHDetail, withFiles: boolean): string[] {
 const show: Command = {
 	name: 'show',
 	summary: 'Show one LISH: what it holds and how much of it is here',
-	args: ['<lish-id>'],
+	args: ['<lish>'],
 	options: [{ name: '--files', summary: 'List the files too, each with how much of it is here' }],
+	notes: [LISH_NOTE],
 	run: async invocation => {
-		const id = invocation.args[0]!;
 		const { api } = await invocation.connect();
-		const lish = await api.lishs.get(id);
-		if (!lish) throw new Error(`No LISH with the ID ${id}`);
-		invocation.show(lish, lish => describe(lish, invocation.has('--files')));
+		const found = await findLISH(api, invocation.args[0]!);
+		const detail = await api.lishs.get(found.lish.id);
+		if (!detail) throw new Error(`No LISH with the ID ${found.lish.id}`);
+		invocation.show(detail, detail => describe(detail, found.lish, stateOf(found.lish, found.list), invocation.has('--files')));
+	},
+};
+
+/** The options of the commands that add a LISH from a LISH file. */
+export const ADD_OPTIONS: readonly OptionSpec[] = [
+	{ name: '--to', value: '<directory>', summary: 'Where the directory of the LISH is, or is to be created (default: the download directory in the settings)' },
+	{ name: '--share', summary: 'Share the LISH, whatever the settings say' },
+	{ name: '--no-share', summary: 'Do not share the LISH, whatever the settings say' },
+	{ name: '--overwrite', summary: 'Replace a LISH with the same ID that the backend already keeps' },
+	{ name: '--accept-unverified', summary: 'Add the LISH even if it is not signed or its signature does not hold' },
+];
+
+/** What adding a LISH came to. */
+export interface Added extends ImportLISHResponse {
+	sharing: boolean;
+}
+
+/**
+ * Have the backend add what a LISH file or an address holds. A LISH that is not verified is
+ * added only when the command line says so; otherwise the backend is told to let it go.
+ *
+ * @param helpOf the command, for a refusal of its command line.
+ */
+export async function addLISH(invocation: Invocation, download: boolean, helpOf: string): Promise<Added> {
+	if (invocation.has('--share') && invocation.has('--no-share')) throw new Refusal('Give --share or --no-share, not both', helpOf);
+	const source = invocation.args[0]!;
+	const { api } = await invocation.connect();
+	let directory = invocation.value('--to');
+	let sharing = invocation.has('--share') ? true : invocation.has('--no-share') ? false : undefined;
+	if (directory === undefined || sharing === undefined) {
+		const settings = await api.settings.list<{ storage?: { downloadPath?: unknown }; network?: { autoStartSharing?: unknown } }>();
+		if (directory === undefined) {
+			const fromSettings = settings?.storage?.downloadPath;
+			if (typeof fromSettings !== 'string' || !fromSettings) throw new Error('The backend has no download directory set; give --to <directory>');
+			directory = fromSettings;
+		}
+		sharing ??= settings?.network?.autoStartSharing === true;
+	}
+	const rest = [directory, invocation.has('--overwrite'), sharing, download, invocation.has('--accept-unverified')] as const;
+	try {
+		const added = /^https?:\/\//i.test(source) ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
+		return { ...added, sharing };
+	} catch (error) {
+		const unverified = unverifiedLISHFromError(error);
+		if (!unverified) throw error;
+		// The backend keeps the LISH until it hears an answer. This run gives none later, so it says no now.
+		if (unverified.token) await api.lishs.answerUnverified(unverified.token, false).catch(() => {});
+		throw new Error(`Not added: ${unverifiedReason(unverified)}\nTo add it anyway, repeat the command with --accept-unverified.`);
+	}
+}
+
+const importLISH: Command = {
+	name: 'import',
+	summary: 'Add a LISH from a LISH file or an address, without downloading it',
+	args: ['<lish-file-or-url>'],
+	options: ADD_OPTIONS,
+	notes: ['For data that is already on the disk: the backend checks what is there and can share it.', 'To download the data, use "download start".', PATH_NOTE],
+	run: async invocation => {
+		const added = await addLISH(invocation, false, 'lish import');
+		invocation.show(added, added =>
+			fields([
+				['Added', added.lishID],
+				['Directory', added.directory],
+				['Sharing', added.sharing ? 'on' : 'off'],
+			])
+		);
+	},
+};
+
+const exportLISH: Command = {
+	name: 'export',
+	summary: 'Have the backend write the LISH file of a LISH',
+	args: ['<lish>', '<file>'],
+	options: [
+		{ name: '--minify', summary: 'Write the JSON without line breaks and indentation' },
+		{ name: '--compress', summary: 'Compress the file with gzip' },
+	],
+	notes: [LISH_NOTE, PATH_NOTE],
+	run: async invocation => {
+		const file = invocation.args[1]!;
+		const { api } = await invocation.connect();
+		const { lish } = await findLISH(api, invocation.args[0]!);
+		const response = await api.lishs.exportToFile(lish.id, file, invocation.has('--minify'), invocation.has('--compress'));
+		mustSucceed(response, `write the LISH file of ${lish.id}`);
+		invocation.show({ ...response, lishID: lish.id, filePath: file }, () => `Written: ${file}`);
+	},
+};
+
+const deleteLISH: Command = {
+	name: 'delete',
+	summary: 'Have the backend forget a LISH; its data stays unless told otherwise',
+	args: ['<lish-id>'],
+	options: [
+		{ name: '--data', summary: 'Delete the data of the LISH too' },
+		{ name: '--only-data', summary: 'Delete the data and keep the LISH, to download it again' },
+	],
+	notes: ['The whole ID is needed: nothing brings a deleted LISH or its data back.'],
+	run: async invocation => {
+		const onlyData = invocation.has('--only-data');
+		const data = invocation.has('--data') || onlyData;
+		if (invocation.has('--data') && onlyData) throw new Refusal('Give --data or --only-data, not both', 'lish delete');
+		const { api } = await invocation.connect();
+		const { lish } = await findLISH(api, invocation.args[0]!, 'delete a LISH');
+		const deleted = await api.lishs.delete(lish.id, !onlyData, data);
+		if (deleted !== true) throw new Error(`The backend deleted nothing for ${lish.id}`);
+		const named = lish.name ? `${lish.id} (${lish.name})` : lish.id;
+		invocation.show({ lishID: lish.id, deletedLISH: !onlyData, deletedData: data }, () => (onlyData ? `Deleted the data of ${lish.id}; the LISH was kept.` : data ? `Deleted ${named} and its data.` : `Deleted ${named}; its data was kept.`));
+	},
+};
+
+const verify: Command = {
+	name: 'verify',
+	summary: 'Queue a check of the data against the checksums: of one LISH, or of all',
+	args: ['[lish]'],
+	options: [{ name: '--stop', summary: 'Stop the check instead of queueing it' }],
+	notes: ['The check runs in the backend after the command ends; "lish list" shows how far it is.', LISH_NOTE],
+	run: async invocation => {
+		const typed = invocation.args[0];
+		const stop = invocation.has('--stop');
+		const { api } = await invocation.connect();
+		if (typed === undefined) {
+			const response = stop ? await api.lishs.stopVerifyAll() : await api.lishs.verifyAll();
+			mustSucceed(response, stop ? 'stop the verification' : 'queue the verification');
+			return invocation.show(response, () => `Verification of every LISH ${stop ? 'stopped' : 'queued'}.`);
+		}
+		const { lish } = await findLISH(api, typed);
+		const response = stop ? await api.lishs.stopVerify(lish.id) : await api.lishs.verify(lish.id);
+		mustSucceed(response, `${stop ? 'stop' : 'queue'} the verification of ${lish.id}`);
+		invocation.show({ ...response, lishID: lish.id }, () => `Verification ${stop ? 'stopped' : 'queued'}: ${lish.id}`);
 	},
 };
 
@@ -84,5 +258,5 @@ const show: Command = {
 export const lish: Group = {
 	name: 'lish',
 	summary: 'LISHs the backend keeps, and the data they describe',
-	commands: [list, show, { name: 'create', summary: 'Have the backend create a LISH from a file or a directory', connects: true, start: runMakelish }],
+	commands: [list, show, { name: 'create', summary: 'Have the backend create a LISH from a file or a directory', connects: true, start: runMakelish }, importLISH, exportLISH, deleteLISH, verify],
 };
