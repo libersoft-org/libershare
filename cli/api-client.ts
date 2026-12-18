@@ -193,6 +193,7 @@ export class APIClient {
 	private lost: Error | null = null;
 	private pending = new Map<string, PendingRequest>();
 	private eventHandlers = new Map<string, ((data: any) => void)[]>();
+	private lostHandlers: ((error: Error) => void)[] = [];
 
 	constructor(url: string, options: APIClientOptions = {}) {
 		try {
@@ -268,6 +269,17 @@ export class APIClient {
 		this.drop(socket);
 		this.lost = error;
 		this.failAll(error);
+		for (const handler of this.lostHandlers.splice(0)) handler(error);
+	}
+
+	/**
+	 * Run `handler` once the connection is lost, with the reason; at once when it already is.
+	 * Whoever only listens for events has no request that would end with it. Closing the
+	 * connection with {@link close} is not a loss.
+	 */
+	onLost(handler: (error: Error) => void): void {
+		if (this.lost) handler(this.lost);
+		else this.lostHandlers.push(handler);
 	}
 
 	private failAll(error: Error): void {
@@ -379,6 +391,7 @@ export class APIClient {
 		this.abortConnect?.(error);
 		if (this.ws) this.drop(this.ws);
 		this.lost = null;
+		this.lostHandlers = [];
 		this.failAll(error);
 	}
 }
