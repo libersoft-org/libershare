@@ -37,6 +37,8 @@ export type Answer = unknown | ((params: Record<string, unknown>) => unknown);
 /** What one run of the tool printed and how it ended. */
 export interface Outcome {
 	code: number;
+	/** The signal that ended the run; `null` when the tool ended by itself. */
+	signal: NodeJS.Signals | null;
 	out: string;
 	err: string;
 }
@@ -115,7 +117,7 @@ export function standIn() {
 		const killer = setTimeout(() => proc.kill(), 15_000);
 		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 		clearTimeout(killer);
-		return { code, out, err };
+		return { code, signal: proc.signalCode, out, err };
 	}
 
 	return {

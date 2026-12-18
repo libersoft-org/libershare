@@ -226,11 +226,17 @@ it('refuses a limit that is not a whole number of milliseconds', async () => {
 });
 
 it('reports an error of the backend with its code and detail, and fails', async () => {
-	const { Failure } = await import('./stand-in.ts');
 	server.answer({ 'lishs.list': new Failure('LISH_NOT_FOUND', 'nothing here') });
 	const { code, out, err } = await server.run('lish', 'list');
 	expect(err.trim()).toBe('Error: LISH_NOT_FOUND: nothing here');
 	expect(out).toBe('');
+	expect(code).toBe(1);
+});
+
+it('reports an error of the backend that has no detail by its code alone', async () => {
+	server.answer({ 'lishs.list': new Failure('LISH_NOT_FOUND') });
+	const { code, err } = await server.run('lish', 'list');
+	expect(err.trim()).toBe('Error: LISH_NOT_FOUND');
 	expect(code).toBe(1);
 });
 
