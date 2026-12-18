@@ -25,7 +25,7 @@ export async function fetchVersion(signal: AbortSignal, request: FetchMetadata =
 			offset += value.length;
 		}
 		const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
-		if (!isReleaseVersion(data?.version) || !data.platforms || typeof data.platforms !== 'object' || Array.isArray(data.platforms) || !Object.keys(data.platforms).length) throw Error('Invalid manifest');
+		if (!isReleaseVersion(data?.version) || 'url' in data || 'signature' in data || !data.platforms || typeof data.platforms !== 'object' || Array.isArray(data.platforms) || !Object.keys(data.platforms).length) throw Error('Invalid manifest');
 		return data.version;
 	} finally {
 		await reader.cancel().catch(() => {});

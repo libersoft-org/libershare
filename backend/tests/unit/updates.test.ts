@@ -29,7 +29,7 @@ test('only fetch metadata and reject invalid, oversized and unsuccessful respons
 			return Response.json(manifest);
 		})
 	).toBe('1.10.0');
-	for (const response of [new Response(null, { status: 204 }), Response.json(manifest, { status: 503 }), new Response('{'), Response.json({ version: '1.0.0' }), Response.json({ ...manifest, version: '1.2.3-beta' }), Response.json({ ...manifest, notes: 'x'.repeat(256 * 1024) })]) {
+	for (const response of [new Response(null, { status: 204 }), Response.json(manifest, { status: 503 }), new Response('{'), Response.json({ version: '1.0.0' }), Response.json({ ...manifest, url: 'https://example.org/other' }), Response.json({ ...manifest, version: '1.2.3-beta' }), Response.json({ ...manifest, notes: 'x'.repeat(256 * 1024) })]) {
 		await expect(fetchVersion(signal, async () => response)).rejects.toThrow();
 	}
 });
