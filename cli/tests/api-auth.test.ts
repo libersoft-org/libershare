@@ -44,7 +44,7 @@ async function run(url: string, token: string | undefined, entry: string = CLI):
 	// A CLI that connects waits at its prompt until `quit`; one that refuses the URL exits first,
 	// and writing to the pipe of an exited process blocks on Windows, so it gets no input.
 	const connects = /^wss?:\/\//i.test(url) && !url.includes('token=a&token=b') && !url.includes('#') && !url.includes('[');
-	const proc = Bun.spawn([process.execPath, entry, '--url', url, ...(entry === MAKELISH ? ['--input', input] : [])], { env, stdout: 'pipe', stderr: 'pipe', stdin: connects && entry === CLI ? 'pipe' : 'ignore' });
+	const proc = Bun.spawn([process.execPath, entry, '--url', url, ...(entry === MAKELISH ? ['--input', input, '--add-to-sharing'] : [])], { env, stdout: 'pipe', stderr: 'pipe', stdin: connects && entry === CLI ? 'pipe' : 'ignore' });
 	if (connects && entry === CLI && proc.stdin) {
 		proc.stdin.write('quit' + String.fromCharCode(10));
 		proc.stdin.end();

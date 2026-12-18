@@ -1,2 +1,2 @@
 @echo off
-bun run cli/makenet.ts %*
+bun run "%~dp0..\cli\makenet.ts" %*

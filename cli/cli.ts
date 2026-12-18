@@ -1,10 +1,20 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { join } from 'path';
-import { APIClient, withToken, redactTokens, displayURL } from './api-client';
+import { APIClient, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
+import { refuse, valueOf } from './arguments';
+import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
+const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
+
+/**
+ * An argument without the one pair of quotes that wraps all of it: a path copied from a file
+ * manager or dropped into a terminal arrives that way. Quotes anywhere else belong to the name.
+ */
+function unquoted(argument: string): string {
+	return /^"[^"]*"$|^'[^']*'$/.test(argument) ? argument.slice(1, -1) : argument;
+}
 
 /** One line saying why a LISH is not verified. */
 function unverifiedReason(unverified: UnverifiedLISH & { code: UnverifiedLISHCode }): string {
@@ -34,7 +44,7 @@ Commands:
 
   datasets.list                     List all datasets
   datasets.get <id>                 Get dataset details
-  datasets.import <path>            Import file/directory as dataset
+  datasets.import <path>            Import file/directory as dataset and share it
 
   fs.info                           Show filesystem info
   fs.list [path]                    List directory contents
@@ -46,16 +56,27 @@ Commands:
                                    Download from .lish file; the flag says you agree to
                                    download a LISH that is unsigned or fails a signature check
   help                              Show this help
-  quit                              Exit
+  quit                              Exit once the running commands have ended
+
+An argument is all the text after the command, spaces included. One pair of quotes around
+the whole of it is dropped.
 `;
 
+const OPTIONS: ReadonlySet<string> = new Set(['--url', '-u', '--timeout-ms', '--help', '-h']);
 const args = process.argv.slice(2);
 let serverURL = DEFAULT_API_URL;
+let requestTimeoutMs: number | undefined;
 
 for (let i = 0; i < args.length; i++) {
-	if ((args[i] === '--url' || args[i] === '-u') && i + 1 < args.length) {
-		serverURL = args[i + 1]!;
-		i++;
+	if (args[i] === '--url' || args[i] === '-u') {
+		serverURL = valueOf(args, i++, OPTIONS);
+	} else if (args[i] === '--timeout-ms') {
+		try {
+			requestTimeoutMs = parseTimeoutMs(args[++i]);
+		} catch (error: any) {
+			console.error(error.message);
+			process.exit(1);
+		}
 	} else if (args[i] === '--help' || args[i] === '-h') {
 		console.log(`
 CLI - Connect to a running server
@@ -63,22 +84,15 @@ CLI - Connect to a running server
 Usage: bun cli.ts [options]
 
 Options:
-  -u, --url <url>   Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
-  -h, --help        Show this help message
+  -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
+      --timeout-ms <ms>  Give up on a command the server has not answered for this long
+                         (default: ${REQUEST_TIMEOUT_MS}; for datasets.import ${CREATE_TIMEOUT_MS} since its last
+                         progress). The server is not told to stop, so check what it did before
+                         repeating the command.
+  -h, --help             Show this help message
 ${HELP}`);
 		process.exit(0);
-	}
-}
-
-function expandHome(p: string): string {
-	if (p.startsWith('~')) return p.replace('~', process.env['HOME'] || '/');
-	return p;
-}
-
-function resolvePath(x: string): string {
-	x = expandHome(x);
-	if (!x.startsWith('/')) x = join(process.cwd(), x);
-	return x;
+	} else refuse('Unknown option ' + args[i]);
 }
 
 /** One line about a network write: done, saved but not applied, or nothing saved. */
@@ -103,11 +117,12 @@ async function main(): Promise<void> {
 		process.exit(1);
 	}
 	console.log(`Connecting to ${displayURL(serverURL)}...`);
-	const client = new APIClient(connectURL);
+	const client = new APIClient(connectURL, { requestTimeoutMs });
 	try {
 		await client.connect();
 	} catch (error: any) {
 		console.error(`Failed to connect: ${redactTokens(String(error?.message ?? error), connectURL, process.env['LISH_TOKEN'])}`);
+		console.error(CONNECT_HINT);
 		process.exit(1);
 	}
 	console.log('Connected!\n');
@@ -123,6 +138,24 @@ async function main(): Promise<void> {
 		return enabled[0]!.networkID;
 	}
 
+	/** Imports that have not ended yet. Commands overlap, so the progress subscription is shared between them. */
+	let importsRunning = 0;
+
+	/**
+	 * Create a LISH from a path and have the server keep and share it; without that the server
+	 * hashes the data and keeps nothing. Progress is asked for only so that the limit of the request
+	 * counts from the server's last sign of life, as it does in makelish; none of it is shown.
+	 */
+	async function importDataset(dataPath: string): Promise<string> {
+		try {
+			if (importsRunning++ === 0) await api.subscribe(CREATE_PROGRESS_EVENT);
+			return (await api.lishs.create(dataPath, undefined, true)).lishID;
+		} finally {
+			// Not awaited: the import has ended either way, and a silent server would hold the command for one more limit.
+			if (--importsRunning === 0) void api.unsubscribe(CREATE_PROGRESS_EVENT).catch(() => {});
+		}
+	}
+
 	const rl = readline.createInterface({
 		input: process.stdin,
 		output: process.stdout,
@@ -131,11 +164,18 @@ async function main(): Promise<void> {
 
 	console.log('Type "help" for commands\n');
 
-	rl.on('line', async (line: string) => {
-		const parts = line.trim().split(/\s+/);
+	/** Commands that have not ended yet. Whoever ends the session waits for them, so that commands from a pipe get their answers. */
+	const running = new Set<Promise<void>>();
+	let saidQuit = false;
+
+	async function run(line: string): Promise<void> {
+		const text = line.trim();
+		const parts = text.split(/\s+/);
 		const command = parts[0];
-		const arg = parts.slice(1).join(' ');
 		if (!command) return;
+		// The text after the command, not its words joined back: a path may hold several spaces in a row.
+		const typed = text.slice(command.length).trimStart();
+		const arg = unquoted(typed);
 		try {
 			switch (command) {
 				// ============ Networks ============
@@ -345,8 +385,7 @@ async function main(): Promise<void> {
 					}
 					const resolvedArg = resolvePath(arg);
 					console.log(`Importing: ${resolvedArg}`);
-					const result = await api.lishs.create(resolvedArg);
-					console.log(`✓ Import complete. LISH ID: ${result.lishID}`);
+					console.log(`✓ Import complete. LISH ID: ${await importDataset(resolvedArg)}`);
 					break;
 				}
 
@@ -409,7 +448,7 @@ async function main(): Promise<void> {
 				// ============ Top-level ============
 				case 'download': {
 					const acceptUnverified = parts[1] === ACCEPT_UNVERIFIED;
-					const lishPath = acceptUnverified ? parts.slice(2).join(' ') : arg;
+					const lishPath = acceptUnverified ? unquoted(typed.slice(ACCEPT_UNVERIFIED.length).trimStart()) : arg;
 					if (!lishPath) {
 						console.log(`Usage: download [${ACCEPT_UNVERIFIED}] <lishPath>`);
 						break;
@@ -439,10 +478,8 @@ async function main(): Promise<void> {
 				case 'quit':
 				case 'exit':
 				case 'q': {
-					console.log('Bye!');
-					client.close();
+					saidQuit = true;
 					rl.close();
-					process.exit(0);
 					break;
 				}
 
@@ -452,9 +489,20 @@ async function main(): Promise<void> {
 		} catch (error: any) {
 			console.log(`✗ Error: ${error.message}`);
 		}
+	}
+
+	rl.on('line', (line: string) => {
+		const command = run(line);
+		running.add(command);
+		void command.finally(() => running.delete(command));
 	});
 
-	rl.on('close', () => {
+	rl.on('close', async () => {
+		// Every command has a limit, so this wait ends. A quick answer needs no notice.
+		const notice = setTimeout(() => console.error(`Waiting for ${running.size} running command${running.size === 1 ? '' : 's'}; press Ctrl+C to leave now.`), 1_000);
+		await Promise.allSettled([...running]);
+		clearTimeout(notice);
+		if (saidQuit) console.log('Bye!');
 		client.close();
 		process.exit(0);
 	});
