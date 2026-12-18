@@ -23,7 +23,8 @@ export function startUpdateNotices(api: IRpcClient, requestTimeoutMs?: number): 
 			for (const text of notices(status)) {
 				if (seen.has(text)) continue;
 				seen.add(text);
-				console.error(text);
+				// console.error would colour the notice as an error on a terminal.
+				process.stderr.write(text + '\n');
 			}
 		},
 		() => {},
