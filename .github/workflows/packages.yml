@@ -113,6 +113,22 @@ jobs:
       - name: Build Windows packages
         if: runner.os == 'Windows'
         run: .\app\build.bat --os windows --target $env:ARCH --format nsis msi zip
+      - name: Verify the installer updates without waiting for input
+        if: runner.os == 'Windows'
+        run: |
+          $product = Get-Content shared/src/product.json -Raw | ConvertFrom-Json
+          $setup = Get-Item 'dist-packages/*_setup.exe'
+          # The desktop updater starts the installer with these switches.
+          $run = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE', '/NS' -PassThru
+          # PowerShell reads the exit code later only through a handle opened while the process runs.
+          $null = $run.Handle
+          if (-not $run.WaitForExit(300000)) {
+            Stop-Process -Id $run.Id -Force
+            throw 'The installer waits for input in update mode'
+          }
+          if ($run.ExitCode) { throw "The installer ended with $($run.ExitCode)" }
+          $installed = (Get-Item "$env:ProgramFiles\$($product.name)\$($product.name).exe").VersionInfo.ProductVersion
+          if ($installed -ne $product.version) { throw "Installed $installed instead of $($product.version)" }
       - name: Install macOS package tools
         if: runner.os == 'macOS'
         run: brew install imagemagick librsvg
