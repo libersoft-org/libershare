@@ -305,9 +305,9 @@ it('lish create writes out the control characters of the files the backend names
 });
 
 it('lish create writes out the control characters of the failure the backend reports', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.create': new Failure('IO_NOT_FOUND', '/data/\u001b[2Jgone') });
+	server.answer({ 'events.subscribe': true, 'lishs.create': new Failure('IO_NOT_FOUND', '/data/\u001b[2Jgone\nLISH file: forged') });
 	const { code, err } = await server.run('lish', 'create', '--input', 'data', '--add-to-sharing');
-	expect(err).toContain('/data/\\x1b[2Jgone');
+	expect(err).toContain('/data/\\x1b[2Jgone\\x0aLISH file: forged');
 	expect(err).not.toContain('\u001b[2J');
 	expect(code).toBe(1);
 });

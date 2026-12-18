@@ -1,7 +1,7 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
 import { APIClient, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
 import { refuse, valueOf } from './arguments.ts';
-import { clean, cleanLines } from './output.ts';
+import { clean } from './output.ts';
 
 /** How long an interrupted run waits for the backend to confirm that it stopped the creation. */
 const STOP_TIMEOUT_MS = 5_000;
@@ -316,7 +316,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 		}
 		if (lastProgress) process.stdout.write('\n');
 		const about = typeof error?.detail === 'string' && error.detail !== '' ? ': ' + error.detail : '';
-		console.error('\x1b[31mError creating LISH:\x1b[0m ' + cleanLines((error.message || error) + about));
+		console.error('\x1b[31mError creating LISH:\x1b[0m ' + clean((error.message || error) + about));
 		process.exit(1);
 	} finally {
 		ended = true;
