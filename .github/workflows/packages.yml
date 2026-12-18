@@ -69,6 +69,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/release/version.ts verify
+      - name: Require the platform signing secrets
+        if: inputs.mode == 'release' && runner.os != 'Linux'
+        shell: bash
+        env:
+          SIGNING_ENVIRONMENT: ${{ matrix.target.environment }}
+          WINDOWS_PFX_BASE64: ${{ runner.os == 'Windows' && secrets.WINDOWS_PFX_BASE64 || '' }}
+          WINDOWS_PFX_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_PFX_PASSWORD || '' }}
+          APPLE_P12_BASE64: ${{ runner.os == 'macOS' && secrets.APPLE_P12_BASE64 || '' }}
+          APPLE_P12_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_P12_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ runner.os == 'macOS' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ runner.os == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+        # Fails before the long build, and names what is missing instead of a certificate tool error.
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then names='WINDOWS_PFX_BASE64 WINDOWS_PFX_PASSWORD'; else names='APPLE_P12_BASE64 APPLE_P12_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID'; fi
+          missing=''
+          for name in $names; do
+            if [ -z "$(printenv "$name")" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secrets in the $SIGNING_ENVIRONMENT environment:$missing"
+            exit 1
+          fi
       - name: Stamp clean checkout
         if: inputs.mode != 'off'
         run: bun scripts/release/version.ts stamp
