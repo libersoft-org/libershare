@@ -69,6 +69,9 @@ function labelOf(lish: Pick<ILISHSummary, 'id' | 'name'>): string {
 	return lish.name ? `${lish.name} (${lish.id.slice(0, 8)})` : lish.id.slice(0, 8);
 }
 
+/** What the help says about leaving a watch. */
+const CTRL_C_NOTE = 'Ctrl+C ends the report, not the download: that goes on in the backend.';
+
 /** One line about a report, or nothing for a report that needs no line. */
 function lineOf(event: string, data: Record<string, unknown>): string | undefined {
 	switch (event.slice(event.indexOf(':') + 1)) {
@@ -108,7 +111,10 @@ async function follow(reports: Reports, list: ILISHListResult, only: string | un
 		return 0;
 	}
 	const lastProgress = new Map<string, number>();
-	let stoppedShort = false;
+	// Those that ended while followed, and whether complete. The backend reports progress at
+	// intervals, so one more report can come after the end; it must not bring the download back
+	// and hold the run.
+	const ended = new Map<string, boolean>();
 	while (following.size > 0) {
 		const report = await reports.next();
 		if (report === null) return INTERRUPTED;
@@ -118,12 +124,15 @@ async function follow(reports: Reports, list: ILISHListResult, only: string | un
 		const kind = report.event.slice(report.event.indexOf(':') + 1);
 		if (!following.has(lishID)) {
 			// A download that started while everything is followed belongs to everything.
-			if (only !== undefined || (kind !== 'progress' && kind !== 'enabled')) continue;
+			if (only !== undefined || !(kind === 'enabled' || (kind === 'progress' && !ended.has(lishID)))) continue;
 			following.add(lishID);
+			ended.delete(lishID);
 		}
 		const ends = kind === 'complete' || kind === 'error' || kind === 'disabled';
-		if (ends) following.delete(lishID);
-		if (ends && kind !== 'complete') stoppedShort = true;
+		if (ends) {
+			following.delete(lishID);
+			ended.set(lishID, kind === 'complete');
+		}
 		if (json) {
 			console.log(JSON.stringify(report));
 			continue;
@@ -136,7 +145,8 @@ async function follow(reports: Reports, list: ILISHListResult, only: string | un
 		const line = lineOf(report.event, report.data);
 		if (line !== undefined) say(lishID, line);
 	}
-	return stoppedShort ? 1 : 0;
+	// A download that was paused, resumed and then finished did not stop short.
+	return [...ended.values()].every(complete => complete) ? 0 : 1;
 }
 
 const start: Command = {
@@ -144,7 +154,7 @@ const start: Command = {
 	summary: 'Add a LISH from a LISH file or an address and start downloading it',
 	args: ['<lish-file-or-url>'],
 	options: [...ADD_OPTIONS, { name: '--watch', summary: 'Stay and report the download until it ends' }],
-	notes: ['The data is downloaded to the temporary directory of the backend and moved to its place when complete.', PATH_NOTE],
+	notes: ['The data is downloaded to the temporary directory of the backend and moved to its place when complete.', PATH_NOTE, `With --watch: ${CTRL_C_NOTE}`],
 	run: async invocation => {
 		const watch = invocation.has('--watch');
 		const connection = await invocation.connect();
@@ -228,7 +238,7 @@ const watch: Command = {
 	name: 'watch',
 	summary: 'Report downloads until they end: one LISH, or everything that downloads',
 	args: ['[lish]'],
-	notes: ['Ends with 0 when everything followed is complete, with 1 when a download stopped on an error or was paused.', 'With --json every report of the backend is printed as one line of JSON.', LISH_NOTE],
+	notes: ['Ends with 0 when everything followed is complete, with 1 when a download stopped on an error or was paused.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON.', LISH_NOTE],
 	run: async invocation => {
 		const connection = await invocation.connect();
 		const reports = await listen(connection);

@@ -205,3 +205,19 @@ it('download watch --json prints each event on a line of its own', async () => {
 		{ event: 'transfer.download:complete', data: { lishID: ARCHIVE.id } },
 	]);
 });
+
+it('download watch is not held by a report that comes after a download has ended', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, downloadEnabled: [ARCHIVE.id, BROKEN.id] } });
+	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:progress', { lishID: ARCHIVE.id, downloadedChunks: 20, totalChunks: 20, peers: 1, bytesPerSecond: 0 }], ['transfer.download:complete', { lishID: BROKEN.id }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'bbbb3333: complete']);
+	expect(code).toBe(0);
+});
+
+it('download watch takes a download back in once it is resumed', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, downloadEnabled: [ARCHIVE.id, BROKEN.id] } });
+	emitAfterList(['transfer.download:disabled', { lishID: ARCHIVE.id }], ['transfer.download:enabled', { lishID: ARCHIVE.id }], ['transfer.download:complete', { lishID: BROKEN.id }], ['transfer.download:complete', { lishID: ARCHIVE.id }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): paused', 'bbbb3333: complete', 'Archive (bbbb2222): complete']);
+	expect(code).toBe(0);
+});
