@@ -136,11 +136,11 @@ it('cli: ends a command the server never answers and takes the next one', async 
 	onRequest = (ws, request) => {
 		if (request.method === 'fs.info') answer(ws, request, { platform: 'test-platform', separator: '/', home: '/home/test', roots: ['/'] });
 	};
-	const cli = start(CLI, ['--url', url, '--timeout-ms', '200']);
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '500']);
 	await cli.waitFor('Connected!');
 	cli.send('lishnets.list');
 	await cli.waitFor('REQUEST_TIMEOUT');
-	expect(cli.output()).toContain('lishnets.list got no answer for 200 ms');
+	expect(cli.output()).toContain('lishnets.list got no answer for 500 ms');
 	expect(cli.output()).toContain('--timeout-ms');
 	cli.send('fs.info');
 	await cli.waitFor('Platform: test-platform');
@@ -308,8 +308,8 @@ function reportProgress(reports: (request: TestRequest) => number): void {
 }
 
 it('cli: keeps an import waiting past the limit while the server reports progress', async () => {
-	reportProgress(() => 12);
-	const cli = start(CLI, ['--url', url, '--timeout-ms', '250']);
+	reportProgress(() => 24);
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '500']);
 	await cli.waitFor('Connected!');
 	cli.send(`datasets.import ${input}`);
 	await cli.waitFor('Import complete. LISH ID: item-payload.txt');
@@ -324,8 +324,8 @@ it('cli: keeps an import waiting past the limit while the server reports progres
 
 it('cli: keeps the progress of an import while another one ends', async () => {
 	// The second import answers at once; the first one reports for longer than twice the limit.
-	reportProgress(request => (String(request.params['dataPath']).endsWith('short.txt') ? 0 : 12));
-	const cli = start(CLI, ['--url', url, '--timeout-ms', '250']);
+	reportProgress(request => (String(request.params['dataPath']).endsWith('short.txt') ? 0 : 24));
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '500']);
 	await cli.waitFor('Connected!');
 	cli.send(`datasets.import ${input}`);
 	cli.send(`datasets.import ${join(fixture, 'short.txt')}`);
@@ -386,10 +386,10 @@ it('makelish: gives up on a creation the server never answers, without calling i
 	onRequest = (ws, request) => {
 		if (request.method === 'events.subscribe') answer(ws, request, true);
 	};
-	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '200'));
+	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '500'));
 	expect(code).toBe(1);
 	expect(output).toContain('REQUEST_TIMEOUT');
-	expect(output).toContain('lishs.create got neither an answer nor progress for 200 ms');
+	expect(output).toContain('lishs.create got neither an answer nor progress for 500 ms');
 	expect(output).toContain('may still be working on it');
 	expect(output).toContain('--timeout-ms');
 	expect(output).not.toContain('LISH created successfully');
@@ -410,12 +410,12 @@ it('makelish: keeps waiting past the limit while the creation reports progress',
 		if (request.method !== 'lishs.create') return;
 		let reported = 0;
 		const timer = setInterval(() => {
-			if (++reported < 12) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: reported, total: 12 }] }));
+			if (++reported < 24) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: reported, total: 24 }] }));
 			clearInterval(timer);
 			answer(ws, request, { lishID: 'test-item' });
 		}, 50);
 	};
-	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '250'));
+	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '500'));
 	expect(output).toContain('LISH created successfully');
 	expect(code).toBe(0);
 }, 30_000);

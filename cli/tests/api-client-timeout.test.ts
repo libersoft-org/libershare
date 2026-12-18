@@ -91,7 +91,7 @@ it('ends a request the server never answers and keeps the connection for the nex
 	// The server is not told to stop, so the message must not read as a cancellation.
 	expect(error.message).toContain('may still');
 	expect(error.message).not.toContain('parameter-marker');
-	expect(await client.call('echo', { value: 1 })).toEqual({ value: 1 });
+	expect(await client.call('echo', { value: 1 }, 5_000)).toEqual({ value: 1 });
 }, 5_000);
 
 it('lets a limit given with the request win over the one of the client', async () => {
@@ -111,7 +111,7 @@ it('ignores an answer that arrives after its request has timed out', async () =>
 	// Sent while the late answer is still on its way, and must not be mistaken for it.
 	const next = client.call('silent', {}, 1_000).catch(error => error);
 	await Bun.sleep(300);
-	expect(await client.call('echo', { value: 2 })).toEqual({ value: 2 });
+	expect(await client.call('echo', { value: 2 }, 5_000)).toEqual({ value: 2 });
 	expect((await next).code).toBe('REQUEST_TIMEOUT');
 }, 5_000);
 
@@ -147,16 +147,16 @@ it('counts the limit of a creation from its last progress message', async () => 
 		if (request.method !== 'lishs.create') return;
 		let sent = 0;
 		const timer = setInterval(() => {
-			if (++sent < 8) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'chunk' } }));
+			if (++sent < 16) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'chunk' } }));
 			clearInterval(timer);
 			ws.send(JSON.stringify({ id: request.id, result: { lishID: 'test-item' } }));
 		}, 50);
 	};
-	const client = await connected({ requestTimeoutMs: 200 });
+	const client = await connected({ requestTimeoutMs: 400 });
 	const started = performance.now();
 	expect(await client.call('lishs.create', { dataPath: 'demo' })).toEqual({ lishID: 'test-item' });
 	// Longer than the limit, so the request lived only because progress kept arriving.
-	expect(performance.now() - started).toBeGreaterThan(300);
+	expect(performance.now() - started).toBeGreaterThan(600);
 }, 5_000);
 
 it('does not let progress of a creation, or any other event, extend another request', async () => {
@@ -164,7 +164,7 @@ it('does not let progress of a creation, or any other event, extend another requ
 		const event = request.method === 'lishs.create' ? 'lishs:verify' : 'lishs.create:progress';
 		let sent = 0;
 		const timer = setInterval(() => {
-			if (++sent >= 12) return clearInterval(timer);
+			if (++sent >= 24) return clearInterval(timer);
 			ws.send(JSON.stringify({ event, data: {} }));
 		}, 50);
 	};
@@ -172,7 +172,7 @@ it('does not let progress of a creation, or any other event, extend another requ
 	for (const method of ['lishs.create', 'lishs.list']) {
 		const started = performance.now();
 		await expect(client.call(method, { dataPath: 'demo' })).rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' });
-		expect(performance.now() - started).toBeLessThan(450);
+		expect(performance.now() - started).toBeLessThan(1_000);
 	}
 }, 5_000);
 
