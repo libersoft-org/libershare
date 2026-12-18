@@ -128,6 +128,10 @@ it('serves RPC, events and binary uploads without a token or HTTP listener, then
 		expect([...ready.payload]).toEqual([IPC_VERSION]);
 		await child.open(1);
 		expect((await child.request(1, 'settings.list')).result.network).toBeDefined();
+		const updates = (await child.request(1, 'system.updateStatus')).result;
+		expect(updates).toMatchObject({ state: 'disabled', available: false, latestVersion: null });
+		expect(updates.serverVersion).toBeString();
+		expect((await child.request(1, 'system.updateCheck')).result).toEqual(updates);
 		await child.request(1, 'events.subscribe', { events: ['system:ram'] });
 		await child.until(() => child.messages(1).find(item => item.event === 'system:ram'));
 		const upload = (await child.request(1, 'upload.begin', { name: 'settings.json' })).result.uploadID;

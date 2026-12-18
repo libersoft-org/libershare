@@ -73,4 +73,25 @@ describe('a backend with a token', () => {
 			client.destroy();
 		}
 	});
+
+	it('exposes update status and sends changes only to subscribers', async () => {
+		const client = new TestClient(getNodeURL(0));
+		const other = new TestClient(getNodeURL(0));
+		try {
+			await Promise.all([client.waitConnected(), other.waitConnected()]);
+			await client.subscribe(['system:updateStatus']);
+			const initial = await client.call('system.updateStatus');
+			expect(initial.enabled).toBe(true);
+			await other.call('settings.set', { path: 'system.updateCheck', value: false });
+			const changed = await client.waitForEvent('system:updateStatus', data => !data.enabled);
+			expect(changed.revision).toBeGreaterThan(initial.revision);
+			expect(changed.state).toBe('disabled');
+			expect(await other.call('system.updateStatus')).toEqual(changed);
+			expect(other.getEventHistory('system:updateStatus')).toHaveLength(0);
+			if (!initial.available) expect(await client.call('system.updateCheck')).toEqual(changed);
+		} finally {
+			client.destroy();
+			other.destroy();
+		}
+	}, 30_000);
 });
