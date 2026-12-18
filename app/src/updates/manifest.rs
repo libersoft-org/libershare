@@ -103,7 +103,11 @@ pub struct Candidate {
 
 pub async fn check(app: &AppHandle, policy: &Policy) -> Result<Candidate, Failure> {
 	let body = bounded_get(&policy.endpoint, METADATA_LIMIT, Duration::from_secs(15), |_, _| {}).await?;
-	let doc: Value = serde_json::from_slice(&body).map_err(|_| Failure::Invalid)?;
+	select(app, policy, &body)
+}
+
+fn select<R: tauri::Runtime>(app: &AppHandle<R>, policy: &Policy, body: &[u8]) -> Result<Candidate, Failure> {
+	let doc: Value = serde_json::from_slice(body).map_err(|_| Failure::Invalid)?;
 	let version = validate(&doc)?;
 	let notes = doc["notes"].as_str().map(|s| s.chars().take(4096).collect());
 	let mut candidate = Candidate { version: version.to_string(), notes, package: None };
@@ -295,29 +299,44 @@ mod tests {
 	#[test]
 	#[ignore = "requires artifacts from both test builds"]
 	fn signed_release_pair() {
+		use crate::updates::{Inner, Status, recovery};
+		use std::time::Instant;
+
 		let feed = Url::parse(&std::env::var("TEST_FEED").unwrap()).unwrap();
 		let public_key = std::env::var("UPDATER_PUBLIC_KEY").unwrap();
 		let read = |key: &str| {
 			let dir = std::path::PathBuf::from(std::env::var(format!("FILES_{key}")).unwrap());
 			let tag = std::env::var(format!("TAG_{key}")).unwrap();
-			let doc = serde_json::from_slice::<Value>(&std::fs::read(dir.join("latest.json")).unwrap()).unwrap();
+			let body = std::fs::read(dir.join("latest.json")).unwrap();
+			assert!(body.len() <= METADATA_LIMIT);
+			let doc = serde_json::from_slice::<Value>(&body).unwrap();
 			let version = validate(&doc).unwrap();
 			assert_eq!(format!("v{version}"), tag);
 			assert_eq!(doc["platforms"].as_object().unwrap().len(), 12);
-			(dir, doc, version)
+			(dir, body, version)
 		};
 		let (_, a, old) = read("A");
 		let (dir, b, new) = read("B");
 		assert!(old < new);
 		let mut context = tauri::test::mock_context(tauri::test::noop_assets());
 		context.package_info_mut().version = old;
+		let product: Value = serde_json::from_str(include_str!("../../../shared/src/product.json")).unwrap();
+		let product = product["name"].as_str().unwrap();
+		context.config_mut().product_name = Some(product.to_string());
 		context.config_mut().plugins.0.insert("updater".into(), json!({
 			"pubkey": public_key.trim(),
 			"endpoints": [feed.as_str()],
 			"requireSignedVersion": true,
 		}));
 		let app = tauri::test::mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).build(context).unwrap();
-		let product: Value = serde_json::from_str(include_str!("../../../shared/src/product.json")).unwrap();
+		let mut policy = Policy { target: None, endpoint: feed.clone(), test_feed: true };
+		let tmp = tempfile::tempdir().unwrap();
+		let mut inner = Inner::default();
+		inner.status.mode = "notify";
+		inner.checked(select(app.handle(), &policy, &b).unwrap(), tmp.path());
+		assert_eq!(inner.status.latest_version, Some(new.to_string()));
+		assert!(inner.status.offer_id.is_none());
+		inner.status.mode = "install";
 		for arch in ["x86_64", "aarch64"] {
 			for (os, bundle) in [
 				("windows", BundleType::Nsis), ("windows", BundleType::Msi),
@@ -325,41 +344,90 @@ mod tests {
 				("linux", BundleType::AppImage), ("macos", BundleType::App),
 			] {
 				let target = Target::new(os, arch, Some(bundle)).unwrap();
-				let name = target.filename(product["name"].as_str().unwrap(), &new.to_string());
-				let updater = app.updater_builder().target(&target.key).build().unwrap();
-				assert!(updater.restore_update(a.clone()).unwrap().is_none());
-				let update = updater.restore_update(b.clone()).unwrap().unwrap();
-				assert_eq!(update.download_url, feed.join(&name).unwrap());
+				let name = target.filename(product, &new.to_string());
+				policy.target = Some(target.clone());
+				inner.checked(select(app.handle(), &policy, &a).unwrap(), tmp.path());
+				assert!(inner.status.offer_id.is_none());
+				inner.checked(select(app.handle(), &policy, &b).unwrap(), tmp.path());
+				assert_eq!(inner.status.state, "ok");
+				assert_eq!(inner.status.latest_version, Some(new.to_string()));
+				let id = inner.status.offer_id.clone().expect("new release must be installable");
+				let offer = inner.consume(&id, Instant::now()).unwrap();
+				assert!(inner.consume(&id, Instant::now()).is_err());
+				assert_eq!(offer.filename, name);
+				assert_eq!(offer.update.download_url, feed.join(&name).unwrap());
 				let bytes = std::fs::read(dir.join(&name)).unwrap();
 				assert!(bytes.len() <= PACKAGE_LIMIT);
-				let verified = verify(update, &name, bytes).unwrap();
+				let verified = verify(offer.update, &offer.filename, bytes).unwrap();
 				assert_eq!(verified.version(), new.to_string());
 				println!("Verified {} from {}", target.key, name);
 			}
 		}
+		let mut restored = Status { mode: "install", ..Status::default() };
+		recovery::read(tmp.path(), &mut restored);
+		assert_eq!(restored.latest_version, Some(new.to_string()));
+		assert!(restored.offer_id.is_none());
 	}
 
 	const FILENAME: &str = "LiberShare_1.10.0_windows_x86_64_setup.exe";
 	const BYTES: &[u8] = b"Inert signature test, no installer.";
 
-	fn signed_offer(version: &str) -> Update {
-		// Inert bytes signed by a disposable Tauri CLI key. Only the public key is kept.
+	// The signature covers inert bytes and was created with a disposable key.
+	fn signed_fixture() -> (tauri::App<tauri::test::MockRuntime>, Policy, Value) {
+		let endpoint = Url::parse("https://example.org/project/releases/latest/download/latest.json").unwrap();
+		let policy = Policy {
+			target: Target::new("windows", "x86_64", Some(BundleType::Nsis)),
+			endpoint,
+			test_feed: false,
+		};
 		let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+		context.package_info_mut().version = Version::new(0, 0, 2);
+		context.config_mut().product_name = Some("LiberShare".into());
 		context.config_mut().plugins.0.insert("updater".into(), json!({
 			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEwOUI0RENCNjgzN0Q5REEKUldUYTJUZG95MDJib1BkZ1dJVmxwUG54RHRhRUhkSmFTb3BTdHVRTXJzQkFMQkE0eTZHeVB2dkMK",
-			"endpoints": ["https://example.invalid/latest.json"],
+			"endpoints": [policy.endpoint.as_str()],
 			"requireSignedVersion": true,
 		}));
 		let app = tauri::test::mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).build(context).unwrap();
-		let updater = app.updater_builder().target("windows-x86_64-nsis").build().unwrap();
 		let doc = json!({
-			"version": version,
-			"platforms":{"windows-x86_64-nsis":{
-				"url": format!("https://example.invalid/{FILENAME}"),
-				"signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUYTJUZG95MDJib09Tdy9pWi84V0hPWWZJb0NzME84T09rL3hEYnJsRkdvSHVnajlneHUxcTVOZTdOck9pZnU1MTVPRHMyaEFqdEFrbWo0TnY5d0hldmZkMnBhNUNiNlFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTgxNDYwCWZpbGU6TGliZXJTaGFyZV8xLjEwLjBfd2luZG93c194ODZfNjRfc2V0dXAuZXhlCXZlcnNpb246MS4xMC4wClNEYyt4OE9ad2RWUmQwUmZ2WU93cFlHTlV5NW4yVFdvTFJrWHlIbk1MY3RCU0JvQUQ0VE9LTDJIa2lvVkZXUHB2Y2tGY0t3cjRqSXRmb0ZZNUw1UkR3PT0K"
+			"version": "1.10.0",
+			"platforms": {"windows-x86_64-nsis": {
+				"url": format!("https://example.org/project/releases/download/v1.10.0/{FILENAME}"),
+				"signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUYTJUZG95MDJib09Tdy9pWi84V0hPWWZJb0NzME84T09rL3hEYnJsRkdvSHVnajlneHUxcTVOZTdOck9pZnU1MTVPRHMyaEFqdEFrbWo0TnY5d0hldmZkMnBhNUNiNlFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTgxNDYwCWZpbGU6TGliZXJTaGFyZV8xLjEwLjBfd2luZG93c194ODZfNjRfc2V0dXAuZXhlCXZlcnNpb246MS4xMC4wClNEYyt4OE9ad2RWUmQwUmZ2WU93cFlHTlV5NW4yVFdvTFJrWHlIbk1MY3RCU0JvQUQ0VE9LTDJIa2lvVkZXUHB2Y2tGY0t3cjRqSXRmb0ZZNUw1UkR3PT0K",
 			}}
 		});
+		(app, policy, doc)
+	}
+
+	fn signed_offer(version: &str) -> Update {
+		let (app, policy, mut doc) = signed_fixture();
+		doc["version"] = json!(version);
+		let updater = app.updater_builder().target(&policy.target.unwrap().key).build().unwrap();
 		updater.restore_update(doc).unwrap().unwrap()
+	}
+
+	#[test]
+	fn stable_feed_only_offers_the_matching_versioned_asset() {
+		use crate::updates::Inner;
+
+		let (app, policy, mut doc) = signed_fixture();
+		let read = |doc: &Value| select(app.handle(), &policy, &serde_json::to_vec(doc).unwrap());
+		let mut inner = Inner::default();
+		inner.status.mode = "install";
+		let dir = tempfile::tempdir().unwrap();
+		inner.checked(read(&doc).unwrap(), dir.path());
+		let status = serde_json::to_value(&inner.status).unwrap();
+		assert_eq!(status["latestVersion"], "1.10.0");
+		let id = status["offerId"].as_str().unwrap();
+		let offer = inner.consume(id, std::time::Instant::now()).unwrap();
+		verify(offer.update, &offer.filename, BYTES.to_vec()).unwrap();
+		doc["platforms"]["windows-x86_64-nsis"]["url"] = json!(format!("https://example.org/{FILENAME}"));
+		assert!(matches!(read(&doc), Err(Failure::Invalid)));
+		for version in ["0.0.2", "0.0.1"] {
+			doc["version"] = json!(version);
+			inner.checked(read(&doc).unwrap(), dir.path());
+			assert!(inner.status.offer_id.is_none());
+		}
 	}
 
 	#[test]

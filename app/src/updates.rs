@@ -50,6 +50,7 @@ pub struct Status {
 struct Policy {
 	target: Option<manifest::Target>,
 	endpoint: Url,
+	test_feed: bool,
 }
 
 impl Policy {
@@ -63,11 +64,11 @@ impl Policy {
 		if endpoint.scheme() != "https" || config["requireSignedVersion"] != true {
 			return None;
 		}
-		Some(Self { target, endpoint })
+		Some(Self { target, endpoint, test_feed: env!("LISH_UPDATE_MODE") == "test" })
 	}
 
 	fn asset_url(&self, version: &str, filename: &str) -> Result<Url, Failure> {
-		if env!("LISH_UPDATE_MODE") == "test" {
+		if self.test_feed {
 			self.endpoint.join(filename).map_err(|_| Failure::Invalid)
 		} else {
 			self.endpoint.join(&format!("../../download/v{version}/{filename}")).map_err(|_| Failure::Invalid)
@@ -128,6 +129,17 @@ impl Updates {
 }
 
 impl Inner {
+	fn checked(&mut self, candidate: manifest::Candidate, dir: &Path) {
+		let stamp = now_ms();
+		self.status.state = "ok";
+		self.status.checked_at = Some(stamp);
+		self.status.notes = candidate.notes;
+		self.offer = candidate.package.map(|(update, filename)| Offer { update, filename, issued: Instant::now() });
+		self.status.offer_id = self.offer.as_ref().map(|_| format!("{}-{stamp}-{}", std::process::id(), self.status.revision));
+		let _ = recovery::save_cache(dir, &candidate.version, stamp);
+		self.status.latest_version = Some(candidate.version);
+	}
+
 	fn checking_allowed(&self, manual: bool) -> bool {
 		if self.check.is_some() || self.download.is_some()
 			|| matches!(self.status.state, "stopping" | "installing")
@@ -242,18 +254,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 	}
 	inner.check = None;
 	match result.map_err(|_| "UPDATE_CANCELLED")? {
-		Ok(candidate) => {
-			let stamp = now_ms();
-			inner.status.state = "ok";
-			inner.status.checked_at = Some(stamp);
-			inner.status.notes = candidate.notes;
-			inner.status.latest_version = Some(candidate.version.clone());
-			if let Some((update, filename)) = candidate.package {
-				inner.offer = Some(Offer { update, filename, issued: Instant::now() });
-				inner.status.offer_id = Some(format!("{}-{stamp}-{}", std::process::id(), inner.status.revision));
-			}
-			let _ = recovery::save_cache(&updates.dir, &candidate.version, stamp);
-		}
+		Ok(candidate) => inner.checked(candidate, &updates.dir),
 		Err(error) => {
 			inner.status.state = "error";
 			inner.status.error = Some(error);
