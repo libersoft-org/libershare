@@ -5,6 +5,8 @@
 	import { createNavArea, type NavPos } from '../../scripts/navArea.svelte.ts';
 	import { autoStartOnBoot, showInTray, minimizeToTray, defaultMinifyJSON, defaultCompress, defaultCompressionAlgorithm, defaultSign, notificationTimeout, setAutoStartOnBoot, setShowInTray, setMinimizeToTray, setDefaultMinifyJSON, setDefaultCompress, setDefaultCompressionAlgorithm, setDefaultSign, setNotificationTimeout } from '../../scripts/settings.ts';
 	import { type CompressionAlgorithm } from '@shared';
+	import { updateCheck, setUpdateCheck } from '../../scripts/settings.ts';
+	import { updateAvailable } from '../../scripts/updates.ts';
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
 	import Button from '../../components/Buttons/Button.svelte';
 	import Input from '../../components/Input/Input.svelte';
@@ -25,6 +27,8 @@
 	let compressionAlgorithm = $state<CompressionAlgorithm>($defaultCompressionAlgorithm);
 	let sign = $state($defaultSign);
 	let timeout = $state($notificationTimeout.toString());
+	let updateChoice = $state<boolean | null>(null);
+	let saving = $state(false);
 
 	function toggleAutoStart(): void {
 		autoStart = !autoStart;
@@ -47,7 +51,17 @@
 		compress = !compress;
 	}
 
-	function saveSettings(): void {
+	async function saveSettings(): Promise<void> {
+		if (saving) return;
+		if (updateChoice !== null && updateChoice !== $updateCheck && $updateAvailable) {
+			saving = true;
+			const saved = await setUpdateCheck(updateChoice);
+			saving = false;
+			if (!saved) {
+				updateChoice = null;
+				return;
+			}
+		}
 		setAutoStartOnBoot(autoStart);
 		setShowInTray(trayVisible);
 		setMinimizeToTray(trayMinimize);
@@ -66,9 +80,16 @@
 	let algorithmRow = $derived(trayVisible ? 5 : 4);
 	let signPos = $derived<NavPos>([0, algorithmRow + 1]);
 	let timeoutPos = $derived<NavPos>([0, algorithmRow + 2]);
-	let buttonsY = $derived(algorithmRow + 3);
+	let buttonsY = $derived(algorithmRow + 4);
 
-	createNavArea(() => ({ areaID, position, onBack, activate: true }));
+	createNavArea(() => ({
+		areaID,
+		position,
+		onBack: () => {
+			if (!saving) onBack?.();
+		},
+		activate: true,
+	}));
 </script>
 
 <style>
@@ -120,9 +141,14 @@
 		<div role="group" data-mouse-activate-area={areaID}>
 			<Input bind:value={timeout} label={$t('settings.system.notificationTimeout')} type="number" position={timeoutPos} flex />
 		</div>
+		<div role="group" data-mouse-activate-area={areaID}>
+			<SwitchRow label={$t('updates.automatic')} checked={updateChoice ?? $updateCheck ?? false} disabled={saving || !$updateAvailable || $updateCheck === null} position={[0, algorithmRow + 3]} onToggle={() => (updateChoice = !(updateChoice ?? $updateCheck))}>
+				{$t($updateAvailable ? 'updates.privacy' : 'updates.unavailable')}
+			</SwitchRow>
+		</div>
 	</div>
 	<ButtonBar justify="center" basePosition={[0, buttonsY]}>
-		<Button icon="/img/save.svg" label={$t('common.save')} onConfirm={saveSettings} />
-		<Button icon="/img/back.svg" label={$t('common.back')} onConfirm={onBack} />
+		<Button icon="/img/save.svg" label={$t('common.save')} disabled={saving} onConfirm={saveSettings} />
+		<Button icon="/img/back.svg" label={$t('common.back')} disabled={saving} onConfirm={onBack} />
 	</ButtonBar>
 </div>
