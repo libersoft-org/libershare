@@ -80,3 +80,19 @@ it.each([
 	expect(err).toBe('');
 	expect(code).toBe(0);
 });
+
+it('makelish: refuses a creation that would keep nothing', async () => {
+	const { code, out, err } = await run(MAKELISH, '--url', NOWHERE, '--input', 'data', '--name', 'Lab');
+	expect(err).toContain('Nothing would be kept');
+	expect(out).not.toContain('Connecting to');
+	expect(code).toBe(1);
+});
+
+it.each([
+	['--output', ['--output', 'lab.lish']],
+	['--add-to-sharing', ['--add-to-sharing']],
+])('makelish: goes on with %s alone', async (_option, kept) => {
+	const { out, err } = await run(MAKELISH, '--url', NOWHERE, '--input', 'data', ...kept);
+	expect(err).not.toContain('Nothing would be kept');
+	expect(out).toContain('Connecting to');
+});

@@ -165,6 +165,8 @@ async function main(): Promise<void> {
 		console.error('Error: --input parameter is required');
 		process.exit(1);
 	}
+	// The backend writes a file only where it is told to, and stores only what it shares.
+	if (!args.output && !args.addToSharing) refuse('Nothing would be kept. Give --output to have the LISH file written, --add-to-sharing to have the backend keep the LISH and share it, or both.');
 	const algo = (args.algo || DEFAULT_ALGO) as HashAlgorithm;
 	if (!SUPPORTED_ALGOS.includes(algo as any)) {
 		console.error('Error: Unsupported algorithm "' + algo + '"');

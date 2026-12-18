@@ -129,7 +129,7 @@ async function run(entry: string, args: string[]): Promise<{ code: number; outpu
 }
 
 function makelishArgs(...extra: string[]): string[] {
-	return ['--url', url, '--input', input, ...extra];
+	return ['--url', url, '--input', input, '--add-to-sharing', ...extra];
 }
 
 it('cli: ends a command the server never answers and takes the next one', async () => {
@@ -359,7 +359,7 @@ for (const [name, entry, args] of [
 
 for (const [name, entry, args] of [
 	['cli', CLI, [] as string[]],
-	['makelish', MAKELISH, ['--input', input]],
+	['makelish', MAKELISH, ['--input', input, '--add-to-sharing']],
 ] as const) {
 	it(`${name}: says in one line that it could not connect, and what to check`, async () => {
 		const refusing = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('refused', { status: 401 }) });
@@ -377,7 +377,7 @@ for (const [name, entry, args] of [
 }
 
 it('makelish: refuses an unusable --url in one line', async () => {
-	const { code, output } = await run(MAKELISH, ['--url', `http://127.0.0.1:1/?token=${MARKER}`, '--input', input]);
+	const { code, output } = await run(MAKELISH, ['--url', `http://127.0.0.1:1/?token=${MARKER}`, '--input', input, '--add-to-sharing']);
 	expect(code).toBe(1);
 	expect(output).toContain('Error: Invalid --url: the URL must use ws:// or wss://');
 	expect(output).not.toContain('api-client.ts');
