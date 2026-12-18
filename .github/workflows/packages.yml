@@ -96,6 +96,9 @@ jobs:
             choco install imagemagick --yes --no-progress
             (Get-ChildItem 'C:\Program Files\ImageMagick-*' -Directory | Select-Object -First 1).FullName >> $env:GITHUB_PATH
           }
+          # The ARM image registers its x64 ImageMagick in the 32-bit registry view, so magick.exe cannot find its coders by itself.
+          $magick = Get-Command magick.exe -ErrorAction SilentlyContinue
+          if ($magick -and (Test-Path "$(Split-Path $magick.Source)\modules\coders")) { "MAGICK_CODER_MODULE_PATH=$(Split-Path $magick.Source)\modules\coders" >> $env:GITHUB_ENV }
           if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\7-Zip\7z.exe')) { choco install 7zip --yes --no-progress }
       - name: Import Windows signing certificate
         if: runner.os == 'Windows' && inputs.mode == 'release'
