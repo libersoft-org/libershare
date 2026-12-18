@@ -493,8 +493,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
 		const destinationBase = await openDataset({ kind: 'explicit', path: finalRoot.base }, true);
 		await destinationBase.close();
-		let root = finalRoot;
-		if (enableDownloading) {
+		let root: DatasetRoot = finalRoot;
+		const kept = enableDownloading && existing ? await keptDataset(existing, finalRoot) : undefined;
+		if (kept) root = kept;
+		else if (enableDownloading) {
 			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
 			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
 			await tempBase.close();
@@ -513,6 +515,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await created.close();
 		}
 		const directory = datasetRootPath(root);
+		const moves = enableDownloading && directory !== datasetRootPath(finalRoot);
 		// Construct local state explicitly; imported root choices never grant authority.
 		const storedLISH: IStoredLISH = {
 			...(lish.version !== undefined ? { version: lish.version } : {}),
@@ -525,7 +528,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			files: lish.files ?? [],
 			directories: lish.directories ?? [],
 			directory,
-			...(enableDownloading ? { finalDirectory: datasetRootPath(finalRoot) } : {}),
+			...(moves ? { finalDirectory: datasetRootPath(finalRoot) } : {}),
 			// A signed manifest is stored as it came, whatever its checks found: the failed checks are
 			// kept beside it, and nothing in what the user accepted is changed.
 			...(checks.signed ? { publisher: lish.publisher!, nonce: lish.nonce!, signature: lish.signature! } : {}),
@@ -533,8 +536,27 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
+		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
 		return { lishID: lish.id, directory };
+	}
+
+	/**
+	 * The dataset an overwrite goes on downloading into: the one the stored item already has, as long
+	 * as it serves the same destination and is still on disk. A second copy in the temporary
+	 * directory could never be moved over it, because the move refuses a destination that exists.
+	 */
+	async function keptDataset(existing: IStoredLISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
+		const destination = existing.finalDirectory ?? existing.directory;
+		if (!existing.directory || !destination || resolve(destination) !== datasetRootPath(finalRoot)) return undefined;
+		const root = storedRoot(existing);
+		try {
+			const dataset = await openDataset(root);
+			await dataset.close();
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+			return undefined;
+		}
+		return root;
 	}
 
 	/** Import every manifest of one request, in order. */
