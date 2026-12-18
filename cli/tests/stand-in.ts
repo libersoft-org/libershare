@@ -52,6 +52,8 @@ export interface RunOptions {
 	cwd?: string;
 	/** Handed the process once it runs, for a test that signals it. */
 	onSpawn?: (process: { kill(signal?: NodeJS.Signals): void }) => void;
+	/** What the program reads from its standard input; without it there is none. */
+	input?: string;
 }
 
 /**
@@ -107,7 +109,7 @@ export function standIn() {
 		delete env['LISH_TOKEN'];
 		delete env['LISH_URL'];
 		Object.assign(env, options.env);
-		const proc = Bun.spawn([...toolCommand(process.env), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', ...(options.cwd ? { cwd: options.cwd } : {}) });
+		const proc = Bun.spawn([...toolCommand(process.env), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: options.input === undefined ? 'ignore' : new Blob([options.input]), ...(options.cwd ? { cwd: options.cwd } : {}) });
 		// A run that waits without a limit is ended here, and its exit code then fails the test.
 		options.onSpawn?.(proc);
 		const killer = setTimeout(() => proc.kill(), 15_000);

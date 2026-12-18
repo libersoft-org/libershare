@@ -246,6 +246,14 @@ it('lish create and console get the address given before the command', async () 
 	expect(consoleRun.code).toBe(0);
 });
 
+it('console writes out the control characters of what the backend names', async () => {
+	server.answer({ 'lishnets.list': [{ networkID: 'n1', name: 'net\u001b[2Jwork\u202e', description: '', bootstrapPeers: [], created: '', enabled: true }] });
+	const { code, out } = await server.runWith({ input: 'lishnets.list\nexit\n' }, 'console');
+	expect(out).toContain('net\\x1b[2Jwork\\u202e (n1)');
+	expect(out).not.toMatch(/[\u001b\u202e]/);
+	expect(code).toBe(0);
+});
+
 it('takes the options of the tool between a group and its command', async () => {
 	const answer = { items: [], verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [] };
 	server.answer({ 'lishs.list': answer });
