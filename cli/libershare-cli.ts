@@ -97,11 +97,12 @@ async function runCommand(command: Command, path: string, words: readonly string
 async function startProgram(program: Program, path: string, words: readonly string[], tool: ToolOptions): Promise<undefined> {
 	if (tool.json) throw new Refusal(`--json is not available for ${path}`, path);
 	const argv = [...words];
-	// Given before the command, these are the tool's; the program takes the same ones after it.
+	// Given before the command, these are the tool's. They go in front: the program takes the same
+	// ones after its name, and of two it uses the later.
 	if (program.connects) {
 		const { url } = address(tool);
-		if (!argv.includes('--url') && (tool.url !== undefined || process.env['LISH_URL'])) argv.unshift('--url', url);
-		if (tool.timeoutMs !== undefined && !argv.includes('--timeout-ms')) argv.unshift('--timeout-ms', String(tool.timeoutMs));
+		if (tool.url !== undefined || process.env['LISH_URL']) argv.unshift('--url', url);
+		if (tool.timeoutMs !== undefined) argv.unshift('--timeout-ms', String(tool.timeoutMs));
 	}
 	if (tool.help) argv.push('--help');
 	await program.start(argv, `${TOOL_NAME} ${path}`);

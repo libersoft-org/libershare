@@ -285,6 +285,12 @@ it('lish create and console get the address given before the command', async () 
 	expect(consoleRun.code).toBe(0);
 });
 
+it('lets the address after the name of a carried program win over the one before it', async () => {
+	const { code, out } = await server.bare(['--url', NOWHERE, 'console', '--url', server.url]);
+	expect(out).toContain('Connected!');
+	expect(code).toBe(0);
+});
+
 it('lish create writes out the control characters of the files the backend names', async () => {
 	server.answer({ 'events.subscribe': true, 'lishs.create': { lishID: 'made-id', lishFile: '/out/\u001b[31mmade.lish' } });
 	server.afterRequest(request => {
