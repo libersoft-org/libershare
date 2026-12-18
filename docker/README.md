@@ -7,25 +7,25 @@ This compose setup runs LiberShare as two containers:
 
 Run commands from this `docker/` directory.
 
-## Aktualizace
+## Updating
 
-Server kontroluje dostupnost nové verze na GitHubu. Upozornění ve webu nebo v CLI nemění kontejnery. Před aktualizací zálohujte data a konfiguraci. Z přílohy vydání `LiberShare_X.Y.Z_source.tar.gz` použijte celý zdrojový strom včetně sdíleného kódu a souborů Compose. Zachovejte název projektu, `.env`, `LISH_TOKEN`, UID/GID a všechna původní připojení dat. U relativních cest musí `config`, `storage` a `certs` dál ukazovat na stejné složky.
+The server checks GitHub for a new version. A notice in the web interface or the CLI does not change the containers. Back up your data and configuration before updating. Use the whole source tree from the release attachment `LiberShare_X.Y.Z_source.tar.gz`, including the shared code and the Compose files. Keep the project name, `.env`, `LISH_TOKEN`, UID/GID and all existing data mounts. With relative paths, `config`, `storage` and `certs` must still point to the same folders.
 
-Ve složce `docker` stávajícího projektu spusťte pro instalaci s místními adresáři
+For an installation with local directories, run this in the `docker` folder of the existing project:
 
 ```sh
 docker compose up -d --build
 docker compose ps
 ```
 
-Pokud používáte pojmenované svazky, zachovejte oba soubory Compose i názvy svazků v `.env` a spusťte
+If you use named volumes, keep both Compose files and the volume names in `.env`, and run:
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.named-volumes.yml up -d --build
 docker compose -f docker-compose.yml -f docker-compose.named-volumes.yml ps
 ```
 
-Ověřte dostupnost webu, číslo verze serveru a vlastní data. Při návratu k původnímu sestavení zachovejte zálohu. Nepoužívejte `down --volumes`.
+Check that the web interface is reachable, then check the server version and your data. Keep the backup in case you go back to the previous build. Do not use `down --volumes`.
 
 ## Defaults
 

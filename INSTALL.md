@@ -80,7 +80,7 @@ Download and install:
 - [**Docker Desktop**](https://www.docker.com/products/docker-desktop/) (needed only for Linux builds)
 - [**Rust**](https://rustup.rs/) (includes cargo and MSVC build tools)
 - [**ImageMagick**](https://imagemagick.org/script/download.php#windows) (add to PATH)
-- [**7-Zip**](https://www.7-zip.org/) pro kontrolu obsahu MSI a NSIS. Zpřístupněte `7z.exe` v `PATH` nebo použijte výchozí instalační složku.
+- [**7-Zip**](https://www.7-zip.org/) to verify the contents of the MSI and NSIS installers. Put `7z.exe` on `PATH` or keep the default installation folder.
 - [**Microsoft Visual Studio C++ Build Tools**](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 
 Then install Tauri CLI:
@@ -125,30 +125,30 @@ The NSIS installer (.exe) includes a language selector dialog, license agreement
 
 Changing the host's network settings from the app needs the signed network helper, which only elevates from an administrator-owned directory. The installers therefore install for all users under Program Files, and the portable .zip keeps network settings read-only. Signed installers are produced by `build.bat` with `WINDOWS_CERTIFICATE_THUMBPRINT` set, or by `build.sh` with `WINDOWS_CERTIFICATE_PFX` and `WINDOWS_CERTIFICATE_PASSWORD` set (the file is mounted into the build container).
 
-#### Kontrola aktualizací
+#### Checking for updates
 
-Vydaná aplikace se po načtení nastavení zeptá GitHubu na novou verzi. Výsledek si pamatuje 24 hodin. V nastavení systému můžete tuto volbu vypnout. Tlačítko **Zkontrolovat nyní** v okně s informacemi o aplikaci funguje i potom. Kontrola nestahuje instalační balíček.
+A released build asks GitHub for the latest version once its settings are loaded and remembers the answer for 24 hours. You can turn this off in the system settings. The **Check now** button on the About screen works either way. A check never downloads an installer.
 
-- V oficiální instalaci pro Windows (NSIS a MSI), aplikaci pro macOS mimo připojený obraz disku a podporovaných balíčcích Linuxu (DEB, RPM a zapisovatelný AppImage) potvrďte stažení a instalaci. Nejdřív dokončete důležité přenosy. Aplikace ověří podpis, název a verzi souboru, ukončí backend a předá instalaci systému. Po spuštění zkontroluje i verzi backendu. Jestli po odmítnutí oprávnění zůstane aplikace zavřená, spusťte ji ručně.
-- Přenosnou verzi pro Windows nebo Linux ukončete a nový ZIP rozbalte do jiné složky. Pacman a spravované instalace aktualizujte přes správce balíčků. Pro správu mimo aplikaci ji spouštějte s `--no-self-update`. Kiosk tento přepínač už používá.
-- Web a interaktivní CLI čtou výsledek od připojeného serveru. Ruční příkaz je `update.check`. Volba `system.updateCheck` platí pro celý server. [Postup pro Docker](docker/README.md#aktualizace) zachovává data a nastavení.
+- In an official Windows installation (NSIS or MSI), a macOS app that does not run from a mounted disk image, and the supported Linux packages (DEB, RPM and a writable AppImage), confirm the download and installation in the app. Finish important transfers first. The app verifies the signature, file name and version of the package, stops the backend and hands the installation over to the system. After the restart it also checks the backend version. If the app stays closed after you decline the permission prompt, start it manually.
+- For the portable Windows or Linux version, quit the app and extract the new ZIP into a different folder. Update pacman and other managed installations through the package manager. If something else manages the installation, start the app with `--no-self-update`. The kiosk setup already uses this switch.
+- The web interface and the interactive CLI read the result from the server they are connected to. The manual command is `update.check`. The `system.updateCheck` setting applies to the whole server. The [Docker procedure](docker/README.md#updating) keeps data and settings.
 
-#### Sestavení a vydání podle tagu
+#### Building and releasing from a tag
 
-Každý push do `main` vytvoří dočasné balíčky v CI. Vývojové sestavení má kontroly aktualizací vypnuté. První stabilní vydání musí mít tag `v0.0.1`. Pro další vydání použijte vyšší verzi ve tvaru `vX.Y.Z`. Tag vždy vytvořte na commitu z `main`, u kterého prošla poslední kontrola CI. Každé číslo zapisujte bez úvodních nul. Nejvyšší povolená verze je `255.255.65535`. Workflow odmítne verzi `0.0.0`, předběžnou verzi i návrat na starší vydání. Číslo verze zapíše do čisté pracovní kopie před sestavením. Pro vlastní sestavení použijte přílohu `LiberShare_X.Y.Z_source.tar.gz`, která obsahuje i původní SHA commitu. Takové sestavení na vydání pouze upozorňuje.
+Every push to `main` builds temporary packages in CI. Update checks are off in development builds. The first stable release must be tagged `v0.0.1`. Later releases use a higher version in the form `vX.Y.Z`. Always create the tag on a commit from `main` whose latest CI run passed. Write each number without leading zeros. The highest allowed version is `255.255.65535`. The workflow rejects version `0.0.0`, pre-release versions and a return to an older release. It writes the version number into a clean checkout before the build. To build a release yourself, use the `LiberShare_X.Y.Z_source.tar.gz` attachment, which also records the SHA of the original commit. Such a build only notifies about new releases.
 
-Před prvním vydáním správce ochrání tagy `v*` proti přepsání a smazání. V GitHub Actions nastaví následující prostředí a omezí produkční prostředí na chráněné tagy. Soukromé klíče patří pouze do tajných hodnot příslušného prostředí.
+Before the first release, a maintainer protects `v*` tags against being overwritten or deleted, creates the following environments in GitHub Actions and restricts the production environments to protected tags. Private keys belong only in the secrets of their environment.
 
-| Prostředí | Příprava |
+| Environment | Setup |
 | --- | --- |
-| `windows-signing` | `WINDOWS_PFX_BASE64`, `WINDOWS_PFX_PASSWORD` pro podpis Windows |
-| `macos-signing` | `APPLE_P12_BASE64`, `APPLE_P12_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` pro podpis a ověření u Applu |
-| `updater-signing`, `updater-test` | V každém vlastní pár klíčů Tauri. Tajné hodnoty `TAURI_SIGNING_PRIVATE_KEY` a `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Odpovídající veřejné klíče v proměnných repozitáře `UPDATER_PUBLIC_KEY` a `UPDATER_TEST_PUBLIC_KEY`. |
-| `release-draft`, `release-approval` | V druhém prostředí nastavte povinné schválení. Zkontrolujte ID návrhu a otisk všech příloh v kroku `upload`. Při schválení vložte do komentáře přesně zobrazené `ID-otisk`. |
+| `windows-signing` | `WINDOWS_PFX_BASE64`, `WINDOWS_PFX_PASSWORD` for Windows code signing |
+| `macos-signing` | `APPLE_P12_BASE64`, `APPLE_P12_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` for signing and notarization |
+| `updater-signing`, `updater-test` | A separate Tauri key pair in each. Secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The matching public keys go into the repository variables `UPDATER_PUBLIC_KEY` and `UPDATER_TEST_PUBLIC_KEY`. |
+| `release-draft`, `release-approval` | Require a reviewer for the second one. Check the draft ID and the digest of all attachments printed by the `upload` job. When approving, paste the displayed `ID-digest` exactly into the review comment. |
 
-Ruční běh `Release` z větve `main` připraví dvě testovací verze nad zadanými SHA. Výchozí dvojice je `v0.0.1` a `v0.0.2`. Ruční běh vyžaduje samostatnou HTTPS adresu `UPDATER_TEST_FEED` končící na `/latest.json`. Nic nezveřejní. Pro zkoušku nainstalujte A v izolovaném systému. Na testovací adresu umístěte obsah složky `files` ze sady B. V A potvrďte instalaci, ověřte restart, verzi aplikace i backendu a zachování dat. Zopakujte se změněným balíčkem a ověřte, že se instalátor nespustí.
+A manual run of `Release` from the `main` branch prepares two test versions from the given SHAs. The default pair is `v0.0.1` and `v0.0.2`. It needs a separate HTTPS address in the repository variable `UPDATER_TEST_FEED` that ends with `/latest.json`, and it publishes nothing. To test, install A on an isolated system and put the contents of the `files` folder of set B at the test address. Confirm the installation in A, then check the restart, the app and backend versions and that the data was kept. Repeat with a modified package and check that the installer does not start.
 
-Při výpadku nahrávání opakujte jen neúspěšné úlohy původního běhu. Workflow zkontroluje již nahrané soubory a doplní chybějící. Při neshodě, nedokončené příloze nebo zániku původních podkladů musí návrh prověřit správce. Opravu zveřejněné verze vydejte pod vyšším tagem.
+If an upload fails, re-run only the failed jobs of the original run. The workflow checks the files that are already uploaded and adds the missing ones. On a mismatch, an unfinished attachment or lost build outputs, a maintainer has to inspect the draft. Fix a published version by releasing a higher tag.
 
 #### Build compatibility matrix
 
