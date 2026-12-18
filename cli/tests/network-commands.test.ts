@@ -1,0 +1,154 @@
+import { expect, it } from 'bun:test';
+import { standIn } from './stand-in.ts';
+
+/** The `network` commands: what each asks the backend for and what it prints. */
+
+const server = standIn();
+const PEER = '/ip4/192.0.2.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
+const SECOND_PEER = '/dns4/bootstrap.example.com/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
+const LAB = { networkID: '11110000-0000-4000-8000-000000000001', name: 'Lab', description: 'Lab machines', bootstrapPeers: [PEER, SECOND_PEER], created: '2026-02-01T09:00:00.000Z', enabled: true, peerID: '12D3KooWNode', addresses: ['/ip4/192.0.2.1/tcp/9090'], connected: 4, connectedPeers: ['a', 'b', 'c', 'd'], peersInStore: 12 };
+const HOME = { networkID: '11220000-0000-4000-8000-000000000002', name: 'Home', description: '', bootstrapPeers: [PEER], created: '2026-02-02T09:00:00.000Z', enabled: false };
+const NETWORKS = [LAB, HOME];
+const APPLIED = { success: true, stored: true, applied: true, transitioned: true, joined: true };
+
+it('network list prints a table of the networks', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS });
+	const { code, out } = await server.run('network', 'list');
+	expect(out.trimEnd().split('\n')).toEqual(['ID                                    NAME  STATE     PEERS  BOOTSTRAP', '11110000-0000-4000-8000-000000000001  Lab   enabled   4      2', '11220000-0000-4000-8000-000000000002  Home  disabled  -      1']);
+	expect(code).toBe(0);
+});
+
+it('network list says so when there is none, and --json prints what the backend answered', async () => {
+	server.answer({ 'lishnets.infoAll': [] });
+	expect((await server.run('network', 'list')).out.trim()).toBe('No networks.');
+	server.answer({ 'lishnets.infoAll': NETWORKS });
+	expect(JSON.parse((await server.run('network', 'list', '--json')).out)).toEqual(NETWORKS);
+});
+
+it('network show describes one network, named by the start of its ID', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS });
+	const { code, out } = await server.run('network', 'show', '1111');
+	expect(out.trimEnd().split('\n')).toEqual(['ID:              11110000-0000-4000-8000-000000000001', 'Name:            Lab', 'Description:     Lab machines', 'Created:         2026-02-01T09:00:00.000Z', 'State:           enabled', 'Connected peers: 4', 'Peers in store:  12', `Bootstrap peers: ${PEER}`, `                 ${SECOND_PEER}`]);
+	expect(code).toBe(0);
+});
+
+it('network show leaves out what a network that is off does not have', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS });
+	const { out } = await server.run('network', 'show', HOME.networkID);
+	expect(out.trimEnd().split('\n')).toEqual(['ID:              11220000-0000-4000-8000-000000000002', 'Name:            Home', 'Created:         2026-02-02T09:00:00.000Z', 'State:           disabled', `Bootstrap peers: ${PEER}`]);
+});
+
+it('refuses the start of an ID that several networks share, and fails for one that none has', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS });
+	const shared = await server.run('network', 'show', '11');
+	expect(shared.err.trim()).toBe(`Error: 2 networks have an ID that starts with 11: ${LAB.networkID}, ${HOME.networkID}`);
+	expect(shared.code).toBe(1);
+	const none = await server.run('network', 'show', '99');
+	expect(none.err.trim()).toBe('Error: No network with the ID 99');
+	expect(none.code).toBe(1);
+});
+
+it('network import has the backend read the file and joins the networks it holds', async () => {
+	server.answer({ 'lishnets.importFromFile': { stored: true, applied: true, transitioned: true, value: [LAB, HOME], items: [{ networkID: LAB.networkID, stored: true, applied: true, transitioned: true, value: null }] } });
+	const { code, out } = await server.run('network', 'import', '/nets/lab.lishnet');
+	expect(server.sent('lishnets.importFromFile')[0]!.params).toEqual({ path: '/nets/lab.lishnet', enabled: true, detailed: true });
+	expect(out.trimEnd().split('\n')).toEqual([`Imported: Lab (${LAB.networkID})`, `Imported: Home (${HOME.networkID})`]);
+	expect(code).toBe(0);
+	await server.run('network', 'import', 'lab.lishnet', '--disabled');
+	expect(server.sent('lishnets.importFromFile')[1]!.params).toEqual({ path: 'lab.lishnet', enabled: false, detailed: true });
+});
+
+it('network import fails when the running node did not apply a network', async () => {
+	server.answer({ 'lishnets.importFromFile': { stored: true, applied: false, transitioned: false, value: [LAB, HOME], items: [{ networkID: HOME.networkID, stored: true, applied: false, transitioned: false, value: null }] } });
+	const { code, out, err } = await server.run('network', 'import', 'lab.lishnet');
+	expect(out.trim()).toBe(`Imported: Lab (${LAB.networkID})`);
+	expect(err.trim()).toBe(`Error: Saved, but the running node has not applied it yet: Home (${HOME.networkID})`);
+	expect(code).toBe(1);
+});
+
+it('network import says when an older backend did not tell whether it applied the networks', async () => {
+	server.answer({ 'lishnets.importFromFile': [LAB] });
+	const { code, out } = await server.run('network', 'import', 'lab.lishnet');
+	expect(out.trim()).toBe(`Imported: Lab (${LAB.networkID}); the backend did not report whether the running node applied it`);
+	expect(code).toBe(0);
+});
+
+it('network export has the backend write the network file', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.exportToFile': { success: true } });
+	const { code, out } = await server.run('network', 'export', '1111', '/nets/lab.lishnet', '--minify', '--compress');
+	expect(server.sent('lishnets.exportToFile')[0]!.params).toEqual({ networkID: LAB.networkID, filePath: '/nets/lab.lishnet', minifyJSON: true, compress: true });
+	expect(out.trim()).toBe('Written: /nets/lab.lishnet');
+	expect(code).toBe(0);
+});
+
+it('network enable and disable ask the backend and report what it applied', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': APPLIED });
+	const enabled = await server.run('network', 'enable', '1122');
+	const disabled = await server.run('network', 'disable', '1111');
+	expect(server.sent('lishnets.setEnabled').map(request => request.params)).toEqual([
+		{ networkID: HOME.networkID, enabled: true },
+		{ networkID: LAB.networkID, enabled: false },
+	]);
+	expect(enabled.out.trim()).toBe(`Network enabled: ${HOME.networkID}`);
+	expect(disabled.out.trim()).toBe(`Network disabled: ${LAB.networkID}`);
+	expect([enabled.code, disabled.code]).toEqual([0, 0]);
+});
+
+it('network enable fails when the change was saved but not applied, or not confirmed', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': { ...APPLIED, applied: false } });
+	const saved = await server.run('network', 'enable', HOME.networkID);
+	expect(saved.err.trim()).toBe(`Error: Saved as enabled, but the running node has not applied it yet: ${HOME.networkID}`);
+	expect(saved.code).toBe(1);
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': { success: false, applied: false } });
+	const unconfirmed = await server.run('network', 'enable', HOME.networkID);
+	expect(unconfirmed.err.trim()).toBe(`Error: The backend did not confirm the change of ${HOME.networkID}`);
+	expect(unconfirmed.code).toBe(1);
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': { ...APPLIED, stored: false } });
+	const missing = await server.run('network', 'enable', HOME.networkID);
+	expect(missing.err.trim()).toBe(`Error: No network with the ID ${HOME.networkID}`);
+});
+
+it('network delete wants the whole ID and reports what the backend did', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.delete': { stored: true, applied: true, transitioned: true, value: true } });
+	const partial = await server.run('network', 'delete', '1111');
+	expect(partial.err.trim()).toBe(`Error: Give the whole ID to delete a network: ${LAB.networkID}`);
+	expect(server.sent('lishnets.delete')).toHaveLength(0);
+	const { code, out } = await server.run('network', 'delete', LAB.networkID);
+	expect(server.sent('lishnets.delete')[0]!.params).toEqual({ networkID: LAB.networkID, detailed: true });
+	expect(out.trim()).toBe(`Network deleted: ${LAB.networkID} (Lab)`);
+	expect(code).toBe(0);
+});
+
+it('network delete fails when nothing was deleted or the node did not apply it', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.delete': { stored: false, applied: false, transitioned: false, value: false } });
+	expect((await server.run('network', 'delete', LAB.networkID)).err.trim()).toBe(`Error: No network with the ID ${LAB.networkID}`);
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.delete': { stored: true, applied: false, transitioned: false, value: true } });
+	const saved = await server.run('network', 'delete', LAB.networkID);
+	expect(saved.err.trim()).toBe(`Error: Saved as deleted, but the running node has not applied it yet: ${LAB.networkID}`);
+	expect(saved.code).toBe(1);
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.delete': false });
+	expect((await server.run('network', 'delete', LAB.networkID)).err.trim()).toBe(`Error: No network with the ID ${LAB.networkID}`);
+});
+
+it('network peers lists the connected peers, of every network or of one', async () => {
+	const peers = [
+		{
+			peerID: '12D3KooWFirst',
+			networks: [
+				{ networkID: LAB.networkID, networkName: 'Lab' },
+				{ networkID: HOME.networkID, networkName: 'Home' },
+			],
+			direct: 1,
+			relay: 0,
+		},
+		{ peerID: '12D3KooWSecond', networks: [{ networkID: LAB.networkID, networkName: 'Lab' }], direct: 0, relay: 2 },
+	];
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.getPeers': peers });
+	const { out } = await server.run('network', 'peers');
+	expect(out.trimEnd().split('\n')).toEqual(['PEER            DIRECT  RELAY  NETWORKS', '12D3KooWFirst   1       0      Lab, Home', '12D3KooWSecond  0       2      Lab']);
+	expect(server.sent('lishnets.getPeers')[0]!.params).toEqual({});
+	await server.run('network', 'peers', '1111');
+	expect(server.sent('lishnets.getPeers')[1]!.params).toEqual({ networkID: LAB.networkID });
+	server.answer({ 'lishnets.getPeers': [] });
+	expect((await server.run('network', 'peers')).out.trim()).toBe('No peers connected.');
+});
