@@ -162,6 +162,41 @@ it('cli: reports a message it cannot read and stays at the prompt', async () => 
 	expect(cli.output()).not.toContain('SyntaxError');
 }, 30_000);
 
+const FS_INFO = { platform: 'test-platform', separator: '/', home: '/home/test', roots: ['/'] };
+
+it('cli: prints the answers still on their way when the input ends', async () => {
+	onRequest = (ws, request) => void setTimeout(() => answer(ws, request, FS_INFO), 300);
+	// Typed ahead and closed, as a pipe does: the answer arrives after the input has ended.
+	const cli = start(CLI, ['--url', url]);
+	cli.send('fs.info');
+	expect(await cli.exit()).toBe(0);
+	expect(cli.output()).toContain('Platform: test-platform');
+	expect(cli.output()).not.toContain('Waiting for');
+}, 30_000);
+
+it('cli: lets quit wait for a running command and runs nothing typed after it', async () => {
+	onRequest = (ws, request) => void setTimeout(() => answer(ws, request, FS_INFO), 300);
+	const cli = start(CLI, ['--url', url]);
+	// In one piece, as a pipe delivers a script: the reader has the last line before it acts on quit.
+	cli.send('fs.info\nquit\nlishs.list');
+	expect(await cli.exit()).toBe(0);
+	// The farewell comes last, after what was still running.
+	await cli.waitFor('Platform: test-platform');
+	await cli.waitFor('Bye!');
+	expect(sent('lishs.list')).toEqual([]);
+}, 30_000);
+
+it('cli: waits no longer than the limit of a command for its answer after the input ended', async () => {
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '1500']);
+	cli.send('lishnets.list');
+	const started = performance.now();
+	expect(await cli.exit()).toBe(0);
+	expect(performance.now() - started).toBeLessThan(10_000);
+	expect(cli.output()).toContain('lishnets.list got no answer for 1500 ms');
+	// Said once the wait has become noticeable, with the way out.
+	expect(cli.output()).toContain('Waiting for 1 running command; press Ctrl+C to leave now.');
+}, 30_000);
+
 it('cli: sends datasets.import the path the user meant', async () => {
 	onRequest = (ws, request) => answer(ws, request, { lishID: 'test-item' });
 	const cli = start(CLI, ['--url', url], { cwd: fixture, home: fixture });

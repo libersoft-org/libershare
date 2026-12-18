@@ -150,7 +150,11 @@ async function main(): Promise<void> {
 
 	console.log('Type "help" for commands\n');
 
-	rl.on('line', async (line: string) => {
+	/** Commands that have not ended yet. Whoever ends the session waits for them, so that commands from a pipe get their answers. */
+	const running = new Set<Promise<void>>();
+	let saidQuit = false;
+
+	async function run(line: string): Promise<void> {
 		const text = line.trim();
 		const parts = text.split(/\s+/);
 		const command = parts[0];
@@ -459,10 +463,8 @@ async function main(): Promise<void> {
 				case 'quit':
 				case 'exit':
 				case 'q': {
-					console.log('Bye!');
-					client.close();
+					saidQuit = true;
 					rl.close();
-					process.exit(0);
 					break;
 				}
 
@@ -472,9 +474,20 @@ async function main(): Promise<void> {
 		} catch (error: any) {
 			console.log(`✗ Error: ${error.message}`);
 		}
+	}
+
+	rl.on('line', (line: string) => {
+		const command = run(line);
+		running.add(command);
+		void command.finally(() => running.delete(command));
 	});
 
-	rl.on('close', () => {
+	rl.on('close', async () => {
+		// Every command has a limit, so this wait ends. A quick answer needs no notice.
+		const notice = setTimeout(() => console.error(`Waiting for ${running.size} running command${running.size === 1 ? '' : 's'}; press Ctrl+C to leave now.`), 1_000);
+		await Promise.allSettled([...running]);
+		clearTimeout(notice);
+		if (saidQuit) console.log('Bye!');
 		client.close();
 		process.exit(0);
 	});
