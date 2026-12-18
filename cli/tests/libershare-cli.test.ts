@@ -178,7 +178,8 @@ it('names the address it could not reach when the address was not typed', async 
 
 it('refuses an address it cannot read', async () => {
 	const { code, err } = await server.bare(['--url', 'not an address', 'lish', 'list']);
-	expect(err).toContain('Invalid --url');
+	// The whole of it: this failure has no advice, and no empty line stands in for one.
+	expect(err).toBe('Invalid --url: the URL cannot be parsed\n');
 	expect(code).toBe(1);
 });
 
