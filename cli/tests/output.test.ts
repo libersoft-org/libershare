@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { fields, percent, size, table } from '../output.ts';
+import { clean, fields, percent, size, table } from '../output.ts';
 
 /** The helpers every command prints through. */
 
@@ -38,4 +38,29 @@ it('size writes zero the way it writes every other size', () => {
 
 it('percent rounds down, so that 100% means all of it', () => {
 	expect([percent(0, 20), percent(8, 20), percent(1999, 2000), percent(2000, 2000), percent(0, 0)]).toEqual(['0%', '40%', '99%', '100%', '-']);
+});
+
+it('clean writes out the characters that would steer a terminal or reorder the text', () => {
+	expect(clean('plain text, háčky a čárky, 日本')).toBe('plain text, háčky a čárky, 日本');
+	expect(clean('a\u001b[31mb\nc\td\u0000e\u007ff\u009bg')).toBe('a\\x1b[31mb\\x0ac\\x09d\\x00e\\x7ff\\x9bg');
+	expect(clean('exe\u202etxt.\u2066x\u200f')).toBe('exe\\u202etxt.\\u2066x\\u200f');
+	expect(clean(clean('a\u001bb'))).toBe('a\\x1bb');
+});
+
+it('table and fields clean their cells before they measure them', () => {
+	expect(
+		table(
+			['NAME', 'SIZE'],
+			[
+				['a\nb', '1 B'],
+				['long name', '2 B'],
+			]
+		)
+	).toEqual(['NAME       SIZE', 'a\\x0ab     1 B', 'long name  2 B']);
+	expect(
+		fields([
+			['Name', 'a\u001bb'],
+			['Peers', ['one\ntwo']],
+		])
+	).toEqual(['Name:  a\\x1bb', 'Peers: one\\x0atwo']);
 });

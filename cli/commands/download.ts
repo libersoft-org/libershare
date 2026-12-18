@@ -1,6 +1,6 @@
 import type { ILISHListResult, ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
-import { fields, percent, size, table } from '../output.ts';
+import { clean, fields, percent, size, table } from '../output.ts';
 import { ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
@@ -66,7 +66,7 @@ async function listen({ api, client }: Connection): Promise<Reports> {
 
 /** How a LISH is called in the lines about its download: by name when it has one, with the start of its ID. */
 function labelOf(lish: Pick<ILISHSummary, 'id' | 'name'>): string {
-	return lish.name ? `${lish.name} (${lish.id.slice(0, 8)})` : lish.id.slice(0, 8);
+	return clean(lish.name ? `${lish.name} (${lish.id.slice(0, 8)})` : lish.id.slice(0, 8));
 }
 
 /** What the help says about leaving a watch. */
@@ -104,7 +104,8 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
  */
 async function follow(reports: Reports, list: ILISHListResult, only: string | undefined, json: boolean): Promise<number> {
 	const labels = new Map(list.items.map(lish => [lish.id, labelOf(lish)]));
-	const say = (lishID: string, text: string): void => console.log(`${labels.get(lishID) ?? lishID.slice(0, 8)}: ${text}`);
+	// The detail of an error is a path or a message the backend took from elsewhere.
+	const say = (lishID: string, text: string): void => console.log(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(text)}`);
 	const enabled = new Set(list.downloadEnabled);
 	const following = new Set(only !== undefined ? [only] : list.items.filter(lish => !isComplete(lish) && enabled.has(lish.id)).map(lish => lish.id));
 	if (only === undefined && following.size === 0) {

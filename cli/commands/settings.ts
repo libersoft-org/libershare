@@ -30,7 +30,7 @@ const get: Command = {
 		const value = await api.settings.get<unknown>(path);
 		// A setting can hold null; one that is not there comes back as nothing at all.
 		if (value === undefined) throw new Error(`No setting ${path}`);
-		invocation.show(value, value => (typeof value === 'string' ? value : JSON.stringify(value, null, 2)));
+		invocation.show(value, value => (typeof value === 'string' ? value : JSON.stringify(value, null, 2).split('\n')));
 	},
 };
 

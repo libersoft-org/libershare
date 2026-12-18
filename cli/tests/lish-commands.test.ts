@@ -260,3 +260,25 @@ it('lish list refuses a sort field that is only a name every object knows', asyn
 	expect(server.handshakes).toHaveLength(0);
 	expect(code).toBe(1);
 });
+
+it('prints the name of a LISH without letting it steer the terminal', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...FILM, name: 'Film\u001b[2J\nbbbb2222  Fake\u202e' }] } });
+	const { out } = await server.run('lish', 'list');
+	const lines = out.trimEnd().split('\n');
+	expect(lines).toHaveLength(2);
+	expect(lines[1]).toContain('Film\\x1b[2J\\x0abbbb2222  Fake\\u202e  1.5 GB');
+	expect(out).not.toMatch(/[\u001b\u202e]/);
+});
+
+it('prints an error of the backend without letting its detail steer the terminal', async () => {
+	server.answer({ 'lishs.list': new Failure('IO_NOT_FOUND', '/data/\u001b[31mred\nError: forged') });
+	const { err } = await server.run('lish', 'list');
+	expect(err.trim()).toBe('Error: IO_NOT_FOUND: /data/\\x1b[31mred\\x0aError: forged');
+});
+
+it('names the publisher of a LISH that was not added without letting it steer the terminal', async () => {
+	const detail = JSON.stringify({ checks: { signed: true, signatureValid: false }, token: 'offer-token', publisher: '12D3\u001b[1mKoo\nW' });
+	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('LISH_INVALID_SIGNATURE', detail), 'lishs.answerUnverified': { success: true } });
+	const { err } = await server.run('lish', 'import', '/lish/film.lish');
+	expect(err.trim().split('\n')).toEqual(['Error: Not added: the signature does not match: the content changed after signing, or 12D3\\x1b[1mKoo\\x0aW did not sign it', 'To add it anyway, repeat the command with --accept-unverified.']);
+});

@@ -48,7 +48,7 @@ export interface Invocation {
 	readonly json: boolean;
 	/**
 	 * Print the outcome: with `--json` the data as the backend sent it, otherwise the lines `text`
-	 * makes of it.
+	 * makes of it. A string is one line: what would break it or steer the terminal is written out.
 	 */
 	show<T>(data: T, text: (data: T) => string | readonly string[]): void;
 }

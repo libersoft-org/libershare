@@ -3,6 +3,7 @@ import { API, DEFAULT_API_URL, productVersion } from '@shared';
 import { APIClient, CONNECT_HINT, redactTokens } from './api-client.ts';
 import { commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions } from './command.ts';
 import { ENTRIES } from './commands.ts';
+import { clean, cleanLines } from './output.ts';
 
 /** A failure with a message that is complete as it stands: no "Error:" in front of it. */
 class Plain extends Error {}
@@ -69,7 +70,8 @@ async function runCommand(command: Command, path: string, words: readonly string
 		show: (data, text) => {
 			if (tool.json) return console.log(JSON.stringify(data, null, 2));
 			const lines = text(data);
-			console.log(typeof lines === 'string' ? lines : lines.join('\n'));
+			// What the backend keeps was written by others; JSON escapes it, a line of text is cleaned here.
+			console.log((typeof lines === 'string' ? [lines] : lines).map(clean).join('\n'));
 		},
 	};
 	try {
@@ -149,13 +151,14 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		return await (isProgram(command) ? startProgram(command, path, words.slice(next + 1), tool) : runCommand(command, path, words.slice(next + 1), tool));
 	} catch (error) {
 		if (error instanceof Refusal) {
-			console.error(`Error: ${error.message}`);
+			console.error(redact(cleanLines(`Error: ${error.message}`), tool));
 			console.error(`See "${[TOOL_NAME, error.helpOf, '--help'].filter(Boolean).join(' ')}".`);
 			return 1;
 		}
 		const code = (error as { code?: unknown }).code;
 		const detail = (error as { detail?: unknown }).detail;
-		const message = typeof code === 'string' && typeof detail === 'string' ? `${code}: ${detail}` : error instanceof Error ? error.message : String(error);
+		// The code and detail of the backend make one line; a message put together here may have more.
+		const message = typeof code === 'string' && typeof detail === 'string' ? clean(`${code}: ${detail}`) : cleanLines(error instanceof Error ? error.message : String(error));
 		console.error(redact(error instanceof Plain ? message : `Error: ${message}`, tool));
 		return 1;
 	}

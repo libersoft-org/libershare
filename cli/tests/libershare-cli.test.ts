@@ -260,3 +260,11 @@ it('says in the help how to give an argument that starts with a dash', async () 
 	const { out } = await server.bare(['--help']);
 	expect(out).toContain('An argument that starts with a dash goes after --.');
 });
+
+it('keeps the token out of the refusal of a command line that repeats it', async () => {
+	const token = 'secret-token-0123456789';
+	const { code, out, err } = await server.bare(['--url', server.url, 'lish', 'list', '--sort', token], { env: { LISH_TOKEN: token } });
+	expect(err).toContain('Invalid --sort');
+	expect(out + err).not.toContain(token);
+	expect(code).toBe(1);
+});

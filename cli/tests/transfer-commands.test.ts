@@ -221,3 +221,10 @@ it('download watch takes a download back in once it is resumed', async () => {
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): paused', 'bbbb3333: complete', 'Archive (bbbb2222): complete']);
 	expect(code).toBe(0);
 });
+
+it('download watch names a LISH without letting its name steer the terminal', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [{ ...ARCHIVE, name: 'Arch\u001b[2Jive' }] } });
+	emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error: 'IO_NOT_FOUND', errorDetail: '/tmp/\u001b[31mx' }]);
+	const { out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trim()).toBe('Arch\\x1b[2Jive (bbbb2222): error IO_NOT_FOUND: /tmp/\\x1b[31mx');
+});
