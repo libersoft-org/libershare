@@ -158,7 +158,8 @@ export function readCommandLine(command: Command, words: readonly string[], tool
 			args.push(...words.slice(i + 1));
 			break;
 		}
-		if (!word.startsWith('-') || word === '-') {
+		// No option starts with a digit, so "-1" is a number: the value of a setting, say.
+		if (!word.startsWith('-') || word === '-' || /^-\.?\d/.test(word)) {
 			args.push(word);
 			continue;
 		}
@@ -192,7 +193,7 @@ function optionRows(options: readonly OptionSpec[]): [string, string][] {
 
 /** The help of the tool: every command and every option of the tool. */
 export function toolHelp(entries: readonly Entry[], version: string): string {
-	return [`${TOOL_NAME} ${version} - command-line client of a running LiberShare backend`, '', `Usage: ${TOOL_NAME} [options] <command> [arguments]`, '', 'Commands:', ...listing([...entries.map(entry => [entry.name, entry.summary] as const), ['help', 'Show the help of a command']]), '', 'Options:', ...listing(optionRows(TOOL_OPTIONS)), '', 'The API token is read from LISH_TOKEN.', `Run "${TOOL_NAME} <command> --help" for what a command takes.`].join('\n');
+	return [`${TOOL_NAME} ${version} - command-line client of a running LiberShare backend`, '', `Usage: ${TOOL_NAME} [options] <command> [arguments]`, '', 'Commands:', ...listing([...entries.map(entry => [entry.name, entry.summary] as const), ['help', 'Show the help of a command']]), '', 'Options:', ...listing(optionRows(TOOL_OPTIONS)), '', 'The API token is read from LISH_TOKEN.', 'An argument that starts with a dash goes after --.', `Run "${TOOL_NAME} <command> --help" for what a command takes.`].join('\n');
 }
 
 /** The help of a group: its commands. */

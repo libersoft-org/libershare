@@ -102,3 +102,10 @@ it('call reports an error of the backend and fails', async () => {
 	expect(out).toBe('');
 	expect(code).toBe(1);
 });
+
+it('settings set takes a negative number as the value, not as an option', async () => {
+	server.answer({ 'settings.set': true });
+	const { code } = await server.run('settings', 'set', 'network.maxUploadSpeed', '-1');
+	expect(server.sent('settings.set')[0]!.params).toEqual({ path: 'network.maxUploadSpeed', value: -1 });
+	expect(code).toBe(0);
+});

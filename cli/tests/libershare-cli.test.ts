@@ -255,3 +255,8 @@ it('shows the version when --version follows a command', async () => {
 	expect(code).toBe(0);
 	expect(server.handshakes).toHaveLength(0);
 });
+
+it('says in the help how to give an argument that starts with a dash', async () => {
+	const { out } = await server.bare(['--help']);
+	expect(out).toContain('An argument that starts with a dash goes after --.');
+});
