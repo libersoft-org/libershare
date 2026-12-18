@@ -24,6 +24,28 @@ on:
       full:
         type: boolean
         default: true
+    # A called workflow sees only the secrets its caller passes, environment secrets included.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+      WINDOWS_PFX_BASE64:
+        required: false
+      WINDOWS_PFX_PASSWORD:
+        required: false
+      APPLE_P12_BASE64:
+        required: false
+      APPLE_P12_PASSWORD:
+        required: false
+      APPLE_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
     outputs:
       digest:
         value: ${{ jobs.sign.outputs.digest }}
