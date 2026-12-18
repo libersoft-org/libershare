@@ -1,4 +1,11 @@
 import { formatBytes, type ILISHNetwork } from '@shared';
+
+/**
+ * Characters a file name cannot hold on at least one of the systems a network file travels
+ * between. On Windows a colon would write into a stream of another, empty-looking file.
+ */
+const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
+
 interface IArgs {
 	name?: string;
 	description?: string;
@@ -16,7 +23,8 @@ function showHelp(): void {
 	console.log('  --output <path>          Output network file (optional, default: [NAME].lishnet)');
 	console.log('                           Supports placeholders: [UUID], [NAME]');
 	console.log('                           [UUID] will be replaced with network UUID');
-	console.log('                           [NAME] will be replaced with network name');
+	console.log('                           [NAME] will be replaced with network name,');
+	console.log('                           with _ for each character a file name cannot hold');
 	console.log('  --help                   Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
@@ -96,7 +104,8 @@ async function main(): Promise<void> {
 	const defaultOutput = '[NAME].lishnet';
 	const outputTemplate = args.output || defaultOutput;
 	const networkID = globalThis.crypto.randomUUID();
-	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, name);
+	// A function, not the name itself: as a replacement text, "$&" and its like in a name are commands.
+	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, () => name.replace(NOT_IN_FILE_NAME, '_'));
 	if (outputTemplate.includes('[NAME]') && !name) {
 		console.error('Error: --output contains [NAME] placeholder but --name parameter is not provided');
 		process.exit(1);

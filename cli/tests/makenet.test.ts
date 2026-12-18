@@ -54,6 +54,33 @@ it('fills the ID and the name of the network into --output', async () => {
 	expect(left[0]).toBe(`net-${id}-Lab-Lab.lishnet`);
 });
 
+it('takes a dollar sign in the name as it is', async () => {
+	// The name goes into the file name by a replacement, which reads "$&" and its like as commands.
+	const name = 'Cash $& and $$ club';
+	const { code, dir, left } = await makenet('--name', name, '--bootstrap', PEER);
+	expect(code).toBe(0);
+	expect(left).toEqual([`${name}.lishnet`]);
+	expect(written(dir, left[0]!)['name']).toBe(name);
+});
+
+it('names the file without the characters a file name cannot hold', async () => {
+	// As typed, "/" would start a directory, "?" stops the write on Windows, and ":" writes
+	// there into a stream of a file called "Lab" that shows up empty.
+	const name = 'Lab: one/two\\three? <a|b> "c" *';
+	const { code, output, dir, left } = await makenet('--name', name, '--bootstrap', PEER);
+	expect(output).toContain(CREATED);
+	expect(code).toBe(0);
+	expect(left).toEqual(['Lab_ one_two_three_ _a_b_ _c_ _.lishnet']);
+	expect(written(dir, left[0]!)['name']).toBe(name);
+});
+
+it('leaves a path given in --output as it is', async () => {
+	const { code, dir, left } = await makenet('--name', 'Lab: one', '--bootstrap', PEER, '--output', 'nets/[NAME].lishnet');
+	expect(code).toBe(0);
+	expect(left).toEqual(['nets']);
+	expect(readdirSync(join(dir, 'nets'))).toEqual(['Lab_ one.lishnet']);
+});
+
 it('refuses to run without a name or without a bootstrap peer', async () => {
 	const unnamed = await makenet('--bootstrap', PEER);
 	expect(unnamed.output).toContain('Error: --name parameter is required');
