@@ -8,7 +8,7 @@ use crate::{
 use futures_util::future::{AbortHandle, Abortable};
 use serde::Serialize;
 use std::{
-	path::PathBuf,
+	path::{Path, PathBuf},
 	sync::Mutex,
 	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -84,6 +84,7 @@ struct Offer {
 #[derive(Default)]
 struct Inner {
 	status: Status,
+	startup: Option<recovery::Startup>,
 	timer: Option<tauri::async_runtime::JoinHandle<()>>,
 	check: Option<AbortHandle>,
 	download: Option<AbortHandle>,
@@ -131,6 +132,7 @@ impl Inner {
 		if self.check.is_some() || self.download.is_some()
 			|| matches!(self.status.state, "stopping" | "installing")
 			|| self.status.recovery == Some("pending")
+			|| (self.status.recovery == Some("failed") && !(manual && self.status.error == Some(Failure::Install)))
 		{
 			return false;
 		}
@@ -146,7 +148,7 @@ impl Inner {
 		})
 	}
 
-	fn consume(&mut self, id: &str) -> Result<Offer, String> {
+	fn consume(&mut self, id: &str, now: Instant) -> Result<Offer, String> {
 		if self.check.is_some() || self.download.is_some() {
 			return Err("UPDATE_BUSY".into());
 		}
@@ -154,7 +156,7 @@ impl Inner {
 			return Err("UPDATE_EXPIRED".into());
 		}
 		let offer = self.offer.take().ok_or("UPDATE_EXPIRED")?;
-		if offer.issued.elapsed() >= DAY {
+		if now.duration_since(offer.issued) >= DAY {
 			self.status.offer_id = None;
 			return Err("UPDATE_EXPIRED".into());
 		}
@@ -223,6 +225,10 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 		}
 		inner.attempt = Some(Instant::now());
 		inner.check = Some(handle.clone());
+		if inner.status.recovery == Some("failed") {
+			inner.status.recovery = None;
+			inner.status.expected_version = None;
+		}
 		inner.offer = None;
 		inner.status.state = "checking";
 		inner.status.offer_id = None;
@@ -288,7 +294,7 @@ pub fn app_update_cancel(app: AppHandle, window: WebviewWindow, offer_id: String
 	Ok(Updates::publish(&app, &mut inner))
 }
 
-async fn download(app: &AppHandle, offer: Offer, id: &str) -> Result<(Update, Vec<u8>), Failure> {
+async fn download(app: &AppHandle, offer: Offer, id: &str) -> Result<manifest::Verified, Failure> {
 	let updates = app.state::<Updates>();
 	let mut last = Instant::now();
 	let data = manifest::bounded_get(
@@ -316,12 +322,17 @@ async fn download(app: &AppHandle, offer: Offer, id: &str) -> Result<(Update, Ve
 		Updates::publish(app, &mut inner);
 	}
 	let exe = tauri::process::current_binary(&app.env()).map_err(|_| Failure::Storage)?;
+	let dir = updates.dir.clone();
+	let app = app.clone();
 	tauri::async_runtime::spawn_blocking(move || {
-		manifest::verify(&offer.update, &offer.filename, &data)?;
 		let required = data.len() as u64 * 2;
+		let verified = manifest::verify(offer.update, &offer.filename, data)?;
 		manifest::space(&std::env::temp_dir(), required)?;
 		manifest::space(exe.parent().ok_or(Failure::Storage)?, required)?;
-		Ok((offer.update, data))
+		tempfile::NamedTempFile::new().map_err(|_| Failure::Storage)?;
+		tempfile::NamedTempFile::new_in(dir).map_err(|_| Failure::Storage)?;
+		manifest::Target::detect(&app).ok_or(Failure::Storage)?;
+		Ok(verified)
 	}).await.map_err(|_| Failure::Invalid)?
 }
 
@@ -339,7 +350,7 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 		if updates.policy.as_ref().and_then(|p| p.target.as_ref()).is_none() {
 			return Err("UPDATE_UNAVAILABLE".into());
 		}
-		let offer = inner.consume(&offer_id)?;
+		let offer = inner.consume(&offer_id, Instant::now())?;
 		inner.download = Some(abort.clone());
 		inner.status.state = "downloading";
 		inner.status.received = 0;
@@ -348,7 +359,7 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 		offer
 	};
 	let result = Abortable::new(download(&app, offer, &offer_id), reg).await;
-	let (update, bytes) = {
+	let verified = {
 		let mut inner = updates.inner.lock().unwrap();
 		if abort.is_aborted() {
 			return Ok(inner.status.clone());
@@ -375,50 +386,60 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 		data
 	};
 	let handle = app.clone();
-	tauri::async_runtime::spawn_blocking(move || install(&handle, bridge, update, bytes))
+	tauri::async_runtime::spawn_blocking(move || install(&handle, bridge, verified))
 		.await.map_err(|_| "UPDATE_FAILED")?;
 	Ok(updates.status())
 }
 
-fn install(app: &AppHandle, bridge: BackendBridge, update: Update, bytes: Vec<u8>) {
+fn install_verified(
+	verified: manifest::Verified,
+	lifecycle: &Lifecycle,
+	dir: &Path,
+	shutdown: impl FnOnce() -> i32,
+	ready: impl FnOnce(),
+	handoff: impl FnOnce(manifest::Verified),
+) -> Result<(), Failure> {
+	if shutdown() != 0 {
+		return Err(Failure::Backend);
+	}
+	recovery::record(dir, verified.version()).map_err(|_| Failure::Storage)?;
+	ready();
+	if lifecycle.handoff() {
+		handoff(verified);
+	}
+	Ok(())
+}
+
+fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified) {
 	let updates = app.state::<Updates>();
 	let lifecycle = app.state::<Lifecycle>();
 	let _ = app.save_window_state(StateFlags::all());
-	let code = bridge.finish_shutdown();
-	if code != 0 || recovery::record(&updates.dir, &update.version).is_err() {
-		let mut inner = updates.inner.lock().unwrap();
-		inner.status.recovery = Some("failed");
-		inner.status.error = Some(if code != 0 { Failure::Backend } else { Failure::Storage });
-		inner.status.state = "error";
-		Updates::publish(app, &mut inner);
-		drop(inner);
-		if lifecycle.relaunch() {
-			app.exit(code);
-		}
-		return;
-	}
-	{
-		let mut inner = updates.inner.lock().unwrap();
-		inner.status.state = "installing";
-		Updates::publish(app, &mut inner);
-	}
 	#[cfg(windows)]
 	let env = app.env();
-	if !lifecycle.handoff() {
-		return;
+	let outcome = install_verified(
+		verified, &lifecycle, &updates.dir,
+		|| bridge.finish_shutdown(),
+		|| {
+			let mut inner = updates.inner.lock().unwrap();
+			inner.status.state = "installing";
+			Updates::publish(app, &mut inner);
+		},
+		|package| {
+			package.install();
+			// Windows may have cleaned up Tauri before returning a UAC error.
+			#[cfg(windows)]
+			tauri::process::restart(&env);
+		},
+	);
+	if let Err(error) = outcome {
+		let mut inner = updates.inner.lock().unwrap();
+		inner.status.recovery = Some("failed");
+		inner.status.error = Some(error);
+		inner.status.state = "error";
+		Updates::publish(app, &mut inner);
 	}
-	// The Windows plugin may clean up Tauri before returning a UAC error.
-	#[cfg(windows)]
-	{
-		let _ = update.install(bytes);
-		tauri::process::restart(&env);
-	}
-	#[cfg(not(windows))]
-	{
-		let _ = update.install(bytes);
-		if lifecycle.relaunch() {
-			app.exit(0);
-		}
+	if lifecycle.relaunch() {
+		app.exit(i32::from(outcome.is_err()));
 	}
 }
 

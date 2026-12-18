@@ -103,7 +103,8 @@ impl Lifecycle {
 	// macOS can send Exit without ExitRequested. Invalidate unfinished work.
 	pub fn finish(&self) -> bool {
 		let mut phase = self.0.lock().unwrap();
-		let relaunch = matches!(*phase, Phase::ReadyToRelaunch | Phase::Leaving(Action::Relaunch));
+		let relaunch = matches!(*phase, Phase::ReadyToRelaunch | Phase::Leaving(Action::Relaunch)
+			| Phase::Requested(Action::Relaunch) | Phase::Draining(Action::Relaunch));
 		*phase = Phase::Done;
 		relaunch
 	}
@@ -157,6 +158,10 @@ mod tests {
 		assert!(flow.claim(Phase::Requested(Action::Relaunch)));
 		assert_eq!(flow.on_request(false, false), Decision::Allow(Action::Relaunch));
 		assert!(flow.finish());
+		let flow = Lifecycle::default();
+		assert!(flow.claim(Phase::Requested(Action::Relaunch)));
+		assert!(flow.finish());
+		assert!(!flow.finish());
 	}
 
 	#[test]

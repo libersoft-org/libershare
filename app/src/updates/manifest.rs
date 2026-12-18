@@ -33,12 +33,15 @@ impl Target {
 		Some(Self { key: format!("{platform}-{arch}-{kind}"), kind })
 	}
 
+	fn allowed(mode: &str, managed: bool) -> bool {
+		matches!(mode, "test" | "release") && !managed
+	}
+
 	pub fn detect(app: &AppHandle) -> Option<Self> {
 		let bundle = std::hint::black_box(tauri::utils::platform::bundle_type());
 		let target = Self::new(std::env::consts::OS, std::env::consts::ARCH, bundle)?;
-		if !matches!(env!("LISH_UPDATE_MODE"), "test" | "release")
-			|| std::env::args_os().any(|a| a == "--no-self-update")
-		{
+		let managed = std::env::args_os().any(|a| a == "--no-self-update");
+		if !Self::allowed(env!("LISH_UPDATE_MODE"), managed) {
 			return None;
 		}
 		if matches!(target.kind, "app" | "appimage") {
@@ -137,7 +140,7 @@ pub async fn bounded_get(
 	url: &Url,
 	limit: usize,
 	timeout: Duration,
-	mut progress: impl FnMut(usize, Option<u64>),
+	progress: impl FnMut(usize, Option<u64>),
 ) -> Result<Vec<u8>, Failure> {
 	if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
 		return Err(Failure::Invalid);
@@ -153,7 +156,15 @@ pub async fn bounded_get(
 		.redirect(reqwest::redirect::Policy::limited(5))
 		.build()
 		.map_err(|_| Failure::Network)?;
-	let mut response = client.get(url.clone()).timeout(timeout).send().await.map_err(|_| Failure::Network)?;
+	let response = client.get(url.clone()).timeout(timeout).send().await.map_err(|_| Failure::Network)?;
+	read_body(response, limit, progress).await
+}
+
+async fn read_body(
+	mut response: reqwest::Response,
+	limit: usize,
+	mut progress: impl FnMut(usize, Option<u64>),
+) -> Result<Vec<u8>, Failure> {
 	if response.status() != reqwest::StatusCode::OK {
 		return Err(Failure::Network);
 	}
@@ -178,8 +189,24 @@ fn append(data: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), Failure>
 	Ok(())
 }
 
-pub fn verify(update: &Update, filename: &str, bytes: &[u8]) -> Result<(), Failure> {
-	update.verify(bytes).map_err(|_| Failure::Invalid)?;
+pub struct Verified {
+	update: Update,
+	bytes: Vec<u8>,
+}
+
+impl Verified {
+	pub fn version(&self) -> &str {
+		&self.update.version
+	}
+
+	pub fn install(self) {
+		// If the installer returns an error, the caller relaunches the old version.
+		let _ = self.update.install(self.bytes);
+	}
+}
+
+pub fn verify(update: Update, filename: &str, bytes: Vec<u8>) -> Result<Verified, Failure> {
+	update.verify(&bytes).map_err(|_| Failure::Invalid)?;
 	let decoded = STANDARD.decode(&update.signature).map_err(|_| Failure::Invalid)?;
 	let decoded = std::str::from_utf8(&decoded).map_err(|_| Failure::Invalid)?;
 	let signature = minisign_verify::Signature::decode(decoded).map_err(|_| Failure::Invalid)?;
@@ -189,7 +216,7 @@ pub fn verify(update: &Update, filename: &str, bytes: &[u8]) -> Result<(), Failu
 	{
 		return Err(Failure::Invalid);
 	}
-	Ok(())
+	Ok(Verified { update, bytes })
 }
 
 pub fn space(path: &Path, required: u64) -> Result<(), Failure> {
@@ -206,6 +233,12 @@ mod tests {
 
 	#[test]
 	fn strict_static_release_and_target() {
+		assert!(!Target::allowed("off", false));
+		assert!(!Target::allowed("notify", false));
+		assert!(!Target::allowed("release", true));
+		assert!(!Target::allowed("test", true));
+		assert!(Target::allowed("release", false));
+		assert!(Target::allowed("test", false));
 		for value in ["1.0", "01.2.3", "vv1.2.3", "1.2.3-rc.1", "1.0.0+build", "256.0.0", "0.0.0"] {
 			assert!(stable(value).is_none());
 		}
@@ -231,16 +264,36 @@ mod tests {
 	}
 
 	#[test]
-	fn reject_extra_streamed_bytes_before_storing_them() {
-		let mut bytes = vec![];
-		append(&mut bytes, b"ab", 3).unwrap();
-		append(&mut bytes, b"c", 3).unwrap();
-		assert_eq!(append(&mut bytes, b"d", 3), Err(Failure::Invalid));
-		assert_eq!(bytes, b"abc");
+	fn bounded_download_checks_the_scheme_size_and_cancellation() {
+		use futures_util::{future::{AbortHandle, Abortable}, stream, StreamExt};
+		use tauri::http::Response;
+
+		tauri::async_runtime::block_on(async {
+			let url = Url::parse("http://example.invalid/latest.json").unwrap();
+			assert_eq!(bounded_get(&url, 16, Duration::from_secs(1), |_, _| {}).await, Err(Failure::Invalid));
+
+			let response = Response::new("abcd").into();
+			assert_eq!(read_body(response, 3, |_, _| panic!("over limit")).await, Err(Failure::Invalid));
+
+			let stream = stream::iter([Ok::<_, std::io::Error>("ab"), Ok("c"), Ok("d")]);
+			let response = Response::new(reqwest::Body::wrap_stream(stream)).into();
+			let mut sizes = vec![];
+			let result = read_body(response, 3, |size, total| sizes.push((size, total))).await;
+			assert_eq!(result, Err(Failure::Invalid));
+			assert_eq!(sizes, vec![(2, None), (3, None)]);
+
+			let stream = stream::iter([Ok::<_, std::io::Error>("ab")]).chain(stream::pending());
+			let response = Response::new(reqwest::Body::wrap_stream(stream)).into();
+			let (handle, reg) = AbortHandle::new_pair();
+			let read = read_body(response, 3, |_, _| handle.abort());
+			assert!(Abortable::new(read, reg).await.is_err());
+		});
 	}
 
-	#[test]
-	fn authenticated_filename_and_version_must_match() {
+	const FILENAME: &str = "LiberShare_1.10.0_windows_x86_64_setup.exe";
+	const BYTES: &[u8] = b"Inert signature test, no installer.";
+
+	fn signed_offer(version: &str) -> Update {
 		// Inert bytes signed by a disposable Tauri CLI key. Only the public key is kept.
 		let mut context = tauri::test::mock_context(tauri::test::noop_assets());
 		context.config_mut().plugins.0.insert("updater".into(), json!({
@@ -250,21 +303,92 @@ mod tests {
 		}));
 		let app = tauri::test::mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).build(context).unwrap();
 		let updater = app.updater_builder().target("windows-x86_64-nsis").build().unwrap();
-		let filename = "LiberShare_1.10.0_windows_x86_64_setup.exe";
-		let mut doc = json!({
-			"version":"1.10.0",
+		let doc = json!({
+			"version": version,
 			"platforms":{"windows-x86_64-nsis":{
-				"url": format!("https://example.invalid/{filename}"),
+				"url": format!("https://example.invalid/{FILENAME}"),
 				"signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUYTJUZG95MDJib09Tdy9pWi84V0hPWWZJb0NzME84T09rL3hEYnJsRkdvSHVnajlneHUxcTVOZTdOck9pZnU1MTVPRHMyaEFqdEFrbWo0TnY5d0hldmZkMnBhNUNiNlFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTgxNDYwCWZpbGU6TGliZXJTaGFyZV8xLjEwLjBfd2luZG93c194ODZfNjRfc2V0dXAuZXhlCXZlcnNpb246MS4xMC4wClNEYyt4OE9ad2RWUmQwUmZ2WU93cFlHTlV5NW4yVFdvTFJrWHlIbk1MY3RCU0JvQUQ0VE9LTDJIa2lvVkZXUHB2Y2tGY0t3cjRqSXRmb0ZZNUw1UkR3PT0K"
 			}}
 		});
-		let bytes = b"Inert signature test, no installer.";
-		let update = updater.restore_update(doc.clone()).unwrap().unwrap();
-		verify(&update, filename, bytes).unwrap();
-		assert!(verify(&update, filename, b"modified").is_err());
-		assert!(verify(&update, "other.msi", bytes).is_err());
-		doc["version"] = json!("1.10.1");
-		let inflated = updater.restore_update(doc).unwrap().unwrap();
-		assert!(verify(&inflated, filename, bytes).is_err());
+		updater.restore_update(doc).unwrap().unwrap()
+	}
+
+	#[test]
+	fn authenticated_filename_and_version_must_match() {
+		let update = signed_offer("1.10.0");
+		verify(update.clone(), FILENAME, BYTES.to_vec()).unwrap();
+		assert!(verify(update.clone(), FILENAME, b"modified".to_vec()).is_err());
+		assert!(verify(update, "other.msi", BYTES.to_vec()).is_err());
+		let inflated = signed_offer("1.10.1");
+		assert!(verify(inflated, FILENAME, BYTES.to_vec()).is_err());
+	}
+
+	#[test]
+	fn only_the_latest_unexpired_offer_may_be_claimed_once() {
+		use crate::updates::{Inner, Offer};
+		use std::time::Instant;
+
+		let mut inner = Inner::default();
+		inner.status.offer_id = Some("new".into());
+		inner.status.mode = "notify";
+		let issued = Instant::now();
+		inner.offer = Some(Offer { update: signed_offer("1.10.0"), filename: FILENAME.into(), issued });
+		assert!(inner.consume("new", issued).is_err());
+		inner.status.mode = "install";
+		assert!(inner.consume("replaced", issued).is_err());
+		let used = inner.consume("new", issued).unwrap();
+		assert!(inner.consume("new", issued).is_err());
+		inner.offer = Some(used);
+		assert!(inner.consume("new", issued + super::super::DAY).is_err());
+		assert!(inner.status.offer_id.is_none());
+	}
+
+	#[test]
+	fn only_clean_shutdown_of_a_verified_package_reaches_the_installer() {
+		use crate::updates::{install_verified, recovery, Lifecycle, Status};
+
+		let update = signed_offer("1.10.0");
+		for (bytes, code, exit_before, expected_stops, expected_installs, expected_error) in [
+			(b"modified".as_slice(), 0, false, 0, 0, Some(Failure::Invalid)),
+			(BYTES, 1, false, 1, 0, Some(Failure::Backend)),
+			(BYTES, 0, true, 1, 0, None),
+			(BYTES, 0, false, 1, 1, None),
+		] {
+			let tmp = tempfile::tempdir().unwrap();
+			let lifecycle = Lifecycle::default();
+			let mut stops = 0;
+			let mut installs = 0;
+			let result = verify(update.clone(), FILENAME, bytes.to_vec()).and_then(|package| {
+				assert!(lifecycle.begin_update());
+				install_verified(
+					package, &lifecycle, tmp.path(),
+					|| { stops += 1; code },
+					|| { if exit_before { assert!(!lifecycle.finish()); } },
+					|received| {
+						installs += 1;
+						assert_eq!(received.bytes, BYTES);
+						assert!(!lifecycle.finish());
+					},
+				)
+			});
+			assert_eq!(result.err(), expected_error);
+			assert_eq!((stops, installs), (expected_stops, expected_installs));
+			if installs > 0 {
+				let mut status = Status { mode: "install", ..Status::default() };
+				recovery::read(tmp.path(), &mut status);
+				assert_eq!(status.expected_version.as_deref(), Some("1.10.0"));
+			}
+		}
+
+		let tmp = tempfile::tempdir().unwrap();
+		let lifecycle = Lifecycle::default();
+		assert!(lifecycle.begin_update());
+		let package = verify(update, FILENAME, BYTES.to_vec()).unwrap();
+		let error = install_verified(
+			package, &lifecycle, &tmp.path().join("missing"),
+			|| 0, || panic!("cannot persist attempt"), |_| panic!("cannot install"),
+		);
+		assert_eq!(error, Err(Failure::Storage));
+		assert!(lifecycle.relaunch());
 	}
 }
