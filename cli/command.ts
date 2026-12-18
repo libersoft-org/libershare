@@ -1,6 +1,6 @@
-import type { API } from '@shared';
+import { DEFAULT_API_URL, type API } from '@shared';
 import type { APIClient } from './api-client.ts';
-import { parseTimeoutMs } from './api-client.ts';
+import { parseTimeoutMs, REQUEST_TIMEOUT_MS } from './api-client.ts';
 
 /** The name the tool goes by in its own messages. */
 export const TOOL_NAME = 'libershare-cli';
@@ -89,8 +89,8 @@ export type Entry = Group | Command | Program;
 
 /** The options the tool itself takes, on either side of a command. */
 export const TOOL_OPTIONS: readonly OptionSpec[] = [
-	{ name: '--url', value: '<url>', summary: 'Backend WebSocket URL (default: LISH_URL, else ws://localhost:1158)' },
-	{ name: '--timeout-ms', value: '<ms>', summary: 'Give up on a request the backend has not answered for this long (default: 60000)' },
+	{ name: '--url', value: '<url>', summary: `Backend WebSocket URL (default: LISH_URL, else ${DEFAULT_API_URL})` },
+	{ name: '--timeout-ms', value: '<ms>', summary: `Give up on a request the backend has not answered for this long (default: ${REQUEST_TIMEOUT_MS})` },
 	{ name: '--json', summary: 'Print what the backend answered as JSON' },
 	{ name: '--help', summary: 'Show help; -h for short, and after a command for the help of that command' },
 	{ name: '--version', summary: 'Show the version' },
