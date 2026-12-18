@@ -22,6 +22,17 @@ it('every app and helper compilation embeds both native workers', () => {
 	}
 });
 
+it('no compiled binary reads a bunfig.toml, package.json or tsconfig.json from the directory it is started in', () => {
+	for (const path of ['backend/build.sh', 'backend/build.bat', 'app/build-steps.sh', 'app/build.bat', 'docker/Dockerfile']) {
+		const commands = readFileSync(join(repo, path), 'utf8')
+			.replace(/\\\r?\n/g, ' ')
+			.split(/\r?\n/)
+			.filter(line => line.includes('bun build --compile'));
+		expect(commands.length, path).toBeGreaterThan(0);
+		for (const command of commands) for (const file of ['bunfig', 'package-json', 'tsconfig']) expect(command, path).toContain(`--no-compile-autoload-${file}`);
+	}
+});
+
 it.skipIf(!Bun.which('bsdtar') || !Bun.which('xz'))('Pacman payload paths do not start with the metadata dot prefix', () => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'lish-pacman-gate-')));
 	roots.push(root);
