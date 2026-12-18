@@ -625,12 +625,7 @@ docker_inner_build() {
 	done
 
 	# ── Custom Linux packages (DEB, RPM, Pacman, AppImage) ──
-	PKG_LINUX_ANY=0
-	[ "$MAKE_DEB" = "1" ] && PKG_LINUX_ANY=1
-	[ "$MAKE_RPM" = "1" ] && PKG_LINUX_ANY=1
-	[ "$MAKE_PACMAN" = "1" ] && PKG_LINUX_ANY=1
-	[ "$MAKE_APPIMAGE" = "1" ] && PKG_LINUX_ANY=1
-	if [ "$BUILD_OS" = "linux" ] && [ "$PKG_LINUX_ANY" = "1" ]; then
+	if [ "$BUILD_OS" = "linux" ]; then
 		build_linux_packages
 	fi
 

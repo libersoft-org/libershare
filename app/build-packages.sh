@@ -1,5 +1,11 @@
+_stage_linux_package() {
+	cp -a "$PKG_STAGING/." "$1/"
+	bun "$SCRIPT_DIR/scripts/package-type.ts" linux "$BUILD_ARCH" "$PKG_STAGING/usr/bin/$PRODUCT_NAME_LOWER" "$2" "$1/usr/bin/$PRODUCT_NAME_LOWER"
+}
+
 _build_deb() {
-	mkdir -p "$WORK/control"
+	mkdir -p "$WORK/control" "$WORK/data"
+	_stage_linux_package "$WORK/data" deb
 	cat >"$WORK/control/control" <<CTRL_EOF
 Package: ${PRODUCT_NAME_LOWER}
 Version: ${PRODUCT_VERSION}
@@ -14,7 +20,7 @@ Homepage: ${PRODUCT_WEBSITE}
 Description: ${PRODUCT_NAME} - peer-to-peer file sharing
 CTRL_EOF
 	tar -cf - -C "$WORK/control" . | xz $XZ_FLAGS >"$WORK/control.tar.xz"
-	tar --owner=0 --group=0 -cf - -C "$PKG_STAGING" . | xz $XZ_FLAGS >"$WORK/data.tar.xz"
+	tar --owner=0 --group=0 -cf - -C "$WORK/data" . | xz $XZ_FLAGS >"$WORK/data.tar.xz"
 	echo "2.0" >"$WORK/debian-binary"
 	ar rcs "$FINAL_DIR/${PRODUCT_NAME_LOWER}_${PRODUCT_VERSION}_${PKG_DEB_ARCH}.deb" \
 		"$WORK/debian-binary" \
@@ -24,7 +30,8 @@ CTRL_EOF
 
 _build_rpm() {
 	mkdir -p "$WORK/BUILD" "$WORK/RPMS" "$WORK/SOURCES" "$WORK/SPECS" "$WORK/BUILDROOT"
-	cp -a "$PKG_STAGING"/* "$WORK/BUILDROOT/"
+	_stage_linux_package "$WORK/BUILDROOT" rpm
+	_rpm_app_hash=$(sha256sum "$WORK/BUILDROOT/usr/bin/$PRODUCT_NAME_LOWER" | cut -d' ' -f1)
 	cat >"$WORK/SPECS/${PRODUCT_NAME_LOWER}.spec" <<SPEC_EOF
 Name: ${PRODUCT_NAME_LOWER}
 Version: ${PRODUCT_VERSION}
@@ -62,9 +69,13 @@ SPEC_EOF
 		"$WORK/SPECS/${PRODUCT_NAME_LOWER}.spec"
 	RPM_BUILT=$(find "$WORK/RPMS" -name "*.rpm" | head -1)
 	# Proof rather than trust: compare what the package carries with what was built.
-	for _rpm_file in /usr/bin/lish-backend /usr/libexec/libershare/lish-network-helper; do
+	for _rpm_file in /usr/bin/"$PRODUCT_NAME_LOWER" /usr/bin/lish-backend /usr/libexec/libershare/lish-network-helper; do
 		_rpm_packed=$(rpm -qp --dump "$RPM_BUILT" | awk -v p="$_rpm_file" '$1 == p { print $4 }')
-		_rpm_staged=$(sha256sum "$PKG_STAGING$_rpm_file" | cut -d' ' -f1)
+		if [ "$_rpm_file" = "/usr/bin/$PRODUCT_NAME_LOWER" ]; then
+			_rpm_staged=$_rpm_app_hash
+		else
+			_rpm_staged=$(sha256sum "$PKG_STAGING$_rpm_file" | cut -d' ' -f1)
+		fi
 		if [ "$_rpm_packed" != "$_rpm_staged" ]; then
 			echo "RPM changed $_rpm_file ($_rpm_staged -> $_rpm_packed)" >&2
 			exit 1
@@ -106,7 +117,7 @@ PKGINFO_EOF
 _build_appimage() {
 	AI_APPDIR="$WORK/AppDir"
 	mkdir -p "$AI_APPDIR"
-	cp -a "$PKG_STAGING"/* "$AI_APPDIR/"
+	_stage_linux_package "$AI_APPDIR" appimage
 	rm -f "$AI_APPDIR/usr/libexec/libershare/lish-network-helper"
 	rm -f "$AI_APPDIR/usr/share/polkit-1/actions/org.libersoft.libershare.network.policy"
 	rmdir "$AI_APPDIR/usr/libexec/libershare" "$AI_APPDIR/usr/libexec" "$AI_APPDIR/usr/share/polkit-1/actions" "$AI_APPDIR/usr/share/polkit-1" 2>/dev/null || true
@@ -187,6 +198,8 @@ _stage_zip_macos() {
 }
 
 build_linux_packages() {
+	bun "$SCRIPT_DIR/scripts/package-type.ts" linux "$BUILD_ARCH" "$BUILD_RELEASE_DIR/$PRODUCT_NAME_LOWER"
+	[ "$MAKE_DEB$MAKE_RPM$MAKE_PACMAN$MAKE_APPIMAGE" != "0000" ] || return 0
 	case "$BUILD_ARCH" in
 	x86_64)
 		PKG_DEB_ARCH="amd64"
