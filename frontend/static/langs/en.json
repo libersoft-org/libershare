@@ -867,6 +867,7 @@
 		"serverVersion": "Server version {version}",
 		"latest": "Latest release {version}",
 		"current": "You are up to date.",
+		"refresh": "Select “Check now” to refresh the installation offer. If no installer is available, open the release page.",
 		"manual": "For a portable app, quit and extract the new archive into a different folder. For a managed installation, use the system package manager.",
 		"admin": "Ask your administrator to update the installation. For Docker, rebuild both services from the new release using the same configuration and volumes.",
 		"release": "View release",

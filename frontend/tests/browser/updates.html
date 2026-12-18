@@ -8,7 +8,8 @@
 		import '/src/app.css';
 		import { mount, unmount, tick } from 'svelte';
 		import { get } from 'svelte/store';
-		import { productVersion } from '@shared';
+		import { productGithub, productVersion } from '@shared';
+		import { isNewerVersion, productRelease } from '@shared/updates.ts';
 
 		const results = document.querySelector('#results');
 		const target = document.querySelector('#app');
@@ -27,10 +28,12 @@
 			}
 		}
 
-		async function run(desktop) {
+		async function run(mode) {
+			const desktop = mode !== 'web';
+			const cached = mode === 'cached';
 			const calls = [];
-			const latestVersion = '255.255.65535';
-			const initial = { state: 'disabled', latestVersion: null, checkedAt: null, revision: 1, mode: 'install', offerId: null, recovery: null, error: null };
+			const latestVersion = isNewerVersion('0.0.2', productVersion) ? '0.0.2' : '255.255.65535';
+			const initial = { state: 'disabled', latestVersion: cached ? latestVersion : null, checkedAt: cached ? Date.now() - 60000 : null, revision: 0, mode: 'install', offerId: null, recovery: null, error: null };
 			const offer = { ...initial, state: 'ok', latestVersion, checkedAt: Date.now(), revision: 2, offerId: 'approved', notes: '<strong>Release notes</strong>' };
 			let receive;
 			let saved;
@@ -51,7 +54,7 @@
 							if (cmd === 'app_update_status') return initial;
 							if (cmd === 'app_update_configure') {
 								calls.push('configured-' + args.enabled);
-								return initial;
+								return cached && args.enabled ? { ...initial, state: 'ok', revision: 1 } : initial;
 							}
 							if (cmd === 'app_update_check') return offer;
 							if (cmd === 'app_update_install') {
@@ -77,11 +80,15 @@
 			const { default: UpdateDialog } = await import('/src/components/Dialog/UpdateDialog.svelte');
 			const { emit } = await import('/src/scripts/areas.ts');
 			const { notifications } = await import('/src/scripts/notifications.ts');
+			const { default: NotificationContainer } = await import('/src/components/Notification/NotificationContainer.svelte');
+			const notices = mount(NotificationContainer, { target });
+			const noticeTexts = () => [...target.querySelectorAll('.notification .text')].map(node => node.innerText);
+			const notice = (component, version = latestVersion) => get(t)('updates.' + component, { version });
 			await waitFor(() => get(translations).updates, 'translations');
 			wsClient.stopReconnect();
 			connected.set(false);
 			const button = key => [...target.querySelectorAll('[role=button]')].find(node => node.textContent.trim() === get(t)(key));
-			const web = { state: 'ok', enabled: true, available: true, latestVersion, checkedAt: new Date().toISOString(), serverVersion: '1.0.0', revision: 1 };
+			const web = { state: 'ok', enabled: true, available: true, latestVersion, checkedAt: new Date().toISOString(), serverVersion: '0.0.1', revision: 1 };
 			api.call = async (method, params) => {
 				calls.push(method);
 				if (method === 'settings.set' && params.path === 'system.updateCheck') return new Promise(resolve => (saved = resolve));
@@ -97,7 +104,33 @@
 			await settle();
 			const about = mount(About, { target, props: { areaID: 'about' } });
 			await tick();
-			if (desktop) {
+			if (cached) {
+				assert(!noticeTexts().length && !button('updates.install'), 'wait for confirmed preference even with cached data');
+				acceptUpdateCheck(false);
+				await settle();
+				assert(!noticeTexts().length && button('updates.check') && !button('updates.release') && target.innerText.includes(get(t)('updates.disabled')), 'a disabled desktop check does not advertise cached data');
+				acceptUpdateCheck(true);
+				await settle();
+				assert(noticeTexts().includes(notice('client')), 'show cached desktop release');
+				assert(!calls.includes('app_update_check') && !button('updates.review'), 'no implicit network check or cached installer');
+				assert(target.innerText.includes(get(t)('updates.refresh')), 'explain how to obtain a fresh offer after restart');
+				button('updates.check').click();
+				await settle();
+				assert(get(updates.updateDialog) === 'offer', 'refreshing a cached result retrieves a live offer');
+				const modal = mount(UpdateDialog, { target });
+				await tick();
+				assert(button('updates.install') && target.innerText.includes(notice('client')), 'fresh offer can be installed');
+				await unmount(modal);
+				let revision = offer.revision;
+				for (const version of new Set([productVersion, '0.0.1'])) {
+					receive({ payload: { ...offer, revision: ++revision, latestVersion: version } });
+					await tick();
+					assert(target.innerText.includes(get(t)('updates.current')) && !get(updates.updateDialog) && !button('updates.release') && !button('updates.review'), 'no desktop downgrade or reinstall');
+				}
+				receive({ payload: { ...offer, revision: ++revision, state: 'error', error: 'network', offerId: null } });
+				await tick();
+				assert(target.innerText.includes(get(t)('updates.checkFailed')) && !button('updates.release') && !get(updates.updateDialog), 'a failed desktop check cannot offer an installer');
+			} else if (desktop) {
 				assert(calls.indexOf('app-update-status') < calls.indexOf('app_update_status'), 'native event listener before first status');
 				acceptUpdateCheck('true');
 				assert(!calls.includes('app_update_configure'), 'no unconfirmed preference');
@@ -164,7 +197,14 @@
 				assert(target.textContent.includes(web.serverVersion) && target.textContent.includes(latestVersion), 'separate web and server versions');
 				assert(!button('updates.review'), 'web does not install');
 				const before = get(notifications).length;
-				assert(before > 0, 'notification shown');
+				assert(noticeTexts().includes(notice('server')), 'server notice is visible');
+				assert(noticeTexts().includes(notice('client')) === Boolean(productRelease), 'client notice only for release builds');
+				let link;
+				window.open = url => {
+					link = url;
+				};
+				button('updates.release').click();
+				assert(link === productGithub + '/releases/tag/v' + latestVersion, 'link to the exact tag');
 				button('updates.check').click();
 				await settle();
 				assert(calls.includes('system.updateCheck'), 'explicit web check');
@@ -172,6 +212,25 @@
 				connected.set(true);
 				await settle();
 				assert(get(notifications).length === before && calls.filter(method => method === 'events.subscribe').length === 2, 'reconnect once, no duplicate notice');
+				let revision = web.revision;
+				for (const version of new Set([productVersion, '0.0.1'])) {
+					api.call = async () => ({ ...web, latestVersion: version, serverVersion: productVersion, revision: ++revision });
+					button('updates.check').click();
+					await settle();
+					assert(target.innerText.includes(get(t)('updates.current')) && !button('updates.release') && get(notifications).length === before, 'no equal or older release offered');
+				}
+				api.call = async () => ({ ...web, state: 'error', revision: ++revision });
+				button('updates.check').click();
+				await settle();
+				assert(target.innerText.includes(get(t)('updates.checkFailed')) && !button('updates.release'), 'a failed check cannot advertise the last cached release');
+				api.call = async () => ({ ...web, state: 'disabled', enabled: false, revision: ++revision });
+				button('updates.check').click();
+				await settle();
+				assert(!get(updateCheck) && target.innerText.includes(get(t)('updates.disabled')) && !button('updates.release'), 'no cached link while disabled');
+				api.call = async () => ({ ...web, enabled: false, revision: ++revision });
+				button('updates.check').click();
+				await settle();
+				assert(!get(updateCheck) && button('updates.release') && get(notifications).length === before, 'a manual check still works without enabling alerts');
 				connected.set(false);
 				api.call = async () => {
 					throw new Error('Unknown method');
@@ -181,17 +240,18 @@
 				assert(!button('updates.check') && target.textContent.includes(get(t)('updates.unavailable')) && get(connected), 'unsupported server remains usable');
 			}
 			stop();
+			await unmount(notices);
 			await unmount(about);
 		}
 		try {
 			const kind = location.search.slice(1);
-			if (kind) await run(kind === 'desktop');
+			if (kind) await run(kind);
 			else
-				for (const mode of ['web', 'desktop']) {
+				for (const mode of ['cached', 'web', 'desktop']) {
 					const child = document.createElement('iframe');
 					child.src = '?' + mode;
 					document.body.append(child);
-					await waitFor(() => child.contentDocument?.documentElement.dataset.testStatus, mode + ' did not finish');
+					await waitFor(() => child.contentDocument?.documentElement?.dataset.testStatus, mode + ' did not finish');
 					assert(child.contentDocument.documentElement.dataset.testStatus === 'passed', child.contentDocument.querySelector('#results').textContent);
 					child.remove();
 				}

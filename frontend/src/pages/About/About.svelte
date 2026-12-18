@@ -18,7 +18,7 @@
 	}
 	let { areaID, position = LAYOUT.content, onBack }: Props = $props();
 	let status = $derived($desktopUpdate ?? $webUpdate);
-	let latest = $derived(isReleaseVersion(status?.latestVersion) ? status.latestVersion : null);
+	let latest = $derived(status?.state === 'ok' && !$checkingError && isReleaseVersion(status.latestVersion) ? status.latestVersion : null);
 	let targets = $derived($webUpdate ? updateTargets($webUpdate, productRelease ? productVersion : null) : []);
 	let newer = $derived($desktopUpdate && latest && isNewerVersion(latest, productVersion));
 	let canInstall = $derived(newer && $desktopUpdate?.state === 'ok' && $desktopUpdate.mode === 'install' && $desktopUpdate.offerId);
@@ -107,7 +107,7 @@
 				{$t('updates.disabled')}
 			{:else if status?.state === 'ok' && latest}
 				{#if newer && !canInstall}
-					{$t('updates.manual')}
+					{$t($desktopUpdate?.mode === 'install' ? 'updates.refresh' : 'updates.manual')}
 				{:else if targets.length}
 					{#each targets as target}
 						<div>{$t('updates.' + target, { version: latest })}</div>
@@ -125,7 +125,7 @@
 					{#if canInstall}
 						<Button label={$t('updates.review')} position={[1, -1]} onConfirm={() => dismissedVersion.set(null)} />
 					{/if}
-					{#if latest}
+					{#if latest && (newer || targets.length)}
 						<Button label={$t('updates.release')} position={[2, -1]} onConfirm={openRelease} />
 					{/if}
 				</ButtonBar>
