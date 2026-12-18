@@ -17,15 +17,42 @@ interface IProduct {
 	name: string;
 	version: string;
 	identifier: string;
+	github?: string;
+	release?: { tag: string; sha: string };
 }
 
 const product = JSON.parse(readFileSync(productJsonPath, 'utf8')) as IProduct;
+const mode = process.env.LISH_UPDATE_MODE || (product.release ? 'notify' : 'off');
+if (!['off', 'notify', 'test', 'release'].includes(mode)) throw new Error('Invalid LISH_UPDATE_MODE');
+if (mode !== 'off') {
+	if (!product.release || product.release.tag !== 'v' + product.version || !/^[a-f0-9]{40}$/.test(product.release.sha)) throw new Error('Release metadata mismatch');
+	if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(product.version) || product.version === '0.0.0') throw new Error('Invalid release version');
+	if (!product.github || !/^https:\/\/github\.com\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(product.github)) throw new Error('Invalid project repository');
+}
+
+function updaterKey(): string {
+	const key = readFileSync(join(appDir, 'updater.pub'), 'utf8').trim();
+	const [comment, encoded, ...rest] = Buffer.from(key, 'base64').toString('utf8').trim().split(/\r?\n/);
+	const bytes = Buffer.from(encoded ?? '', 'base64');
+	if (!/^[A-Za-z0-9+/]+=*$/.test(key) || !comment?.startsWith('untrusted comment:') || rest.length || bytes.length !== 42 || bytes.toString('ascii', 0, 2) !== 'Ed') throw new Error('Invalid updater public key');
+	return key;
+}
+
+function endpoint(): string[] {
+	if (mode === 'off') return [];
+	if (mode !== 'test') return [product.github + '/releases/latest/download/latest.json'];
+	const url = new URL(readFileSync(join(appDir, 'updater-test-url.txt'), 'utf8').trim());
+	if (url.protocol !== 'https:' || !url.pathname.endsWith('/latest.json') || url.username || url.password || url.search || url.hash) throw new Error('Expected HTTPS URL of test latest.json');
+	return [url.href];
+}
 
 const replacements: Record<string, string> = {
 	'{{PRODUCT_NAME}}': product.name,
 	'{{PRODUCT_NAME_LOWER}}': product.name.toLowerCase(),
 	'{{PRODUCT_VERSION}}': product.version,
 	'{{PRODUCT_IDENTIFIER}}': product.identifier,
+	'{{UPDATER_PUBLIC_KEY}}': mode === 'release' || mode === 'test' ? updaterKey() : '',
+	'{{UPDATER_ENDPOINTS}}': JSON.stringify(endpoint()),
 };
 
 const targets: Array<[template: string, output: string]> = [
