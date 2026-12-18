@@ -26,7 +26,7 @@ async function launch(script: string, cwd: string): Promise<{ code: number; outp
 }
 
 // The interactive client has a shell script only.
-const scripts: Array<[string, string]> = [['makelish', 'Usage: ./makelish.sh'], ['makenet', 'Usage: ./makenet.sh'], ...(windows ? [] : ([['cli', 'Usage: bun cli.ts']] as Array<[string, string]>))];
+const scripts: Array<[string, string]> = [['makelish', 'Usage: ./makelish.sh'], ['makenet', 'Usage: ./makenet.sh'], ['libershare-cli', 'Usage: libershare-cli [options] <command>'], ...(windows ? [] : ([['cli', 'Usage: bun cli.ts']] as Array<[string, string]>))];
 
 for (const [script, usage] of scripts) {
 	it(`${script}: its launch script starts the program from its own directory and from another one`, async () => {
