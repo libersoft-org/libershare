@@ -141,7 +141,8 @@ async function main(): Promise<void> {
 		console.log('');
 		console.log('\x1b[32mNetwork definition created successfully!\x1b[0m');
 	} catch (error) {
-		console.error('Error:', error);
+		// The message alone: printing the error itself adds source lines and a stack to it.
+		console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
 		process.exit(1);
 	}
 }

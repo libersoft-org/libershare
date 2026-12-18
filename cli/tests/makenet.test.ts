@@ -1,6 +1,6 @@
 import { afterAll, expect, it } from 'bun:test';
 import { join } from 'node:path';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 /** makenet as a real process: it talks to no backend and leaves one file behind. */
@@ -100,6 +100,18 @@ it('refuses a bootstrap address that is not a multiaddr', async () => {
 		expect(code).toBe(1);
 		expect(left).toEqual([]);
 	}
+});
+
+it('says in one line that the file could not be written', async () => {
+	const taken = join(fixture, 'taken');
+	writeFileSync(taken, 'a file where a directory is asked for');
+	const { code, output } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(taken, 'net.lishnet'));
+	expect(code).toBe(1);
+	expect(output).toContain('Error: ');
+	expect(output).not.toContain(CREATED);
+	// Neither source lines nor a stack.
+	expect(output).not.toContain('makenet.ts');
+	expect(output).not.toContain('await Bun.write');
 });
 
 it('prints its help and writes nothing', async () => {
