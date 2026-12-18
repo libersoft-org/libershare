@@ -94,13 +94,16 @@ function inflateDeflate(data: Uint8Array<ArrayBuffer>, options: ZlibOptions): Bu
 }
 
 export class Utils {
-	static expandHome(path: string): string {
-		// expand ~ to home directory
-		if (path.startsWith('~')) {
-			const home = process.env['HOME'] || process.env['USERPROFILE'];
-			if (home) return home + path.slice(1);
-		}
-		return path;
+	/**
+	 * Replace a leading `~` with the home directory. Only a `~` that is alone or right before a
+	 * path separator stands for it: `~name` is an ordinary name, and joined to the home directory
+	 * it would name another path. A backslash is a separator on Windows only.
+	 */
+	static expandHome(path: string, platform: NodeJS.Platform = process.platform): string {
+		const next = path[1];
+		if (path[0] !== '~' || !(next === undefined || next === '/' || (next === '\\' && platform === 'win32'))) return path;
+		const home = process.env['HOME'] || process.env['USERPROFILE'];
+		return home ? home + path.slice(1) : path;
 	}
 
 	/**
