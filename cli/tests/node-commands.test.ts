@@ -1,0 +1,104 @@
+import { expect, it } from 'bun:test';
+import { Failure, standIn } from './stand-in.ts';
+
+/** The `node`, `settings` and `call` commands: what each asks the backend for and what it prints. */
+
+const server = standIn();
+const PEER = '/ip4/192.0.2.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
+
+it('node info shows the peer ID and the addresses of the node', async () => {
+	server.answer({ 'lishnets.getNodeInfo': { peerID: '12D3KooWNode', addresses: ['/ip4/192.0.2.1/tcp/9090', '/ip4/198.51.100.7/tcp/9090'] } });
+	const { code, out } = await server.run('node', 'info');
+	expect(out.trimEnd().split('\n')).toEqual(['Peer ID:   12D3KooWNode', 'Addresses: /ip4/192.0.2.1/tcp/9090', '           /ip4/198.51.100.7/tcp/9090']);
+	expect(code).toBe(0);
+});
+
+it('node info fails when the node is not running', async () => {
+	server.answer({ 'lishnets.getNodeInfo': null });
+	const { code, err } = await server.run('node', 'info');
+	expect(err.trim()).toBe('Error: The node is not running');
+	expect(code).toBe(1);
+});
+
+it('node connect has the node dial an address', async () => {
+	server.answer({ 'lishnets.connect': { success: true } });
+	const { code, out } = await server.run('node', 'connect', PEER);
+	expect(server.sent('lishnets.connect')[0]!.params).toEqual({ multiaddr: PEER });
+	expect(out.trim()).toBe(`Connected: ${PEER}`);
+	expect(code).toBe(0);
+});
+
+it('settings list prints every setting on a line with its path', async () => {
+	server.answer({ 'settings.list': { storage: { downloadPath: '/data/finished' }, network: { maxUploadSpeed: 0, autoStartSharing: true, announceAddresses: ['/ip4/192.0.2.1/tcp/9090'], relay: {} } } });
+	const { code, out } = await server.run('settings', 'list');
+	expect(out.trimEnd().split('\n')).toEqual(['storage.downloadPath = "/data/finished"', 'network.maxUploadSpeed = 0', 'network.autoStartSharing = true', 'network.announceAddresses = ["/ip4/192.0.2.1/tcp/9090"]', 'network.relay = {}']);
+	expect(code).toBe(0);
+});
+
+it('settings get prints one value, text as it is and the rest as JSON', async () => {
+	server.answer({ 'settings.get': params => ({ 'storage.downloadPath': '/data/finished', network: { maxUploadSpeed: 0 } })[String(params['path'])] ?? null });
+	expect((await server.run('settings', 'get', 'storage.downloadPath')).out).toBe('/data/finished\n');
+	expect((await server.run('settings', 'get', 'storage.downloadPath', '--json')).out).toBe('"/data/finished"\n');
+	expect(JSON.parse((await server.run('settings', 'get', 'network')).out)).toEqual({ maxUploadSpeed: 0 });
+	expect(server.sent('settings.get')[0]!.params).toEqual({ path: 'storage.downloadPath' });
+	const missing = await server.run('settings', 'get', 'storage.nothing');
+	expect(missing.err.trim()).toBe('Error: No setting storage.nothing');
+	expect(missing.code).toBe(1);
+});
+
+it('settings set reads the value as JSON, and as text when it is not JSON', async () => {
+	server.answer({ 'settings.set': true });
+	const { code, out } = await server.run('settings', 'set', 'storage.downloadPath', '/data/finished');
+	await server.run('settings', 'set', 'network.maxUploadSpeed', '100');
+	await server.run('settings', 'set', 'network.autoStartSharing', 'false');
+	await server.run('settings', 'set', 'network.announceAddresses', '["/ip4/192.0.2.1/tcp/9090"]');
+	await server.run('settings', 'set', 'ui.name', '"100"');
+	expect(server.sent('settings.set').map(request => request.params)).toEqual([
+		{ path: 'storage.downloadPath', value: '/data/finished' },
+		{ path: 'network.maxUploadSpeed', value: 100 },
+		{ path: 'network.autoStartSharing', value: false },
+		{ path: 'network.announceAddresses', value: ['/ip4/192.0.2.1/tcp/9090'] },
+		{ path: 'ui.name', value: '100' },
+	]);
+	expect(out.trim()).toBe('storage.downloadPath = "/data/finished"');
+	expect(code).toBe(0);
+});
+
+it('settings set fails when the backend did not save the value', async () => {
+	server.answer({ 'settings.set': false });
+	const { code, err } = await server.run('settings', 'set', 'storage.downloadPath', '/data');
+	expect(err.trim()).toBe('Error: The backend did not save storage.downloadPath');
+	expect(code).toBe(1);
+});
+
+it('call sends any method with its parameters and prints the answer as JSON', async () => {
+	server.answer({ 'lishs.get': params => ({ asked: params }), 'lishs.list': { items: [] } });
+	const withParams = await server.run('call', 'lishs.get', '{"lishID":"abc"}');
+	expect(JSON.parse(withParams.out)).toEqual({ asked: { lishID: 'abc' } });
+	expect(withParams.code).toBe(0);
+	const bare = await server.run('call', 'lishs.list');
+	expect(JSON.parse(bare.out)).toEqual({ items: [] });
+	expect(server.sent('lishs.list')[0]!.params).toBeUndefined();
+});
+
+it('call prints null for an answer that carries nothing', async () => {
+	server.answer({ 'lishs.stopCreate': undefined });
+	expect((await server.run('call', 'lishs.stopCreate')).out).toBe('null\n');
+});
+
+it('call refuses parameters that are not a JSON object, before it connects', async () => {
+	for (const params of ['{lishID: abc}', '[1]', '"text"', '5', 'null']) {
+		const { code, err } = await server.run('call', 'lishs.get', params);
+		expect(err + params).toContain('Error: The parameters must be a JSON object, such as \'{"lishID":"..."}\'');
+		expect(code).toBe(1);
+	}
+	expect(server.handshakes).toHaveLength(0);
+});
+
+it('call reports an error of the backend and fails', async () => {
+	server.answer({ 'nothing.here': new Failure('UNKNOWN_METHOD', 'nothing.here') });
+	const { code, out, err } = await server.run('call', 'nothing.here');
+	expect(err.trim()).toBe('Error: UNKNOWN_METHOD: nothing.here');
+	expect(out).toBe('');
+	expect(code).toBe(1);
+});
