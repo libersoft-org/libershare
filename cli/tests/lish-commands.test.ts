@@ -253,3 +253,10 @@ it('fails when the backend answers that it did not do it', async () => {
 	expect(err.trim()).toBe(`Error: The backend did not queue the verification of ${FILM.id}`);
 	expect(code).toBe(1);
 });
+
+it('lish list refuses a sort field that is only a name every object knows', async () => {
+	const { code, err } = await server.run('lish', 'list', '--sort', 'constructor');
+	expect(err).toContain('Error: Invalid --sort constructor; give one of created, name, size, files');
+	expect(server.handshakes).toHaveLength(0);
+	expect(code).toBe(1);
+});

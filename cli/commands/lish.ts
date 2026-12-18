@@ -5,7 +5,13 @@ import { runMakelish } from '../makelish.ts';
 import { matchID } from '../match.ts';
 import { fields, percent, size, table } from '../output.ts';
 
-const SORT_FIELDS: Readonly<Record<string, LISHSortField>> = { created: 'created', name: 'name', size: 'totalSize', files: 'fileCount' };
+/** What `--sort` takes, and the field of the backend each stands for. A map: "constructor" is a name every plain object answers to. */
+const SORT_FIELDS: ReadonlyMap<string, LISHSortField> = new Map([
+	['created', 'created'],
+	['name', 'name'],
+	['size', 'totalSize'],
+	['files', 'fileCount'],
+]);
 
 /** What the help of a command says about a path it passes on. */
 export const PATH_NOTE = 'The backend reads a path on its own machine; a relative one starts in its working directory.';
@@ -56,8 +62,8 @@ const list: Command = {
 	],
 	run: async invocation => {
 		const sort = invocation.value('--sort');
-		const field = sort === undefined ? undefined : SORT_FIELDS[sort];
-		if (sort !== undefined && !field) throw new Refusal(`Invalid --sort ${sort}; give one of ${Object.keys(SORT_FIELDS).join(', ')}`, 'lish list');
+		const field = sort === undefined ? undefined : SORT_FIELDS.get(sort);
+		if (sort !== undefined && !field) throw new Refusal(`Invalid --sort ${sort}; give one of ${[...SORT_FIELDS.keys()].join(', ')}`, 'lish list');
 		const { api } = await invocation.connect();
 		const result = await api.lishs.list(field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined);
 		invocation.show(result, result => {
