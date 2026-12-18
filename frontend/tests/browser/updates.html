@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Update controls</title>
+	<pre id="results">Running...</pre>
+	<div id="app"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import { productVersion } from '@shared';
+
+		const results = document.querySelector('#results');
+		const target = document.querySelector('#app');
+		const assert = (ok, message) => {
+			if (!ok) throw new Error(message);
+		};
+		const settle = async () => {
+			await new Promise(resolve => setTimeout(resolve, 0));
+			await tick();
+		};
+		async function waitFor(fn, name) {
+			const deadline = Date.now() + 12000;
+			while (!fn()) {
+				assert(Date.now() < deadline, name);
+				await new Promise(resolve => setTimeout(resolve, 25));
+			}
+		}
+
+		async function run(desktop) {
+			const calls = [];
+			const latestVersion = '255.255.65535';
+			const initial = { state: 'disabled', latestVersion: null, checkedAt: null, revision: 1, mode: 'install', offerId: null, recovery: null, error: null };
+			const offer = { ...initial, state: 'ok', latestVersion, checkedAt: Date.now(), revision: 2, offerId: 'approved', notes: '<strong>Release notes</strong>' };
+			let receive;
+			let saved;
+			if (desktop) {
+				window.__BACKEND_IPC__ = true;
+				window.__TAURI__ = {
+					event: {
+						listen: async (name, fn) => {
+							calls.push(name);
+							receive = fn;
+							return () => (receive = null);
+						},
+					},
+					core: {
+						invoke: async (cmd, args) => {
+							calls.push(cmd);
+							if (cmd === 'backend_open') return 1;
+							if (cmd === 'app_update_status') return initial;
+							if (cmd === 'app_update_configure') {
+								calls.push('configured-' + args.enabled);
+								return initial;
+							}
+							if (cmd === 'app_update_check') return offer;
+							if (cmd === 'app_update_install') {
+								assert(args.offerId === offer.offerId, 'install uses the native offer ID');
+								return { ...offer, state: 'downloading', received: 123, total: 1024, revision: 3 };
+							}
+							if (cmd === 'app_update_cancel') return { ...offer, revision: 4, offerId: null };
+							if (cmd === 'app_update_confirm') {
+								assert(args.serverVersion === productVersion, 'confirmation requires the actual backend version');
+								return { ...initial, revision: 7, recovery: 'success' };
+							}
+						},
+					},
+				};
+			}
+			const { api } = await import('/src/scripts/api.ts');
+			const { connected, wsClient } = await import('/src/scripts/ws-client.ts');
+			const { acceptUpdateCheck, updateCheck } = await import('/src/scripts/settings.ts');
+			const { t, translations } = await import('/src/scripts/language.ts');
+			const updates = await import('/src/scripts/updates.ts');
+			const { default: About } = await import('/src/pages/About/About.svelte');
+			const { default: SettingsSystem } = await import('/src/pages/Settings/SettingsSystem.svelte');
+			const { default: UpdateDialog } = await import('/src/components/Dialog/UpdateDialog.svelte');
+			const { emit } = await import('/src/scripts/areas.ts');
+			const { notifications } = await import('/src/scripts/notifications.ts');
+			await waitFor(() => get(translations).updates, 'translations');
+			wsClient.stopReconnect();
+			connected.set(false);
+			const button = key => [...target.querySelectorAll('[role=button]')].find(node => node.textContent.trim() === get(t)(key));
+			const web = { state: 'ok', enabled: true, available: true, latestVersion, checkedAt: new Date().toISOString(), serverVersion: '1.0.0', revision: 1 };
+			api.call = async (method, params) => {
+				calls.push(method);
+				if (method === 'settings.set' && params.path === 'system.updateCheck') return new Promise(resolve => (saved = resolve));
+				if (method === 'settings.get' && params.path === 'system.updateCheck') return false;
+				if (method === 'system.updateStatus') return desktop ? { serverVersion: productVersion } : web;
+				if (method === 'system.updateCheck') return { ...web, revision: 2 };
+				return true;
+			};
+			const stop = updates.startUpdates();
+			await settle();
+			assert(!calls.includes('events.subscribe'), 'no remote request before login');
+			connected.set(true);
+			await settle();
+			const about = mount(About, { target, props: { areaID: 'about' } });
+			await tick();
+			if (desktop) {
+				assert(calls.indexOf('app-update-status') < calls.indexOf('app_update_status'), 'native event listener before first status');
+				acceptUpdateCheck('true');
+				assert(!calls.includes('app_update_configure'), 'no unconfirmed preference');
+				acceptUpdateCheck(false);
+				await settle();
+				assert(calls.includes('configured-false'), 'read disabled preference');
+				const settings = mount(SettingsSystem, { target, props: { areaID: 'system' } });
+				await tick();
+				const toggle = target.querySelector('[role=switch][aria-label="' + get(t)('updates.automatic') + '"]');
+				toggle.click();
+				button('common.save').click();
+				await settle();
+				assert(!calls.includes('configured-true') && get(updateCheck) === false, 'no speculative enable');
+				saved(false);
+				await settle();
+				assert(calls.includes('settings.get') && !calls.includes('configured-true') && toggle.getAttribute('aria-checked') === 'false', 'read back after failed save');
+				toggle.click();
+				button('common.save').click();
+				saved(true);
+				await settle();
+				assert(calls.includes('configured-true'), 'enable after confirmation');
+				await unmount(settings);
+				button('updates.check').click();
+				await settle();
+				assert(get(updates.updateDialog) === 'offer', 'manual check returns offer');
+				const modal = mount(UpdateDialog, { target });
+				await tick();
+				assert(target.textContent.includes(offer.notes), 'release notes are plain text');
+				emit('confirmDown');
+				emit('confirmUp');
+				await settle();
+				assert(!get(updates.updateDialog) && !calls.includes('app_update_install'), 'default action postpones the offer');
+				button('updates.review').click();
+				await settle();
+				const install = button('updates.install');
+				install.click();
+				install.click();
+				await settle();
+				assert(calls.filter(cmd => cmd === 'app_update_install').length === 1, 'one installation per confirmed offer');
+				connected.set(false);
+				await tick();
+				assert(get(updates.updateDialog) === 'progress' && target.querySelector('progress').value === 123, 'progress remains visible without IPC');
+				button('common.cancel').click();
+				await settle();
+				assert(calls.includes('app_update_cancel') && !get(updates.updateDialog), 'cancellation does not reopen the offer');
+				receive({ payload: { ...offer, revision: 5, mode: 'notify', offerId: null } });
+				await settle();
+				assert(!get(updates.updateDialog) && !button('updates.review'), 'notification-only packages cannot install');
+				receive({ payload: { ...initial, revision: 6, recovery: 'pending' } });
+				connected.set(true);
+				await settle();
+				assert(calls.includes('app_update_confirm') && get(updates.desktopUpdate).recovery === 'success', 'confirm only with backend version');
+				connected.set(false);
+				receive({ payload: { ...initial, revision: 8, recovery: 'failed' } });
+				await tick();
+				assert(button('updates.retry') && button('exit.quitApplication.title') && !button('updates.continue'), 'repair available without IPC');
+				connected.set(true);
+				await settle();
+				button('updates.continue').click();
+				assert(!get(updates.updateDialog), 'can continue with a matching backend after an unsuccessful upgrade');
+				await unmount(modal);
+			} else {
+				assert(calls.indexOf('events.subscribe') < calls.indexOf('system.updateStatus'), 'web subscribes before the first read');
+				assert(target.textContent.includes(web.serverVersion) && target.textContent.includes(latestVersion), 'separate web and server versions');
+				assert(!button('updates.review'), 'web does not install');
+				const before = get(notifications).length;
+				assert(before > 0, 'notification shown');
+				button('updates.check').click();
+				await settle();
+				assert(calls.includes('system.updateCheck'), 'explicit web check');
+				connected.set(false);
+				connected.set(true);
+				await settle();
+				assert(get(notifications).length === before && calls.filter(method => method === 'events.subscribe').length === 2, 'reconnect once, no duplicate notice');
+				connected.set(false);
+				api.call = async () => {
+					throw new Error('Unknown method');
+				};
+				connected.set(true);
+				await settle();
+				assert(!button('updates.check') && target.textContent.includes(get(t)('updates.unavailable')) && get(connected), 'unsupported server remains usable');
+			}
+			stop();
+			await unmount(about);
+		}
+		try {
+			const kind = location.search.slice(1);
+			if (kind) await run(kind === 'desktop');
+			else
+				for (const mode of ['web', 'desktop']) {
+					const child = document.createElement('iframe');
+					child.src = '?' + mode;
+					document.body.append(child);
+					await waitFor(() => child.contentDocument?.documentElement.dataset.testStatus, mode + ' did not finish');
+					assert(child.contentDocument.documentElement.dataset.testStatus === 'passed', child.contentDocument.querySelector('#results').textContent);
+					child.remove();
+				}
+			results.textContent = 'Passed';
+			document.documentElement.dataset.testStatus = 'passed';
+		} catch (error) {
+			results.textContent = String(error.stack ?? error);
+			document.documentElement.dataset.testStatus = 'failed';
+		}
+	</script>
+</html>

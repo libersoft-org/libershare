@@ -19,6 +19,8 @@
 	import { detectLocalFilesystem } from '../scripts/localFilesystem.ts';
 	const { currentItems, currentComponent, currentTitle, currentOrientation, selectedID: selectedID, navigate, onBack: onBack } = createNavigation();
 	import NotificationContainer from '../components/Notification/NotificationContainer.svelte';
+	import UpdateDialog from '../components/Dialog/UpdateDialog.svelte';
+	import { startUpdates, updateDialog } from '../scripts/updates.ts';
 	import Header from '../pages/Header/Header.svelte';
 	import NavigationBreadcrumb from '../components/Breadcrumb/NavigationBreadcrumb.svelte';
 	import Menu from '../components/Menu/Menu.svelte';
@@ -102,10 +104,14 @@
 		activateArea('content');
 		initAudio();
 		// Call onConnected when backend connects
+		const stopUpdates = startUpdates();
 		const unsubscribe = connected.subscribe(isConnected => {
 			if (isConnected) onConnected();
 		});
-		return unsubscribe;
+		return () => {
+			unsubscribe();
+			stopUpdates();
+		};
 	});
 </script>
 
@@ -132,6 +138,9 @@
 
 {#if $cursorVisible && cursorMoved && !isTouchDevice}
 	<img class="cursor" src="/img/cursor.svg" alt="" style="left: {cursorX}px; top: {cursorY}px; width: {cursorSizeValue}; height: {cursorSizeValue};" />
+{/if}
+{#if $updateDialog && !exitAction}
+	<UpdateDialog />
 {/if}
 {#if exitAction}
 	<SplashExit action={exitAction} />
