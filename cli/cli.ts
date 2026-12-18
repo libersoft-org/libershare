@@ -35,7 +35,7 @@ Commands:
 
   datasets.list                     List all datasets
   datasets.get <id>                 Get dataset details
-  datasets.import <path>            Import file/directory as dataset
+  datasets.import <path>            Import file/directory as dataset and share it
 
   fs.info                           Show filesystem info
   fs.list [path]                    List directory contents
@@ -129,13 +129,14 @@ async function main(): Promise<void> {
 	let importsRunning = 0;
 
 	/**
-	 * Create a LISH from a path. Progress is asked for only so that the limit of the request counts
-	 * from the server's last sign of life, as it does in makelish; none of it is shown.
+	 * Create a LISH from a path and have the server keep and share it; without that the server
+	 * hashes the data and keeps nothing. Progress is asked for only so that the limit of the request
+	 * counts from the server's last sign of life, as it does in makelish; none of it is shown.
 	 */
 	async function importDataset(dataPath: string): Promise<string> {
 		try {
 			if (importsRunning++ === 0) await api.subscribe(CREATE_PROGRESS_EVENT);
-			return (await api.lishs.create(dataPath)).lishID;
+			return (await api.lishs.create(dataPath, undefined, true)).lishID;
 		} finally {
 			// Not awaited: the import has ended either way, and a silent server would hold the command for one more limit.
 			if (--importsRunning === 0) void api.unsubscribe(CREATE_PROGRESS_EVENT).catch(() => {});

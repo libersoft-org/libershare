@@ -222,6 +222,15 @@ it('cli: sends datasets.import the path the user meant', async () => {
 	expect(cli.output()).toContain(`Importing: ${input}`);
 }, 30_000);
 
+it('cli: has the server keep and share what datasets.import creates', async () => {
+	onRequest = (ws, request) => answer(ws, request, { lishID: 'test-item' });
+	const cli = start(CLI, ['--url', url]);
+	cli.send(`datasets.import ${input}`);
+	expect(await cli.exit()).toBe(0);
+	// Without the flag the server hashes the data, answers with an ID and keeps nothing.
+	expect(sent('lishs.create').map(request => request.params)).toEqual([{ dataPath: input, addToSharing: true }]);
+}, 30_000);
+
 it('cli: keeps the spacing inside a path as it was typed', async () => {
 	onRequest = (ws, request) => {
 		if (request.method === 'lishnets.list') return answer(ws, request, [{ networkID: 'test-network', enabled: true }]);
