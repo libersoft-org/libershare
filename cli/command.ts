@@ -19,6 +19,19 @@ export class Refusal extends Error {
 	}
 }
 
+/**
+ * A failure the tool has advice for. The message is printed as one line, whatever it quotes;
+ * the advice is the tool's own words and follows on a line of its own.
+ */
+export class Advised extends Error {
+	readonly advice: string;
+
+	constructor(message: string, advice: string) {
+		super(message);
+		this.advice = advice;
+	}
+}
+
 /** An option of a command or of the tool. */
 export interface OptionSpec {
 	/** As typed, e.g. `--sort`. */

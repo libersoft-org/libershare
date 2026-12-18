@@ -89,6 +89,15 @@ it('network export fails when the backend did not write the file', async () => {
 	expect(code).toBe(1);
 });
 
+it('network import writes out the control characters of the names in the file', async () => {
+	const hostile = { ...LAB, name: 'La\u001b[2Jb\nError: forged' };
+	const answer = (applied: boolean): unknown => ({ stored: true, applied, transitioned: applied, value: [hostile], items: [{ networkID: LAB.networkID, stored: true, applied, transitioned: applied, value: null }] });
+	server.answer({ 'lishnets.importFromFile': answer(true) });
+	expect((await server.run('network', 'import', 'lab.lishnet')).out.trim()).toBe(`Imported: La\\x1b[2Jb\\x0aError: forged (${LAB.networkID})`);
+	server.answer({ 'lishnets.importFromFile': answer(false) });
+	expect((await server.run('network', 'import', 'lab.lishnet')).err.trim()).toBe(`Error: Saved, but the running node has not applied it yet: La\\x1b[2Jb\\x0aError: forged (${LAB.networkID})`);
+});
+
 it('network enable and disable ask the backend and report what it applied', async () => {
 	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.setEnabled': APPLIED });
 	const enabled = await server.run('network', 'enable', '1122');

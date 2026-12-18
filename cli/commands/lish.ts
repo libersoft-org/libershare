@@ -1,9 +1,9 @@
 import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type ILISHSummary, type ImportLISHResponse, type LISHSortField } from '@shared';
-import { Refusal, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
+import { Advised, Refusal, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
 import { runMakelish } from '../makelish.ts';
 import { matchID } from '../match.ts';
-import { clean, fields, percent, size, table } from '../output.ts';
+import { fields, percent, size, table } from '../output.ts';
 
 /** What `--sort` takes, and the field of the backend each stands for. A map: "constructor" is a name every plain object answers to. */
 const SORT_FIELDS: ReadonlyMap<string, LISHSortField> = new Map([
@@ -185,7 +185,7 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 		if (!unverified) throw error;
 		// The backend keeps the LISH until it hears an answer. This run gives none later, so it says no now.
 		if (unverified.token) await api.lishs.answerUnverified(unverified.token, false).catch(() => {});
-		throw new Error(`Not added: ${clean(unverifiedReason(unverified))}\nTo add it anyway, repeat the command with --accept-unverified.`);
+		throw new Advised(`Not added: ${unverifiedReason(unverified)}`, 'To add it anyway, repeat the command with --accept-unverified.');
 	}
 }
 

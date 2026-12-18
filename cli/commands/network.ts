@@ -2,7 +2,7 @@ import type { API, NetworkInfo, NetworkMutationResponse } from '@shared';
 import type { Command, Group } from '../command.ts';
 import { runMakenet } from '../makenet.ts';
 import { matchID } from '../match.ts';
-import { clean, fields, table } from '../output.ts';
+import { fields, table } from '../output.ts';
 import { PATH_NOTE, mustSucceed } from './lish.ts';
 
 /** What the help of a command says about naming a network. */
@@ -65,8 +65,7 @@ const importNetwork: Command = {
 		const response = await api.lishnets.importFromFileDetailed(invocation.args[0]!, !invocation.has('--disabled'));
 		const legacy = 'legacy' in response;
 		const notApplied = new Set(legacy ? [] : (response.items ?? []).filter(item => !item.applied).map(item => item.networkID));
-		// The name is whatever the network file says; it also goes into the message of a failure.
-		const named = (network: { name: string; networkID: string }): string => clean(`${network.name} (${network.networkID})`);
+		const named = (network: { name: string; networkID: string }): string => `${network.name} (${network.networkID})`;
 		invocation.show(response, () => response.value.filter(network => !notApplied.has(network.networkID)).map(network => `Imported: ${named(network)}${legacy ? '; the backend did not report whether the running node applied it' : ''}`));
 		const waiting = response.value.filter(network => notApplied.has(network.networkID));
 		if (waiting.length > 0) throw new Error(`Saved, but the running node has not applied it yet: ${waiting.map(named).join(', ')}`);

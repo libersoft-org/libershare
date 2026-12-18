@@ -102,6 +102,11 @@ it('refuses an option of the tool it does not know', async () => {
 	expect(code).toBe(1);
 });
 
+it('writes out the control characters of a command line it refuses', async () => {
+	const { err } = await server.bare(['lish', 'li\u001b[2Jst\nError: forged']);
+	expect(err.trim().split('\n')).toEqual(['Error: Unknown command "lish li\\x1b[2Jst\\x0aError: forged"', 'See "libershare-cli lish --help".']);
+});
+
 it('says in the help of a command that the options of the tool apply to it', async () => {
 	const { out } = await server.bare(['lish', 'list', '--help']);
 	expect(out).toContain('The options of the tool apply too: --url, --timeout-ms, --json (see "libershare-cli --help").');

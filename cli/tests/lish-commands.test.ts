@@ -296,6 +296,13 @@ it('prints the name of a LISH it deleted without letting it steer the terminal',
 	expect(out.trim()).toBe(`Deleted ${FILM.id} (Film\\x1b[2J\\x0aDeleted everything); its data was kept.`);
 });
 
+it('names an ID in an error without letting it forge a line', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...FILM, id: 'aaaa\nError: forged' }] }, 'lishs.delete': true });
+	const { err } = await server.run('lish', 'delete', 'aaaa');
+	expect(err.trim()).toBe('Error: Give the whole ID to delete a LISH: aaaa\\x0aError: forged');
+	expect(server.sent('lishs.delete')).toHaveLength(0);
+});
+
 it('prints an error of the backend without letting its detail steer the terminal', async () => {
 	server.answer({ 'lishs.list': new Failure('IO_NOT_FOUND', '/data/\u001b[31mred\nError: forged') });
 	const { err } = await server.run('lish', 'list');

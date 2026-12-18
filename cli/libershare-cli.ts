@@ -1,12 +1,16 @@
 #!/usr/bin/env bun
 import { API, DEFAULT_API_URL, productVersion } from '@shared';
 import { APIClient, CONNECT_HINT, redactTokens } from './api-client.ts';
-import { commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions } from './command.ts';
+import { Advised, commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions } from './command.ts';
 import { ENTRIES } from './commands.ts';
-import { clean, cleanLines } from './output.ts';
+import { clean } from './output.ts';
 
 /** A failure with a message that is complete as it stands: no "Error:" in front of it. */
-class Plain extends Error {}
+class Plain extends Advised {
+	constructor(message: string, advice = '') {
+		super(message, advice);
+	}
+}
 
 function showVersion(): number {
 	console.log(`${TOOL_NAME} ${productVersion}`);
@@ -45,7 +49,7 @@ async function open(tool: ToolOptions): Promise<Connection> {
 		await client.connect();
 	} catch (error) {
 		// The address is named: one from LISH_URL or the default was never typed, so it is not on the screen.
-		throw new Plain(`Failed to connect to ${url}${source === 'LISH_URL' ? ' (from LISH_URL)' : ''}: ${error instanceof Error ? error.message : String(error)}\n${CONNECT_HINT}`);
+		throw new Plain(`Failed to connect to ${url}${source === 'LISH_URL' ? ' (from LISH_URL)' : ''}: ${error instanceof Error ? error.message : String(error)}`, CONNECT_HINT);
 	}
 	return { api: new API(client), client };
 }
@@ -152,15 +156,16 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		return await (isProgram(command) ? startProgram(command, path, words.slice(next + 1), tool) : runCommand(command, path, words.slice(next + 1), tool));
 	} catch (error) {
 		if (error instanceof Refusal) {
-			console.error(redact(cleanLines(`Error: ${error.message}`), tool));
+			console.error(redact(clean(`Error: ${error.message}`), tool));
 			console.error(`See "${[TOOL_NAME, error.helpOf, '--help'].filter(Boolean).join(' ')}".`);
 			return 1;
 		}
 		const code = (error as { code?: unknown }).code;
 		const detail = (error as { detail?: unknown }).detail;
-		// The code and detail of the backend make one line; a message put together here may have more.
-		const message = typeof code === 'string' && typeof detail === 'string' ? clean(`${code}: ${detail}`) : cleanLines(error instanceof Error ? error.message : String(error));
+		// One line, whatever the message quotes: an ID or a name from the backend may hold a line break.
+		const message = clean(typeof code === 'string' && typeof detail === 'string' ? `${code}: ${detail}` : error instanceof Error ? error.message : String(error));
 		console.error(redact(error instanceof Plain ? message : `Error: ${message}`, tool));
+		if (error instanceof Advised && error.advice) console.error(error.advice);
 		return 1;
 	}
 }
