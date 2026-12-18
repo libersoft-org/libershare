@@ -16,11 +16,6 @@ export function clean(text: string): string {
 	});
 }
 
-/** {@link clean} for text of several lines: the line breaks stay, each line is cleaned. */
-export function cleanLines(text: string): string {
-	return text.split('\n').map(clean).join('\n');
-}
-
 /**
  * JSON for the terminal. `JSON.stringify` escapes the control characters up to U+001F and leaves
  * the others that steer a terminal or reorder its text as they are; here those become `\u`

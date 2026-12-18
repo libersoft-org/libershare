@@ -5,14 +5,14 @@ import { refuse, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError } from '@shared';
 import { describeEnabled, describeMutation, unverifiedReason } from './describe';
-import { cleanLines } from './output';
+import { clean, json } from './output';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
 const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
 
-/** Print what a command gave. The names, paths and messages in it were written by others: what would steer the terminal is written out. */
+/** Print one line of what a command gave. The names, paths and messages in it were written by others: what would steer the terminal is written out. */
 function say(text: string): void {
-	console.log(cleanLines(text));
+	console.log(clean(text));
 }
 
 /**
@@ -187,7 +187,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const network = await api.lishnets.get(arg);
-					say(JSON.stringify(network, null, 2));
+					console.log(json(network, 2));
 					break;
 				}
 
@@ -254,7 +254,7 @@ async function main(): Promise<void> {
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
 					const result = await api.lishnets.findPeer(networkID, arg);
-					say(`Peer info: ${JSON.stringify(result, null, 2)}`);
+					console.log(`Peer info: ${json(result, 2)}`);
 					break;
 				}
 
@@ -339,7 +339,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const lish = await api.lishs.get(arg);
-					say(JSON.stringify(lish, null, 2));
+					console.log(json(lish, 2));
 					break;
 				}
 
@@ -363,7 +363,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const dataset = await api.datasets.get(arg);
-					say(JSON.stringify(dataset, null, 2));
+					console.log(json(dataset, 2));
 					break;
 				}
 
@@ -461,7 +461,7 @@ async function main(): Promise<void> {
 				case 'help':
 				case 'h':
 				case '?':
-					say(HELP);
+					console.log(HELP);
 					break;
 
 				case 'quit':

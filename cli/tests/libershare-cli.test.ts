@@ -313,10 +313,13 @@ it('lish create writes out the control characters of the failure the backend rep
 });
 
 it('console writes out the control characters of what the backend names', async () => {
-	server.answer({ 'lishnets.list': [{ networkID: 'n1', name: 'net\u001b[2Jwork\u202e', description: '', bootstrapPeers: [], created: '', enabled: true }] });
-	const { code, out } = await server.runWith({ input: 'lishnets.list\nexit\n' }, 'console');
-	expect(out).toContain('net\\x1b[2Jwork\\u202e (n1)');
-	expect(out).not.toMatch(/[\u001b\u202e]/);
+	const network = { networkID: 'n1', name: 'net\u001b[2Jwork\u202e\u009b\nforged', description: '', bootstrapPeers: [], created: '', enabled: true };
+	server.answer({ 'lishnets.list': [network], 'lishnets.get': network });
+	const { code, out } = await server.runWith({ input: 'lishnets.list\nlishnets.get n1\nexit\n' }, 'console');
+	// A line of text is written out whole; JSON keeps its own escapes and gets the ones it lacks.
+	expect(out).toContain('net\\x1b[2Jwork\\u202e\\x9b\\x0aforged (n1)');
+	expect(out).toContain('"name": "net\\u001b[2Jwork\\u202e\\u009b\\nforged"');
+	expect(out).not.toMatch(/[\u001b\u009b\u202e]/);
 	expect(code).toBe(0);
 });
 
