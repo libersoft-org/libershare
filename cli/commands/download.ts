@@ -158,11 +158,18 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 		if (asJSON) console.log(json(report));
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
-		if (kind === 'complete') {
-			// The backend starts the move before it reads another request. So once it has answered,
-			// a move either shows in its list or has reported its end, which then waits to be read.
-			if ((await api.lishs.list()).moving.includes(lishID) || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
-			else complete = true;
+		if (kind === 'complete' || kind === 'enabled') {
+			const now = await api.lishs.list();
+			// Enabled with every chunk here: the backend checked data it already had and downloads
+			// nothing, so it never reports this download as complete.
+			const whole = kind === 'enabled' ? now.items.find(lish => lish.id === lishID && isComplete(lish)) : undefined;
+			if (whole) tellComplete(whole, asJSON);
+			if (kind === 'complete' || whole) {
+				// The backend starts the move before it reads another request. So once it has answered,
+				// a move either shows in its list or has reported its end, which then waits to be read.
+				if (now.moving.includes(lishID) || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
+				else complete = true;
+			}
 		} else if (kind === 'error' || kind === 'disabled' || kind === 'finalize:error') complete = false;
 		// A move that is over without a report of its own was not the move of a download: the data was complete before it.
 		else if (kind === 'finalize' || (kind === 'move:status' && report.data['moving'] === false)) complete = true;

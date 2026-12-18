@@ -80,6 +80,55 @@ it('download start --watch --json reports data that is already here as complete'
 	expect(code).toBe(0);
 });
 
+/**
+ * A backend that kept the data of the archive and checks them first: the first list has the archive
+ * short of chunks, the later ones have it whole, and the download is reported as enabled, never as complete.
+ */
+function checkKeptData(): void {
+	let lists = 0;
+	const whole = { ...LIST, items: [FILM, { ...ARCHIVE, verifiedChunks: ARCHIVE.totalChunks }, BROKEN] };
+	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }, 'lishs.list': () => (lists++ === 0 ? LIST : whole) });
+	emitAfterList(['transfer.download:enabled', { lishID: ARCHIVE.id }]);
+}
+
+it('download start --watch ends once the backend has checked the data it kept and found them whole', async () => {
+	checkKeptData();
+	const { code, out } = await server.run('download', 'start', 'archive.lish', '--overwrite', '--watch');
+	expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): complete');
+	expect(code).toBe(0);
+});
+
+it('download start --watch waits for the move of kept data that were found whole in the temporary directory', async () => {
+	let lists = 0;
+	const moving = { ...LIST, items: [FILM, { ...ARCHIVE, verifiedChunks: ARCHIVE.totalChunks }, BROKEN], moving: [ARCHIVE.id] };
+	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishs.list': () => (lists++ === 0 ? LIST : moving) });
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list') return;
+		if (lists === 1) server.emit('transfer.download:enabled', { lishID: ARCHIVE.id });
+		// A move takes a while: the tool has the answer to its question long before.
+		else setTimeout(() => server.emit('lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }), 300);
+	});
+	const { code, out } = await server.run('download', 'start', 'archive.lish', '--overwrite', '--watch');
+	expect(out.trimEnd().split('\n').slice(-2)).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): moved to /data/finished/Archive']);
+	expect(code).toBe(0);
+});
+
+it('download start --watch --json reports kept data that were found whole as complete', async () => {
+	checkKeptData();
+	const { code, out } = await server.run('download', 'start', 'archive.lish', '--overwrite', '--watch', '--json');
+	expect(
+		out
+			.trimEnd()
+			.split('\n')
+			.slice(-2)
+			.map(line => JSON.parse(line))
+	).toEqual([
+		{ event: 'transfer.download:enabled', data: { lishID: ARCHIVE.id } },
+		{ event: 'transfer.download:complete', data: { lishID: ARCHIVE.id } },
+	]);
+	expect(code).toBe(0);
+});
+
 it('download pause and resume ask the backend for the LISH the name stands for', async () => {
 	server.answer({ 'lishs.list': LIST, 'transfer.disableDownload': { success: true }, 'transfer.enableDownload': { success: true } });
 	const paused = await server.run('download', 'pause', 'bbbb2');
