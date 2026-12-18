@@ -1,5 +1,5 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, formatBytes, parseBytes, eachProgress, API } from '@shared';
-import { APIClient, displayURL, parseTimeoutMs, CREATE_TIMEOUT_MS } from './api-client.ts';
+import { APIClient, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
 interface IArgs {
 	input?: string;
 	name?: string;
@@ -145,7 +145,8 @@ async function main(): Promise<void> {
 	try {
 		await makeLISH(args);
 	} catch (error) {
-		console.error('Error:', error);
+		// The message alone: printing the error itself adds source lines and a stack to it.
+		console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
 		process.exit(1);
 	}
 }
@@ -195,7 +196,13 @@ async function makeLISH(args: IArgs): Promise<void> {
 
 	// Connect to backend via WebSocket
 	console.log('Connecting to ' + displayURL(serverURL) + '...');
-	await client.connect();
+	try {
+		await client.connect();
+	} catch (error) {
+		console.error('Failed to connect: ' + (error instanceof Error ? error.message : String(error)));
+		console.error(CONNECT_HINT);
+		process.exit(1);
+	}
 	const api = new API(client);
 	console.log('Connected.');
 	console.log('');

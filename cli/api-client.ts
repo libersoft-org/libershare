@@ -79,6 +79,11 @@ export function displayURL(url: string): string {
 
 /** How long connecting may take. A server that accepts the TCP connection and then says nothing reports no error on its own. */
 export const CONNECT_TIMEOUT_MS = 10_000;
+/**
+ * What both programs print after a failed connection. Why it failed stays unsaid — the text the
+ * runtime gives quotes the URL with its token — so the two usual reasons are named instead.
+ */
+export const CONNECT_HINT = 'Check that the backend runs at this address and that LISH_TOKEN holds its token.';
 /** How long a request may stay unanswered. */
 export const REQUEST_TIMEOUT_MS = 60_000;
 /** How long a LISH creation may stay silent: it scans and hashes all of its data before it answers. */

@@ -352,6 +352,33 @@ for (const [name, entry, args] of [
 	}, 120_000);
 }
 
+for (const [name, entry, args] of [
+	['cli', CLI, [] as string[]],
+	['makelish', MAKELISH, ['--input', input]],
+] as const) {
+	it(`${name}: says in one line that it could not connect, and what to check`, async () => {
+		const refusing = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('refused', { status: 401 }) });
+		try {
+			const { code, output } = await run(entry, ['--url', `ws://127.0.0.1:${refusing.port}/?token=${MARKER}`, ...args]);
+			expect(code).toBe(1);
+			expect(output).toContain('Failed to connect: WebSocket connection failed\nCheck that the backend runs at this address and that LISH_TOKEN holds its token.');
+			// No source lines and no stack: the user did nothing a stack would explain.
+			expect(output).not.toContain('api-client.ts');
+			expect(output).not.toContain(MARKER);
+		} finally {
+			void refusing.stop(true);
+		}
+	}, 30_000);
+}
+
+it('makelish: refuses an unusable --url in one line', async () => {
+	const { code, output } = await run(MAKELISH, ['--url', `http://127.0.0.1:1/?token=${MARKER}`, '--input', input]);
+	expect(code).toBe(1);
+	expect(output).toContain('Error: Invalid --url: the URL must use ws:// or wss://');
+	expect(output).not.toContain('api-client.ts');
+	expect(output).not.toContain(MARKER);
+}, 30_000);
+
 it('makelish: gives up on a creation the server never answers, without calling it cancelled', async () => {
 	onRequest = (ws, request) => {
 		if (request.method === 'events.subscribe') answer(ws, request, true);

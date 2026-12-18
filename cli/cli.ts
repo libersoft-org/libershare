@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { APIClient, withToken, redactTokens, displayURL, parseTimeoutMs, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
+import { APIClient, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
 import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
@@ -121,6 +121,7 @@ async function main(): Promise<void> {
 		await client.connect();
 	} catch (error: any) {
 		console.error(`Failed to connect: ${redactTokens(String(error?.message ?? error), connectURL, process.env['LISH_TOKEN'])}`);
+		console.error(CONNECT_HINT);
 		process.exit(1);
 	}
 	console.log('Connected!\n');
