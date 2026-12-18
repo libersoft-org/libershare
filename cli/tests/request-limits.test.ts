@@ -493,6 +493,26 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
+	'makelish: reports an interrupted creation that failed for another reason as failed',
+	async () => {
+		let creation: { ws: TestSocket; request: TestRequest } | undefined;
+		onRequest = (ws, request) => {
+			if (request.method === 'lishs.create') return void (creation = { ws, request });
+			answer(ws, request, { success: true });
+			// The stop is confirmed, and the creation ends with an error that is not the cancellation.
+			if (request.method === 'lishs.stopCreate' && creation) creation.ws.send(JSON.stringify({ id: creation.request.id, error: 'DIRECTORY_EMPTY' }));
+		};
+		const { code, output } = await interruptedMakelish();
+		expect(output).toContain('Error creating LISH:');
+		expect(output).toContain('DIRECTORY_EMPTY');
+		expect(output).not.toContain('LISH creation cancelled.');
+		expect(output).not.toContain(UNCONFIRMED);
+		expect(code).toBe(1);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
 	'makelish: leaves at once when interrupted a second time',
 	async () => {
 		onRequest = (ws, request) => {

@@ -287,8 +287,9 @@ async function makeLISH(args: IArgs): Promise<void> {
 		console.log('');
 		console.log('\x1b[32mLISH created successfully!\x1b[0m');
 	} catch (error: any) {
-		if (interrupted) {
-			console.error(error?.code === ErrorCodes.LISH_CREATE_CANCELLED ? 'LISH creation cancelled.' : STOP_UNCONFIRMED);
+		// Only this answer of the backend says that the stop worked; any other end is the failure it says it is.
+		if (interrupted && error?.code === ErrorCodes.LISH_CREATE_CANCELLED) {
+			console.error('LISH creation cancelled.');
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
 		if (lastProgress) process.stdout.write('\n');
