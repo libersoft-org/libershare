@@ -69,7 +69,9 @@ impl Target {
 		Some(target)
 	}
 
-	fn filename(&self, product: &str, version: &str) -> String {
+	fn filename(&self, version: &str) -> String {
+		// Linux lowercases Tauri's productName, but AppImage keeps the release name.
+		let product = env!("LISH_PRODUCT_NAME");
 		let lower = product.to_lowercase();
 		let arch = self.key.split('-').nth(1).expect("target includes architecture");
 		match self.kind {
@@ -116,8 +118,7 @@ fn select<R: tauri::Runtime>(app: &AppHandle<R>, policy: &Policy, body: &[u8]) -
 	}
 	let Some(target) = policy.target.as_ref() else { return Ok(candidate) };
 	let Some(entry) = doc["platforms"].get(&target.key) else { return Ok(candidate) };
-	let product = app.config().product_name.as_deref().ok_or(Failure::Invalid)?;
-	let filename = target.filename(product, &candidate.version);
+	let filename = target.filename(&candidate.version);
 	let expected = policy.asset_url(&candidate.version, &filename)?;
 	if entry["url"].as_str() != Some(expected.as_str()) || entry["signature"].as_str().is_none_or(str::is_empty) {
 		return Err(Failure::Invalid);
@@ -262,7 +263,7 @@ mod tests {
 			] {
 				let target = Target::new(os, arch, Some(bundle)).unwrap();
 				assert_eq!(target.key, key.replace("ARCH", arch));
-				assert!(target.filename("Demo", "1.10.0").ends_with(ext));
+				assert!(target.filename("1.10.0").ends_with(ext));
 			}
 		}
 	}
@@ -320,9 +321,6 @@ mod tests {
 		assert!(old < new);
 		let mut context = tauri::test::mock_context(tauri::test::noop_assets());
 		context.package_info_mut().version = old;
-		let product: Value = serde_json::from_str(include_str!("../../../shared/src/product.json")).unwrap();
-		let product = product["name"].as_str().unwrap();
-		context.config_mut().product_name = Some(product.to_string());
 		context.config_mut().plugins.0.insert("updater".into(), json!({
 			"pubkey": public_key.trim(),
 			"endpoints": [feed.as_str()],
@@ -344,7 +342,7 @@ mod tests {
 				("linux", BundleType::AppImage), ("macos", BundleType::App),
 			] {
 				let target = Target::new(os, arch, Some(bundle)).unwrap();
-				let name = target.filename(product, &new.to_string());
+				let name = target.filename(&new.to_string());
 				policy.target = Some(target.clone());
 				inner.checked(select(app.handle(), &policy, &a).unwrap(), tmp.path());
 				assert!(inner.status.offer_id.is_none());
@@ -382,7 +380,7 @@ mod tests {
 		};
 		let mut context = tauri::test::mock_context(tauri::test::noop_assets());
 		context.package_info_mut().version = Version::new(0, 0, 2);
-		context.config_mut().product_name = Some("LiberShare".into());
+		context.config_mut().product_name = Some("libershare".into());
 		context.config_mut().plugins.0.insert("updater".into(), json!({
 			"pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEwOUI0RENCNjgzN0Q5REEKUldUYTJUZG95MDJib1BkZ1dJVmxwUG54RHRhRUhkSmFTb3BTdHVRTXJzQkFMQkE0eTZHeVB2dkMK",
 			"endpoints": [policy.endpoint.as_str()],
@@ -404,6 +402,18 @@ mod tests {
 		doc["version"] = json!(version);
 		let updater = app.updater_builder().target(&policy.target.unwrap().key).build().unwrap();
 		updater.restore_update(doc).unwrap().unwrap()
+	}
+
+	#[test]
+	fn linux_product_name_does_not_change_the_appimage_url() {
+		let (app, mut policy, mut doc) = signed_fixture();
+		policy.target = Target::new("linux", "x86_64", Some(BundleType::AppImage));
+		let name = "LiberShare_1.10.0_linux_x86_64.AppImage";
+		let mut entry = doc["platforms"]["windows-x86_64-nsis"].take();
+		entry["url"] = json!(format!("https://example.org/project/releases/download/v1.10.0/{name}"));
+		doc["platforms"] = json!({ "linux-x86_64-appimage": entry });
+		let found = select(app.handle(), &policy, &serde_json::to_vec(&doc).unwrap()).unwrap();
+		assert_eq!(found.package.unwrap().1, name);
 	}
 
 	#[test]

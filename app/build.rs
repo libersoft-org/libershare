@@ -11,6 +11,8 @@ fn main() {
 		&std::fs::read("../shared/src/product.json").expect("Missing product.json"),
 	).expect("Invalid product.json");
 	assert_eq!(product["version"], env!("CARGO_PKG_VERSION"), "Cargo and product versions must match");
+	let name = product["name"].as_str().expect("Missing product name");
+	println!("cargo:rustc-env=LISH_PRODUCT_NAME={name}");
 	let default = if product["release"].is_object() { "notify" } else { "off" };
 	let mode = std::env::var("LISH_UPDATE_MODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.into());
 	assert!(matches!(mode.as_str(), "off" | "notify" | "test" | "release"), "Invalid LISH_UPDATE_MODE");
