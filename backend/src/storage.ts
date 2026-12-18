@@ -221,14 +221,14 @@ export class JSONStorage<T extends Record<string, any>> extends BaseStorage<T> {
 	}
 
 	/** `repair` brings the loaded document under the rules of the current version, in memory, before anything reads it. */
-	static async create<T extends Record<string, any>>(dataDir: string, fileName: string, defaults: T, repair?: (data: T) => void): Promise<JSONStorage<T>> {
+	static async create<T extends Record<string, any>>(dataDir: string, fileName: string, defaults: T, repair?: (data: T, loaded: Partial<T>) => void): Promise<JSONStorage<T>> {
 		const storage = new JSONStorage(dataDir, fileName, defaults);
 		const loaded = await storage.loadFile(structuredClone(defaults));
 		// A partial object from an older version is fine — the defaults fill it in. A root that
 		// is not an object at all is not a settings document.
 		if (loaded === null || typeof loaded !== 'object' || Array.isArray(loaded)) throw new StorageLoadError(storage.filePath, new Error('root is not an object'));
 		storage.data = storage.deepMerge(defaults, loaded);
-		repair?.(storage.data);
+		repair?.(storage.data, loaded);
 		return storage;
 	}
 
