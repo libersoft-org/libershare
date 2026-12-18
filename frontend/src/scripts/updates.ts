@@ -1,0 +1,243 @@
+import { derived, get, writable } from 'svelte/store';
+import { productGithub, productVersion } from '@shared';
+import { isNewerVersion, isReleaseVersion, productRelease, type UpdateStatus } from '@shared/updates.ts';
+import { checkForUpdates, updateTargets, watchUpdates } from '@shared/watch-updates.ts';
+import { api } from './api.ts';
+import { apiURL, connected, nativeBackend } from './ws-client.ts';
+import { acceptUpdateCheck, updateCheck } from './settings.ts';
+import { addNotification } from './notifications.ts';
+import { translations, tt } from './language.ts';
+import { openExternalURL } from './utils.ts';
+
+export interface DesktopUpdate {
+	mode: 'off' | 'notify' | 'install';
+	state: UpdateStatus['state'] | 'downloading' | 'verifying' | 'stopping' | 'installing';
+	latestVersion: string | null;
+	checkedAt: number | null;
+	offerId: string | null;
+	notes: string | null;
+	received: number;
+	total: number | null;
+	revision: number;
+	recovery: 'pending' | 'failed' | 'success' | null;
+	expectedVersion: string | null;
+	error: 'network' | 'invalid' | 'storage' | 'backend' | 'install' | null;
+}
+
+interface Bridge {
+	core: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
+	event: { listen(name: string, receive: (event: { payload: DesktopUpdate }) => void): Promise<() => void> };
+}
+
+function bridge(): Bridge {
+	return (window as unknown as { __TAURI__: Bridge }).__TAURI__;
+}
+
+export const desktopUpdate = writable<DesktopUpdate | null>(null);
+export const webUpdate = writable<UpdateStatus | null>(null);
+export const updateAvailable = derived([desktopUpdate, webUpdate], ([desktop, web]) => (desktop ? desktop.mode !== 'off' : web?.available === true));
+export const checking = writable(false);
+export const checkingError = writable(false);
+export const matchedBackend = writable(false);
+export const dismissedVersion = writable<string | null>(null);
+export const installing = writable(false);
+const installError = writable(false);
+const recoveryDismissed = writable(false);
+export const updateDialog = derived([desktopUpdate, connected, dismissedVersion, installError, recoveryDismissed], ([update, online, later, failed, continued]) => {
+	if (!update) return null;
+	if (update.recovery === 'failed' && !continued) return 'recovery';
+	if (['downloading', 'verifying', 'stopping', 'installing'].includes(update.state)) return 'progress';
+	if (failed) return 'error';
+	if (online && update.mode === 'install' && update.state === 'ok' && update.offerId && update.latestVersion && update.latestVersion !== later && isNewerVersion(update.latestVersion, productVersion)) return 'offer';
+	return null;
+});
+const announced = new Set<string>();
+let connection = 0;
+
+function announce(component: 'server' | 'client' | 'success', version: string): void {
+	const url = new URL(apiURL);
+	const key = [url.origin, url.pathname, component, version].join('|');
+	if (announced.has(key)) return;
+	announced.add(key);
+	addNotification(tt('updates.' + component, { version }), component === 'success' ? 'success' : 'info');
+}
+
+function applyWeb(status: UpdateStatus): void {
+	const previous = get(webUpdate);
+	if (previous && status.revision <= previous.revision) return;
+	webUpdate.set(status);
+	checkingError.set(false);
+	acceptUpdateCheck(status.enabled);
+}
+
+function applyDesktop(status: DesktopUpdate): void {
+	const previous = get(desktopUpdate);
+	if (previous && status.revision <= previous.revision) return;
+	if (status.state === 'error' && (get(installing) || get(updateDialog) === 'progress')) installError.set(true);
+	desktopUpdate.set(status);
+	checkingError.set(false);
+}
+
+async function invoke(command: string, args?: Record<string, unknown>): Promise<void> {
+	const result = await bridge().core.invoke<DesktopUpdate>(command, args);
+	applyDesktop(result);
+}
+
+function startDesktop(): () => void {
+	let closed = false;
+	let unlisten: (() => void) | undefined;
+	let unsubscribe: (() => void) | undefined;
+	let confirming = false;
+
+	// Listen before requesting the initial snapshot, even when the new backend cannot start.
+	async function start(): Promise<void> {
+		const stop = await bridge().event.listen('app-update-status', event => {
+			if (!closed) applyDesktop(event.payload);
+		});
+		if (closed) return stop();
+		unlisten = stop;
+		await invoke('app_update_status');
+		if (closed) return;
+		unsubscribe = updateCheck.subscribe(enabled => {
+			if (enabled !== null && get(connected)) void invoke('app_update_configure', { enabled }).catch(() => checkingError.set(true));
+		});
+	}
+	void start().catch(() => checkingError.set(true));
+
+	const recovery = derived([desktopUpdate, connected], ([status, online]) => (online ? status?.recovery : null));
+	const unsubscribeRecovery = recovery.subscribe(state => {
+		if (state !== 'pending' && state !== 'failed') return;
+		const session = connection;
+		void api
+			.call<{ serverVersion: string }>('system.updateStatus', {}, 5000)
+			.then(async ({ serverVersion }) => {
+				if (closed || session !== connection || !isReleaseVersion(serverVersion)) return;
+				matchedBackend.set(serverVersion === productVersion);
+				if (get(desktopUpdate)?.recovery === 'pending' && !confirming) {
+					confirming = true;
+					await invoke('app_update_confirm', { serverVersion }).finally(() => (confirming = false));
+				}
+			})
+			.catch(() => checkingError.set(true));
+	});
+	return () => {
+		closed = true;
+		unlisten?.();
+		unsubscribe?.();
+		unsubscribeRecovery();
+	};
+}
+
+export function startUpdates(): () => void {
+	let stop: ((online?: boolean) => void) | undefined;
+	// A cached result may arrive before the first language file has loaded.
+	const notices = derived([webUpdate, desktopUpdate, translations], ([web, desktop, language]) => (language.updates ? { web, desktop } : null));
+	const stopNotices = notices.subscribe(status => {
+		if (!status) return;
+		const { web, desktop } = status;
+		if (web?.enabled && web.latestVersion) {
+			for (const target of updateTargets(web, productRelease ? productVersion : null)) announce(target, web.latestVersion);
+		}
+		if (desktop?.state === 'ok' && desktop.mode !== 'off' && !desktop.offerId && desktop.latestVersion && desktop.latestVersion !== get(dismissedVersion) && isNewerVersion(desktop.latestVersion, productVersion)) announce('client', desktop.latestVersion);
+		if (desktop?.recovery === 'success') announce('success', productVersion);
+	});
+	const disconnect = connected.subscribe(online => {
+		connection++;
+		stop?.(false);
+		stop = undefined;
+		webUpdate.set(null);
+		matchedBackend.set(false);
+		checking.set(false);
+		checkingError.set(false);
+		acceptUpdateCheck(null);
+		if (online && !nativeBackend) stop = watchUpdates(api, applyWeb, () => webUpdate.set(null));
+	});
+	const stopDesktop = nativeBackend ? startDesktop() : undefined;
+	return () => {
+		connection++;
+		disconnect();
+		stopNotices();
+		stop?.(get(connected));
+		stopDesktop?.();
+	};
+}
+
+export async function checkNow(): Promise<void> {
+	if (get(checking) || !get(updateAvailable)) return;
+	const session = connection;
+	checking.set(true);
+	checkingError.set(false);
+	try {
+		if (nativeBackend) {
+			await invoke('app_update_check');
+			dismissedVersion.set(null);
+		} else {
+			const status = await checkForUpdates(api);
+			if (session === connection) applyWeb(status);
+		}
+	} catch {
+		if (session === connection) checkingError.set(true);
+	} finally {
+		if (session === connection) checking.set(false);
+	}
+}
+
+export function openRelease(): void {
+	if (nativeBackend) {
+		void bridge()
+			.core.invoke('app_update_open')
+			.catch(() => addNotification(tt('updates.openFailed'), 'error'));
+	} else {
+		const version = get(webUpdate)?.latestVersion;
+		if (isReleaseVersion(version)) openExternalURL(productGithub + '/releases/tag/v' + version);
+	}
+}
+
+export async function installUpdate(offerId: string): Promise<void> {
+	const status = get(desktopUpdate);
+	if (get(installing) || !offerId || status?.offerId !== offerId || status.mode !== 'install' || status.state !== 'ok') return;
+	installing.set(true);
+	try {
+		await invoke('app_update_install', { offerId });
+	} catch {
+		installError.set(true);
+	} finally {
+		installing.set(false);
+	}
+}
+
+export async function cancelUpdate(offerId: string): Promise<void> {
+	try {
+		dismissedVersion.set(get(desktopUpdate)?.latestVersion ?? null);
+		await invoke('app_update_cancel', { offerId });
+	} catch {
+		addNotification(tt('updates.cancelFailed'), 'error');
+	}
+}
+
+export function dismissUpdate(): void {
+	const update = get(desktopUpdate);
+	if (!update) return;
+	switch (get(updateDialog)) {
+		case 'offer':
+			if (!get(installing)) dismissedVersion.set(update.latestVersion);
+			break;
+		case 'recovery':
+			if (get(connected) && get(matchedBackend)) recoveryDismissed.set(true);
+			break;
+		case 'error':
+			dismissedVersion.set(update.latestVersion);
+			installError.set(false);
+			break;
+		case 'progress':
+			if (update.offerId && (update.state === 'downloading' || update.state === 'verifying')) void cancelUpdate(update.offerId);
+	}
+}
+
+export async function recoverUpdate(action: 'retry' | 'quit'): Promise<void> {
+	try {
+		await bridge().core.invoke(action === 'retry' ? 'app_update_retry' : 'app_quit');
+	} catch {
+		checkingError.set(true);
+	}
+}
