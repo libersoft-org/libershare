@@ -134,6 +134,24 @@ it('download watch prints at most one line of progress a second for a LISH', asy
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): 50%, 0 B/s, 1 peer', 'Archive (bbbb2222): complete']);
 });
 
+it('download watch does not repeat a line that says nothing new', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+	const waiting = { lishID: ARCHIVE.id, downloadedChunks: 0, totalChunks: 20, peers: 0, bytesPerSecond: 0 };
+	let sent = false;
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || sent) return;
+		sent = true;
+		server.emit('transfer.download:progress', waiting);
+		// Past the interval of the progress lines: without the rule this would be a second line.
+		setTimeout(() => {
+			server.emit('transfer.download:progress', waiting);
+			server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+		}, 1_200);
+	});
+	const { out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): 0%, 0 B/s, 0 peers', 'Archive (bbbb2222): complete']);
+});
+
 it('download watch without a LISH follows everything that downloads', async () => {
 	const second = { ...ARCHIVE, id: 'cccc4444-0000-4000-8000-000000000004', name: undefined };
 	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [...LIST.items, second], downloadEnabled: [ARCHIVE.id, second.id] } });

@@ -119,15 +119,22 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
  */
 async function follow({ api }: Connection, reports: Reports, list: ILISHListResult, only: string | undefined, json: boolean): Promise<number> {
 	const labels = new Map(list.items.map(lish => [lish.id, labelOf(lish)]));
-	// The detail of an error is a path or a message the backend took from elsewhere.
-	const say = (lishID: string, text: string): void => console.log(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(text)}`);
+	// The last line told of each LISH, and when its progress was last told. The backend reports
+	// progress several times a second, and the same state over and over while a download waits for peers.
+	const told = new Map<string, { line: string; progressAt: number }>();
+	const tell = (lishID: string, kind: string, line: string | undefined): void => {
+		const last = told.get(lishID);
+		if (line === undefined || (kind === 'progress' && last && (line === last.line || Date.now() - last.progressAt < PROGRESS_LINE_INTERVAL_MS))) return;
+		told.set(lishID, { line, progressAt: kind === 'progress' ? Date.now() : -Infinity });
+		// The detail of an error is a path or a message the backend took from elsewhere.
+		console.log(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`);
+	};
 	const enabled = new Set(list.downloadEnabled);
 	const following = new Set(only !== undefined ? [only] : list.items.filter(lish => !isComplete(lish) && enabled.has(lish.id)).map(lish => lish.id));
 	if (only === undefined && following.size === 0) {
 		if (!json) console.log('Nothing is downloading.');
 		return 0;
 	}
-	const lastProgress = new Map<string, number>();
 	// Those that ended while followed, and whether complete. The backend reports progress at
 	// intervals, so one more report can come after the end; it must not bring the download back
 	// and hold the run.
@@ -149,11 +156,7 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 		// Of a download that is complete only its move is news, and a move is news of nothing else.
 		if (placing.has(lishID) !== MOVE_EVENTS.includes(report.event)) continue;
 		if (json) console.log(JSON.stringify(report));
-		else if (kind !== 'progress' || Date.now() - (lastProgress.get(lishID) ?? -Infinity) >= PROGRESS_LINE_INTERVAL_MS) {
-			if (kind === 'progress') lastProgress.set(lishID, Date.now());
-			const line = lineOf(report.event, report.data);
-			if (line !== undefined) say(lishID, line);
-		}
+		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
 		if (kind === 'complete') {
 			// The backend starts the move before it reads another request. So once it has answered,
