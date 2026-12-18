@@ -76,6 +76,8 @@ interface Running {
 	waitFor(text: string): Promise<void>;
 	/** Close the input and wait for the program to end. */
 	exit(): Promise<number>;
+	/** What Ctrl+C sends. Windows has no such signal to send: there it would end the program outright. */
+	interrupt(): void;
 }
 
 function start(entry: string, args: string[], options: { cwd?: string; home?: string } = {}): Running {
@@ -115,6 +117,7 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 			clearTimeout(killer);
 			return code;
 		},
+		interrupt: () => proc.kill('SIGINT'),
 	};
 }
 
@@ -416,6 +419,94 @@ it('makelish: keeps waiting past the limit while the creation reports progress',
 	expect(output).toContain('LISH created successfully');
 	expect(code).toBe(0);
 }, 30_000);
+
+const UNCONFIRMED = 'The backend did not confirm the stop and may still be working on it.';
+
+/** Start makelish and interrupt it once its creation is under way. */
+async function interruptedMakelish(...extra: string[]): Promise<{ code: number; output: string }> {
+	const makelish = start(MAKELISH, makelishArgs(...extra));
+	for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+	expect(sent('lishs.create').length).toBe(1);
+	makelish.interrupt();
+	return { code: await makelish.exit(), output: makelish.output() };
+}
+
+it.skipIf(process.platform === 'win32')(
+	'makelish: has the server stop the creation when interrupted',
+	async () => {
+		let creation: { ws: TestSocket; request: TestRequest } | undefined;
+		onRequest = (ws, request) => {
+			if (request.method === 'lishs.create') return void (creation = { ws, request });
+			answer(ws, request, { success: true });
+			// As the backend does: the stopped creation ends with an error of its own.
+			if (request.method === 'lishs.stopCreate' && creation) creation.ws.send(JSON.stringify({ id: creation.request.id, error: 'LISH_CREATE_CANCELLED' }));
+		};
+		const { code, output } = await interruptedMakelish();
+		expect(sent('lishs.stopCreate').length).toBe(1);
+		expect(output).toContain('LISH creation cancelled.');
+		expect(output).not.toContain(UNCONFIRMED);
+		expect(output).not.toContain('Error creating LISH');
+		// What a shell reports for a command ended by Ctrl+C.
+		expect(code).toBe(130);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
+	'makelish: leaves an interrupted creation the server does not stop, and says so',
+	async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'events.subscribe') return answer(ws, request, true);
+			if (request.method !== 'lishs.create') return;
+			// Progress keeps the creation within its limit, so only the unanswered stop can end the wait.
+			const timer = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: 1, total: 12 }] })), 50);
+			setTimeout(() => clearInterval(timer), 10_000);
+		};
+		const started = performance.now();
+		const { code, output } = await interruptedMakelish('--timeout-ms', '500');
+		expect(performance.now() - started).toBeLessThan(8_000);
+		expect(sent('lishs.stopCreate').length).toBe(1);
+		expect(output).toContain(UNCONFIRMED);
+		expect(output).not.toContain('LISH creation cancelled.');
+		expect(code).toBe(130);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
+	'makelish: does not call an interrupted creation cancelled when the connection is lost instead',
+	async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'events.subscribe') return answer(ws, request, true);
+			if (request.method === 'lishs.stopCreate') (ws as unknown as { close(): void }).close();
+		};
+		const { code, output } = await interruptedMakelish();
+		expect(output).toContain(UNCONFIRMED);
+		expect(output).not.toContain('LISH creation cancelled.');
+		expect(output).not.toContain('Error creating LISH');
+		expect(code).toBe(130);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
+	'makelish: reports a creation that finished in spite of the interrupt as created',
+	async () => {
+		let creation: { ws: TestSocket; request: TestRequest } | undefined;
+		onRequest = (ws, request) => {
+			if (request.method === 'events.subscribe') return answer(ws, request, true);
+			if (request.method === 'lishs.create') return void (creation = { ws, request });
+			// Too late to stop: the creation was past its hashing and answers with its result. The
+			// stop itself is still unanswered when the program closes the connection.
+			if (request.method === 'lishs.stopCreate' && creation) answer(creation.ws, creation.request, { lishID: 'test-item' });
+		};
+		const { code, output } = await interruptedMakelish();
+		expect(output).toContain('LISH created successfully');
+		expect(output).not.toContain(UNCONFIRMED);
+		expect(code).toBe(0);
+	},
+	30_000
+);
 
 it('makelish: ends after the result without waiting for an answer to anything else', async () => {
 	onRequest = (ws, request) => {

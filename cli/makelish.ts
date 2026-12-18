@@ -1,5 +1,12 @@
-import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, formatBytes, parseBytes, eachProgress, API } from '@shared';
+import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
 import { APIClient, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
+
+/** How long an interrupted run waits for the backend to confirm that it stopped the creation. */
+const STOP_TIMEOUT_MS = 5_000;
+/** What a shell reports for a command ended by Ctrl+C. */
+const INTERRUPTED_EXIT_CODE = 130;
+const STOP_UNCONFIRMED = 'The backend did not confirm the stop and may still be working on it.';
+
 interface IArgs {
 	input?: string;
 	name?: string;
@@ -42,6 +49,8 @@ function showHelp(): void {
 	console.log('  --compress              Compress LISH file (default algorithm: gzip)');
 	console.log('  --compression <algo>    Compress LISH file with the given algorithm (implies --compress)');
 	console.log('  --help                  Show this help message');
+	console.log('');
+	console.log('Ctrl+C asks the backend to stop the creation; pressed again, it leaves without waiting for that.');
 	console.log('');
 	console.log('Supported hash algorithms:');
 	console.log('  ' + SUPPORTED_ALGOS.join(', '));
@@ -239,6 +248,24 @@ async function makeLISH(args: IArgs): Promise<void> {
 	client.on('lishs.create:progress', eachProgress(handleProgress));
 	await api.subscribe('lishs.create:progress');
 
+	// Ctrl+C: leaving alone would not stop the creation, the backend goes on hashing for a client
+	// that is gone. It is asked to stop, and the creation then ends with an error of its own.
+	let interrupted = false;
+	let ended = false;
+	const onInterrupt = (): void => {
+		interrupted = true;
+		if (lastProgress) process.stdout.write('\n');
+		lastProgress = '';
+		console.error('Interrupted; asking the backend to stop the creation. Ctrl+C again leaves at once.');
+		client.call('lishs.stopCreate', undefined, Math.min(STOP_TIMEOUT_MS, args.timeoutMs ?? STOP_TIMEOUT_MS)).catch(() => {
+			// Closing the connection after the creation ended fails this call too.
+			if (ended) return;
+			console.error(STOP_UNCONFIRMED);
+			process.exit(INTERRUPTED_EXIT_CODE);
+		});
+	};
+	process.once('SIGINT', onInterrupt);
+
 	try {
 		const result = await api.lishs.create(inputPath, lishFile, addToSharing, undefined, name, description, algo, chunkSize, threads, minifyJSON, compress, compressionAlgorithm, sign);
 		if (lastProgress) process.stdout.write('\n');
@@ -260,10 +287,16 @@ async function makeLISH(args: IArgs): Promise<void> {
 		console.log('');
 		console.log('\x1b[32mLISH created successfully!\x1b[0m');
 	} catch (error: any) {
+		if (interrupted) {
+			console.error(error?.code === ErrorCodes.LISH_CREATE_CANCELLED ? 'LISH creation cancelled.' : STOP_UNCONFIRMED);
+			process.exit(INTERRUPTED_EXIT_CODE);
+		}
 		if (lastProgress) process.stdout.write('\n');
 		console.error('\x1b[31mError creating LISH:\x1b[0m ' + (error.message || error));
 		process.exit(1);
 	} finally {
+		ended = true;
+		process.off('SIGINT', onInterrupt);
 		// No unsubscribe first: the backend drops a client's subscriptions when its socket closes,
 		// and waiting for that answer would hold a finished run for as long as the request limit.
 		client.close();
