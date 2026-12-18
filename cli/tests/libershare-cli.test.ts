@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { productVersion } from '@shared';
 import { ENTRIES } from '../commands.ts';
-import { standIn } from './stand-in.ts';
+import { Failure, standIn } from './stand-in.ts';
 
 /**
  * The tool as a whole: help at every level, command lines it cannot read, how it finds and
@@ -257,6 +257,14 @@ it('lish create writes out the control characters of the files the backend names
 	// The colours of the program itself stay; nothing the backend named reaches the terminal as it came.
 	expect(out).not.toMatch(/\u001b\[2J|\u202e|\u001b\[31mmade/);
 	expect(code).toBe(0);
+});
+
+it('lish create writes out the control characters of the failure the backend reports', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.create': new Failure('IO_NOT_FOUND', '/data/\u001b[2Jgone') });
+	const { code, err } = await server.run('lish', 'create', '--input', 'data', '--add-to-sharing');
+	expect(err).toContain('/data/\\x1b[2Jgone');
+	expect(err).not.toContain('\u001b[2J');
+	expect(code).toBe(1);
 });
 
 it('console writes out the control characters of what the backend names', async () => {
