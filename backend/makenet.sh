@@ -1,3 +1,3 @@
 #!/bin/sh
 
-bun run cli/makenet.ts "$@"
+bun run "$(dirname "$0")/../cli/makenet.ts" "$@"
