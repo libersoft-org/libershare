@@ -102,6 +102,15 @@ it('refuses a bootstrap address that is not a multiaddr', async () => {
 	}
 });
 
+it('says so when the shell turned the address into a path', async () => {
+	// What Git Bash on Windows hands over for an argument that starts with a slash.
+	const { code, output, left } = await makenet('--name', 'Lab', '--bootstrap', `C:/Program Files/Git${PEER}`);
+	expect(output).toContain(`Error: Invalid multiaddr format: C:/Program Files/Git${PEER}`);
+	expect(output).toContain('MSYS_NO_PATHCONV=1');
+	expect(code).toBe(1);
+	expect(left).toEqual([]);
+});
+
 it('says in one line that the file could not be written', async () => {
 	const taken = join(fixture, 'taken');
 	writeFileSync(taken, 'a file where a directory is asked for');
