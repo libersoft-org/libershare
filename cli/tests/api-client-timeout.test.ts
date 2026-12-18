@@ -176,6 +176,15 @@ it('does not let progress of a creation, or any other event, extend another requ
 	}
 }, 5_000);
 
+it('says of a silent creation that neither an answer nor progress came', async () => {
+	const client = await connected({ requestTimeoutMs: 100 });
+	const creation = await client.call('lishs.create', { dataPath: 'demo' }).catch(error => error);
+	// Its limit counts from the last progress, so "no answer for 100 ms" would be wrong after an hour of work.
+	expect(creation.message).toContain('lishs.create got neither an answer nor progress for 100 ms');
+	const ordinary = await client.call('lishs.list').catch(error => error);
+	expect(ordinary.message).toContain('lishs.list got no answer for 100 ms');
+}, 5_000);
+
 it('gives up on a server that accepts the connection and never finishes the handshake', async () => {
 	const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {}, open() {}, close() {}, error() {} } });
 	try {

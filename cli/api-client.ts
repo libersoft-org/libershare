@@ -294,7 +294,9 @@ export class APIClient {
 		request.timer = setTimeout(() => {
 			if (this.pending.get(id) !== request) return;
 			this.pending.delete(id);
-			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got no answer for ${request.timeoutMs} ms; the server may still be working on it (--timeout-ms sets the limit)`));
+			// A creation that reported for an hour and then fell silent did not go "without an answer" for its limit.
+			const missed = request.progressEvent ? 'neither an answer nor progress' : 'no answer';
+			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got ${missed} for ${request.timeoutMs} ms; the server may still be working on it (--timeout-ms sets the limit)`));
 		}, request.timeoutMs);
 	}
 
@@ -316,7 +318,8 @@ export class APIClient {
 			else request.resolve(msg.result);
 			return;
 		}
-		// Progress restarts the limit of the request it belongs to and of no other.
+		// Progress restarts the limit of every creation that waits — the event does not say which
+		// one it reports on — and of no other request.
 		for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
 		for (const handler of [...(this.eventHandlers.get(msg.event) || [])]) {
 			try {

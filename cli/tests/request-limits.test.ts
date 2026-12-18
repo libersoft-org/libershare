@@ -389,7 +389,7 @@ it('makelish: gives up on a creation the server never answers, without calling i
 	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '200'));
 	expect(code).toBe(1);
 	expect(output).toContain('REQUEST_TIMEOUT');
-	expect(output).toContain('lishs.create got no answer for 200 ms');
+	expect(output).toContain('lishs.create got neither an answer nor progress for 200 ms');
 	expect(output).toContain('may still be working on it');
 	expect(output).toContain('--timeout-ms');
 	expect(output).not.toContain('LISH created successfully');
