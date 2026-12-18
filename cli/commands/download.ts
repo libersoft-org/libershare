@@ -68,6 +68,11 @@ function labelOf(lish: Pick<ILISHSummary, 'id' | 'name'>): string {
 	return clean(lish.name ? `${lish.name} (${lish.id.slice(0, 8)})` : lish.id.slice(0, 8));
 }
 
+/** Say that a LISH has all its data, the way a report of the backend about it is said. */
+function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, json: boolean): void {
+	console.log(json ? JSON.stringify({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
+}
+
 /** What the help says about leaving a watch. */
 const CTRL_C_NOTE = 'Ctrl+C ends the report, not the download: that goes on in the backend.';
 
@@ -198,7 +203,7 @@ const start: Command = {
 		const lish = list.items.find(item => item.id === added.lishID);
 		// What is already here needs no download: the backend found the data in place.
 		if (lish && isComplete(lish) && !reports.has(lish.id)) {
-			if (!invocation.json) console.log(`${labelOf(lish)}: complete`);
+			tellComplete(lish, invocation.json);
 			return 0;
 		}
 		return await follow(connection, reports, list, added.lishID, invocation.json);
@@ -266,7 +271,7 @@ const watch: Command = {
 		if (typed === undefined) return await follow(connection, reports, await connection.api.lishs.list(), undefined, invocation.json);
 		const { lish, list } = await findLISH(connection.api, typed);
 		if (isComplete(lish)) {
-			console.log(invocation.json ? JSON.stringify({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
+			tellComplete(lish, invocation.json);
 			if (!list.moving.includes(lish.id)) return 0;
 		} else if (!list.downloadEnabled.includes(lish.id) && !reports.has(lish.id)) throw new Error(`${lish.id} is paused; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
 		return await follow(connection, reports, list, lish.id, invocation.json);

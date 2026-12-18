@@ -73,6 +73,13 @@ it('download start --watch of data that is already here ends at once', async () 
 	expect(code).toBe(0);
 });
 
+it('download start --watch --json reports data that is already here as complete', async () => {
+	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: FILM.id, directory: '/data/finished/Film' }, 'lishs.list': LIST });
+	const { code, out } = await server.run('download', 'start', 'film.lish', '--watch', '--json');
+	expect(JSON.parse(out.trimEnd().split('\n').at(-1)!)).toEqual({ event: 'transfer.download:complete', data: { lishID: FILM.id } });
+	expect(code).toBe(0);
+});
+
 it('download pause and resume ask the backend for the LISH the name stands for', async () => {
 	server.answer({ 'lishs.list': LIST, 'transfer.disableDownload': { success: true }, 'transfer.enableDownload': { success: true } });
 	const paused = await server.run('download', 'pause', 'bbbb2');
