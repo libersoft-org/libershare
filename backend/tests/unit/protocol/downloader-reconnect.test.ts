@@ -169,6 +169,44 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(peerManager(dl).has('peer-paused')).toBe(true);
 	});
 
+	it('does not arm a retry, or lengthen the next one, when a pause ends the chunk run', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let endRun!: () => void;
+		(dl as any).chunkDownloader.run = (): Promise<void> => new Promise(resolve => (endRun = resolve));
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+
+		const work = dl.doWork();
+		await settle(20);
+		dl.disable();
+		endRun();
+		await work;
+
+		expect(priv(dl)['retryTimer']).toBeUndefined();
+		expect(priv(dl)['noPeersRetryCount']).toBe(0);
+	});
+
+	it('does not arm a retry when the download is paused while it waits for peers to answer', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+
+		const work = dl.doWork();
+		await settle(100);
+		dl.disable();
+		await work;
+
+		expect(priv(dl)['retryTimer']).toBeUndefined();
+		expect(priv(dl)['noPeersRetryCount']).toBe(0);
+	});
+
 	it('cancels a pending reconnect when another seeder completes the download', async () => {
 		const s = await setup();
 		dl = s.dl;

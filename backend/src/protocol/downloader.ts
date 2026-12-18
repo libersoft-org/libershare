@@ -857,7 +857,8 @@ export class Downloader {
 					if (this.destroyed) return;
 					// Wait briefly for have responses via GossipSub before giving up
 					if (this.peerManager.size() === 0) await new Promise(r => setTimeout(r, 2000));
-					if (this.destroyed) return;
+					// A pause is not a search that found nobody: the resume starts the next one.
+					if (this.destroyed || this.disabled) return;
 					if (this.peerManager.size() === 0) {
 						console.debug(`[DL] no peers found, retry in 10s`);
 						this.lastExhaustedTime = Date.now();
@@ -895,6 +896,8 @@ export class Downloader {
 						}
 						// Fall through to retry with reset chunks
 					}
+					// A pause closed the peers under the run; they did not run out, and the resume dials them again.
+					if (this.disabled) return;
 					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
 					this.peerManager.closeAll('doWork retry');
 					this.lastExhaustedTime = Date.now();
