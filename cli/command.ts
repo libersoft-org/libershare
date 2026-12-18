@@ -133,7 +133,6 @@ export function takeToolOption(words: readonly string[], index: number, known: R
 		try {
 			into.timeoutMs = parseTimeoutMs(valueAt(words, index, known, helpOf));
 		} catch (error) {
-			if (error instanceof Refusal) throw error;
 			throw new Refusal(error instanceof Error ? error.message : String(error), helpOf);
 		}
 	} else return 0;
