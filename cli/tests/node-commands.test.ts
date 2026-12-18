@@ -36,7 +36,7 @@ it('settings list prints every setting on a line with its path', async () => {
 });
 
 it('settings get prints one value, text as it is and the rest as JSON', async () => {
-	server.answer({ 'settings.get': params => ({ 'storage.downloadPath': '/data/finished', network: { maxUploadSpeed: 0 } })[String(params['path'])] ?? null });
+	server.answer({ 'settings.get': params => ({ 'storage.downloadPath': '/data/finished', network: { maxUploadSpeed: 0 } })[String(params['path'])] });
 	expect((await server.run('settings', 'get', 'storage.downloadPath')).out).toBe('/data/finished\n');
 	expect((await server.run('settings', 'get', 'storage.downloadPath', '--json')).out).toBe('"/data/finished"\n');
 	expect(JSON.parse((await server.run('settings', 'get', 'network')).out)).toEqual({ maxUploadSpeed: 0 });
@@ -108,4 +108,12 @@ it('settings set takes a negative number as the value, not as an option', async 
 	const { code } = await server.run('settings', 'set', 'network.maxUploadSpeed', '-1');
 	expect(server.sent('settings.set')[0]!.params).toEqual({ path: 'network.maxUploadSpeed', value: -1 });
 	expect(code).toBe(0);
+});
+
+it('settings get prints a setting that holds null, and fails only for one that is not there', async () => {
+	server.answer({ 'settings.get': params => (params['path'] === 'ui.theme' ? null : undefined) });
+	const empty = await server.run('settings', 'get', 'ui.theme');
+	expect(empty.out).toBe('null\n');
+	expect(empty.code).toBe(0);
+	expect((await server.run('settings', 'get', 'ui.nothing')).err.trim()).toBe('Error: No setting ui.nothing');
 });
