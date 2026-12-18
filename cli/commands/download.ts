@@ -128,7 +128,6 @@ async function follow(reports: Reports, list: ILISHListResult, only: string | un
 			// A download that started while everything is followed belongs to everything.
 			if (only !== undefined || !(kind === 'enabled' || (kind === 'progress' && !ended.has(lishID)))) continue;
 			following.add(lishID);
-			ended.delete(lishID);
 		}
 		const ends = kind === 'complete' || kind === 'error' || kind === 'disabled';
 		if (ends) {
