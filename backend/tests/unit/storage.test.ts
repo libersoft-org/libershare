@@ -133,3 +133,19 @@ describe('JSONStorage keeps defaults apart from the merged document', () => {
 		}
 	});
 });
+
+describe('JSONStorage.get reads only what the document holds', () => {
+	it('answers undefined for a path through an inherited member or into a text', async () => {
+		const dir = join(tmpdir(), `lish-get-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(dir, { recursive: true });
+		try {
+			const storage = await JSONStorage.create(dir, 'settings.json', { network: { port: 9090, peers: ['a'] }, storage: { downloadPath: '/data' } });
+			for (const path of ['constructor', 'constructor.name', '__proto__', 'network.toString', 'network.hasOwnProperty.name', 'storage.downloadPath.length']) expect([path, storage.get(path)]).toEqual([path, undefined]);
+			expect(storage.get('network.port')).toBe(9090);
+			expect(storage.get('network.peers.0')).toBe('a');
+			expect(storage.get('storage')).toEqual({ downloadPath: '/data' });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
