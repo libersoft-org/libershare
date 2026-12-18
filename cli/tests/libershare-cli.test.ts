@@ -135,10 +135,18 @@ it('takes what follows -- as arguments, not options', async () => {
 
 it('says what to check when it cannot connect', async () => {
 	const { code, out, err } = await server.bare(['--url', NOWHERE, 'lish', 'list']);
-	expect(err).toContain('Failed to connect: WebSocket connection failed');
+	expect(err).toContain(`Failed to connect to ${NOWHERE}: WebSocket connection failed`);
 	expect(err).toContain('Check that the backend runs at this address and that LISH_TOKEN holds its token.');
 	expect(out).toBe('');
 	expect(code).toBe(1);
+});
+
+it('names the address it could not reach when the address was not typed', async () => {
+	const fromVariable = await server.bare(['lish', 'list'], { env: { LISH_URL: NOWHERE } });
+	expect(fromVariable.err).toContain(`Failed to connect to ${NOWHERE} (from LISH_URL): WebSocket connection failed`);
+	const withToken = await server.bare(['--url', `${NOWHERE}/?token=typed-secret`, 'lish', 'list']);
+	expect(withToken.err).toContain(`Failed to connect to ${NOWHERE}/`);
+	expect(withToken.err).not.toContain('typed-secret');
 });
 
 it('refuses an address it cannot read', async () => {

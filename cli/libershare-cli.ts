@@ -44,7 +44,8 @@ async function open(tool: ToolOptions): Promise<Connection> {
 	try {
 		await client.connect();
 	} catch (error) {
-		throw new Plain(`Failed to connect: ${error instanceof Error ? error.message : String(error)}\n${CONNECT_HINT}`);
+		// The address is named: one from LISH_URL or the default was never typed, so it is not on the screen.
+		throw new Plain(`Failed to connect to ${url}${source === 'LISH_URL' ? ' (from LISH_URL)' : ''}: ${error instanceof Error ? error.message : String(error)}\n${CONNECT_HINT}`);
 	}
 	return { api: new API(client), client };
 }
