@@ -558,7 +558,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 	} catch (error: any) {
 		if (error.code !== 'ENOENT') throw error;
 		for (const fileEntry of files) {
-			if (signal?.aborted || !dataServer.get(lishID)) return;
+			if (signal?.aborted || !dataServer.has(lishID)) return;
 			dataServer.markAllFileChunksFailed(fileEntry.fileInternalID);
 			onProgress({ lishID, filePath: fileEntry.path, verifiedChunks: 0 });
 		}
@@ -576,13 +576,13 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 			throw error;
 		}
 		for (const fileEntry of files) {
-			if (signal?.aborted || !dataServer.get(lishID)) return;
+			if (signal?.aborted || !dataServer.has(lishID)) return;
 			let file: DatasetFileHandle;
 			try {
 				file = await dataset.openFile(fileEntry.path, 'read');
 			} catch (error: any) {
 				if (error.code !== 'ENOENT') throw error;
-				if (signal?.aborted || !dataServer.get(lishID)) return;
+				if (signal?.aborted || !dataServer.has(lishID)) return;
 				dataServer.markAllFileChunksFailed(fileEntry.fileInternalID);
 				failed += fileEntry.checksums.length;
 				onProgress({ lishID, filePath: fileEntry.path, verifiedChunks: 0 });
