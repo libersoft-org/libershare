@@ -5,12 +5,31 @@ import { Failure, standIn } from './stand-in.ts';
 /** The `download` commands: starting, pausing, resuming, listing and watching downloads. */
 
 const server = standIn();
-const DOWNLOAD_EVENTS = ['transfer.download:progress', 'transfer.download:complete', 'transfer.download:error', 'transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:retrying', 'transfer.download:resumed'];
+const DOWNLOAD_EVENTS = ['transfer.download:progress', 'transfer.download:complete', 'transfer.download:error', 'transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:retrying', 'transfer.download:resumed', 'lishs:finalize', 'lishs:finalize:error', 'lishs:move:status'];
 
-/** Send events once the tool has asked for the list, which it does after subscribing. */
+/** Send events once the tool has asked for the list the first time, which it does after subscribing. */
 function emitAfterList(...events: [string, object][]): void {
+	let sent = false;
 	server.afterRequest(request => {
-		if (request.method === 'lishs.list') for (const [event, data] of events) server.emit(event, data);
+		if (request.method !== 'lishs.list' || sent) return;
+		sent = true;
+		for (const [event, data] of events) server.emit(event, data);
+	});
+}
+
+/**
+ * A backend that moves the finished data of the archive to its place: it reports the end of the
+ * download after the first list, says in the later ones that it is moving, and then reports what
+ * the test gives as the end of the move. It answers the other methods as given.
+ */
+function moveAfterDownload(others: Record<string, object>, ...end: [string, object][]): void {
+	let lists = 0;
+	server.answer({ ...others, 'events.subscribe': true, 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, moving: [ARCHIVE.id] }) });
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list') return;
+		if (lists === 1) server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+		// A move takes a while: the tool has the answer to its question long before.
+		else setTimeout(() => end.forEach(([event, data]) => server.emit(event, data)), 300);
 	});
 }
 
@@ -220,6 +239,56 @@ it('download watch takes a download back in once it is resumed', async () => {
 	const { code, out } = await server.run('download', 'watch');
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): paused', 'bbbb3333: complete', 'Archive (bbbb2222): complete']);
 	expect(code).toBe(0);
+});
+
+it('download watch stays until the backend has moved the finished data to its place', async () => {
+	moveAfterDownload({}, ['lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): moved to /data/finished/Archive']);
+	expect(code).toBe(0);
+});
+
+it('download watch fails when the finished data could not be moved to its place', async () => {
+	moveAfterDownload({}, ['lishs:finalize:error', { lishID: ARCHIVE.id, error: 'IO_NOT_FOUND', errorDetail: '/data/finished is gone' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): not moved to its place: IO_NOT_FOUND: /data/finished is gone']);
+	expect(code).toBe(1);
+});
+
+it('download watch tells of a move that ended before the tool could ask about it', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+	const progress = { lishID: ARCHIVE.id, downloadedChunks: 20, totalChunks: 20, peers: 1, bytesPerSecond: 0 };
+	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: true }], ['transfer.download:progress', progress], ['lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): moved to /data/finished/Archive']);
+	expect(code).toBe(0);
+});
+
+it('download watch of a LISH that is all here and being moved waits for the move', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, moving: [FILM.id] } });
+	server.afterRequest(request => {
+		if (request.method === 'lishs.list') setTimeout(() => server.emit('lishs:move:status', { lishID: FILM.id, moving: false }), 300);
+	});
+	const started = performance.now();
+	const { code, out } = await server.run('download', 'watch', FILM.id);
+	expect(performance.now() - started).toBeGreaterThan(300);
+	expect(out.trim()).toBe('Film (aaaa1111): complete');
+	expect(code).toBe(0);
+});
+
+it('download start --watch stays until the data is in its place', async () => {
+	moveAfterDownload({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' } }, ['lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }]);
+	const { code, out } = await server.run('download', 'start', 'archive.lish', '--watch');
+	expect(out.trimEnd().split('\n').slice(-2)).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): moved to /data/finished/Archive']);
+	expect(code).toBe(0);
+});
+
+it('download watch keeps reporting a download whose data is being moved elsewhere', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, moving: [ARCHIVE.id] } });
+	emitAfterList(['transfer.download:progress', { lishID: ARCHIVE.id, downloadedChunks: 15, totalChunks: 20, peers: 1, bytesPerSecond: 0 }], ['transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' }]);
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): 75%, 0 B/s, 1 peer', 'Archive (bbbb2222): error DOWNLOAD_ERROR']);
+	expect(code).toBe(1);
 });
 
 it('download watch names a LISH without letting its name steer the terminal', async () => {
