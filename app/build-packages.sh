@@ -180,6 +180,7 @@ _stage_zip_linux() {
 }
 
 _stage_zip_windows() {
+	bun "$SCRIPT_DIR/scripts/package-type.ts" windows "$BUILD_ARCH" "$BUILD_RELEASE_DIR/${PRODUCT_NAME}.exe"
 	cp "$BUILD_RELEASE_DIR/${PRODUCT_NAME}.exe" "$ZIP_STAGING/"
 	cp "$ROOT_DIR/backend/build/lish-backend.exe" "$ZIP_STAGING/lish-backend.exe"
 	# No network helper here on purpose: it may only elevate from an administrator-
@@ -190,11 +191,39 @@ _stage_zip_windows() {
 }
 
 _stage_zip_macos() {
-	APP_BUNDLE="$BUILD_RELEASE_DIR/bundle/macos/${PRODUCT_NAME}.app"
-	echo "Building .app bundle for macOS ZIP..."
-	cargo tauri build --target "$RUST_TARGET" $PLATFORM_CONFIG --config '{"bundle":{"targets":["app"]}}'
-	cp -r "$APP_BUNDLE" "$ZIP_STAGING/"
+	cp -pR "$APP_BUNDLE" "$ZIP_STAGING/"
 	_copy_debug_script
+}
+
+verify_macos_app() {
+	APP_BUNDLE="$BUILD_OUTPUT_DIR/macos/${PRODUCT_NAME}.app"
+	[ "$(plutil -extract CFBundleShortVersionString raw "$APP_BUNDLE/Contents/Info.plist")" = "$VERSION" ] || return 1
+	case "$BUILD_ARCH" in
+	universal) _slices="x86_64 arm64" ;;
+	aarch64) _slices=arm64 ;;
+	x86_64) _slices=x86_64 ;;
+	esac
+	for _bin in "$PRODUCT_NAME" lish-backend lish-network-helper; do
+		_exec="$APP_BUNDLE/Contents/MacOS/$_bin"
+		[ -x "$_exec" ] || return 1
+		lipo "$_exec" -verify_arch $_slices || return 1
+		if [ "$_bin" != "$PRODUCT_NAME" ]; then
+			cmp "$_exec" "$ROOT_DIR/backend/build/$_bin" || return 1
+		fi
+	done
+	if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+		codesign --verify --strict --deep "$APP_BUNDLE" || return 1
+	fi
+	if [ "${LISH_UPDATE_MODE:-}" = release ]; then
+		xcrun stapler validate "$APP_BUNDLE" || return 1
+	fi
+}
+
+archive_macos_app() {
+	_archive="$FINAL_DIR/${PRODUCT_NAME}_${VERSION}_macos_${ARCH}.app.tar.gz"
+	COPYFILE_DISABLE=1 tar -czf "$_archive" -C "$BUILD_OUTPUT_DIR/macos" "${PRODUCT_NAME}.app"
+	tar -tzf "$_archive" >/dev/null
+	echo "OK updater" >>"$BUILD_RESULTS_FILE"
 }
 
 build_linux_packages() {

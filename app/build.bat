@@ -157,6 +157,10 @@ if errorlevel 1 exit /b 1
 rem ─── Expand 'all' ────────────────────────────────────────────────────────
 
 rem Expand 'all' for OS (always includes all 3; macOS will be skipped on non-macOS hosts)
+for %%o in (!OS_LIST!) do if "%%o"=="macos" (
+    echo Error: macOS packages require a macOS host.
+    exit /b 1
+)
 echo !OS_LIST! | findstr /i "all" >nul && set "OS_LIST=linux windows macos"
 
 rem Note: target 'all' is expanded per-OS in the build loop
@@ -271,9 +275,6 @@ rem ─── Back up files that will be modified in-place ───────
 if exist "!SCRIPT_DIR!wix-fragment-debug.wxs" (
     copy /y "!SCRIPT_DIR!wix-fragment-debug.wxs" "!SCRIPT_DIR!wix-fragment-debug.wxs.orig" >nul 2>&1
 )
-if exist "!SCRIPT_DIR!Cargo.toml" (
-    copy /y "!SCRIPT_DIR!Cargo.toml" "!SCRIPT_DIR!Cargo.toml.orig" >nul 2>&1
-)
 if exist "!SCRIPT_DIR!desktop-entry-debug.desktop" (
     copy /y "!SCRIPT_DIR!desktop-entry-debug.desktop" "!SCRIPT_DIR!desktop-entry-debug.desktop.orig" >nul 2>&1
 )
@@ -385,23 +386,14 @@ for %%o in (!OS_LIST!) do (
                     del "!_results_file!" 2>nul
                 )
 
+                if "!_got_results!"=="0" set "_rc=1"
                 if "!_rc!"=="0" (
                     call :print_box "Done: OS=!_os!  ARCH=!_target!  ^(!_elapsed!^)"
-                    if "!_got_results!"=="0" (
-                        set /a _build_count+=1
-                        set "_build_ok=!_build_ok! !_os!/!_target!"
-                    )
                 ) else (
                     call :print_box "FAILED: OS=!_os!  ARCH=!_target!  ^(!_elapsed!^)"
-                    if "!_got_results!"=="0" (
-                        rem Build crashed before writing results - mark all expected formats as failed
-                        call :resolve_formats_for_os "!_os!" "!FORMAT_LIST!" _crash_fmts
-                        for %%f in (!_crash_fmts!) do (
-                            set /a _build_count+=1
-                            set /a _fail_count+=1
-                            set "_build_fail=!_build_fail! !_os!/!_target!/%%f"
-                        )
-                    )
+                    set /a _build_count+=1
+                    set /a _fail_count+=1
+                    set "_build_fail=!_build_fail! !_os!/!_target!"
                 )
                 )
             )
@@ -413,9 +405,6 @@ rem ─── Restore backed up files ──────────────
 
 if exist "!SCRIPT_DIR!wix-fragment-debug.wxs.orig" (
     move /y "!SCRIPT_DIR!wix-fragment-debug.wxs.orig" "!SCRIPT_DIR!wix-fragment-debug.wxs" >nul 2>&1
-)
-if exist "!SCRIPT_DIR!Cargo.toml.orig" (
-    move /y "!SCRIPT_DIR!Cargo.toml.orig" "!SCRIPT_DIR!Cargo.toml" >nul 2>&1
 )
 if exist "!SCRIPT_DIR!desktop-entry-debug.desktop.orig" (
     move /y "!SCRIPT_DIR!desktop-entry-debug.desktop.orig" "!SCRIPT_DIR!desktop-entry-debug.desktop" >nul 2>&1
@@ -466,6 +455,7 @@ echo.
 echo Total time: !_total_elapsed!
 
 if !_fail_count! gtr 0 exit /b 1
+if not defined _build_ok exit /b 1
 exit /b 0
 
 rem ═══════════════════════════════════════════════════════════════════════════
@@ -518,8 +508,11 @@ if not "!FORMAT_LIST!"=="" set "INNER_FORMAT_ARGS=--format !FORMAT_LIST!"
 
 rem --init: tini as PID 1 forwards signals to the entire process group
 rem exec: build script replaces sh, becoming tini's direct child
-rem Note: Windows mounts have CRLF line endings; strip \r before running shell scripts
+rem Shell scripts have LF line endings via .gitattributes.
+set "LISH_EXPECTED_UPDATE_MODE=auto"
+if defined LISH_UPDATE_MODE set "LISH_EXPECTED_UPDATE_MODE=!LISH_UPDATE_MODE!"
 docker run --rm --init ^
+    -e LISH_UPDATE_MODE -e LISH_EXPECTED_UPDATE_MODE ^
     --network=host ^
     -v "!ROOT_DIR!:/workspace" ^
     -v "%USERPROFILE%\.cargo\registry:/root/.cargo/registry" ^
@@ -528,7 +521,7 @@ docker run --rm --init ^
     -v "%USERPROFILE%\.bun\install\cache:/root/.bun/install/cache" ^
     -e APPIMAGE_EXTRACT_AND_RUN=1 ^
     "!DOCKER_IMAGE!" ^
-    sh -c "cd /workspace && find . -name '*.sh' -exec sed -i 's/\r$//' {} + && cd app && exec sh build.sh --docker-inner --inner-os !_os! --inner-arch !_arch! --compress !COMPRESS_LEVEL! !INNER_FORMAT_ARGS!"
+    sh -c "cd /workspace/app && exec sh build.sh --docker-inner --inner-os !_os! --inner-arch !_arch! --compress !COMPRESS_LEVEL! !INNER_FORMAT_ARGS!"
 set "_rc=!errorlevel!"
 endlocal & exit /b %_rc%
 
@@ -584,12 +577,15 @@ if "!MAKE_ZIP!"=="1" set "_all_expected=!_all_expected! zip"
 rem ── Output directories ──
 set "BUILD_RELEASE_DIR=!SCRIPT_DIR!build\!RUST_TARGET!\release"
 set "BUILD_OUTPUT_DIR=!BUILD_RELEASE_DIR!\bundle"
-set "FINAL_DIR=!SCRIPT_DIR!build\release\bundle"
-if not exist "!FINAL_DIR!" mkdir "!FINAL_DIR!"
-
-set "BUILD_RESULTS_FILE=!FINAL_DIR!\.build-results-!_os!-!_arch!"
+set "OUTPUT_DIR=!SCRIPT_DIR!build\release\bundle"
+set "FINAL_DIR=!OUTPUT_DIR!\.stage-!_os!-!_arch!"
+set "BUILD_RESULTS_FILE=!OUTPUT_DIR!\.build-results-!_os!-!_arch!"
 echo EXPECTED!_all_expected!>"!BUILD_RESULTS_FILE!"
-set "_inner_fail=0"
+set "PACKAGES=!SCRIPT_DIR!scripts\package-output.ts"
+call bun "!PACKAGES!" prepare "!_os!" "!_arch!"
+if errorlevel 1 ( endlocal & exit /b 1 )
+call :sync_product_info
+if errorlevel 1 ( endlocal & exit /b 1 )
 
 rem ── Build icons ──
 call :build_icons
@@ -612,19 +608,10 @@ if errorlevel 1 (
     endlocal & exit /b 1
 )
 
-rem ── Sync product info ──
-call :sync_product_info
-if errorlevel 1 (
-    for %%f in (!_all_expected!) do echo FAIL %%f>>"!BUILD_RESULTS_FILE!"
-    endlocal & exit /b 1
-)
-
 rem ── Build Tauri (binary + Tauri-native bundles) ──
-set "BUNDLE_ARGS="
-set "_bundle_list="
-if "!MAKE_NSIS!"=="1" set "_bundle_list=!_bundle_list! nsis"
-if "!MAKE_MSI!"=="1" set "_bundle_list=!_bundle_list! msi"
-if not "!_bundle_list!"=="" set "BUNDLE_ARGS=--bundles!_bundle_list!"
+set "BUNDLE_ARGS=--no-bundle"
+if defined TAURI_BUNDLE_TARGETS set "BUNDLE_ARGS=--bundles!TAURI_BUNDLE_TARGETS!"
+if defined WINDOWS_CERTIFICATE_THUMBPRINT set "BUNDLE_ARGS=!BUNDLE_ARGS! --config build\windows-sign.json"
 
 set "_tauri_start=0"
 call :get_timestamp _tauri_start
@@ -641,29 +628,14 @@ set "_tauri_elapsed=0"
 call :elapsed_since !_tauri_start! _tauri_elapsed
 echo === Tauri done ^(!_tauri_elapsed!^) ===
 
-rem Mark Tauri-native bundle formats as OK
-for %%f in (!TAURI_BUNDLE_TARGETS!) do echo OK %%f>>"!BUILD_RESULTS_FILE!"
-
-rem ── Move and rename bundles ──
-
-rem Move NSIS installer
-if "!MAKE_NSIS!"=="1" (
-    if exist "!BUILD_OUTPUT_DIR!\nsis\*.exe" (
-        for %%f in ("!BUILD_OUTPUT_DIR!\nsis\*.exe") do (
-            move /y "%%f" "!FINAL_DIR!\!PRODUCT_NAME!_!PRODUCT_VERSION!_windows_!_arch!_setup.exe" >nul
-        )
-        rmdir /q "!BUILD_OUTPUT_DIR!\nsis" 2>nul
-    )
-)
-
-rem Move MSI installer
-if "!MAKE_MSI!"=="1" (
-    if exist "!BUILD_OUTPUT_DIR!\msi\*.msi" (
-        for %%f in ("!BUILD_OUTPUT_DIR!\msi\*.msi") do (
-            move /y "%%f" "!FINAL_DIR!\!PRODUCT_NAME!_!PRODUCT_VERSION!_windows_!_arch!.msi" >nul
-        )
-        rmdir /q "!BUILD_OUTPUT_DIR!\msi" 2>nul
-    )
+call bun "!SCRIPT_DIR!scripts\package-type.ts" windows "!_arch!" "!BUILD_RELEASE_DIR!\!PRODUCT_NAME!.exe"
+if errorlevel 1 ( endlocal & exit /b 1 )
+if defined TAURI_BUNDLE_TARGETS (
+    call bun "!PACKAGES!" collect "!_os!" "!_arch!" "!BUILD_OUTPUT_DIR!" !TAURI_BUNDLE_TARGETS!
+    if errorlevel 1 ( endlocal & exit /b 1 )
+    call bun "!SCRIPT_DIR!scripts\windows-package.ts" "!_arch!" "!BUILD_RELEASE_DIR!" "!FINAL_DIR!" !TAURI_BUNDLE_TARGETS!
+    if errorlevel 1 ( endlocal & exit /b 1 )
+    for %%f in (!TAURI_BUNDLE_TARGETS!) do echo OK %%f>>"!BUILD_RESULTS_FILE!"
 )
 
 rem ── Create ZIP ──
@@ -671,18 +643,15 @@ if "!MAKE_ZIP!"=="1" (
     call :build_zip
     if errorlevel 1 (
         echo FAIL zip>>"!BUILD_RESULTS_FILE!"
-        set "_inner_fail=1"
-    ) else (
-        echo OK zip>>"!BUILD_RESULTS_FILE!"
+        endlocal & exit /b 1
     )
+    echo OK zip>>"!BUILD_RESULTS_FILE!"
 )
 
-if "!_inner_fail!"=="1" (
-    echo === Build PARTIAL: OS=!_os! ARCH=!_arch! ^(some formats failed^) ===
-) else (
-    echo === Build complete: OS=!_os! ARCH=!_arch! ===
-)
-echo Output: !FINAL_DIR!\
+call bun "!PACKAGES!" finish "!_os!" "!_arch!" !_all_expected!
+if errorlevel 1 ( endlocal & exit /b 1 )
+echo === Build complete: OS=!_os! ARCH=!_arch! ===
+echo Output: !OUTPUT_DIR!\
 endlocal
 exit /b 0
 
@@ -789,10 +758,6 @@ rem Generate tauri.conf.json + tauri.linux.conf.json from their *.template files
 call bun "!SCRIPT_DIR!sync-config.ts"
 if errorlevel 1 exit /b 1
 
-rem Sync Cargo.toml version
-call bun -e "var f=require('fs'),v=process.argv[1],t=process.argv[2],s=f.readFileSync(t,'utf8').replace(/^version = \"[^\"]*\"/m,'version = \"'+v+'\"');f.writeFileSync(t,s)" "!PRODUCT_VERSION!" "!SCRIPT_DIR!Cargo.toml"
-if errorlevel 1 exit /b 1
-
 rem Sync wix-fragment-debug.wxs
 call bun -e "var f=require('fs'),n=process.argv[1],s=f.readFileSync(process.argv[2],'utf8').replace(/\{\{product_name\}\}/g,n);f.writeFileSync(process.argv[2],s)" "!PRODUCT_NAME!" "!SCRIPT_DIR!wix-fragment-debug.wxs"
 if errorlevel 1 exit /b 1
@@ -804,15 +769,23 @@ rem ─── build_zip ──────────────────�
 echo === Creating ZIP bundle ===
 set "ZIP_STAGING=!FINAL_DIR!\zip_staging"
 if exist "!ZIP_STAGING!" rmdir /s /q "!ZIP_STAGING!"
-mkdir "!ZIP_STAGING!"
-copy /y "!BUILD_RELEASE_DIR!\!PRODUCT_NAME!.exe" "!ZIP_STAGING!\!PRODUCT_NAME!.exe" >nul
-copy /y "!ROOT_DIR!\backend\build\lish-backend.exe" "!ZIP_STAGING!\lish-backend.exe" >nul
+mkdir "!ZIP_STAGING!" || exit /b 1
+copy /y "!BUILD_RELEASE_DIR!\!PRODUCT_NAME!.exe" "!ZIP_STAGING!\!PRODUCT_NAME!.exe" >nul || exit /b 1
+if defined WINDOWS_CERTIFICATE_THUMBPRINT (
+    powershell.exe -NoProfile -NonInteractive -File "!ROOT_DIR!\backend\scripts\sign-windows-binary.ps1" -Path "!ZIP_STAGING!\!PRODUCT_NAME!.exe" -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
+    if errorlevel 1 exit /b 1
+)
+copy /y "!ROOT_DIR!\backend\build\lish-backend.exe" "!ZIP_STAGING!\lish-backend.exe" >nul || exit /b 1
 rem No network helper here on purpose: it may only elevate from an administrator-
 rem owned directory (Program Files), and a portable ZIP runs from wherever it was
 rem extracted. Host network settings are read-only in this bundle.
 rem Create Debug.bat from template
-powershell -Command "(Get-Content '!SCRIPT_DIR!bundle-scripts\Debug.bat' -Raw) -replace '\{\{product_name\}\}','!PRODUCT_NAME!' | Set-Content '!ZIP_STAGING!\Debug.bat' -NoNewline"
-powershell -Command "Compress-Archive -Path '!ZIP_STAGING!\*' -DestinationPath '!FINAL_DIR!\!PRODUCT_NAME!_!PRODUCT_VERSION!_windows_!_arch!.zip' -CompressionLevel !ZIP_PS_LEVEL! -Force"
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; (Get-Content '!SCRIPT_DIR!bundle-scripts\Debug.bat' -Raw) -replace '\{\{product_name\}\}','!PRODUCT_NAME!' | Set-Content '!ZIP_STAGING!\Debug.bat' -NoNewline"
+if errorlevel 1 exit /b 1
+powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Compress-Archive -Path '!ZIP_STAGING!\*' -DestinationPath '!FINAL_DIR!\!PRODUCT_NAME!_!PRODUCT_VERSION!_windows_!_arch!.zip' -CompressionLevel !ZIP_PS_LEVEL! -Force"
+if errorlevel 1 exit /b 1
+call bun "!SCRIPT_DIR!scripts\windows-package.ts" "!_arch!" "!BUILD_RELEASE_DIR!" "!FINAL_DIR!" zip
+if errorlevel 1 exit /b 1
 rmdir /s /q "!ZIP_STAGING!"
 echo === ZIP done ===
 exit /b 0

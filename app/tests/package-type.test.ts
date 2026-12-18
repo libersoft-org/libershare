@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkArch, label, verifyType } from '../scripts/package-type.ts';
+import { checkInputs, collectNative, finish, packageNames } from '../scripts/package-output.ts';
 
 const script = resolve(import.meta.dir, '../scripts/package-type.ts');
 const marker = '__TAURI_BUNDLE_TYPE_VAR_UNK';
@@ -13,6 +14,51 @@ elf[5] = 1;
 elf.writeUInt16LE(62, 18);
 const original = Buffer.concat([elf, Buffer.from(marker + '\0__TAURI_BUNDLE_TYPE_VAR_MSI')]);
 const dirs: string[] = [];
+
+it('checks prepared versions and the Docker update mode before a build', () => {
+	const cargo = '[package]\r\nname="app"\r\nversion="1.10.0"\r\n';
+	const lock = cargo.replace('[package]', '[[package]]');
+	const env = { LISH_UPDATE_MODE: 'test', LISH_EXPECTED_UPDATE_MODE: 'test' };
+	checkInputs('linux', '1.10.0', cargo, lock, env);
+	checkInputs('linux', '1.10.0', cargo, lock, {});
+	expect(() => checkInputs('linux', '1.10.0', cargo, lock, { LISH_EXPECTED_UPDATE_MODE: 'release' })).toThrow('Docker');
+	expect(() => checkInputs('linux', '1.10.0', cargo, lock, { LISH_UPDATE_MODE: 'unstable' })).toThrow('LISH_UPDATE_MODE');
+	expect(() => checkInputs('linux', '1.10.0', cargo, lock + lock, env)).toThrow('Cargo.lock');
+	expect(() => checkInputs('linux', '1.10.0', cargo, lock.replace('1.10.0', '1.9.9'), env)).toThrow('Cargo.lock');
+	expect(() => checkInputs('windows', '1.10.0', cargo, lock, { LISH_UPDATE_MODE: 'release' })).toThrow('Authenticode');
+	expect(() => checkInputs('macos', '1.10.0', cargo, lock, { LISH_UPDATE_MODE: 'release' })).toThrow('identity');
+});
+
+it('rejects stale, ambiguous, empty or skipped Windows packages before moving them', () => {
+	const root = mkdtempSync(join(tmpdir(), 'lish-output-'));
+	dirs.push(root);
+	const stage = join(root, 'stage');
+	const source = join(root, 'nsis');
+	mkdirSync(stage);
+	mkdirSync(source);
+	const product = { name: 'Demo', version: '1.10.0' };
+	const names = packageNames(product, 'windows', 'aarch64');
+	const collect = () => collectNative(root, stage, product, 'windows', 'aarch64', 'nsis');
+	const file = join(source, 'Demo_1.10.0_arm64-setup.exe');
+	const other = join(source, 'Demo_1.9.9_x64-setup.exe');
+	writeFileSync(other, 'older');
+	expect(collect).toThrow('exactly one');
+	writeFileSync(file, 'fixture');
+	expect(collect).toThrow('exactly one');
+	rmSync(other);
+	writeFileSync(file, '');
+	expect(collect).toThrow('empty');
+	writeFileSync(file, 'fixture');
+	collect();
+	const close = (result: string) => finish(stage, root, names, ['nsis'], 'EXPECTED nsis\r\n' + result);
+	expect(() => close('SKIP nsis')).toThrow('failed format');
+	expect(() => close('OK nsis\nOK nsis')).toThrow('failed format');
+	writeFileSync(join(stage, 'extra'), 'x');
+	expect(() => close('OK nsis')).toThrow('extra');
+	rmSync(join(stage, 'extra'));
+	close('OK nsis');
+	expect(readFileSync(join(root, 'Demo_1.10.0_windows_aarch64_setup.exe'), 'utf8')).toBe('fixture');
+});
 
 afterEach(() => {
 	for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true });

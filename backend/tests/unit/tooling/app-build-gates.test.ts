@@ -22,7 +22,8 @@ it('every app and helper compilation embeds both native workers', () => {
 	}
 });
 
-it.skipIf(!Bun.which('bsdtar') || !Bun.which('xz'))('Pacman payload paths do not start with the metadata dot prefix', () => {
+const bsdtar = Bun.which('bsdtar') ?? (process.platform !== 'linux' ? Bun.which('tar') : null);
+it.skipIf(!bsdtar || !Bun.which('xz'))('Pacman payload paths do not start with the metadata dot prefix', () => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'lish-pacman-gate-')));
 	roots.push(root);
 	const staging = join(root, 'staging'),
@@ -30,15 +31,15 @@ it.skipIf(!Bun.which('bsdtar') || !Bun.which('xz'))('Pacman payload paths do not
 		output = join(root, 'output');
 	for (const path of [join(staging, 'usr/bin'), work, output]) mkdirSync(path, { recursive: true });
 	writeFileSync(join(staging, 'usr/bin/demo'), 'payload');
-	const result = Bun.spawnSync(['sh', '-c', '. "$1"; _build_pacman', 'sh', join(repo, 'app/build-packages.sh')], {
-		env: { ...process.env, PKG_STAGING: staging, WORK: work, FINAL_DIR: output, PRODUCT_NAME_LOWER: 'demo', PRODUCT_NAME: 'Demo', PRODUCT_VERSION: '0.0.1', PRODUCT_WEBSITE: 'https://example.invalid', PKG_PACMAN_ARCH: 'x86_64', XZ_FLAGS: '-0' },
+	const result = Bun.spawnSync(['sh', '-c', 'set -e; bsdtar() { "$BSDTAR_PATH" "$@"; }; . "$1"; _build_pacman', 'sh', join(repo, 'app/build-packages.sh').replaceAll('\\', '/')], {
+		env: { ...process.env, BSDTAR_PATH: bsdtar!.replaceAll('\\', '/'), PKG_STAGING: staging.replaceAll('\\', '/'), WORK: work.replaceAll('\\', '/'), FINAL_DIR: output.replaceAll('\\', '/'), PRODUCT_NAME_LOWER: 'demo', PRODUCT_NAME: 'Demo', PRODUCT_VERSION: '0.0.1', PRODUCT_WEBSITE: 'https://example.invalid', PKG_PACMAN_ARCH: 'x86_64', XZ_FLAGS: '-0' },
 		stdout: 'pipe',
 		stderr: 'pipe',
 	});
 	expect(result.exitCode, result.stderr.toString()).toBe(0);
-	const archive = Bun.spawnSync(['bsdtar', '-tf', join(output, 'demo-0.0.1-1-x86_64.pkg.tar.xz')], { stdout: 'pipe', stderr: 'pipe' });
+	const archive = Bun.spawnSync([bsdtar!, '-tf', join(output, 'demo-0.0.1-1-x86_64.pkg.tar.xz')], { stdout: 'pipe', stderr: 'pipe' });
 	expect(archive.exitCode, archive.stderr.toString()).toBe(0);
-	const entries = archive.stdout.toString().trim().split('\n');
+	const entries = archive.stdout.toString().trim().split(/\r?\n/);
 	expect(entries).toContain('.PKGINFO');
 	expect(entries).toContain('.MTREE');
 	expect(entries).toContain('usr/bin/demo');
@@ -48,24 +49,28 @@ afterAll(() => {
 	for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-function build(failure: string): { code: number; output: string; packaged: boolean; zipInvoked: boolean } {
+function build(failure: string, formats = ['zip'], mode = 'off'): { code: number; output: string; packaged: boolean; zipInvoked: boolean; root: string } {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'lish-app-gate-')));
 	roots.push(root);
 	const shellRoot = root.split('\\').join('/');
-	for (const dir of ['app/icons', 'app/bundle-scripts', 'backend', 'frontend/build', 'shared/src', 'bin']) mkdirSync(join(root, dir), { recursive: true });
-	for (const name of ['build.sh', 'build-steps.sh', 'build-packages.sh']) copyFileSync(join(repo, 'app', name), join(root, 'app', name));
+	for (const dir of ['app/icons', 'app/bundle-scripts', 'app/scripts', 'backend/build', 'frontend/build', 'shared/src', 'bin']) mkdirSync(join(root, dir), { recursive: true });
+	for (const name of ['build.sh', 'build-steps.sh', 'build-packages.sh', 'scripts/package-output.ts']) copyFileSync(join(repo, 'app', name), join(root, 'app', name));
 	writeFileSync(join(root, 'app/icons/icon.png'), 'cached fixture');
 	writeFileSync(join(root, 'frontend/build/index.html'), 'cached fixture');
-	writeFileSync(join(root, 'app/Cargo.toml'), '[package]\nversion = "0.0.1"\n');
-	writeFileSync(join(root, 'shared/src/product.json'), '{}');
+	writeFileSync(join(root, 'app/Cargo.toml'), '[package]\nname = "app"\nversion = "0.0.1"\n');
+	writeFileSync(join(root, 'app/Cargo.lock'), '[[package]]\nname = "app"\nversion = "0.0.1"\n');
+	writeFileSync(join(root, 'shared/src/product.json'), '{"name":"Demo","version":"0.0.1"}');
+	writeFileSync(join(root, 'app/sync-config.ts'), 'export {};');
 	writeFileSync(join(root, 'app/bundle-scripts/debug.sh'), '#!/bin/sh\n');
 	const script = (name: string, body: string): void => {
 		const path = join(root, name);
 		writeFileSync(path, `#!/bin/sh\n${body}\n`);
 		chmodSync(path, 0o755);
 	};
-	script('backend/build.sh', 'exit 0');
-	script('bin/bun', 'exit 0');
+	script('backend/build.sh', "printf '#!backend' > build/lish-backend; printf '#!helper' > build/lish-network-helper");
+	script('bin/bun', `exec '${process.execPath.replaceAll('\\', '/')}' "$@"`);
+	script('bin/lipo', '[ "$FAIL_STAGE" != architecture ]');
+	script('bin/plutil', 'echo 0.0.1');
 	script('bin/rustup', 'exit 0');
 	script('bin/jq', 'case "$2" in .name) echo Demo ;; .version) echo 0.0.1 ;; .identifier) echo org.example.demo ;; *) echo https://example.invalid ;; esac');
 	script(
@@ -74,11 +79,21 @@ function build(failure: string): { code: number; output: string; packaged: boole
 [ ! -f '${shellRoot}/cargo-count' ] || count=$(cat '${shellRoot}/cargo-count')
 count=$((count + 1))
 printf '%s' "$count" > '${shellRoot}/cargo-count'
-if [ "$FAIL_STAGE" = compile ] && [ "$count" = 1 ]; then exit 23; fi
-if [ "$FAIL_STAGE" = sign ] && [ "$count" = 2 ]; then exit 24; fi
-if [ "$count" = 2 ] && [ "$FAIL_STAGE" != copy ]; then
- mkdir -p '${shellRoot}/app/build/aarch64-apple-darwin/release/bundle/macos/Demo.app'
- printf 'app' > '${shellRoot}/app/build/aarch64-apple-darwin/release/bundle/macos/Demo.app/binary'
+printf '%s' "$*" > '${shellRoot}/cargo-args'
+if [ "$FAIL_STAGE" = compile ]; then exit 23; fi
+base=build/aarch64-apple-darwin/release/bundle
+target=$base/macos/Demo.app/Contents/MacOS
+if [ "$FAIL_STAGE" != copy ]; then
+ mkdir -p "$target"
+ printf '#!app' > "$target/Demo"
+ cp ../backend/build/lish-* "$target/"
+ chmod +x "$target"/*
+ if [ "$FAIL_STAGE" = sign ]; then printf resigned >> "$target/lish-network-helper"; fi
+fi
+if [ "$WANT_DMG" = 1 ]; then
+ mkdir -p "$base/dmg"
+ printf script > "$base/dmg/bundle_dmg.sh"
+ if [ "$FAIL_STAGE" != missing ]; then printf 'fixture' > "$base/dmg/Demo_0.0.1_aarch64.dmg"; fi
 fi
 exit 0`
 	);
@@ -86,15 +101,16 @@ exit 0`
 		'bin/zip',
 		`printf 'called' > '${shellRoot}/zip-called'
 [ "$FAIL_STAGE" != zip ] || exit 25
-printf 'archive' > "$3"`
+if [ -n "$ZIP_EXE" ]; then exec "$ZIP_EXE" "$@"; fi
+'${Bun.which('tar')!.replaceAll('\\', '/')}' -acf "$3" Demo.app debug.sh`
 	);
-	const env = { ...process.env, APPLE_SIGNING_IDENTITY: '', FAIL_STAGE: failure, PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
-	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), '--docker-inner', '--inner-os', 'macos', '--inner-arch', 'aarch64', '--format', 'zip'], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
+	const env = { ...process.env, APPLE_SIGNING_IDENTITY: '', FAIL_STAGE: failure, ZIP_EXE: Bun.which('zip')?.replaceAll('\\', '/') ?? '', LISH_EXPECTED_UPDATE_MODE: mode, LISH_UPDATE_MODE: mode, WANT_DMG: formats.includes('dmg') ? '1' : '0', PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
+	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), '--docker-inner', '--inner-os', 'macos', '--inner-arch', 'aarch64', '--format', ...formats], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
 	const results = join(root, 'app/build/release/bundle/.build-results-macos-aarch64');
-	return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
+	return { root, code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
 }
 
-for (const stage of ['compile', 'sign', 'copy', 'zip']) {
+for (const stage of ['compile', 'sign', 'architecture', 'copy', 'zip']) {
 	it(`reports failure when the macOS ${stage} step fails`, () => {
 		const result = build(stage);
 		expect(result.code).not.toBe(0);
@@ -105,9 +121,42 @@ for (const stage of ['compile', 'sign', 'copy', 'zip']) {
 	});
 }
 
-it('reports success after every macOS packaging step succeeds', () => {
+it('builds the macOS ZIP alone with a single app target', () => {
 	const result = build('none');
-	expect(result.code).toBe(0);
+	expect(result.code, result.output).toBe(0);
+	expect(readFileSync(join(result.root, 'cargo-count'), 'utf8')).toBe('1');
+	expect(readFileSync(join(result.root, 'cargo-args'), 'utf8')).toContain('"targets":["app"]');
 	expect(result.output).toContain('OK zip');
 	expect(result.packaged).toBe(true);
+});
+
+it('keeps the same macOS app for DMG, ZIP and updater and excludes bundler scripts', () => {
+	const result = build('none', ['dmg', 'zip'], 'test');
+	expect(result.code, result.output).toBe(0);
+	expect(readFileSync(join(result.root, 'cargo-count'), 'utf8')).toBe('1');
+	expect(readFileSync(join(result.root, 'cargo-args'), 'utf8')).toContain('"targets":["app","dmg"]');
+	const dir = join(result.root, 'app/build/release/bundle');
+	expect(existsSync(join(dir, 'bundle_dmg.sh'))).toBe(false);
+	for (const ext of ['dmg', 'zip', 'app.tar.gz']) expect(existsSync(join(dir, 'Demo_0.0.1_macos_aarch64.' + ext))).toBe(true);
+	for (const [binary, contents] of [
+		['Demo', 'app'],
+		['lish-backend', 'backend'],
+		['lish-network-helper', 'helper'],
+	] as const) {
+		const path = 'Demo.app/Contents/MacOS/' + binary;
+		for (const ext of ['zip', 'app.tar.gz']) {
+			const archive = join(dir, 'Demo_0.0.1_macos_aarch64.' + ext);
+			const command = ext === 'zip' && process.platform !== 'win32' ? ['unzip', '-p', archive, path] : ['tar', '-xOf', archive, path];
+			const read = Bun.spawnSync(command);
+			expect(read.exitCode, read.stderr.toString()).toBe(0);
+			expect(read.stdout.toString()).toBe('#!' + contents);
+		}
+	}
+});
+
+it('rejects a missing DMG even when Cargo reports success', () => {
+	const result = build('missing', ['dmg', 'zip']);
+	expect(result.code).not.toBe(0);
+	expect(result.output).not.toContain('OK dmg');
+	expect(result.packaged).toBe(false);
 });
