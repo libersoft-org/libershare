@@ -39,5 +39,9 @@ fn main() {
 	if target.contains("apple-darwin") && !std::path::Path::new(&manifest_dir).join("Info.plist").exists() {
 		panic!("app/Info.plist is missing: run `bun sync-config.ts` in the app directory");
 	}
-	tauri_build::build()
+	tauri_build::build();
+	// Cargo embeds Tauri's Common Controls v6 manifest only into binary targets.
+	if target.ends_with("windows-msvc") {
+		println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").unwrap());
+	}
 }

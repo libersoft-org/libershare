@@ -1,25 +1,26 @@
 mod backend_ipc;
+mod lifecycle;
+mod updates;
+// The mock updater also links TaskDialogIndirect in the Windows test harness.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[link(name = "resource", kind = "static")]
+extern "C" {}
+
 #[cfg(target_os = "macos")]
 mod corewlan;
 
 use backend_ipc::{
 	backend_ack, backend_close, backend_open, backend_send, require_main, BackendBridge,
 };
-use std::{cell::Cell, rc::Rc, sync::Mutex};
+use lifecycle::{Action, Decision, Lifecycle};
+use std::{cell::Cell, rc::Rc};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
-
-enum HostAction {
-	Restart,
-	Shutdown,
-}
-struct PendingHostAction(Mutex<Option<HostAction>>);
 
 #[tauri::command]
 fn app_quit(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
 	require_main(&window)?;
-	app.exit(0);
-	Ok(())
+	app.state::<Lifecycle>().request(&app, Action::Quit)
 }
 
 fn restart_host() {
@@ -100,24 +101,18 @@ fn shutdown_host() {
 fn app_restart(
 	app: tauri::AppHandle,
 	window: tauri::WebviewWindow,
-	action: tauri::State<'_, PendingHostAction>,
 ) -> Result<(), String> {
 	require_main(&window)?;
-	*action.0.lock().unwrap() = Some(HostAction::Restart);
-	app.exit(0);
-	Ok(())
+	app.state::<Lifecycle>().request(&app, Action::RestartHost)
 }
 
 #[tauri::command]
 fn app_shutdown(
 	app: tauri::AppHandle,
 	window: tauri::WebviewWindow,
-	action: tauri::State<'_, PendingHostAction>,
 ) -> Result<(), String> {
 	require_main(&window)?;
-	*action.0.lock().unwrap() = Some(HostAction::Shutdown);
-	app.exit(0);
-	Ok(())
+	app.state::<Lifecycle>().request(&app, Action::ShutdownHost)
 }
 
 #[tauri::command]
@@ -165,12 +160,20 @@ pub fn run() {
 	let app = tauri::Builder::default()
 		.plugin(tauri_plugin_updater::Builder::new().build())
 		.plugin(tauri_plugin_window_state::Builder::default().build())
-		.manage(PendingHostAction(Mutex::new(None)))
+		.manage(Lifecycle::default())
 		.invoke_handler(tauri::generate_handler![
 			app_quit,
 			app_restart,
 			app_shutdown,
 			app_fullscreen,
+			updates::app_update_status,
+			updates::app_update_configure,
+			updates::app_update_check,
+			updates::app_update_install,
+			updates::app_update_cancel,
+			updates::app_update_open,
+			updates::app_update_retry,
+			updates::app_update_confirm,
 			backend_open,
 			backend_send,
 			backend_close,
@@ -182,6 +185,7 @@ pub fn run() {
 
 			let data_dir = app.path().app_data_dir()?;
 			std::fs::create_dir_all(&data_dir)?;
+			app.manage(updates::Updates::new(app.handle(), data_dir.clone()));
 			let data_dir_str = data_dir.to_string_lossy().to_string();
 			let product_name = app.config().product_name.clone().unwrap_or_default();
 
@@ -303,11 +307,16 @@ pub fn run() {
 				cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 			}
 
-			app.manage(BackendBridge::spawn(
-				app.handle().clone(),
-				&mut cmd,
-				debug_mode,
-			)?);
+			let updates = app.state::<updates::Updates>();
+			let started = std::time::Instant::now();
+			match BackendBridge::spawn(app.handle().clone(), &mut cmd, debug_mode) {
+				Ok(bridge) => {
+					app.manage(bridge);
+					updates.monitor(app.handle(), started);
+				}
+				Err(_) if updates.pending() => updates.backend_failed(app.handle()),
+				Err(error) => return Err(error.into()),
+			}
 
 			Ok(())
 		})
@@ -323,28 +332,32 @@ pub fn run() {
 			..
 		} if label == "main" => {
 			api.prevent_close();
-			handle.exit(0);
+			let _ = handle.state::<Lifecycle>().request(handle, Action::Quit);
 		}
 		RunEvent::ExitRequested { api, .. } => {
-			if let Some(bridge) = handle.try_state::<BackendBridge>() {
-				if bridge.shutdown_exit_code().is_none() {
+			match handle.state::<Lifecycle>().exit_requested(handle) {
+				Decision::Prevent => api.prevent_exit(),
+				Decision::Shutdown => {
 					api.prevent_exit();
-					bridge.shutdown();
-				} else if let Some(action) = handle.try_state::<PendingHostAction>() {
-					match action.0.lock().unwrap().take() {
-						Some(HostAction::Restart) => restart_host(),
-						Some(HostAction::Shutdown) => shutdown_host(),
-						None => {}
-					}
+					handle.state::<BackendBridge>().shutdown();
 				}
+				Decision::Allow(Action::RestartHost) => restart_host(),
+				Decision::Allow(Action::ShutdownHost) => shutdown_host(),
+				Decision::Allow(_) => {}
 			}
 		}
 		RunEvent::Exit => {
+			let relaunch = handle.state::<Lifecycle>().finish();
 			let exit_code = handle
 				.try_state::<BackendBridge>()
 				.map(|bridge| bridge.finish_shutdown());
 			let _ = handle.save_window_state(StateFlags::all());
 			recorded_exit.set(exit_code);
+			if relaunch {
+				let env = handle.env();
+				handle.cleanup_before_exit();
+				tauri::process::restart(&env);
+			}
 			#[cfg(target_os = "macos")]
 			{
 				// Cocoa Quit can skip ExitRequested and never return from run_return.

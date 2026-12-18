@@ -1,0 +1,438 @@
+mod manifest;
+mod recovery;
+
+use crate::{
+	backend_ipc::{require_main, BackendBridge},
+	lifecycle::{Action, Lifecycle},
+};
+use futures_util::future::{AbortHandle, Abortable};
+use serde::Serialize;
+use std::{
+	path::PathBuf,
+	sync::Mutex,
+	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewWindow};
+use tauri_plugin_updater::Update;
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+const DAY: Duration = Duration::from_secs(86_400);
+const RETRY: Duration = Duration::from_secs(3600);
+const MANUAL_LIMIT: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Failure {
+	Network,
+	Invalid,
+	Storage,
+	Backend,
+	Install,
+}
+
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+	mode: &'static str,
+	state: &'static str,
+	latest_version: Option<String>,
+	checked_at: Option<u64>,
+	offer_id: Option<String>,
+	notes: Option<String>,
+	received: usize,
+	total: Option<u64>,
+	revision: u64,
+	recovery: Option<&'static str>,
+	expected_version: Option<String>,
+	error: Option<Failure>,
+}
+
+struct Policy {
+	target: Option<manifest::Target>,
+	endpoint: Url,
+}
+
+impl Policy {
+	fn read(app: &AppHandle) -> Option<Self> {
+		let target = manifest::Target::detect(app);
+		if env!("LISH_UPDATE_MODE") == "off" {
+			return None;
+		}
+		let config = app.config().plugins.0.get("updater")?;
+		let endpoint = Url::parse(config["endpoints"][0].as_str()?).ok()?;
+		if endpoint.scheme() != "https" || config["requireSignedVersion"] != true {
+			return None;
+		}
+		Some(Self { target, endpoint })
+	}
+
+	fn asset_url(&self, version: &str, filename: &str) -> Result<Url, Failure> {
+		if env!("LISH_UPDATE_MODE") == "test" {
+			self.endpoint.join(filename).map_err(|_| Failure::Invalid)
+		} else {
+			self.endpoint.join(&format!("../../download/v{version}/{filename}")).map_err(|_| Failure::Invalid)
+		}
+	}
+}
+
+struct Offer {
+	update: Update,
+	filename: String,
+	issued: Instant,
+}
+
+#[derive(Default)]
+struct Inner {
+	status: Status,
+	timer: Option<tauri::async_runtime::JoinHandle<()>>,
+	check: Option<AbortHandle>,
+	download: Option<AbortHandle>,
+	attempt: Option<Instant>,
+	offer: Option<Offer>,
+}
+
+pub struct Updates {
+	policy: Option<Policy>,
+	dir: PathBuf,
+	inner: Mutex<Inner>,
+}
+
+fn now_ms() -> u64 {
+	SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+impl Updates {
+	pub fn new(app: &AppHandle, dir: PathBuf) -> Self {
+		let policy = Policy::read(app);
+		let mut inner = Inner::default();
+		inner.status.mode = match &policy {
+			None => "off",
+			Some(p) if p.target.is_some() => "install",
+			Some(_) => "notify",
+		};
+		inner.status.state = "disabled";
+		recovery::read(&dir, &mut inner.status);
+		Self { policy, dir, inner: Mutex::new(inner) }
+	}
+
+	fn status(&self) -> Status {
+		self.inner.lock().unwrap().status.clone()
+	}
+
+	fn publish(app: &AppHandle, inner: &mut Inner) -> Status {
+		inner.status.revision += 1;
+		let _ = app.emit_to("main", "app-update-status", &inner.status);
+		inner.status.clone()
+	}
+}
+
+impl Inner {
+	fn checking_allowed(&self, manual: bool) -> bool {
+		if self.check.is_some() || self.download.is_some()
+			|| matches!(self.status.state, "stopping" | "installing")
+			|| self.status.recovery == Some("pending")
+		{
+			return false;
+		}
+		if manual {
+			return self.attempt.is_none_or(|t| t.elapsed() >= MANUAL_LIMIT);
+		}
+		if self.timer.is_none() || self.attempt.is_some_and(|t| t.elapsed() < RETRY) {
+			return false;
+		}
+		self.status.checked_at.is_none_or(|checked| {
+			let now = now_ms();
+			now < checked || now - checked >= DAY.as_millis() as u64
+		})
+	}
+
+	fn consume(&mut self, id: &str) -> Result<Offer, String> {
+		if self.check.is_some() || self.download.is_some() {
+			return Err("UPDATE_BUSY".into());
+		}
+		if self.status.offer_id.as_deref() != Some(id) || self.status.mode != "install" {
+			return Err("UPDATE_EXPIRED".into());
+		}
+		let offer = self.offer.take().ok_or("UPDATE_EXPIRED")?;
+		if offer.issued.elapsed() >= DAY {
+			self.status.offer_id = None;
+			return Err("UPDATE_EXPIRED".into());
+		}
+		Ok(offer)
+	}
+}
+
+#[tauri::command]
+pub fn app_update_status(window: WebviewWindow, updates: State<'_, Updates>) -> Result<Status, String> {
+	require_main(&window)?;
+	Ok(updates.status())
+}
+
+#[tauri::command]
+pub fn app_update_configure(app: AppHandle, window: WebviewWindow, enabled: bool) -> Result<Status, String> {
+	require_main(&window)?;
+	let updates = app.state::<Updates>();
+	let mut inner = updates.inner.lock().unwrap();
+	if updates.policy.is_none() {
+		return Ok(inner.status.clone());
+	}
+	if !enabled {
+		if let Some(timer) = inner.timer.take() {
+			timer.abort();
+		}
+		if let Some(check) = inner.check.take() {
+			check.abort();
+		}
+		if inner.download.is_none() && !matches!(inner.status.state, "stopping" | "installing") {
+			inner.offer = None;
+			inner.status.offer_id = None;
+			inner.status.state = "disabled";
+		}
+	} else if inner.timer.is_none() {
+		if inner.status.state == "disabled" {
+			inner.status.state = if inner.status.checked_at.is_some() { "ok" } else { "unknown" };
+		}
+		let handle = app.clone();
+		inner.timer = Some(tauri::async_runtime::spawn(async move {
+			loop {
+				let _ = check(&handle, false).await;
+				tokio::time::sleep(MANUAL_LIMIT).await;
+			}
+		}));
+	}
+	Ok(Updates::publish(&app, &mut inner))
+}
+
+#[tauri::command]
+pub async fn app_update_check(app: AppHandle, window: WebviewWindow) -> Result<Status, String> {
+	require_main(&window)?;
+	check(&app, true).await
+}
+
+async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
+	let updates = app.state::<Updates>();
+	let policy = updates.policy.as_ref().ok_or("UPDATE_UNAVAILABLE")?;
+	let (handle, reg) = AbortHandle::new_pair();
+	{
+		let mut inner = updates.inner.lock().unwrap();
+		if !inner.checking_allowed(manual) {
+			if !manual || inner.check.is_some() || inner.offer.is_some() {
+				return Ok(inner.status.clone());
+			}
+			return Err("UPDATE_TOO_SOON".into());
+		}
+		inner.attempt = Some(Instant::now());
+		inner.check = Some(handle.clone());
+		inner.offer = None;
+		inner.status.state = "checking";
+		inner.status.offer_id = None;
+		inner.status.error = None;
+		Updates::publish(app, &mut inner);
+	}
+	let result = Abortable::new(manifest::check(app, policy), reg).await;
+	let mut inner = updates.inner.lock().unwrap();
+	if handle.is_aborted() {
+		return Ok(inner.status.clone());
+	}
+	inner.check = None;
+	match result.map_err(|_| "UPDATE_CANCELLED")? {
+		Ok(candidate) => {
+			let stamp = now_ms();
+			inner.status.state = "ok";
+			inner.status.checked_at = Some(stamp);
+			inner.status.notes = candidate.notes;
+			inner.status.latest_version = Some(candidate.version.clone());
+			if let Some((update, filename)) = candidate.package {
+				inner.offer = Some(Offer { update, filename, issued: Instant::now() });
+				inner.status.offer_id = Some(format!("{}-{stamp}-{}", std::process::id(), inner.status.revision));
+			}
+			let _ = recovery::save_cache(&updates.dir, &candidate.version, stamp);
+		}
+		Err(error) => {
+			inner.status.state = "error";
+			inner.status.error = Some(error);
+		}
+	}
+	Ok(Updates::publish(app, &mut inner))
+}
+
+#[tauri::command]
+pub fn app_update_open(window: WebviewWindow, updates: State<'_, Updates>) -> Result<(), String> {
+	require_main(&window)?;
+	let status = updates.status();
+	let version = if status.recovery == Some("failed") {
+		status.expected_version.or(status.latest_version)
+	} else {
+		status.latest_version
+	}.ok_or("UPDATE_UNAVAILABLE")?;
+	manifest::stable(&version).ok_or("UPDATE_UNAVAILABLE")?;
+	let product: serde_json::Value = serde_json::from_str(include_str!("../../shared/src/product.json"))
+		.map_err(|_| "UPDATE_UNAVAILABLE")?;
+	let repo = product["github"].as_str().ok_or("UPDATE_UNAVAILABLE")?;
+	open::that_detached(format!("{repo}/releases/tag/v{version}")).map_err(|_| "UPDATE_UNAVAILABLE".into())
+}
+
+#[tauri::command]
+pub fn app_update_cancel(app: AppHandle, window: WebviewWindow, offer_id: String) -> Result<Status, String> {
+	require_main(&window)?;
+	let updates = app.state::<Updates>();
+	let mut inner = updates.inner.lock().unwrap();
+	if inner.status.offer_id.as_deref() != Some(&offer_id) {
+		return Err("UPDATE_EXPIRED".into());
+	}
+	inner.download.take().ok_or("UPDATE_BUSY")?.abort();
+	inner.status.state = "ok";
+	inner.status.offer_id = None;
+	inner.status.received = 0;
+	inner.status.total = None;
+	Ok(Updates::publish(&app, &mut inner))
+}
+
+async fn download(app: &AppHandle, offer: Offer, id: &str) -> Result<(Update, Vec<u8>), Failure> {
+	let updates = app.state::<Updates>();
+	let mut last = Instant::now();
+	let data = manifest::bounded_get(
+		&offer.update.download_url, manifest::PACKAGE_LIMIT, Duration::from_secs(900),
+		|received, total| {
+			if last.elapsed() < Duration::from_millis(150) && Some(received as u64) != total {
+				return;
+			}
+			last = Instant::now();
+			let mut inner = updates.inner.lock().unwrap();
+			if inner.status.offer_id.as_deref() == Some(id) {
+				inner.status.received = received;
+				inner.status.total = total;
+				Updates::publish(app, &mut inner);
+			}
+		},
+	).await?;
+	{
+		let mut inner = updates.inner.lock().unwrap();
+		if inner.status.offer_id.as_deref() != Some(id) {
+			return Err(Failure::Invalid);
+		}
+		inner.status.received = data.len();
+		inner.status.state = "verifying";
+		Updates::publish(app, &mut inner);
+	}
+	let exe = tauri::process::current_binary(&app.env()).map_err(|_| Failure::Storage)?;
+	tauri::async_runtime::spawn_blocking(move || {
+		manifest::verify(&offer.update, &offer.filename, &data)?;
+		let required = data.len() as u64 * 2;
+		manifest::space(&std::env::temp_dir(), required)?;
+		manifest::space(exe.parent().ok_or(Failure::Storage)?, required)?;
+		Ok((offer.update, data))
+	}).await.map_err(|_| Failure::Invalid)?
+}
+
+#[tauri::command]
+pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id: String) -> Result<Status, String> {
+	require_main(&window)?;
+	let updates = app.state::<Updates>();
+	let bridge = app.try_state::<BackendBridge>().ok_or("UPDATE_UNAVAILABLE")?.inner().clone();
+	let (abort, reg) = AbortHandle::new_pair();
+	let offer = {
+		let mut inner = updates.inner.lock().unwrap();
+		if bridge.update_readiness() != Ok((true, true)) {
+			return Err("UPDATE_UNAVAILABLE".into());
+		}
+		if updates.policy.as_ref().and_then(|p| p.target.as_ref()).is_none() {
+			return Err("UPDATE_UNAVAILABLE".into());
+		}
+		let offer = inner.consume(&offer_id)?;
+		inner.download = Some(abort.clone());
+		inner.status.state = "downloading";
+		inner.status.received = 0;
+		inner.status.total = None;
+		Updates::publish(&app, &mut inner);
+		offer
+	};
+	let result = Abortable::new(download(&app, offer, &offer_id), reg).await;
+	let (update, bytes) = {
+		let mut inner = updates.inner.lock().unwrap();
+		if abort.is_aborted() {
+			return Ok(inner.status.clone());
+		}
+		inner.download = None;
+		inner.status.offer_id = None;
+		let result = result.map_err(|_| "UPDATE_CANCELLED")?;
+		let data = match result {
+			Ok(data) => data,
+			Err(error) => {
+				inner.status.state = "error";
+				inner.status.error = Some(error);
+				return Ok(Updates::publish(&app, &mut inner));
+			}
+		};
+		if bridge.update_readiness() != Ok((true, true)) || !app.state::<Lifecycle>().begin_update() {
+			inner.status.state = "error";
+			inner.status.error = Some(Failure::Backend);
+			Updates::publish(&app, &mut inner);
+			return Err("UPDATE_BUSY".into());
+		}
+		inner.status.state = "stopping";
+		Updates::publish(&app, &mut inner);
+		data
+	};
+	let handle = app.clone();
+	tauri::async_runtime::spawn_blocking(move || install(&handle, bridge, update, bytes))
+		.await.map_err(|_| "UPDATE_FAILED")?;
+	Ok(updates.status())
+}
+
+fn install(app: &AppHandle, bridge: BackendBridge, update: Update, bytes: Vec<u8>) {
+	let updates = app.state::<Updates>();
+	let lifecycle = app.state::<Lifecycle>();
+	let _ = app.save_window_state(StateFlags::all());
+	let code = bridge.finish_shutdown();
+	if code != 0 || recovery::record(&updates.dir, &update.version).is_err() {
+		let mut inner = updates.inner.lock().unwrap();
+		inner.status.recovery = Some("failed");
+		inner.status.error = Some(if code != 0 { Failure::Backend } else { Failure::Storage });
+		inner.status.state = "error";
+		Updates::publish(app, &mut inner);
+		drop(inner);
+		if lifecycle.relaunch() {
+			app.exit(code);
+		}
+		return;
+	}
+	{
+		let mut inner = updates.inner.lock().unwrap();
+		inner.status.state = "installing";
+		Updates::publish(app, &mut inner);
+	}
+	#[cfg(windows)]
+	let env = app.env();
+	if !lifecycle.handoff() {
+		return;
+	}
+	// The Windows plugin may clean up Tauri before returning a UAC error.
+	#[cfg(windows)]
+	{
+		let _ = update.install(bytes);
+		tauri::process::restart(&env);
+	}
+	#[cfg(not(windows))]
+	{
+		let _ = update.install(bytes);
+		if lifecycle.relaunch() {
+			app.exit(0);
+		}
+	}
+}
+
+#[tauri::command]
+pub fn app_update_retry(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+	require_main(&window)?;
+	if app.state::<Updates>().status().recovery != Some("failed") {
+		return Err("UPDATE_UNAVAILABLE".into());
+	}
+	app.state::<Lifecycle>().request(&app, Action::Relaunch)
+}
+
+#[tauri::command]
+pub fn app_update_confirm(app: AppHandle, window: WebviewWindow, server_version: String) -> Result<Status, String> {
+	require_main(&window)?;
+	app.state::<Updates>().confirm(&app, &server_version)
+}

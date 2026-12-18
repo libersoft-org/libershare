@@ -1,0 +1,201 @@
+use super::{manifest, now_ms, BackendBridge, Failure, Status, Updates};
+use serde_json::{json, Value};
+use std::{
+	fs, io::{self, Read}, path::Path,
+	time::{Duration, Instant},
+};
+use tauri::{AppHandle, Manager};
+
+const ATTEMPT: &str = ".update-attempt.json";
+const CACHE: &str = ".update-cache.json";
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
+const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn load(path: &Path) -> Option<Value> {
+	let mut bytes = Vec::new();
+	fs::File::open(path).ok()?.take(1025).read_to_end(&mut bytes).ok()?;
+	if bytes.len() > 1024 {
+		return None;
+	}
+	serde_json::from_slice(&bytes).ok()
+}
+
+fn write(dir: &Path, file: &str, data: Value) -> io::Result<()> {
+	let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+	serde_json::to_writer(&mut tmp, &data)?;
+	tmp.as_file().sync_all()?;
+	tmp.persist(dir.join(file))?;
+	Ok(())
+}
+
+pub fn record(dir: &Path, version: &str) -> io::Result<()> {
+	write(dir, ATTEMPT, json!({"expectedVersion": version}))
+}
+
+pub fn save_cache(dir: &Path, version: &str, checked: u64) -> io::Result<()> {
+	write(dir, CACHE, json!({"latestVersion": version, "checkedAt": checked}))
+}
+
+pub fn read(dir: &Path, status: &mut Status) {
+	if status.mode == "off" {
+		return;
+	}
+	if let Some(data) = load(&dir.join(ATTEMPT)) {
+		if let Some(expected) = data["expectedVersion"].as_str().and_then(manifest::stable) {
+			status.expected_version = Some(expected.to_string());
+			status.recovery = Some("pending");
+		}
+	}
+	if let Some(data) = load(&dir.join(CACHE)) {
+		let version = data["latestVersion"].as_str().and_then(manifest::stable);
+		let checked = data["checkedAt"].as_u64().filter(|t| *t <= now_ms());
+		if let (Some(version), Some(checked)) = (version, checked) {
+			status.latest_version = Some(version.to_string());
+			status.checked_at = Some(checked);
+		}
+	}
+}
+
+struct Startup {
+	started: Instant,
+	ready: Option<Instant>,
+	opened: Option<Instant>,
+}
+
+impl Startup {
+	// Neither reloading the window nor opening a fresh session resets a deadline.
+	fn waiting(&mut self, now: Instant, state: Result<(bool, bool), ()>) -> bool {
+		let Ok((ready, opened)) = state else { return false };
+		if self.ready.is_none() {
+			if !ready || now.duration_since(self.started) >= READY_TIMEOUT {
+				return now.duration_since(self.started) < READY_TIMEOUT;
+			}
+			self.ready = Some(now);
+		}
+		if self.opened.is_none() {
+			let remaining = now.duration_since(self.ready.unwrap()) < OPEN_TIMEOUT;
+			if !opened || !remaining {
+				return remaining;
+			}
+			self.opened = Some(now);
+		}
+		now.duration_since(self.opened.unwrap()) < VERSION_TIMEOUT
+	}
+}
+
+impl Updates {
+	pub fn pending(&self) -> bool {
+		self.inner.lock().unwrap().status.recovery == Some("pending")
+	}
+
+	pub fn backend_failed(&self, app: &AppHandle) {
+		let mut inner = self.inner.lock().unwrap();
+		if inner.status.recovery == Some("pending") {
+			inner.status.recovery = Some("failed");
+			inner.status.error = Some(Failure::Backend);
+			Self::publish(app, &mut inner);
+		}
+	}
+
+	pub fn monitor(&self, app: &AppHandle, started: Instant) {
+		if !self.pending() {
+			return;
+		}
+		let app = app.clone();
+		let mut startup = Startup { started, ready: None, opened: None };
+		tauri::async_runtime::spawn(async move {
+			let updates = app.state::<Updates>();
+			let bridge = app.state::<BackendBridge>();
+			while updates.pending() {
+				if !startup.waiting(Instant::now(), bridge.update_readiness()) {
+					updates.backend_failed(&app);
+					break;
+				}
+				tokio::time::sleep(Duration::from_millis(100)).await;
+			}
+		});
+	}
+
+	pub fn confirm(&self, app: &AppHandle, server: &str) -> Result<Status, String> {
+		let mut inner = self.inner.lock().unwrap();
+		if inner.status.recovery != Some("pending") {
+			return Ok(inner.status.clone());
+		}
+		let bridge = app.try_state::<BackendBridge>().ok_or("UPDATE_UNAVAILABLE")?;
+		if bridge.update_readiness() != Ok((true, true)) {
+			return Err("UPDATE_UNAVAILABLE".into());
+		}
+		let current = app.package_info().version.to_string();
+		let result = complete(&self.dir, &current, server, inner.status.expected_version.as_deref());
+		inner.status.recovery = Some(if result.is_ok() { "success" } else { "failed" });
+		inner.status.error = result.err();
+		Ok(Self::publish(app, &mut inner))
+	}
+}
+
+fn complete(dir: &Path, current: &str, server: &str, expected: Option<&str>) -> Result<(), Failure> {
+	if current != server || manifest::stable(server).is_none() {
+		return Err(Failure::Backend);
+	}
+	// A refused installer may return to a working old pair. Report that once.
+	fs::remove_file(dir.join(ATTEMPT)).map_err(|_| Failure::Storage)?;
+	if Some(current) != expected {
+		return Err(Failure::Install);
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn independent_deadlines_cover_crash_missing_ready_open_and_no_version() {
+		let t = Instant::now();
+		let mut startup = Startup { started: t, ready: None, opened: None };
+		assert!(!startup.waiting(t, Err(())));
+		assert!(startup.waiting(t, Ok((false, false))));
+		assert!(!startup.waiting(t + READY_TIMEOUT, Ok((false, false))));
+		assert!(startup.waiting(t, Ok((true, false))));
+		assert!(!startup.waiting(t + OPEN_TIMEOUT, Ok((true, false))));
+		assert!(startup.waiting(t, Ok((true, true))));
+		assert!(startup.waiting(t + OPEN_TIMEOUT, Ok((true, false))));
+		assert!(!startup.waiting(t + VERSION_TIMEOUT, Ok((true, true))));
+	}
+
+	#[test]
+	fn attempt_survives_an_incomplete_start_and_is_consumed_once() {
+		let tmp = tempfile::tempdir().unwrap();
+		let dir = tmp.path();
+		record(dir, "1.10.0").unwrap();
+		let mut status = Status { mode: "install", ..Status::default() };
+		read(dir, &mut status);
+		assert_eq!(status.recovery, Some("pending"));
+		let expected = status.expected_version.as_deref();
+		assert_eq!(complete(dir, "1.10.0", "1.9.9", expected), Err(Failure::Backend));
+		assert!(dir.join(ATTEMPT).exists());
+		assert_eq!(complete(dir, "1.10.0", "1.10.0", expected), Ok(()));
+		assert!(!dir.join(ATTEMPT).exists());
+		record(dir, "1.10.0").unwrap();
+		assert_eq!(complete(dir, "1.9.9", "1.9.9", expected), Err(Failure::Install));
+		assert!(!dir.join(ATTEMPT).exists());
+	}
+
+	#[test]
+	fn cache_restores_no_offer_and_ignores_invalid_or_future_values() {
+		let tmp = tempfile::tempdir().unwrap();
+		let dir = tmp.path();
+		let mut status = Status { mode: "notify", ..Status::default() };
+		for (version, stamp) in [("1.2.3+build", 1), ("1.2.3", u64::MAX)] {
+			save_cache(dir, version, stamp).unwrap();
+			read(dir, &mut status);
+			assert_eq!(status.checked_at, None);
+		}
+		save_cache(dir, "1.2.3", 1).unwrap();
+		read(dir, &mut status);
+		assert_eq!(status.checked_at, Some(1));
+		assert_eq!(status.latest_version.as_deref(), Some("1.2.3"));
+		assert!(status.offer_id.is_none());
+	}
+}
