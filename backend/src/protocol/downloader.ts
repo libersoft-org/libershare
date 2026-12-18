@@ -146,7 +146,7 @@ export class Downloader {
 	/** Recent reconnect attempts per peer, to give up on one whose connection keeps dying. */
 	private readonly reconnectAttempts = new Map<NodeID, number[]>();
 	private readonly reconnectTimers = new Set<ReturnType<typeof setTimeout>>();
-	/** Peers the pause in effect closed; a resume dials them again. */
+	/** Peers a pause closed that no resume has dialed again yet. */
 	private pausedPeers: NodeID[] = [];
 	private static readonly RECONNECT_MAX_ATTEMPTS = 3;
 	private static readonly RECONNECT_WINDOW_MS = 120_000;
@@ -376,8 +376,8 @@ export class Downloader {
 	}
 
 	disable(): void {
-		// A second call finds no peer left; the resume still owes the ones the first call closed.
-		if (!this.disabled) this.pausedPeers = this.peerManager.snapshot().map(([peerID]) => peerID);
+		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
+		for (const [peerID] of this.peerManager.snapshot()) if (!this.pausedPeers.includes(peerID)) this.pausedPeers.push(peerID);
 		this.disabled = true;
 		this.clearRetryTimer();
 		this.clearPeerDiscoveryTimer();
@@ -411,8 +411,12 @@ export class Downloader {
 		this.scheduleNextPeerDiscovery();
 		if (this.state === 'downloading' || this.state === 'awaiting-manifest' || this.state === 'preparing') {
 			// A seeder answers a WANT once a minute, so the call below alone would leave the download
-			// that long without the peers its pause closed.
-			for (const peerID of this.pausedPeers.splice(0)) this.reconnectPeer(peerID).catch(e => trace(`[DL] resume reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
+			// that long without the peers its pause closed. The run that pause interrupted closes
+			// every peer as it ends, so the dial waits for it.
+			void this.workMutex.waitForUnlock().then(() => {
+				if (this.wantsNoPeers()) return;
+				for (const peerID of this.pausedPeers.splice(0)) this.reconnectPeer(peerID).catch(e => trace(`[DL] resume reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
+			});
 			this.callForPeers().catch((err: any) => trace(`[DL] enable callForPeers failed (will retry): ${err?.message ?? err}`));
 			this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);

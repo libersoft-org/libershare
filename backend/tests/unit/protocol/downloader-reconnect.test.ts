@@ -169,6 +169,42 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(peerManager(dl).has('peer-paused')).toBe(true);
 	});
 
+	it('dials on resume only after the run its pause interrupted has ended, as that run closes every peer on its way out', async () => {
+		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		dl = s.dl;
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+		const endInterruptedRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([]);
+
+		endInterruptedRun();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+	});
+
+	it('keeps the peers of a pause for the next resume when another pause comes before they were dialed', async () => {
+		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		dl = s.dl;
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+		const endInterruptedRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+
+		dl.disable();
+		await dl.enable();
+		dl.disable();
+		endInterruptedRun();
+		await settle(50);
+		expect(s.net.dials).toEqual([]);
+
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+	});
+
 	it('does not arm a retry, or lengthen the next one, when a pause ends the chunk run', async () => {
 		const ds = new MockDataServer();
 		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
