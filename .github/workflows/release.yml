@@ -10,12 +10,14 @@ on:
         required: true
       tag_a:
         description: First test tag (vX.Y.Z)
+        default: 'v0.0.1'
         required: true
       sha_b:
         description: Second full main commit
         required: true
       tag_b:
         description: Second test tag (vX.Y.Z)
+        default: 'v0.0.2'
         required: true
 
 concurrency:

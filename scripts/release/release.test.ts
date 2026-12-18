@@ -46,17 +46,31 @@ test('accept only the latest passing main workflow on the tagged commit', () => 
 	expect(() => requireCI([{ ...run, run_number: 2, conclusion: 'failure' }, run], 1, sha)).toThrow();
 });
 
+test('start at v0.0.1 and allow v0.0.2 only after publication', () => {
+	const draft = { ...releases[0]!, tag_name: 'v0.0.1' };
+	const preview = { ...draft, id: 6, tag_name: 'v1.0.0-rc', draft: false, prerelease: true };
+	checkOrder('v0.0.1', []);
+	checkOrder('v0.0.1', [preview]);
+	checkOrder('v0.0.1', [draft], draft.id);
+	expect(() => checkOrder('v0.0.2', [])).toThrow('first stable');
+	expect(() => checkOrder('v0.0.2', [draft, preview])).toThrow('first stable');
+	const first = { ...draft, draft: false };
+	checkOrder('v0.0.1', [first], first.id);
+	expect(() => checkOrder('v0.0.1', [first])).toThrow();
+	checkOrder('v0.0.2', [first]);
+});
+
 test('refuse duplicate or older releases and malformed tags', () => {
-	for (const bad of ['1.2.3', 'v1.02.3', 'v256.0.0', 'v1.2.3-beta', 'v1.2.3\n', 'v1.2.3/fix']) expect(() => version(bad)).toThrow();
-	checkOrder(tag, []);
+	for (const bad of ['v0.0.0', '1.2.3', 'v1.02.3', 'v256.0.0', 'v1.2.3-beta', 'v1.2.3\n', 'v1.2.3/fix']) expect(() => version(bad)).toThrow();
 	const current = { ...releases[0]!, draft: false };
 	checkOrder(tag, [
 		{ ...current, tag_name: 'v1.9.9' },
 		{ ...current, tag_name: 'v3.0.0-rc', prerelease: true },
 	]);
 	for (const tag_name of [tag, 'v1.11.0', 'v2.0.0', 'invalid']) expect(() => checkOrder(tag, [{ ...current, tag_name }])).toThrow();
-	expect(() => checkOrder(tag, releases)).toThrow();
-	checkOrder(tag, releases, 5);
+	const history = [...releases, { ...current, id: 4, tag_name: 'v1.9.9' }];
+	expect(() => checkOrder(tag, history)).toThrow();
+	checkOrder(tag, history, 5);
 });
 
 test('resolve lightweight and annotated tags and notice a replaced annotation', () => {
@@ -86,7 +100,11 @@ test('resolve lightweight and annotated tags and notice a replaced annotation', 
 });
 
 test('stamp one local package with LF or CRLF and reject mismatched inputs before writes', () => {
-	for (const eol of ['\n', '\r\n']) {
+	for (const [eol, tag] of [
+		['\n', 'v0.0.1'],
+		['\r\n', 'v0.0.2'],
+	] as const) {
+		const v = version(tag);
 		const dir = temp();
 		mkdirSync(join(dir, 'app'));
 		mkdirSync(join(dir, 'shared/src'), { recursive: true });

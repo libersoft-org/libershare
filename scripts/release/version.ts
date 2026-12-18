@@ -119,6 +119,9 @@ export type Release = {
 
 export function checkOrder(tag: string, releases: Release[], existing?: number): void {
 	const next = version(tag);
+	if (!releases.some(r => !r.draft && !r.prerelease)) {
+		assert.equal(tag, 'v0.0.1', 'The first stable release must be v0.0.1');
+	}
 	for (const r of releases) {
 		if (r.tag_name === tag) {
 			assert(!r.prerelease && r.id === existing, 'Unrelated release already exists for this tag');

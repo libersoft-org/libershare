@@ -135,7 +135,7 @@ Vydaná aplikace se po načtení nastavení zeptá GitHubu na novou verzi. Výsl
 
 #### Sestavení a vydání podle tagu
 
-Každý push do `main` vytvoří dočasné balíčky v CI. Vývojové sestavení má kontroly aktualizací vypnuté. Pro vydání použijte nový tag `vX.Y.Z` na commitu z `main`, u kterého prošla poslední kontrola CI. Každé číslo zapisujte bez úvodních nul. Nejvyšší povolená verze je `255.255.65535`. Workflow odmítne verzi `0.0.0`, předběžnou verzi i návrat na starší vydání. Číslo verze zapíše do čisté pracovní kopie před sestavením. Pro vlastní sestavení použijte přílohu `LiberShare_X.Y.Z_source.tar.gz`, která obsahuje i původní SHA commitu. Takové sestavení na vydání pouze upozorňuje.
+Každý push do `main` vytvoří dočasné balíčky v CI. Vývojové sestavení má kontroly aktualizací vypnuté. První stabilní vydání musí mít tag `v0.0.1`. Pro další vydání použijte vyšší verzi ve tvaru `vX.Y.Z`. Tag vždy vytvořte na commitu z `main`, u kterého prošla poslední kontrola CI. Každé číslo zapisujte bez úvodních nul. Nejvyšší povolená verze je `255.255.65535`. Workflow odmítne verzi `0.0.0`, předběžnou verzi i návrat na starší vydání. Číslo verze zapíše do čisté pracovní kopie před sestavením. Pro vlastní sestavení použijte přílohu `LiberShare_X.Y.Z_source.tar.gz`, která obsahuje i původní SHA commitu. Takové sestavení na vydání pouze upozorňuje.
 
 Před prvním vydáním správce ochrání tagy `v*` proti přepsání a smazání. V GitHub Actions nastaví následující prostředí a omezí produkční prostředí na chráněné tagy. Soukromé klíče patří pouze do tajných hodnot příslušného prostředí.
 
@@ -146,7 +146,7 @@ Před prvním vydáním správce ochrání tagy `v*` proti přepsání a smazán
 | `updater-signing`, `updater-test` | V každém vlastní pár klíčů Tauri. Tajné hodnoty `TAURI_SIGNING_PRIVATE_KEY` a `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Odpovídající veřejné klíče v proměnných repozitáře `UPDATER_PUBLIC_KEY` a `UPDATER_TEST_PUBLIC_KEY`. |
 | `release-draft`, `release-approval` | V druhém prostředí nastavte povinné schválení. Zkontrolujte ID návrhu a otisk všech příloh v kroku `upload`. Při schválení vložte do komentáře přesně zobrazené `ID-otisk`. |
 
-Ruční běh `Release` z větve `main` připraví dvě testovací verze nad zadanými SHA. Vyžaduje samostatnou HTTPS adresu `UPDATER_TEST_FEED` končící na `/latest.json`. Nic nezveřejní. Pro zkoušku nainstalujte A v izolovaném systému. Na testovací adresu umístěte obsah složky `files` ze sady B. V A potvrďte instalaci, ověřte restart, verzi aplikace i backendu a zachování dat. Zopakujte se změněným balíčkem a ověřte, že se instalátor nespustí.
+Ruční běh `Release` z větve `main` připraví dvě testovací verze nad zadanými SHA. Výchozí dvojice je `v0.0.1` a `v0.0.2`. Ruční běh vyžaduje samostatnou HTTPS adresu `UPDATER_TEST_FEED` končící na `/latest.json`. Nic nezveřejní. Pro zkoušku nainstalujte A v izolovaném systému. Na testovací adresu umístěte obsah složky `files` ze sady B. V A potvrďte instalaci, ověřte restart, verzi aplikace i backendu a zachování dat. Zopakujte se změněným balíčkem a ověřte, že se instalátor nespustí.
 
 Při výpadku nahrávání opakujte jen neúspěšné úlohy původního běhu. Workflow zkontroluje již nahrané soubory a doplní chybějící. Při neshodě, nedokončené příloze nebo zániku původních podkladů musí návrh prověřit správce. Opravu zveřejněné verze vydejte pod vyšším tagem.
 
