@@ -14,8 +14,8 @@ interface IArgs {
 	output?: string;
 }
 
-function showHelp(): void {
-	console.log('Usage: ./makenet.sh --name <network-name> --bootstrap <multiaddr> [options]');
+function showHelp(program: string): void {
+	console.log('Usage: ' + program + ' --name <network-name> --bootstrap <multiaddr> [options]');
 	console.log('');
 	console.log('Options:');
 	console.log('  --name <text>            Network name (required)');
@@ -34,9 +34,9 @@ function showHelp(): void {
 	console.log('  /ip6/fd00::1/tcp/5050/p2p/QmV9wRyYzP8bNcMjDkLqTnWsXvZpRmLkJhGfTxPuOnXwYq');
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makenet.sh --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
-	console.log('  ./makenet.sh --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
-	console.log('  ./makenet.sh --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
+	console.log('  ' + program + ' --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
+	console.log('  ' + program + ' --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
+	console.log('  ' + program + ' --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
 }
 
 function parseArgs(args: string[]): IArgs {
@@ -71,25 +71,30 @@ function validateMultiaddr(multiaddr: string): boolean {
 	return hasTransport && hasTcp && hasP2p;
 }
 
-async function main(): Promise<void> {
+/**
+ * Run the program on a command line.
+ *
+ * @param program how the help names the program: the launch script, or the command of the tool that runs it.
+ */
+export async function runMakenet(argv: string[], program = './makenet.sh'): Promise<void> {
 	console.log('');
 	console.log('=========================');
 	console.log('LISH network file creator');
 	console.log('=========================');
 	console.log('');
-	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
-		showHelp();
+	const args = parseArgs(argv);
+	if (argv.includes('--help') || argv.includes('-h')) {
+		showHelp(program);
 		process.exit(0);
 	}
 	if (!args.name) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: --name parameter is required');
 		process.exit(1);
 	}
 	if (!args.bootstrap || args.bootstrap.length === 0) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: At least one --bootstrap parameter is required');
 		process.exit(1);
@@ -152,4 +157,4 @@ async function main(): Promise<void> {
 	}
 }
 
-main();
+if (import.meta.main) void runMakenet(Bun.argv.slice(2));

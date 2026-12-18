@@ -25,8 +25,8 @@ interface IArgs {
 	timeoutMs?: number;
 }
 
-function showHelp(): void {
-	console.log('Usage: ./makelish.sh --input <file-or-directory> [options]');
+function showHelp(program: string): void {
+	console.log('Usage: ' + program + ' --input <file-or-directory> [options]');
 	console.log('');
 	console.log('Options:');
 	console.log('  --input <path>          Input file or directory (required)');
@@ -61,11 +61,11 @@ function showHelp(): void {
 	console.log('  ' + COMPRESSION_ALGORITHMS.join(', '));
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makelish.sh --input myfile.bin --output myfile.lish --name "Project documentation"');
-	console.log('  ./makelish.sh --input ./mydir --output project.lish --name "Project documentation" --algo sha512');
-	console.log('  ./makelish.sh --input data.zip --add-to-sharing --name "Project documentation" --chunk 1M --description "User manual and guides - created by John Doe"');
-	console.log('  ./makelish.sh --input bigfile.iso --output ./lish-files --add-to-sharing --name "ISO image" --threads 8 --chunk 50M');
-	console.log('  ./makelish.sh --input ./data --url ws://192.168.1.10:1158 --add-to-sharing --name "Remote server data"');
+	console.log('  ' + program + ' --input myfile.bin --output myfile.lish --name "Project documentation"');
+	console.log('  ' + program + ' --input ./mydir --output project.lish --name "Project documentation" --algo sha512');
+	console.log('  ' + program + ' --input data.zip --add-to-sharing --name "Project documentation" --chunk 1M --description "User manual and guides - created by John Doe"');
+	console.log('  ' + program + ' --input bigfile.iso --output ./lish-files --add-to-sharing --name "ISO image" --threads 8 --chunk 50M');
+	console.log('  ' + program + ' --input ./data --url ws://192.168.1.10:1158 --add-to-sharing --name "Remote server data"');
 }
 
 function parseArgs(args: string[]): IArgs {
@@ -147,19 +147,19 @@ function threadCount(value: string): number {
 	return Number(value);
 }
 
-async function main(): Promise<void> {
+async function main(argv: string[], program: string): Promise<void> {
 	console.log('');
 	console.log('=================');
 	console.log('LISH file creator');
 	console.log('=================');
 	console.log('');
-	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
-		showHelp();
+	const args = parseArgs(argv);
+	if (argv.includes('--help') || argv.includes('-h')) {
+		showHelp(program);
 		process.exit(0);
 	}
 	if (!args.input) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: --input parameter is required');
 		process.exit(1);
@@ -325,7 +325,16 @@ async function makeLISH(args: IArgs): Promise<void> {
 	}
 }
 
-main().catch(error => {
-	console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
-	process.exitCode = 1;
-});
+/**
+ * Run the program on a command line.
+ *
+ * @param program how the help names the program: the launch script, or the command of the tool that runs it.
+ */
+export function runMakelish(argv: string[], program = './makelish.sh'): Promise<void> {
+	return main(argv, program).catch(error => {
+		console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
+		process.exitCode = 1;
+	});
+}
+
+if (import.meta.main) void runMakelish(Bun.argv.slice(2));

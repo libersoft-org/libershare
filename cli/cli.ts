@@ -63,25 +63,26 @@ the whole of it is dropped.
 `;
 
 const OPTIONS: ReadonlySet<string> = new Set(['--url', '-u', '--timeout-ms', '--help', '-h']);
-const args = process.argv.slice(2);
 let serverURL = DEFAULT_API_URL;
 let requestTimeoutMs: number | undefined;
 
-for (let i = 0; i < args.length; i++) {
-	if (args[i] === '--url' || args[i] === '-u') {
-		serverURL = valueOf(args, i++, OPTIONS);
-	} else if (args[i] === '--timeout-ms') {
-		try {
-			requestTimeoutMs = parseTimeoutMs(args[++i]);
-		} catch (error: any) {
-			console.error(error.message);
-			process.exit(1);
-		}
-	} else if (args[i] === '--help' || args[i] === '-h') {
-		console.log(`
+/** Take the options of the console from its command line; help and a line that cannot be read end the run here. */
+function readOptions(args: string[], program: string): void {
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--url' || args[i] === '-u') {
+			serverURL = valueOf(args, i++, OPTIONS);
+		} else if (args[i] === '--timeout-ms') {
+			try {
+				requestTimeoutMs = parseTimeoutMs(args[++i]);
+			} catch (error: any) {
+				console.error(error.message);
+				process.exit(1);
+			}
+		} else if (args[i] === '--help' || args[i] === '-h') {
+			console.log(`
 CLI - Connect to a running server
 
-Usage: bun cli.ts [options]
+Usage: ${program} [options]
 
 Options:
   -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
@@ -91,8 +92,9 @@ Options:
                          repeating the command.
   -h, --help             Show this help message
 ${HELP}`);
-		process.exit(0);
-	} else refuse('Unknown option ' + args[i]);
+			process.exit(0);
+		} else refuse('Unknown option ' + args[i]);
+	}
 }
 
 /** One line about a network write: done, saved but not applied, or nothing saved. */
@@ -508,7 +510,17 @@ async function main(): Promise<void> {
 	});
 }
 
-main().catch(err => {
-	console.error('Fatal error:', err);
-	process.exit(1);
-});
+/**
+ * Run the console on a command line.
+ *
+ * @param program how the help names the program: the way it is started.
+ */
+export function runConsole(argv: string[], program = 'bun cli.ts'): Promise<void> {
+	readOptions(argv, program);
+	return main().catch(err => {
+		console.error('Fatal error:', err);
+		process.exit(1);
+	});
+}
+
+if (import.meta.main) void runConsole(process.argv.slice(2));
