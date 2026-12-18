@@ -274,6 +274,16 @@ it.skipIf(process.platform === 'win32')('download watch ends by itself with 130 
 	expect(code).toBe(130);
 });
 
+it.skipIf(process.platform === 'win32')('download start --watch ends on Ctrl+C while the backend is still adding the LISH', async () => {
+	// No answer to the request that adds the LISH: the backend is still fetching it.
+	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS });
+	const started = performance.now();
+	const { code, signal } = await server.runWith(interruptAfter('lishs.importFromFile'), 'download', 'start', 'archive.lish', '--watch');
+	expect(performance.now() - started).toBeLessThan(5_000);
+	expect(signal).toBeNull();
+	expect(code).toBe(130);
+});
+
 it('download watch --json prints each event on a line of its own', async () => {
 	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
 	const progress = { lishID: ARCHIVE.id, downloadedChunks: 15, totalChunks: 20, peers: 1, bytesPerSecond: 0 };

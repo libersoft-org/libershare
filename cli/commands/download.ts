@@ -30,8 +30,8 @@ export function speed(bytesPerSecond: number): string {
 
 /** What the backend reports about downloads, kept from the moment of subscribing until read. */
 interface Reports {
-	/** The next report, the reason the connection was lost, or `null` after Ctrl+C. */
-	next(): Promise<{ event: string; data: Record<string, unknown> } | Error | null>;
+	/** The next report, or the reason the connection was lost. */
+	next(): Promise<{ event: string; data: Record<string, unknown> } | Error>;
 	/** Whether a report about the LISH waits to be read; with events given, one of those. */
 	has(lishID: string, events?: readonly string[]): boolean;
 }
@@ -39,16 +39,19 @@ interface Reports {
 /**
  * Subscribe to the download events. Done before the state is asked for, so that nothing the
  * backend reports in between is lost.
+ *
+ * From here on Ctrl+C ends the run with {@link INTERRUPTED}, whatever the tool waits for: a
+ * report, or the backend still adding the LISH.
  */
 async function listen({ api, client }: Connection): Promise<Reports> {
-	const queue: ({ event: string; data: Record<string, unknown> } | Error | null)[] = [];
+	const queue: ({ event: string; data: Record<string, unknown> } | Error)[] = [];
 	let wake: (() => void) | undefined;
 	const push = (item: (typeof queue)[number]): void => {
 		queue.push(item);
 		wake?.();
 	};
 	for (const event of DOWNLOAD_EVENTS) api.on(event, (data: unknown) => push({ event, data: (data ?? {}) as Record<string, unknown> }));
-	process.once('SIGINT', () => push(null));
+	process.once('SIGINT', () => process.exit(INTERRUPTED));
 	client.onLost(push);
 	await api.subscribe(...DOWNLOAD_EVENTS);
 	return {
@@ -56,7 +59,7 @@ async function listen({ api, client }: Connection): Promise<Reports> {
 			while (queue.length === 0) await new Promise<void>(resolve => (wake = resolve));
 			return queue.shift()!;
 		},
-		has: (lishID, events) => queue.some(item => item !== null && !(item instanceof Error) && item.data['lishID'] === lishID && (events === undefined || events.includes(item.event))),
+		has: (lishID, events) => queue.some(item => !(item instanceof Error) && item.data['lishID'] === lishID && (events === undefined || events.includes(item.event))),
 	};
 }
 
@@ -108,7 +111,7 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
  * directory and moves the data to its place after it reports the download complete.
  *
  * @param only the ID of the one LISH to follow.
- * @returns 0 when everything followed is complete and in its place, 1 when a download stopped short or its data was not moved, 130 after Ctrl+C.
+ * @returns 0 when everything followed is complete and in its place, 1 when a download stopped short or its data was not moved.
  */
 async function follow({ api }: Connection, reports: Reports, list: ILISHListResult, only: string | undefined, json: boolean): Promise<number> {
 	const labels = new Map(list.items.map(lish => [lish.id, labelOf(lish)]));
@@ -136,7 +139,6 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 	const placing = new Set(list.items.filter(lish => following.has(lish.id) && isComplete(lish) && list.moving.includes(lish.id)).map(lish => lish.id));
 	while (following.size > 0) {
 		const report = await reports.next();
-		if (report === null) return INTERRUPTED;
 		if (report instanceof Error) throw report;
 		const lishID = report.data['lishID'];
 		if (typeof lishID !== 'string') continue;
