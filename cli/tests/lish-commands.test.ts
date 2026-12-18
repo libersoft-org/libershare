@@ -56,6 +56,19 @@ it('lish list --json prints what the backend answered', async () => {
 	expect(JSON.parse(out)).toEqual(LIST);
 });
 
+it('--json prints a name that would steer the terminal as escapes that read back the same', async () => {
+	const list = { ...LIST, items: [{ ...FILM, name: 'exe\u202etxt.\u009b2J' }] };
+	server.answer({ 'lishs.list': list, 'lishs.get': list.items[0] });
+	for (const line of [
+		['lish', 'list', '--json'],
+		['call', 'lishs.get', `{"lishID":"${FILM.id}"}`],
+	]) {
+		const { out } = await server.run(...line);
+		expect(out).not.toMatch(/[\u007f-\u009f\u202e]/);
+		expect(JSON.parse(out)).toEqual(line[0] === 'call' ? list.items[0] : list);
+	}
+});
+
 it('lish show describes one LISH', async () => {
 	server.answer({ 'lishs.list': LIST, 'lishs.get': ARCHIVE_DETAIL });
 	const { code, out } = await server.run('lish', 'show', ARCHIVE.id);

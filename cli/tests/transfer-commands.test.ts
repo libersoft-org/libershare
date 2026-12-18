@@ -307,6 +307,23 @@ it('download watch --json prints each event on a line of its own', async () => {
 	]);
 });
 
+it('--json of a download escapes what would steer the terminal, and it reads back the same', async () => {
+	const added = { lishID: ARCHIVE.id, directory: '/data/temp/\u202eevihcrA' };
+	const failure = { lishID: ARCHIVE.id, error: 'IO_NOT_FOUND', errorDetail: '/data/\u009b2Jgone' };
+	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'lishs.importFromFile': added, 'lishs.list': LIST });
+	emitAfterList(['transfer.download:error', failure]);
+	const started = await server.run('download', 'start', 'archive.lish', '--watch', '--json');
+	expect(started.out).not.toMatch(/[\u009b\u202e]/);
+	const lines = started.out.trimEnd().split('\n');
+	expect(JSON.parse(lines[0]!).data).toMatchObject(added);
+	expect(JSON.parse(lines[1]!)).toEqual({ event: 'transfer.download:error', data: failure });
+	const here = { ...FILM, id: 'aaaa\u202e1111' };
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [here] } });
+	const complete = await server.run('download', 'watch', 'aaaa', '--json');
+	expect(complete.out).not.toMatch(/\u202e/);
+	expect(JSON.parse(complete.out)).toEqual({ event: 'transfer.download:complete', data: { lishID: here.id } });
+});
+
 it('download watch is not held by a report that comes after a download has ended', async () => {
 	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, downloadEnabled: [ARCHIVE.id, BROKEN.id] } });
 	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:progress', { lishID: ARCHIVE.id, downloadedChunks: 20, totalChunks: 20, peers: 1, bytesPerSecond: 0 }], ['transfer.download:complete', { lishID: BROKEN.id }]);

@@ -1,6 +1,6 @@
 import type { ILISHListResult, ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
-import { clean, fields, percent, size, table } from '../output.ts';
+import { clean, fields, json, percent, size, table } from '../output.ts';
 import { ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
@@ -69,8 +69,8 @@ function labelOf(lish: Pick<ILISHSummary, 'id' | 'name'>): string {
 }
 
 /** Say that a LISH has all its data, the way a report of the backend about it is said. */
-function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, json: boolean): void {
-	console.log(json ? JSON.stringify({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
+function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, asJSON: boolean): void {
+	console.log(asJSON ? json({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
 }
 
 /** What the help says about leaving a watch. */
@@ -118,7 +118,7 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
  * @param only the ID of the one LISH to follow.
  * @returns 0 when everything followed is complete and in its place, 1 when a download stopped short or its data was not moved.
  */
-async function follow({ api }: Connection, reports: Reports, list: ILISHListResult, only: string | undefined, json: boolean): Promise<number> {
+async function follow({ api }: Connection, reports: Reports, list: ILISHListResult, only: string | undefined, asJSON: boolean): Promise<number> {
 	const labels = new Map(list.items.map(lish => [lish.id, labelOf(lish)]));
 	// The last line told of each LISH, and when its progress was last told. The backend reports
 	// progress several times a second, and the same state over and over while a download waits for peers.
@@ -133,7 +133,7 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 	const enabled = new Set(list.downloadEnabled);
 	const following = new Set(only !== undefined ? [only] : list.items.filter(lish => !isComplete(lish) && enabled.has(lish.id)).map(lish => lish.id));
 	if (only === undefined && following.size === 0) {
-		if (!json) console.log('Nothing is downloading.');
+		if (!asJSON) console.log('Nothing is downloading.');
 		return 0;
 	}
 	// Those that ended while followed, and whether complete. The backend reports progress at
@@ -155,7 +155,7 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 		}
 		// Of a download that is complete only its move is news, and a move is news of nothing else.
 		if (placing.has(lishID) !== MOVE_EVENTS.includes(report.event)) continue;
-		if (json) console.log(JSON.stringify(report));
+		if (asJSON) console.log(json(report));
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
 		if (kind === 'complete') {
@@ -188,7 +188,7 @@ const start: Command = {
 		const reports = watch ? await listen(connection) : undefined;
 		const added = await addLISH(invocation, true, 'download start');
 		// With --watch the lines of the download follow, so JSON goes out as lines too.
-		if (watch && invocation.json) console.log(JSON.stringify({ event: 'started', data: added }));
+		if (watch && invocation.json) console.log(json({ event: 'started', data: added }));
 		else
 			invocation.show(added, added =>
 				fields([

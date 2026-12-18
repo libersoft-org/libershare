@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { clean, fields, percent, size, table } from '../output.ts';
+import { clean, fields, json, percent, size, table } from '../output.ts';
 
 /** The helpers every command prints through. */
 
@@ -45,6 +45,16 @@ it('clean writes out the characters that would steer a terminal or reorder the t
 	expect(clean('a\u001b[31mb\nc\td\u0000e\u007ff\u009bg')).toBe('a\\x1b[31mb\\x0ac\\x09d\\x00e\\x7ff\\x9bg');
 	expect(clean('exe\u202etxt.\u2066x\u200f')).toBe('exe\\u202etxt.\\u2066x\\u200f');
 	expect(clean(clean('a\u001bb'))).toBe('a\\x1bb');
+});
+
+it('json escapes what JSON leaves to steer a terminal, and a reader gets the same value back', () => {
+	const value = { name: 'exe\u202etxt.\u009b2Jx\u007f', note: 'two\nlines', plain: 'háčky 日本' };
+	const text = json(value, 2);
+	expect(text).not.toMatch(/[\u007f-\u009f\u202e]/);
+	expect(text).toContain('"exe\\u202etxt.\\u009b2Jx\\u007f"');
+	expect(text.split('\n')).toHaveLength(5);
+	expect(JSON.parse(text)).toEqual(value);
+	expect(json(value)).toBe(text.replace(/\n */g, '').replace(/": /g, '":'));
 });
 
 it('table and fields clean their cells before they measure them', () => {

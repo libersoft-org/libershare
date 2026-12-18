@@ -21,6 +21,16 @@ export function cleanLines(text: string): string {
 	return text.split('\n').map(clean).join('\n');
 }
 
+/**
+ * JSON for the terminal. `JSON.stringify` escapes the control characters up to U+001F and leaves
+ * the others that steer a terminal or reorder its text as they are; here those become `\u`
+ * escapes, which a JSON reader turns back into the same characters.
+ */
+export function json(value: unknown, indent?: number): string {
+	// Of the first 32 characters only the line breaks between the lines of the JSON are left to match.
+	return JSON.stringify(value, null, indent).replace(STEERING, character => (character === '\n' ? character : `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`));
+}
+
 /** A table for the terminal: columns padded to their widest cell, no trailing spaces. */
 export function table(header: readonly string[], rows: readonly (readonly string[])[]): string[] {
 	// Cleaned before measured: a cell grows when a character in it is written out.

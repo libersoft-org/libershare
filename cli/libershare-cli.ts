@@ -3,7 +3,7 @@ import { API, DEFAULT_API_URL, productVersion } from '@shared';
 import { APIClient, CONNECT_HINT, redactTokens } from './api-client.ts';
 import { Advised, commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions } from './command.ts';
 import { ENTRIES } from './commands.ts';
-import { clean } from './output.ts';
+import { clean, json } from './output.ts';
 
 /** A failure with a message that is complete as it stands: no "Error:" in front of it. */
 class Plain extends Advised {
@@ -73,9 +73,9 @@ async function runCommand(command: Command, path: string, words: readonly string
 		},
 		connect: () => (connection ??= open(tool)),
 		show: (data, text) => {
-			if (tool.json) return console.log(JSON.stringify(data, null, 2));
+			if (tool.json) return console.log(json(data, 2));
 			const lines = text(data);
-			// What the backend keeps was written by others; JSON escapes it, a line of text is cleaned here.
+			// What the backend keeps was written by others: a line of text is cleaned here, as JSON is where it is made.
 			console.log((typeof lines === 'string' ? [lines] : lines).map(clean).join('\n'));
 		},
 	};
