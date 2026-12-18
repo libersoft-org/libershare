@@ -422,6 +422,19 @@ it('makelish: keeps waiting past the limit while the creation reports progress',
 	expect(code).toBe(0);
 }, 30_000);
 
+it('makelish: reports a creation that someone else cancelled as failed', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'events.subscribe') return answer(ws, request, true);
+		// What a factory reset does to a running creation: nobody interrupted this program.
+		if (request.method === 'lishs.create') ws.send(JSON.stringify({ id: request.id, error: 'LISH_CREATE_CANCELLED' }));
+	};
+	const { code, output } = await run(MAKELISH, makelishArgs());
+	expect(output).toContain('Error creating LISH:');
+	expect(output).toContain('LISH_CREATE_CANCELLED');
+	expect(output).not.toContain('LISH creation cancelled.');
+	expect(code).toBe(1);
+}, 30_000);
+
 const UNCONFIRMED = 'The backend did not confirm the stop and may still be working on it.';
 
 /** Start makelish and interrupt it once its creation is under way. */

@@ -65,12 +65,12 @@ it('takes a dollar sign in the name as it is', async () => {
 
 it('names the file without the characters a file name cannot hold', async () => {
 	// As typed, "/" would start a directory, "?" stops the write on Windows, and ":" writes
-	// there into a stream of a file called "Lab" that shows up empty.
-	const name = 'Lab: one/two\\three? <a|b> "c" *';
+	// there into a stream of a file called "Lab" that shows up empty. A tab stands for the control characters.
+	const name = 'Lab: one/two\\three? <a|b> "c" *\tend';
 	const { code, output, dir, left } = await makenet('--name', name, '--bootstrap', PEER);
 	expect(output).toContain(CREATED);
 	expect(code).toBe(0);
-	expect(left).toEqual(['Lab_ one_two_three_ _a_b_ _c_ _.lishnet']);
+	expect(left).toEqual(['Lab_ one_two_three_ _a_b_ _c_ __end.lishnet']);
 	expect(written(dir, left[0]!)['name']).toBe(name);
 });
 
