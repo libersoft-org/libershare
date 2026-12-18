@@ -1,4 +1,4 @@
-use super::{manifest, now_ms, BackendBridge, Failure, Status, Updates};
+use super::{manifest, now_ms, BackendBridge, Failure, Inner, Status, Updates};
 use serde_json::{json, Value};
 use std::{
 	fs, io::{self, Read}, path::Path,
@@ -57,7 +57,7 @@ pub fn read(dir: &Path, status: &mut Status) {
 	}
 }
 
-struct Startup {
+pub(super) struct Startup {
 	started: Instant,
 	ready: Option<Instant>,
 	opened: Option<Instant>,
@@ -68,8 +68,9 @@ impl Startup {
 	fn waiting(&mut self, now: Instant, state: Result<(bool, bool), ()>) -> bool {
 		let Ok((ready, opened)) = state else { return false };
 		if self.ready.is_none() {
-			if !ready || now.duration_since(self.started) >= READY_TIMEOUT {
-				return now.duration_since(self.started) < READY_TIMEOUT;
+			let remaining = now.duration_since(self.started) < READY_TIMEOUT;
+			if !ready || !remaining {
+				return remaining;
 			}
 			self.ready = Some(now);
 		}
@@ -92,10 +93,25 @@ impl Updates {
 	pub fn backend_failed(&self, app: &AppHandle) {
 		let mut inner = self.inner.lock().unwrap();
 		if inner.status.recovery == Some("pending") {
-			inner.status.recovery = Some("failed");
-			inner.status.error = Some(Failure::Backend);
-			Self::publish(app, &mut inner);
+			Self::fail_startup(app, &mut inner);
 		}
+	}
+
+	fn fail_startup(app: &AppHandle, inner: &mut Inner) {
+		inner.startup = None;
+		inner.status.recovery = Some("failed");
+		inner.status.error = Some(Failure::Backend);
+		Self::publish(app, inner);
+	}
+
+	fn observe(app: &AppHandle, inner: &mut Inner) -> Option<bool> {
+		let startup = inner.startup.as_mut()?;
+		let state = app.state::<BackendBridge>().update_readiness();
+		if !startup.waiting(Instant::now(), state) {
+			Self::fail_startup(app, inner);
+			return None;
+		}
+		Some(state == Ok((true, true)))
 	}
 
 	pub fn monitor(&self, app: &AppHandle, started: Instant) {
@@ -103,13 +119,11 @@ impl Updates {
 			return;
 		}
 		let app = app.clone();
-		let mut startup = Startup { started, ready: None, opened: None };
+		self.inner.lock().unwrap().startup = Some(Startup { started, ready: None, opened: None });
 		tauri::async_runtime::spawn(async move {
 			let updates = app.state::<Updates>();
-			let bridge = app.state::<BackendBridge>();
-			while updates.pending() {
-				if !startup.waiting(Instant::now(), bridge.update_readiness()) {
-					updates.backend_failed(&app);
+			loop {
+				if Self::observe(&app, &mut updates.inner.lock().unwrap()).is_none() {
 					break;
 				}
 				tokio::time::sleep(Duration::from_millis(100)).await;
@@ -122,10 +136,10 @@ impl Updates {
 		if inner.status.recovery != Some("pending") {
 			return Ok(inner.status.clone());
 		}
-		let bridge = app.try_state::<BackendBridge>().ok_or("UPDATE_UNAVAILABLE")?;
-		if bridge.update_readiness() != Ok((true, true)) {
+		if Self::observe(app, &mut inner) != Some(true) {
 			return Err("UPDATE_UNAVAILABLE".into());
 		}
+		inner.startup = None;
 		let current = app.package_info().version.to_string();
 		let result = complete(&self.dir, &current, server, inner.status.expected_version.as_deref());
 		inner.status.recovery = Some(if result.is_ok() { "success" } else { "failed" });
