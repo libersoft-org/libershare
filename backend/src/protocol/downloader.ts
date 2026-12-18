@@ -146,6 +146,8 @@ export class Downloader {
 	/** Recent reconnect attempts per peer, to give up on one whose connection keeps dying. */
 	private readonly reconnectAttempts = new Map<NodeID, number[]>();
 	private readonly reconnectTimers = new Set<ReturnType<typeof setTimeout>>();
+	/** Peers a pause closed that no resume has dialed again yet. */
+	private pausedPeers: NodeID[] = [];
 	private static readonly RECONNECT_MAX_ATTEMPTS = 3;
 	private static readonly RECONNECT_WINDOW_MS = 120_000;
 	// Fix D: exponential backoff for no-peers retry
@@ -374,6 +376,8 @@ export class Downloader {
 	}
 
 	disable(): void {
+		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
+		for (const [peerID] of this.peerManager.snapshot()) if (!this.pausedPeers.includes(peerID)) this.pausedPeers.push(peerID);
 		this.disabled = true;
 		this.clearRetryTimer();
 		this.clearPeerDiscoveryTimer();
@@ -406,6 +410,13 @@ export class Downloader {
 		this.pauseController.notifyStateChange();
 		this.scheduleNextPeerDiscovery();
 		if (this.state === 'downloading' || this.state === 'awaiting-manifest' || this.state === 'preparing') {
+			// A seeder answers a WANT once a minute, so the call below alone would leave the download
+			// that long without the peers its pause closed. The run that pause interrupted closes
+			// every peer as it ends, so the dial waits for it.
+			void this.workMutex.waitForUnlock().then(() => {
+				if (this.wantsNoPeers()) return;
+				for (const peerID of this.pausedPeers.splice(0)) this.reconnectPeer(peerID).catch(e => trace(`[DL] resume reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
+			});
 			this.callForPeers().catch((err: any) => trace(`[DL] enable callForPeers failed (will retry): ${err?.message ?? err}`));
 			this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
@@ -850,7 +861,8 @@ export class Downloader {
 					if (this.destroyed) return;
 					// Wait briefly for have responses via GossipSub before giving up
 					if (this.peerManager.size() === 0) await new Promise(r => setTimeout(r, 2000));
-					if (this.destroyed) return;
+					// A pause is not a search that found nobody: the resume starts the next one.
+					if (this.destroyed || this.disabled) return;
 					if (this.peerManager.size() === 0) {
 						console.debug(`[DL] no peers found, retry in 10s`);
 						this.lastExhaustedTime = Date.now();
@@ -888,6 +900,8 @@ export class Downloader {
 						}
 						// Fall through to retry with reset chunks
 					}
+					// A pause closed the peers under the run; they did not run out, and the resume dials them again.
+					if (this.disabled) return;
 					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
 					this.peerManager.closeAll('doWork retry');
 					this.lastExhaustedTime = Date.now();

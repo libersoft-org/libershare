@@ -630,7 +630,8 @@ export class ChunkDownloader {
 							// The connection died, not the peer's willingness to serve: no quarantine, the
 							// Downloader reconnects. Every pipelined request fails at once; one reports it.
 							await requeueChunk(chunk, claim);
-							if (await stopPeer('disconnect')) {
+							// A pause closes the streams itself: nothing was lost, and the resume dials the peers again.
+							if ((await stopPeer('disconnect')) && !this.deps.isDisabled()) {
 								console.log(`[DL] Peer ${peerID.slice(0, 12)} connection lost, reconnecting`);
 								this.deps.onPeerConnectionLost?.(peerID);
 							}
@@ -943,7 +944,7 @@ export class ChunkDownloader {
 			// through has set its own error, and that one says what went wrong first.
 			if (budgetRefusal && !this.deps.isDestroyed() && !this.deps.isDisabled()) this.deps.onSetError(budgetRefusal.code, budgetRefusal.detail);
 			console.debug(`[DL] downloadChunks done: ${downloadedCount}/${totalChunks}`);
-			if (downloadedCount < totalChunks) {
+			if (downloadedCount < totalChunks && !this.deps.isDisabled()) {
 				console.log(`[DL] Peers exhausted at ${downloadedCount}/${totalChunks}, will retry`);
 			}
 		} finally {

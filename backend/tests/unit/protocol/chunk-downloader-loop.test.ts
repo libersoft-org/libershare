@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'bun:test';
+import { describe, it, expect, afterEach, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -528,6 +528,32 @@ describe('ChunkDownloader peerLoop — stopping a peer', () => {
 		expect(pm.isActive(peerID)).toBe(true);
 		await run;
 		expect(ds.downloadedChunks.size).toBe(3);
+	}, 15000);
+});
+
+describe('ChunkDownloader peerLoop — a pause', () => {
+	it('reports neither a lost connection nor exhausted peers when a pause closes the streams', async () => {
+		const { missing, data } = makeChunks(1);
+		const ds = new FakeDataServer(missing);
+		const pm = new PeerManager();
+		const client = new GatedClient(new Map(data));
+		// The stream closed under the request fails it as unreachable.
+		client.gate(missing[0]!.chunkID, ErrorCodes.PEER_UNREACHABLE);
+		pm.tryAdd('peer-paused-0000', client as never, 'DIRECT');
+		let disabled = false;
+		const logged: string[] = [];
+		const log = spyOn(console, 'log').mockImplementation((...parts: unknown[]) => void logged.push(parts.join(' ')));
+		try {
+			const run = makeDownloader(ds, pm, 1, { isDisabled: () => disabled }).run();
+			while (client.requests.length === 0) await Bun.sleep(5);
+			disabled = true;
+			pm.closeAll('disable');
+			client.open(missing[0]!.chunkID);
+			await run;
+		} finally {
+			log.mockRestore();
+		}
+		expect(logged.filter(line => /connection lost|exhausted/i.test(line))).toEqual([]);
 	}, 15000);
 });
 
