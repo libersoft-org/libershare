@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM oven/bun:1.3.13-debian AS build
+FROM oven/bun:1.4.5-debian AS build
 
 WORKDIR /src
 
@@ -17,7 +17,7 @@ COPY shared ./shared
 WORKDIR /src/frontend
 RUN bun --bun run build
 
-FROM oven/bun:1.3.13-alpine AS runtime
+FROM oven/bun:1.4.5-alpine AS runtime
 
 RUN apk add --no-cache openssl
 
