@@ -24,15 +24,29 @@ export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChu
 	return lish.verifiedChunks >= lish.totalChunks;
 }
 
-/** What a LISH is doing, in a few words: the list of the backend says it in five separate sets. */
-export function stateOf(lish: ILISHSummary, list: ILISHListResult): string {
+/** What the list of the backend says about its LISHs in separate lists of IDs, ready to be asked about each LISH. */
+export interface ListSets {
+	readonly verifying: string | null;
+	readonly pendingVerification: ReadonlySet<string>;
+	readonly moving: ReadonlySet<string>;
+	readonly uploadEnabled: ReadonlySet<string>;
+	readonly downloadEnabled: ReadonlySet<string>;
+}
+
+/** The lists of IDs of a list as sets: a node can keep thousands of LISHs, and each is looked up in every one. */
+export function setsOf(list: ILISHListResult): ListSets {
+	return { verifying: list.verifying, pendingVerification: new Set(list.pendingVerification), moving: new Set(list.moving), uploadEnabled: new Set(list.uploadEnabled), downloadEnabled: new Set(list.downloadEnabled) };
+}
+
+/** What a LISH is doing, in a few words. */
+export function stateOf(lish: ILISHSummary, sets: ListSets): string {
 	const parts: string[] = [];
 	if (lish.errorCode) parts.push(`error ${lish.errorCode}`);
-	if (list.verifying === lish.id) parts.push('verifying');
-	else if (list.pendingVerification.includes(lish.id)) parts.push('waiting to verify');
-	if (list.moving.includes(lish.id)) parts.push('moving');
-	if (!isComplete(lish)) parts.push(list.downloadEnabled.includes(lish.id) ? 'downloading' : 'paused');
-	if (list.uploadEnabled.includes(lish.id)) parts.push('sharing');
+	if (sets.verifying === lish.id) parts.push('verifying');
+	else if (sets.pendingVerification.has(lish.id)) parts.push('waiting to verify');
+	if (sets.moving.has(lish.id)) parts.push('moving');
+	if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) ? 'downloading' : 'paused');
+	if (sets.uploadEnabled.has(lish.id)) parts.push('sharing');
 	else if (isComplete(lish)) parts.push('not shared');
 	return parts.join(', ');
 }
@@ -68,9 +82,10 @@ const list: Command = {
 		const result = await api.lishs.list(field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined);
 		invocation.show(result, result => {
 			if (result.items.length === 0) return 'No LISHs.';
+			const sets = setsOf(result);
 			return table(
 				['ID', 'NAME', 'SIZE', 'FILES', 'DONE', 'STATE'],
-				result.items.map(lish => [lish.id, lish.name ?? '', size(lish.totalSize), String(lish.fileCount), percent(lish.verifiedChunks, lish.totalChunks), stateOf(lish, result)])
+				result.items.map(lish => [lish.id, lish.name ?? '', size(lish.totalSize), String(lish.fileCount), percent(lish.verifiedChunks, lish.totalChunks), stateOf(lish, sets)])
 			);
 		});
 	},
@@ -120,7 +135,7 @@ const show: Command = {
 		const found = await findLISH(api, invocation.args[0]!);
 		const detail = await api.lishs.get(found.lish.id);
 		if (!detail) throw new Error(`No LISH with the ID ${found.lish.id}`);
-		invocation.show(detail, detail => describe(detail, found.lish, stateOf(found.lish, found.list), invocation.has('--files')));
+		invocation.show(detail, detail => describe(detail, found.lish, stateOf(found.lish, setsOf(found.list)), invocation.has('--files')));
 	},
 };
 

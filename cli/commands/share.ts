@@ -27,8 +27,9 @@ const list: Command = {
 		const { api } = await invocation.connect();
 		const [lishs, transfers] = await Promise.all([api.lishs.list(), api.call<ActiveTransfer[]>('transfer.getActiveTransfers')]);
 		const sending = new Map(transfers.filter(transfer => transfer.type === 'uploading').map(transfer => [transfer.lishID, transfer]));
+		const shared = new Set(lishs.uploadEnabled);
 		const rows = lishs.items
-			.filter(lish => lishs.uploadEnabled.includes(lish.id))
+			.filter(lish => shared.has(lish.id))
 			.map(lish => {
 				const transfer = sending.get(lish.id);
 				return { ...lish, bytesPerSecond: transfer?.bytesPerSecond ?? null, peers: transfer?.peers ?? null };

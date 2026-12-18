@@ -1,7 +1,7 @@
 import type { ILISHListResult, ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { fields, percent, size, table } from '../output.ts';
-import { ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed } from './lish.ts';
+import { ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -105,7 +105,8 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 async function follow(reports: Reports, list: ILISHListResult, only: string | undefined, json: boolean): Promise<number> {
 	const labels = new Map(list.items.map(lish => [lish.id, labelOf(lish)]));
 	const say = (lishID: string, text: string): void => console.log(`${labels.get(lishID) ?? lishID.slice(0, 8)}: ${text}`);
-	const following = new Set(only !== undefined ? [only] : list.items.filter(lish => !isComplete(lish) && list.downloadEnabled.includes(lish.id)).map(lish => lish.id));
+	const enabled = new Set(list.downloadEnabled);
+	const following = new Set(only !== undefined ? [only] : list.items.filter(lish => !isComplete(lish) && enabled.has(lish.id)).map(lish => lish.id));
 	if (only === undefined && following.size === 0) {
 		if (!json) console.log('Nothing is downloading.');
 		return 0;
@@ -205,8 +206,8 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 }
 
 /** What a LISH that is not complete is doing about it. */
-function downloadState(lish: ILISHSummary, list: ILISHListResult, transfer: ActiveTransfer | undefined): string {
-	const activity = transfer?.type === 'allocating' || transfer?.type === 'downloading' ? transfer.type : list.downloadEnabled.includes(lish.id) ? 'waiting' : 'paused';
+function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTransfer | undefined): string {
+	const activity = transfer?.type === 'allocating' || transfer?.type === 'downloading' ? transfer.type : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused';
 	return lish.errorCode ? `error ${lish.errorCode}, ${activity}` : activity;
 }
 
@@ -218,11 +219,12 @@ const listDownloads: Command = {
 		const { api } = await invocation.connect();
 		const [list, transfers] = await Promise.all([api.lishs.list(), api.call<ActiveTransfer[]>('transfer.getActiveTransfers')]);
 		const running = new Map(transfers.filter(transfer => transfer.type === 'allocating' || transfer.type === 'downloading').map(transfer => [transfer.lishID, transfer]));
+		const sets = setsOf(list);
 		const rows = list.items
 			.filter(lish => !isComplete(lish))
 			.map(lish => {
 				const transfer = running.get(lish.id);
-				return { ...lish, state: downloadState(lish, list, transfer), bytesPerSecond: transfer?.bytesPerSecond ?? null, peers: transfer?.peers ?? null };
+				return { ...lish, state: downloadState(lish, sets, transfer), bytesPerSecond: transfer?.bytesPerSecond ?? null, peers: transfer?.peers ?? null };
 			});
 		invocation.show(rows, rows => {
 			if (rows.length === 0) return 'No unfinished downloads.';
