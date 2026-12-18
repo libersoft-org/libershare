@@ -175,6 +175,8 @@ it('cli: prints the answers still on their way when the input ends', async () =>
 	expect(await cli.exit()).toBe(0);
 	expect(cli.output()).toContain('Platform: test-platform');
 	expect(cli.output()).not.toContain('Waiting for');
+	// The farewell answers quit; the end of the input gets none.
+	expect(cli.output()).not.toContain('Bye!');
 }, 30_000);
 
 it('cli: lets quit wait for a running command and runs nothing typed after it', async () => {
@@ -463,8 +465,9 @@ it.skipIf(process.platform === 'win32')(
 			setTimeout(() => clearInterval(timer), 10_000);
 		};
 		const started = performance.now();
+		// Well under the five seconds the stop may take by itself: the limit given on the command line bounds it too.
 		const { code, output } = await interruptedMakelish('--timeout-ms', '500');
-		expect(performance.now() - started).toBeLessThan(8_000);
+		expect(performance.now() - started).toBeLessThan(4_000);
 		expect(sent('lishs.stopCreate').length).toBe(1);
 		expect(output).toContain(UNCONFIRMED);
 		expect(output).not.toContain('LISH creation cancelled.');
@@ -485,6 +488,29 @@ it.skipIf(process.platform === 'win32')(
 		expect(output).not.toContain('LISH creation cancelled.');
 		expect(output).not.toContain('Error creating LISH');
 		expect(code).toBe(130);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
+	'makelish: leaves at once when interrupted a second time',
+	async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'events.subscribe') answer(ws, request, true);
+		};
+		const makelish = start(MAKELISH, makelishArgs());
+		for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+		makelish.interrupt();
+		for (let waited = 0; sent('lishs.stopCreate').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+		expect(sent('lishs.stopCreate').length).toBe(1);
+		const started = performance.now();
+		makelish.interrupt();
+		const code = await makelish.exit();
+		// The stop is never answered here: waiting for it would take five seconds and end with a notice.
+		expect(performance.now() - started).toBeLessThan(2_000);
+		expect(makelish.output()).not.toContain(UNCONFIRMED);
+		expect(sent('lishs.stopCreate').length).toBe(1);
+		expect(code).not.toBe(0);
 	},
 	30_000
 );
