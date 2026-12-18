@@ -117,7 +117,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           $product = Get-Content shared/src/product.json -Raw | ConvertFrom-Json
-          $setup = Get-Item 'dist-packages/*_setup.exe'
+          $setup = Get-Item 'app/build/release/bundle/*_setup.exe'
           # The desktop updater starts the installer with these switches.
           $run = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE', '/NS' -PassThru
           # PowerShell reads the exit code later only through a handle opened while the process runs.
