@@ -30,10 +30,9 @@ function showHelp(): void {
 	console.log('');
 	console.log('Options:');
 	console.log('  --input <path>          Input file or directory (required)');
-	console.log('  --output <path>         Output LISH file (optional, default: [NAME].lish if --name provided, otherwise [UUID].lish)');
-	console.log('                          Supports placeholders: [UUID], [NAME]');
-	console.log('                          [UUID] will be replaced with LISH UUID');
-	console.log('                          [NAME] will be replaced with LISH name (requires --name)');
+	console.log('  --output <path>         Where the backend writes the LISH file (optional)');
+	console.log('                          An existing directory gets a file named after the LISH ID.');
+	console.log('                          Without it no file is written.');
 	console.log('  --name <text>           LISH name (optional)');
 	console.log('  --description <text>    Description for the LISH (optional)');
 	console.log('  --chunk <size>          Chunk size (optional, default: 1M), supports: K, M, G, T (multiples of 1024)');
@@ -43,7 +42,7 @@ function showHelp(): void {
 	console.log('  --url <url>             Backend WebSocket URL (default: ' + DEFAULT_API_URL + '); reads LISH_TOKEN');
 	console.log('  --timeout-ms <ms>       Give up when the backend has sent neither progress nor the result for this long');
 	console.log('                          (default: ' + CREATE_TIMEOUT_MS + '). The backend is not told to stop and may still finish.');
-	console.log('  --add-to-sharing        Add to sharing after creation (default: false)');
+	console.log('  --add-to-sharing        Have the backend keep the LISH and share it (default: false)');
 	console.log('  --sign                  Sign the manifest with the backend node identity (default: false)');
 	console.log('                          The signature publicly links the LISH to the node Peer ID');
 	console.log('  --minify-json           Minify JSON output (default: false)');
@@ -51,6 +50,8 @@ function showHelp(): void {
 	console.log('  --compression <algo>    Compress LISH file with the given algorithm (implies --compress)');
 	console.log('  -h, --help              Show this help message');
 	console.log('');
+	console.log('Give --output, --add-to-sharing, or both: with neither, nothing of the creation would be kept.');
+	console.log('The backend reads both paths on its own machine; a relative one starts in its working directory.');
 	console.log('Ctrl+C asks the backend to stop the creation; pressed again, it leaves without waiting for that.');
 	console.log('');
 	console.log('Supported hash algorithms:');
@@ -60,13 +61,11 @@ function showHelp(): void {
 	console.log('  ' + COMPRESSION_ALGORITHMS.join(', '));
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makelish.sh --input myfile.bin --name "Project documentation"');
+	console.log('  ./makelish.sh --input myfile.bin --output myfile.lish --name "Project documentation"');
 	console.log('  ./makelish.sh --input ./mydir --output project.lish --name "Project documentation" --algo sha512');
-	console.log('  ./makelish.sh --input data.zip --name "Project documentation" --chunk 1M --description "User manual and guides - created by John Doe"');
-	console.log('  ./makelish.sh --input bigfile.iso --name "ISO image" --threads 8 --chunk 50M');
-	console.log('  ./makelish.sh --input data.zip --output [UUID].lish --name "Archive" --description "File with UUID in filename"');
-	console.log('  ./makelish.sh --input ./docs --output [NAME]-[UUID].lish --name "Documentation" --description "File with name and UUID"');
-	console.log('  ./makelish.sh --input ./data --url ws://192.168.1.10:1158 --name "Remote server data"');
+	console.log('  ./makelish.sh --input data.zip --add-to-sharing --name "Project documentation" --chunk 1M --description "User manual and guides - created by John Doe"');
+	console.log('  ./makelish.sh --input bigfile.iso --output ./lish-files --add-to-sharing --name "ISO image" --threads 8 --chunk 50M');
+	console.log('  ./makelish.sh --input ./data --url ws://192.168.1.10:1158 --add-to-sharing --name "Remote server data"');
 }
 
 function parseArgs(args: string[]): IArgs {

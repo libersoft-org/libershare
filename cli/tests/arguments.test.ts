@@ -81,6 +81,30 @@ it.each([
 	expect(code).toBe(0);
 });
 
+it('makelish: the help promises no file that is not written', async () => {
+	const { code, out } = await run(MAKELISH, '--help');
+	expect(out).not.toContain('[UUID]');
+	expect(out).not.toContain('[NAME]');
+	expect(out).toContain('Without it no file is written');
+	expect(code).toBe(0);
+});
+
+it('makelish: every example of the help gets past the arguments', async () => {
+	const examples = (await run(MAKELISH, '--help')).out.split('\n').filter(line => line.startsWith('  ./makelish.sh '));
+	expect(examples.length).toBeGreaterThan(3);
+	for (const example of examples) {
+		const typed = example
+			.match(/"[^"]*"|\S+/g)!
+			.slice(1)
+			.map(word => word.replace(/^"|"$/g, ''));
+		const at = typed.indexOf('--url');
+		if (at >= 0) typed.splice(at, 2);
+		const { out, err } = await run(MAKELISH, '--url', NOWHERE, ...typed);
+		expect(err + example).toContain('Failed to connect');
+		expect(out).toContain('Connecting to');
+	}
+});
+
 it('makelish: refuses a creation that would keep nothing', async () => {
 	const { code, out, err } = await run(MAKELISH, '--url', NOWHERE, '--input', 'data', '--name', 'Lab');
 	expect(err).toContain('Nothing would be kept');
