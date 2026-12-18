@@ -33,3 +33,10 @@ export const SETTINGS = { storage: { downloadPath: '/data/finished' }, network: 
 
 /** The detail an error of an unsigned LISH carries. */
 export const UNSIGNED_DETAIL = JSON.stringify({ checks: { signed: false }, token: 'offer-token' });
+
+/** What `transfer.getActiveTransfers` answers while the archive downloads and the film is being sent. */
+export const TRANSFERS = [
+	{ lishID: ARCHIVE.id, type: 'downloading', peers: 3, bytesPerSecond: 1_572_864 },
+	{ lishID: FILM.id, type: 'uploading', peers: 2, bytesPerSecond: 524_288 },
+	{ lishID: ARCHIVE.id, type: 'upload-enabled', peers: 0, bytesPerSecond: 0 },
+];

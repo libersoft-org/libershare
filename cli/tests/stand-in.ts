@@ -34,6 +34,15 @@ export interface Outcome {
 
 interface Socket {
 	send(data: string): unknown;
+	close(): unknown;
+}
+
+/** How a test changes one run of the tool. */
+export interface RunOptions {
+	env?: Record<string, string>;
+	cwd?: string;
+	/** Handed the process once it runs, for a test that signals it. */
+	onSpawn?: (process: { kill(signal?: NodeJS.Signals): void }) => void;
 }
 
 /**
@@ -84,13 +93,14 @@ export function standIn() {
 	});
 
 	/** Run the tool to its end on the given command line; the server's address is not added. */
-	async function bare(args: string[], options: { env?: Record<string, string>; cwd?: string } = {}): Promise<Outcome> {
+	async function bare(args: string[], options: RunOptions = {}): Promise<Outcome> {
 		const env: Record<string, string> = { ...(process.env as Record<string, string>) };
 		delete env['LISH_TOKEN'];
 		delete env['LISH_URL'];
 		Object.assign(env, options.env);
 		const proc = Bun.spawn([process.execPath, TOOL, ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', ...(options.cwd ? { cwd: options.cwd } : {}) });
 		// A run that waits without a limit is ended here, and its exit code then fails the test.
+		options.onSpawn?.(proc);
 		const killer = setTimeout(() => proc.kill(), 15_000);
 		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 		clearTimeout(killer);
@@ -113,6 +123,10 @@ export function standIn() {
 		emit(event: string, data: unknown): void {
 			for (const socket of sockets) socket.send(JSON.stringify({ event, data }));
 		},
+		/** Close the connection of every client, as a backend that went away does. */
+		disconnect(): void {
+			for (const socket of sockets) socket.close();
+		},
 		/** The requests of one method, in the order they came. */
 		sent(method: string): TestRequest[] {
 			return requests.filter(request => request.method === method);
@@ -121,6 +135,10 @@ export function standIn() {
 		/** Run the tool against this server. */
 		run(...args: string[]): Promise<Outcome> {
 			return bare(['--url', url, ...args]);
+		},
+		/** Run the tool against this server, with options for the run. */
+		runWith(options: RunOptions, ...args: string[]): Promise<Outcome> {
+			return bare(['--url', url, ...args], options);
 		},
 	};
 }

@@ -53,6 +53,7 @@ async function runCommand(command: Command, path: string, words: readonly string
 	let connection: Promise<Connection> | undefined;
 	const invocation: Invocation = {
 		args: line.args,
+		json: tool.json,
 		has: option => line.options.has(option),
 		value: option => {
 			const value = line.options.get(option);

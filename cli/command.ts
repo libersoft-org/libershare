@@ -44,6 +44,8 @@ export interface Invocation {
 	value(option: string): string | undefined;
 	/** Connect to the backend; later calls return the same connection. */
 	connect(): Promise<Connection>;
+	/** Whether `--json` was given, for a command that prints more than one outcome. */
+	readonly json: boolean;
 	/**
 	 * Print the outcome: with `--json` the data as the backend sent it, otherwise the lines `text`
 	 * makes of it.

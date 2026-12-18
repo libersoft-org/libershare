@@ -1,11 +1,13 @@
 import { runConsole } from './cli.ts';
 import type { Entry } from './command.ts';
+import { download } from './commands/download.ts';
 import { lish } from './commands/lish.ts';
 import { runMakenet } from './makenet.ts';
 
 /** Everything the first word after the tool's name can stand for, in the order the help lists it. */
 export const ENTRIES: readonly Entry[] = [
 	lish,
+	download,
 	{
 		name: 'network',
 		summary: 'LISH networks the node knows',
