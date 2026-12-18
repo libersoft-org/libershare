@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
 import { APIClient, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
+import { refuse, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
@@ -61,14 +62,14 @@ An argument is all the text after the command, spaces included. One pair of quot
 the whole of it is dropped.
 `;
 
+const OPTIONS: ReadonlySet<string> = new Set(['--url', '-u', '--timeout-ms', '--help', '-h']);
 const args = process.argv.slice(2);
 let serverURL = DEFAULT_API_URL;
 let requestTimeoutMs: number | undefined;
 
 for (let i = 0; i < args.length; i++) {
-	if ((args[i] === '--url' || args[i] === '-u') && i + 1 < args.length) {
-		serverURL = args[i + 1]!;
-		i++;
+	if (args[i] === '--url' || args[i] === '-u') {
+		serverURL = valueOf(args, i++, OPTIONS);
 	} else if (args[i] === '--timeout-ms') {
 		try {
 			requestTimeoutMs = parseTimeoutMs(args[++i]);
@@ -91,7 +92,7 @@ Options:
   -h, --help             Show this help message
 ${HELP}`);
 		process.exit(0);
-	}
+	} else refuse('Unknown option ' + args[i]);
 }
 
 /** One line about a network write: done, saved but not applied, or nothing saved. */

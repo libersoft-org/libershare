@@ -1,4 +1,5 @@
 import { formatBytes, type ILISHNetwork } from '@shared';
+import { refuse, valueOf } from './arguments';
 
 /**
  * Characters a file name cannot hold on at least one of the systems a network file travels
@@ -25,7 +26,7 @@ function showHelp(): void {
 	console.log('                           [UUID] will be replaced with network UUID');
 	console.log('                           [NAME] will be replaced with network name,');
 	console.log('                           with _ for each character a file name cannot hold');
-	console.log('  --help                   Show this help message');
+	console.log('  -h, --help               Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
 	console.log('  /ip4/192.168.0.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N');
@@ -47,11 +48,13 @@ function parseArgs(args: string[]): IArgs {
 		'--description': 'description',
 		'--output': 'output',
 	};
+	const options = new Set([...Object.keys(argMap), '--bootstrap', '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		const key = argMap[arg];
-		if (key && i + 1 < args.length) (parsed as any)[key] = args[++i];
-		else if (arg === '--bootstrap' && i + 1 < args.length) parsed.bootstrap!.push(args[++i]!);
+		if (key) (parsed as any)[key] = valueOf(args, i++, options);
+		else if (arg === '--bootstrap') parsed.bootstrap!.push(valueOf(args, i++, options));
+		else if (arg !== '--help' && arg !== '-h') refuse('Unknown option ' + arg);
 	}
 	return parsed;
 }
@@ -75,7 +78,7 @@ async function main(): Promise<void> {
 	console.log('=========================');
 	console.log('');
 	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help')) {
+	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
 		showHelp();
 		process.exit(0);
 	}

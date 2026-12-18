@@ -1,5 +1,6 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
 import { APIClient, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
+import { refuse, valueOf } from './arguments.ts';
 
 /** How long an interrupted run waits for the backend to confirm that it stopped the creation. */
 const STOP_TIMEOUT_MS = 5_000;
@@ -48,7 +49,7 @@ function showHelp(): void {
 	console.log('  --minify-json           Minify JSON output (default: false)');
 	console.log('  --compress              Compress LISH file (default algorithm: gzip)');
 	console.log('  --compression <algo>    Compress LISH file with the given algorithm (implies --compress)');
-	console.log('  --help                  Show this help message');
+	console.log('  -h, --help              Show this help message');
 	console.log('');
 	console.log('Ctrl+C asks the backend to stop the creation; pressed again, it leaves without waiting for that.');
 	console.log('');
@@ -80,8 +81,10 @@ function parseArgs(args: string[]): IArgs {
 		'--threads': 'threads',
 		'--url': 'url',
 	};
+	const options = new Set([...Object.keys(argMap), '--add-to-sharing', '--sign', '--minify-json', '--compress', '--compress-gzip', '--compression', '--timeout-ms', '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
+		if (arg === '--help' || arg === '-h') continue;
 		if (arg === '--add-to-sharing') {
 			parsed.addToSharing = true;
 			continue;
@@ -107,8 +110,8 @@ function parseArgs(args: string[]): IArgs {
 			}
 			continue;
 		}
-		if (arg === '--compression' && i + 1 < args.length) {
-			const value = args[++i]!;
+		if (arg === '--compression') {
+			const value = valueOf(args, i++, options);
 			if (!(COMPRESSION_ALGORITHMS as readonly string[]).includes(value)) {
 				console.error('Unsupported compression algorithm: ' + value + ' (supported: ' + COMPRESSION_ALGORITHMS.join(', ') + ')');
 				process.exit(1);
@@ -118,14 +121,31 @@ function parseArgs(args: string[]): IArgs {
 			continue;
 		}
 		const key = argMap[arg];
-		if (key && i + 1 < args.length) {
-			const value = args[++i]!;
-			if (key === 'chunk') (parsed as any)[key] = parseBytes(value!);
-			else if (key === 'threads') (parsed as any)[key] = parseInt(value!, 10);
-			else (parsed as any)[key] = value;
-		}
+		if (!key) refuse('Unknown option ' + arg);
+		const value = valueOf(args, i++, options);
+		if (key === 'chunk') parsed.chunk = chunkBytes(value);
+		else if (key === 'threads') parsed.threads = threadCount(value);
+		else (parsed as any)[key] = value;
 	}
 	return parsed;
+}
+
+/** Read the value of `--chunk`: at least one byte, written as a number with an optional K, M, G or T. */
+function chunkBytes(value: string): number {
+	let bytes = 0;
+	try {
+		bytes = parseBytes(value);
+	} catch {
+		// Refused below, in words that name the option.
+	}
+	if (bytes < 1) refuse('Invalid --chunk ' + value + '; give a size such as 512K, 5M or 1G, or a number of bytes');
+	return bytes;
+}
+
+/** Read the value of `--threads`: a whole number, where 0 leaves the count to the backend. */
+function threadCount(value: string): number {
+	if (!/^[0-9]+$/.test(value)) refuse('Invalid --threads ' + value + '; give a whole number, 0 to use every CPU core');
+	return Number(value);
 }
 
 async function main(): Promise<void> {
@@ -135,7 +155,7 @@ async function main(): Promise<void> {
 	console.log('=================');
 	console.log('');
 	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help')) {
+	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
 		showHelp();
 		process.exit(0);
 	}
