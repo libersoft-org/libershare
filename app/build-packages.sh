@@ -208,7 +208,10 @@ verify_macos_app() {
 	for _bin in "$PRODUCT_NAME" lish-backend lish-network-helper; do
 		_exec="$APP_BUNDLE/Contents/MacOS/$_bin"
 		[ -x "$_exec" ] || return 1
-		lipo "$_exec" -verify_arch $_slices || return 1
+		# Xcode 27 treats a second architecture as another input file.
+		for _slice in $_slices; do
+			lipo "$_exec" -verify_arch "$_slice" || return 1
+		done
 		if [ "$_bin" != "$PRODUCT_NAME" ]; then
 			cmp "$_exec" "$ROOT_DIR/backend/build/$_bin" || return 1
 		fi

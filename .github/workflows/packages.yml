@@ -145,9 +145,11 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           app=app/build/universal-apple-darwin/release/bundle/macos/LiberShare.app
-          lipo backend/build/lish-backend -verify_arch x86_64 arm64
-          lipo backend/build/lish-network-helper -verify_arch x86_64 arm64
-          lipo "$app/Contents/MacOS/LiberShare" -verify_arch x86_64 arm64
+          for arch in x86_64 arm64; do
+            lipo backend/build/lish-backend -verify_arch "$arch"
+            lipo backend/build/lish-network-helper -verify_arch "$arch"
+            lipo "$app/Contents/MacOS/LiberShare" -verify_arch "$arch"
+          done
           plutil -extract NSLocationUsageDescription raw "$app/Contents/Info.plist" | grep -F "$(jq -r .name shared/src/product.json) needs your location"
           (cd app && cargo test --locked --lib)
       - name: Bind exact file set and hashes to the build
