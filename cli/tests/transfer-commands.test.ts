@@ -18,7 +18,7 @@ it('download start adds the LISH and starts downloading it', async () => {
 	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' } });
 	const { code, out } = await server.run('download', 'start', '/lish/archive.lish');
 	expect(server.sent('lishs.importFromFile')[0]!.params).toEqual({ filePath: '/lish/archive.lish', downloadPath: '/data/finished', overwrite: false, enableSharing: true, enableDownloading: true, acceptUnverified: false });
-	expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Sharing:          on']);
+	expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Then moved into:  /data/finished', 'Sharing:          on']);
 	expect(server.sent('events.subscribe')).toHaveLength(0);
 	expect(code).toBe(0);
 });
@@ -40,7 +40,7 @@ it('download start --watch follows the download to its end', async () => {
 	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishs.list': LIST });
 	emitAfterList(['transfer.download:progress', { lishID: ARCHIVE.id, downloadedChunks: 10, totalChunks: 20, peers: 3, bytesPerSecond: 1_048_576 }], ['transfer.download:complete', { lishID: ARCHIVE.id, downloadDir: '/data/temp/Archive' }]);
 	const { code, out } = await server.run('download', 'start', 'archive.lish', '--watch');
-	expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Sharing:          on', 'Archive (bbbb2222): 50%, 1 MB/s, 3 peers', 'Archive (bbbb2222): complete']);
+	expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Then moved into:  /data/finished', 'Sharing:          on', 'Archive (bbbb2222): 50%, 1 MB/s, 3 peers', 'Archive (bbbb2222): complete']);
 	expect(code).toBe(0);
 	// Subscribed before the LISH was added: what the backend reports right after is not missed.
 	const order = server.requests.map(request => request.method);

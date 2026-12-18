@@ -169,6 +169,7 @@ const start: Command = {
 					fields([
 						['Download started', added.lishID],
 						['Downloading to', added.directory],
+						['Then moved into', added.downloadPath],
 						['Sharing', added.sharing ? 'on' : 'off'],
 					])
 				);

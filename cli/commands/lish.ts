@@ -150,6 +150,8 @@ export const ADD_OPTIONS: readonly OptionSpec[] = [
 
 /** What adding a LISH came to. */
 export interface Added extends ImportLISHResponse {
+	/** The directory the LISH was added under: the one given, or the download directory of the backend. */
+	downloadPath: string;
 	sharing: boolean;
 }
 
@@ -177,7 +179,7 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 	const rest = [directory, invocation.has('--overwrite'), sharing, download, invocation.has('--accept-unverified')] as const;
 	try {
 		const added = /^https?:\/\//i.test(source) ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
-		return { ...added, sharing };
+		return { ...added, downloadPath: directory, sharing };
 	} catch (error) {
 		const unverified = unverifiedLISHFromError(error);
 		if (!unverified) throw error;
