@@ -7,6 +7,26 @@ This compose setup runs LiberShare as two containers:
 
 Run commands from this `docker/` directory.
 
+## Aktualizace
+
+Server kontroluje dostupnost nové verze na GitHubu. Upozornění ve webu nebo v CLI nemění kontejnery. Před aktualizací zálohujte data a konfiguraci. Z přílohy vydání `LiberShare_X.Y.Z_source.tar.gz` použijte celý zdrojový strom včetně sdíleného kódu a souborů Compose. Zachovejte název projektu, `.env`, `LISH_TOKEN`, UID/GID a všechna původní připojení dat. U relativních cest musí `config`, `storage` a `certs` dál ukazovat na stejné složky.
+
+Ve složce `docker` stávajícího projektu spusťte pro instalaci s místními adresáři
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+Pokud používáte pojmenované svazky, zachovejte oba soubory Compose i názvy svazků v `.env` a spusťte
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.named-volumes.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.named-volumes.yml ps
+```
+
+Ověřte dostupnost webu, číslo verze serveru a vlastní data. Při návratu k původnímu sestavení zachovejte zálohu. Nepoužívejte `down --volumes`.
+
 ## Defaults
 
 - Compose project name: `libershare`

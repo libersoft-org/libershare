@@ -67,7 +67,7 @@ colima start
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-cargo binstall tauri-cli --no-confirm
+cargo binstall tauri-cli@2.13.0 --no-confirm
 curl -fsSL https://bun.sh/install | bash
 brew install librsvg imagemagick jq
 cd app
@@ -80,13 +80,14 @@ Download and install:
 - [**Docker Desktop**](https://www.docker.com/products/docker-desktop/) (needed only for Linux builds)
 - [**Rust**](https://rustup.rs/) (includes cargo and MSVC build tools)
 - [**ImageMagick**](https://imagemagick.org/script/download.php#windows) (add to PATH)
+- [**7-Zip**](https://www.7-zip.org/) pro kontrolu obsahu MSI a NSIS. Zpřístupněte `7z.exe` v `PATH` nebo použijte výchozí instalační složku.
 - [**Microsoft Visual Studio C++ Build Tools**](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 
 Then install Tauri CLI:
 
 ```bat
 curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-cargo binstall tauri-cli --no-confirm
+cargo binstall tauri-cli@2.13.0 --no-confirm
 cd app
 ```
 
@@ -123,6 +124,31 @@ build.bat [--os OS...] [--target ARCH...] [--format FMT...] [--compress LEVEL]
 The NSIS installer (.exe) includes a language selector dialog, license agreement, and installation directory selection. The MSI installer provides standard Windows Installer experience. The .zip contains portable binaries (no installation needed).
 
 Changing the host's network settings from the app needs the signed network helper, which only elevates from an administrator-owned directory. The installers therefore install for all users under Program Files, and the portable .zip keeps network settings read-only. Signed installers are produced by `build.bat` with `WINDOWS_CERTIFICATE_THUMBPRINT` set, or by `build.sh` with `WINDOWS_CERTIFICATE_PFX` and `WINDOWS_CERTIFICATE_PASSWORD` set (the file is mounted into the build container).
+
+#### Kontrola aktualizací
+
+Vydaná aplikace se po načtení nastavení zeptá GitHubu na novou verzi. Výsledek si pamatuje 24 hodin. V nastavení systému můžete tuto volbu vypnout. Tlačítko **Zkontrolovat nyní** v okně s informacemi o aplikaci funguje i potom. Kontrola nestahuje instalační balíček.
+
+- V oficiální instalaci pro Windows (NSIS a MSI), aplikaci pro macOS mimo připojený obraz disku a podporovaných balíčcích Linuxu (DEB, RPM a zapisovatelný AppImage) potvrďte stažení a instalaci. Nejdřív dokončete důležité přenosy. Aplikace ověří podpis, název a verzi souboru, ukončí backend a předá instalaci systému. Po spuštění zkontroluje i verzi backendu. Jestli po odmítnutí oprávnění zůstane aplikace zavřená, spusťte ji ručně.
+- Přenosnou verzi pro Windows nebo Linux ukončete a nový ZIP rozbalte do jiné složky. Pacman a spravované instalace aktualizujte přes správce balíčků. Pro správu mimo aplikaci ji spouštějte s `--no-self-update`. Kiosk tento přepínač už používá.
+- Web a interaktivní CLI čtou výsledek od připojeného serveru. Ruční příkaz je `update.check`. Volba `system.updateCheck` platí pro celý server. [Postup pro Docker](docker/README.md#aktualizace) zachovává data a nastavení.
+
+#### Sestavení a vydání podle tagu
+
+Každý push do `main` vytvoří dočasné balíčky v CI. Vývojové sestavení má kontroly aktualizací vypnuté. Pro vydání použijte nový tag `vX.Y.Z` na commitu z `main`, u kterého prošla poslední kontrola CI. Každé číslo zapisujte bez úvodních nul. Nejvyšší povolená verze je `255.255.65535`. Workflow odmítne verzi `0.0.0`, předběžnou verzi i návrat na starší vydání. Číslo verze zapíše do čisté pracovní kopie před sestavením. Pro vlastní sestavení použijte přílohu `LiberShare_X.Y.Z_source.tar.gz`, která obsahuje i původní SHA commitu. Takové sestavení na vydání pouze upozorňuje.
+
+Před prvním vydáním správce ochrání tagy `v*` proti přepsání a smazání. V GitHub Actions nastaví následující prostředí a omezí produkční prostředí na chráněné tagy. Soukromé klíče patří pouze do tajných hodnot příslušného prostředí.
+
+| Prostředí | Příprava |
+| --- | --- |
+| `windows-signing` | `WINDOWS_PFX_BASE64`, `WINDOWS_PFX_PASSWORD` pro podpis Windows |
+| `macos-signing` | `APPLE_P12_BASE64`, `APPLE_P12_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` pro podpis a ověření u Applu |
+| `updater-signing`, `updater-test` | V každém vlastní pár klíčů Tauri. Tajné hodnoty `TAURI_SIGNING_PRIVATE_KEY` a `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Odpovídající veřejné klíče v proměnných repozitáře `UPDATER_PUBLIC_KEY` a `UPDATER_TEST_PUBLIC_KEY`. |
+| `release-draft`, `release-approval` | V druhém prostředí nastavte povinné schválení. Zkontrolujte ID návrhu a otisk všech příloh v kroku `upload`. Při schválení vložte do komentáře přesně zobrazené `ID-otisk`. |
+
+Ruční běh `Release` z větve `main` připraví dvě testovací verze nad zadanými SHA. Vyžaduje samostatnou HTTPS adresu `UPDATER_TEST_FEED` končící na `/latest.json`. Nic nezveřejní. Pro zkoušku nainstalujte A v izolovaném systému. Na testovací adresu umístěte obsah složky `files` ze sady B. V A potvrďte instalaci, ověřte restart, verzi aplikace i backendu a zachování dat. Zopakujte se změněným balíčkem a ověřte, že se instalátor nespustí.
+
+Při výpadku nahrávání opakujte jen neúspěšné úlohy původního běhu. Workflow zkontroluje již nahrané soubory a doplní chybějící. Při neshodě, nedokončené příloze nebo zániku původních podkladů musí návrh prověřit správce. Opravu zveřejněné verze vydejte pod vyšším tagem.
 
 #### Build compatibility matrix
 
