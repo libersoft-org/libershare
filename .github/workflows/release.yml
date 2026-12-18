@@ -195,3 +195,39 @@ jobs:
       sha: ${{ matrix.sha }}
       tag: ${{ matrix.tag }}
       attempt: ${{ needs.validate-test.outputs.attempt }}
+
+  verify-pair:
+    needs: [validate-test, test-pair]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: signed-test-*-${{ needs.validate-test.outputs.attempt }}
+          path: pair
+      - name: Install locked Tauri CLI for test icons
+        working-directory: scripts/release/signer
+        run: bun install --ignore-scripts --frozen-lockfile
+      - name: Check both feeds and every new installer with the Tauri updater
+        working-directory: app
+        env:
+          TAG_A: ${{ inputs.tag_a }}
+          TAG_B: ${{ inputs.tag_b }}
+          FILES_A: ../pair/signed-test-a-${{ needs.validate-test.outputs.attempt }}/files
+          FILES_B: ../pair/signed-test-b-${{ needs.validate-test.outputs.attempt }}/files
+          TEST_FEED: ${{ vars.UPDATER_TEST_FEED }}
+          UPDATER_PUBLIC_KEY: ${{ vars.UPDATER_TEST_PUBLIC_KEY }}
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          $icons = Join-Path $env:RUNNER_TEMP 'icons'
+          node ../scripts/release/signer/node_modules/@tauri-apps/cli/tauri.js icon ../frontend/static/favicon.svg -o "$icons"
+          # The test consumes completed builds and does not bundle another backend or frontend.
+          $env:TAURI_CONFIG = @{bundle=@{resources=@();icon=@("$icons/icon.ico","$icons/icon.png")};build=@{frontendDist=@()}} | ConvertTo-Json -Compress -Depth 4
+          cargo +1.100.1 test --lib --locked signed_release_pair -- --ignored --nocapture

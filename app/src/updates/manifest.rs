@@ -290,6 +290,55 @@ mod tests {
 		});
 	}
 
+	// The manual build supplies two signed feeds. Exercise the real plugin without
+	// installing a package on the machine that verifies the release.
+	#[test]
+	#[ignore = "requires artifacts from both test builds"]
+	fn signed_release_pair() {
+		let feed = Url::parse(&std::env::var("TEST_FEED").unwrap()).unwrap();
+		let public_key = std::env::var("UPDATER_PUBLIC_KEY").unwrap();
+		let read = |key: &str| {
+			let dir = std::path::PathBuf::from(std::env::var(format!("FILES_{key}")).unwrap());
+			let tag = std::env::var(format!("TAG_{key}")).unwrap();
+			let doc = serde_json::from_slice::<Value>(&std::fs::read(dir.join("latest.json")).unwrap()).unwrap();
+			let version = validate(&doc).unwrap();
+			assert_eq!(format!("v{version}"), tag);
+			assert_eq!(doc["platforms"].as_object().unwrap().len(), 12);
+			(dir, doc, version)
+		};
+		let (_, a, old) = read("A");
+		let (dir, b, new) = read("B");
+		assert!(old < new);
+		let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+		context.package_info_mut().version = old;
+		context.config_mut().plugins.0.insert("updater".into(), json!({
+			"pubkey": public_key.trim(),
+			"endpoints": [feed.as_str()],
+			"requireSignedVersion": true,
+		}));
+		let app = tauri::test::mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).build(context).unwrap();
+		let product: Value = serde_json::from_str(include_str!("../../../shared/src/product.json")).unwrap();
+		for arch in ["x86_64", "aarch64"] {
+			for (os, bundle) in [
+				("windows", BundleType::Nsis), ("windows", BundleType::Msi),
+				("linux", BundleType::Deb), ("linux", BundleType::Rpm),
+				("linux", BundleType::AppImage), ("macos", BundleType::App),
+			] {
+				let target = Target::new(os, arch, Some(bundle)).unwrap();
+				let name = target.filename(product["name"].as_str().unwrap(), &new.to_string());
+				let updater = app.updater_builder().target(&target.key).build().unwrap();
+				assert!(updater.restore_update(a.clone()).unwrap().is_none());
+				let update = updater.restore_update(b.clone()).unwrap().unwrap();
+				assert_eq!(update.download_url, feed.join(&name).unwrap());
+				let bytes = std::fs::read(dir.join(&name)).unwrap();
+				assert!(bytes.len() <= PACKAGE_LIMIT);
+				let verified = verify(update, &name, bytes).unwrap();
+				assert_eq!(verified.version(), new.to_string());
+				println!("Verified {} from {}", target.key, name);
+			}
+		}
+	}
+
 	const FILENAME: &str = "LiberShare_1.10.0_windows_x86_64_setup.exe";
 	const BYTES: &[u8] = b"Inert signature test, no installer.";
 
