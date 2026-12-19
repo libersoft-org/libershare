@@ -75,20 +75,26 @@ async function scenario(mode: string, warns = false): Promise<Result> {
 	return result;
 }
 
+// Bun 1.5 closes an aborted dial without a late native socket error, so nothing reaches the
+// suppression path; older releases emit exactly one.
+const lateSocketError = !Bun.semver.satisfies(Bun.version, '>=1.5.0');
+
 describe('real libp2p TCP socket abort lifecycle', () => {
-	it.each(['timeout', 'cancel'])('keeps the process alive and logs the late native socket error after %s', async mode => {
+	it.each(['timeout', 'cancel'])('keeps the process alive after %s and logs a late native socket error if the runtime emits one', async mode => {
 		const name = mode === 'timeout' ? 'TimeoutError' : 'AbortError';
-		const result = await scenario(mode, true);
+		const result = await scenario(mode, lateSocketError);
 		expect(result.rejected?.name).toBe('AbortError');
-		expect(result.uncaught).toHaveLength(1);
-		const nativeError = result.uncaught[0]!;
-		if (nativeError.code === 'ABORT_ERR') {
-			// Bun 1.4 emits the native socket AbortError without wrapping the signal reason.
-			expect(nativeError.name).toBe('AbortError');
-		} else {
-			expect(nativeError.code).toBe('ERR_UNHANDLED_ERROR');
-			expect(nativeError.message).toContain(name);
-		}
+		if (lateSocketError) {
+			expect(result.uncaught).toHaveLength(1);
+			const nativeError = result.uncaught[0]!;
+			if (nativeError.code === 'ABORT_ERR') {
+				// Bun 1.4 emits the native socket AbortError without wrapping the signal reason.
+				expect(nativeError.name).toBe('AbortError');
+			} else {
+				expect(nativeError.code).toBe('ERR_UNHANDLED_ERROR');
+				expect(nativeError.message).toContain(name);
+			}
+		} else expect(result.uncaught).toEqual([]);
 		expect(result.initialSockets).toEqual([{ closed: true, destroyed: true, errorListeners: 0 }]);
 		expect(result.recoveryEcho).toBe('connection after cancellation');
 		expect(result.recoverySocket).toEqual({ closed: true, destroyed: true, errorListeners: 0 });
