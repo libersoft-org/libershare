@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Same release as .bun-version; scripts/bump-bun.ts moves both.
-ARG BUN_VERSION=1.4.2
+ARG BUN_VERSION=1.4.5
 FROM oven/bun:${BUN_VERSION}-debian AS build
 
 WORKDIR /src
