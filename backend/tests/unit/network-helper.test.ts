@@ -264,10 +264,10 @@ describe('network helper launch commands', () => {
 		const unnamed = join(tmpdir(), `lish-unnamed-${process.pid}.json`);
 		writeFileSync(unnamed, '{"version":1}');
 		try {
-			expect(assertWindowsRequestOwner(unnamed)).rejects.toThrow('not named by a launcher');
+			await expect(assertWindowsRequestOwner(unnamed)).rejects.toThrow('not named by a launcher');
 			// A well-formed name is only a claim. This test process is not the
 			// installed launcher, so the claim fails on the running process too.
-			expect(assertWindowsRequestOwner(join(tmpdir(), windowsRequestFileName({ pid: 0xffffffe, created: 1n })))).rejects.toThrow();
+			await expect(assertWindowsRequestOwner(join(tmpdir(), windowsRequestFileName({ pid: 0xffffffe, created: 1n })))).rejects.toThrow();
 		} finally {
 			unlinkSync(unnamed);
 		}
