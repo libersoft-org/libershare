@@ -34,6 +34,18 @@ git clone https://github.com/libersoft-org/libershare.git
 cd libershare
 ```
 
+CI, the Docker images and the release packages use the Bun release named in `.bun-version`. To run the same one, install it from the repository folder:
+
+```sh
+curl -fsSL https://bun.sh/install | bash -s "bun-v$(cat .bun-version)"
+```
+
+```powershell
+iex "& {$(irm https://bun.sh/install.ps1)} -Version $(Get-Content .bun-version)"
+```
+
+`bun scripts/bump-bun.ts [version]` moves every pin in the repository to a newer release (the latest one without an argument).
+
 ## 2. Build and use the app
 
 ### a) Native application
