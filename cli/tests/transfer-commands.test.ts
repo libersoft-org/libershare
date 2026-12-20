@@ -5,7 +5,7 @@ import { Failure, standIn } from './stand-in.ts';
 /** The `download` commands: starting, pausing, resuming, listing and watching downloads. */
 
 const server = standIn();
-const DOWNLOAD_EVENTS = ['transfer.download:progress', 'transfer.download:complete', 'transfer.download:error', 'transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:retrying', 'transfer.download:resumed', 'lishs:finalize', 'lishs:finalize:error', 'lishs:move:status'];
+const DOWNLOAD_EVENTS = ['transfer.download:progress', 'transfer.download:complete', 'transfer.download:error', 'transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:retrying', 'transfer.download:resumed', 'lishs:finalize', 'lishs:finalize:error', 'lishs:move:status', 'lishs:remove'];
 
 /** Send events once the tool has asked for the list the first time, which it does after subscribing. */
 function emitAfterList(...events: [string, object][]): void {
@@ -284,6 +284,33 @@ it('download watch fails when the download stops on an error or is paused', asyn
 	const paused = await server.run('download', 'watch', ARCHIVE.id);
 	expect(paused.out.trim()).toBe('Archive (bbbb2222): paused');
 	expect(paused.code).toBe(1);
+});
+
+it('download watch fails for complete data that keep the error of a failed move', async () => {
+	const unplaced = { ...FILM, errorCode: 'LISH_ALREADY_EXISTS', errorDetail: '/data/Film' };
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [unplaced] } });
+	const text = await server.run('download', 'watch', FILM.id);
+	expect(text.out.trim()).toBe('Film (aaaa1111): error LISH_ALREADY_EXISTS: /data/Film');
+	expect(text.code).toBe(1);
+	const asJSON = await server.run('download', 'watch', FILM.id, '--json');
+	expect(JSON.parse(asJSON.out)).toEqual({ event: 'transfer.download:error', data: { lishID: FILM.id, error: 'LISH_ALREADY_EXISTS', errorDetail: '/data/Film' } });
+	expect(asJSON.code).toBe(1);
+});
+
+it('download watch ends when the LISH it follows is deleted', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+	emitAfterList(['lishs:remove', { lishID: ARCHIVE.id }]);
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trim()).toBe('Archive (bbbb2222): deleted');
+	expect(code).toBe(1);
+});
+
+it('download watch without a LISH follows complete data that are being moved to their place', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, moving: [FILM.id], downloadEnabled: [] } });
+	emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out.trim()).toBe('Film (aaaa1111): moved to /data/Film');
+	expect(code).toBe(0);
 });
 
 it('download watch fails when the backend goes away', async () => {

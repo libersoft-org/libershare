@@ -14,8 +14,11 @@ export interface ActiveTransfer {
 /** The events the backend reports the move of finished data to its place with: done, failed, and going on or over. */
 const MOVE_EVENTS = ['lishs:finalize', 'lishs:finalize:error', 'lishs:move:status'];
 
+/** The event that says a LISH was deleted, and with it whatever its download was doing. */
+const REMOVE_EVENT = 'lishs:remove';
+
 /** The events the backend reports a download with, to its end and to its place. */
-const DOWNLOAD_EVENTS = [...['progress', 'complete', 'error', 'disabled', 'enabled', 'retrying', 'resumed'].map(name => `transfer.download:${name}`), ...MOVE_EVENTS];
+const DOWNLOAD_EVENTS = [...['progress', 'complete', 'error', 'disabled', 'enabled', 'retrying', 'resumed'].map(name => `transfer.download:${name}`), ...MOVE_EVENTS, REMOVE_EVENT];
 
 /** A LISH is told of at most once in this long while it only makes progress. */
 const PROGRESS_LINE_INTERVAL_MS = 1_000;
@@ -73,6 +76,18 @@ function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, asJSON: boolean):
 	console.log(asJSON ? json({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
 }
 
+/**
+ * Say the error a complete LISH keeps, such as a move to its place that failed, the way the backend reports a download error.
+ *
+ * @returns whether there was one; the data is then not known to be in its place.
+ */
+function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'errorDetail'>, asJSON: boolean): boolean {
+	if (!lish.errorCode) return false;
+	const data = { lishID: lish.id, error: lish.errorCode, ...(lish.errorDetail ? { errorDetail: lish.errorDetail } : {}) };
+	console.log(asJSON ? json({ event: 'transfer.download:error', data }) : `${labelOf(lish)}: ${clean(`error ${failureOf(data)}`)}`);
+	return true;
+}
+
 /** What the help says about leaving a watch. */
 const CTRL_C_NOTE = 'Ctrl+C ends the report, not the download: that goes on in the backend.';
 
@@ -104,6 +119,8 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 			return `moved to ${String(data['directory'])}`;
 		case 'finalize:error':
 			return `not moved to its place: ${failureOf(data)}`;
+		case 'remove':
+			return 'deleted';
 		default:
 			return undefined;
 	}
@@ -131,7 +148,9 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 		console.log(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`);
 	};
 	const enabled = new Set(list.downloadEnabled);
-	const following = new Set(only !== undefined ? [only] : list.items.filter(lish => !isComplete(lish) && enabled.has(lish.id)).map(lish => lish.id));
+	const moving = new Set(list.moving);
+	// Complete data the backend is still moving to its place has not ended its download either.
+	const following = new Set(only !== undefined ? [only] : list.items.filter(lish => (!isComplete(lish) && enabled.has(lish.id)) || (isComplete(lish) && moving.has(lish.id))).map(lish => lish.id));
 	if (only === undefined && following.size === 0) {
 		if (!asJSON) console.log('Nothing is downloading.');
 		return 0;
@@ -153,8 +172,8 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 			if (only !== undefined || !(kind === 'enabled' || (kind === 'progress' && !ended.has(lishID)))) continue;
 			following.add(lishID);
 		}
-		// Of a download that is complete only its move is news, and a move is news of nothing else.
-		if (placing.has(lishID) !== MOVE_EVENTS.includes(report.event)) continue;
+		// Of a download that is complete only its move is news, and a move is news of nothing else. A deletion ends either.
+		if (report.event !== REMOVE_EVENT && placing.has(lishID) !== MOVE_EVENTS.includes(report.event)) continue;
 		if (asJSON) console.log(json(report));
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
@@ -170,7 +189,7 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 				if (now.moving.includes(lishID) || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
 				else complete = true;
 			}
-		} else if (kind === 'error' || kind === 'disabled' || kind === 'finalize:error') complete = false;
+		} else if (kind === 'error' || kind === 'disabled' || kind === 'finalize:error' || kind === 'remove') complete = false;
 		// A move that is over without a report of its own was not the move of a download: the data was complete before it.
 		else if (kind === 'finalize' || (kind === 'move:status' && report.data['moving'] === false)) complete = true;
 		if (complete !== undefined) {
@@ -210,6 +229,7 @@ const start: Command = {
 		const lish = list.items.find(item => item.id === added.lishID);
 		// What is already here needs no download: the backend found the data in place.
 		if (lish && isComplete(lish) && !reports.has(lish.id)) {
+			if (tellKeptError(lish, invocation.json)) return 1;
 			tellComplete(lish, invocation.json);
 			return 0;
 		}
@@ -274,8 +294,10 @@ const watch: Command = {
 		if (typed === undefined) return await follow(connection, reports, await connection.api.lishs.list(), undefined, invocation.json);
 		const { lish, list } = await findLISH(connection.api, typed);
 		if (isComplete(lish)) {
+			const moved = !list.moving.includes(lish.id);
+			if (moved && tellKeptError(lish, invocation.json)) return 1;
 			tellComplete(lish, invocation.json);
-			if (!list.moving.includes(lish.id)) return 0;
+			if (moved) return 0;
 		} else if (!list.downloadEnabled.includes(lish.id) && !reports.has(lish.id)) throw new Error(`${lish.id} is paused; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
 		return await follow(connection, reports, list, lish.id, invocation.json);
 	},
