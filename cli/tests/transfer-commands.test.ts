@@ -175,6 +175,32 @@ it('download list tells allocating and waiting apart from downloading', async ()
 	]);
 });
 
+it('download list and resume take a LISH whose manifest has not come as not complete', async () => {
+	const placeholder = { ...ARCHIVE, id: 'dddd5555-0000-4000-8000-000000000005', name: undefined, totalSize: 0, fileCount: 0, directoryCount: 0, verifiedChunks: 0, totalChunks: 0 };
+	server.answer({ 'lishs.list': { ...LIST, items: [placeholder] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
+	expect((await server.run('download', 'list')).out).toContain(placeholder.id);
+	const resumed = await server.run('download', 'resume', placeholder.id);
+	expect(resumed.out.trim()).toBe(`Download resumed: ${placeholder.id}`);
+	expect(resumed.code).toBe(0);
+});
+
+it('download watch does not end a LISH whose manifest has not come as complete', async () => {
+	const placeholder = { ...ARCHIVE, id: 'dddd5555-0000-4000-8000-000000000005', totalSize: 0, fileCount: 0, directoryCount: 0, verifiedChunks: 0, totalChunks: 0 };
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [placeholder], downloadEnabled: [placeholder.id] } });
+	emitAfterList(['transfer.download:error', { lishID: placeholder.id, error: 'DOWNLOAD_ERROR', errorDetail: 'no manifest' }]);
+	const { code, out } = await server.run('download', 'watch', placeholder.id);
+	expect(out.trim()).toBe('Archive (dddd5555): error DOWNLOAD_ERROR: no manifest');
+	expect(code).toBe(1);
+});
+
+it('download watch takes a LISH without chunks that lists folders as complete', async () => {
+	const folders = { ...ARCHIVE, id: 'eeee6666-0000-4000-8000-000000000006', totalSize: 0, fileCount: 0, directoryCount: 2, verifiedChunks: 0, totalChunks: 0 };
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [folders] } });
+	const { code, out } = await server.run('download', 'watch', folders.id);
+	expect(out.trim()).toBe('Archive (eeee6666): complete');
+	expect(code).toBe(0);
+});
+
 it('download list says so when nothing is left to download', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [FILM] }, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('download', 'list')).out.trim()).toBe('No unfinished downloads.');

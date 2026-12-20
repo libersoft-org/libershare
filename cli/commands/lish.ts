@@ -19,8 +19,12 @@ export const PATH_NOTE = 'The backend reads a path on its own machine; a relativ
 /** What the help of a command says about naming a LISH. */
 export const LISH_NOTE = 'A LISH is named by its ID, or by the start of the ID when no other LISH begins the same way.';
 
-/** Whether every chunk of the LISH is here and verified. */
-export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks'>): boolean {
+/**
+ * Whether every chunk of the LISH is here and verified. Without chunks it is complete when it lists a
+ * file or a folder; one that lists nothing is a placeholder whose manifest has not come yet.
+ */
+export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'fileCount' | 'directoryCount'>): boolean {
+	if (lish.totalChunks === 0) return lish.fileCount + lish.directoryCount > 0;
 	return lish.verifiedChunks >= lish.totalChunks;
 }
 
