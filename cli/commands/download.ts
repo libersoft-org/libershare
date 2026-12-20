@@ -81,10 +81,10 @@ function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, asJSON: boolean):
  *
  * @returns whether there was one; the data is then not known to be in its place.
  */
-function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'errorDetail'>, asJSON: boolean): boolean {
+function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'errorDetail'>, asJSON: boolean, { client }: Connection): boolean {
 	if (!lish.errorCode) return false;
 	const data = { lishID: lish.id, error: lish.errorCode, ...(lish.errorDetail ? { errorDetail: lish.errorDetail } : {}) };
-	console.log(asJSON ? json({ event: 'transfer.download:error', data }) : `${labelOf(lish)}: ${clean(`error ${failureOf(data)}`)}`);
+	console.log(client.redact(asJSON ? json({ event: 'transfer.download:error', data }) : `${labelOf(lish)}: ${clean(`error ${failureOf(data)}`)}`));
 	return true;
 }
 
@@ -135,7 +135,7 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
  * @param only the ID of the one LISH to follow.
  * @returns 0 when everything followed is complete and in its place, 1 when a download stopped short or its data was not moved.
  */
-async function follow({ api }: Connection, reports: Reports, list: ILISHListResult, only: string | undefined, asJSON: boolean): Promise<number> {
+async function follow({ api, client }: Connection, reports: Reports, list: ILISHListResult, only: string | undefined, asJSON: boolean): Promise<number> {
 	const labels = new Map(list.items.map(lish => [lish.id, labelOf(lish)]));
 	// The last line told of each LISH, and when its progress was last told. The backend reports
 	// progress several times a second, and the same state over and over while a download waits for peers.
@@ -144,8 +144,8 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 		const last = told.get(lishID);
 		if (line === undefined || (kind === 'progress' && last && (line === last.line || Date.now() - last.progressAt < PROGRESS_LINE_INTERVAL_MS))) return;
 		told.set(lishID, { line, progressAt: kind === 'progress' ? Date.now() : -Infinity });
-		// The detail of an error is a path or a message the backend took from elsewhere.
-		console.log(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`);
+		// The detail of an error is a path or a message the backend took from elsewhere, an address with the token included.
+		console.log(client.redact(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`));
 	};
 	const enabled = new Set(list.downloadEnabled);
 	const moving = new Set(list.moving);
@@ -174,7 +174,7 @@ async function follow({ api }: Connection, reports: Reports, list: ILISHListResu
 		}
 		// Of a download that is complete only its move is news, and a move is news of nothing else. A deletion ends either.
 		if (report.event !== REMOVE_EVENT && placing.has(lishID) !== MOVE_EVENTS.includes(report.event)) continue;
-		if (asJSON) console.log(json(report));
+		if (asJSON) console.log(client.redact(json(report)));
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
 		if (kind === 'complete' || kind === 'enabled') {
@@ -229,7 +229,7 @@ const start: Command = {
 		const lish = list.items.find(item => item.id === added.lishID);
 		// What is already here needs no download: the backend found the data in place.
 		if (lish && isComplete(lish) && !reports.has(lish.id)) {
-			if (tellKeptError(lish, invocation.json)) return 1;
+			if (tellKeptError(lish, invocation.json, connection)) return 1;
 			tellComplete(lish, invocation.json);
 			return 0;
 		}
@@ -295,7 +295,7 @@ const watch: Command = {
 		const { lish, list } = await findLISH(connection.api, typed);
 		if (isComplete(lish)) {
 			const moved = !list.moving.includes(lish.id);
-			if (moved && tellKeptError(lish, invocation.json)) return 1;
+			if (moved && tellKeptError(lish, invocation.json, connection)) return 1;
 			tellComplete(lish, invocation.json);
 			if (moved) return 0;
 		} else if (!list.downloadEnabled.includes(lish.id) && !reports.has(lish.id)) throw new Error(`${lish.id} is paused; resume it with "${TOOL_NAME} download resume ${lish.id}"`);

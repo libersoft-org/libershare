@@ -313,6 +313,19 @@ it('download watch without a LISH follows complete data that are being moved to 
 	expect(code).toBe(0);
 });
 
+it('download watch keeps the token out of what a report of the backend says', async () => {
+	const token = 'secret-token-5f3a91';
+	const detail = `could not reach ws://127.0.0.1:1158/?token=${token}`;
+	for (const extra of [[], ['--json']]) {
+		server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR', errorDetail: detail }]);
+		const { code, out } = await server.runWith({ env: { LISH_TOKEN: token } }, 'download', 'watch', ARCHIVE.id, ...extra);
+		expect(out).toContain('DOWNLOAD_ERROR');
+		expect(out).not.toContain(token);
+		expect(code).toBe(1);
+	}
+});
+
 it('download watch fails when the backend goes away', async () => {
 	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
 	server.afterRequest(request => {

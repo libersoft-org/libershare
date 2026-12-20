@@ -252,7 +252,12 @@ export class APIClient {
 	}
 
 	private error(message: string): Error {
-		return new Error(redactTokens(message, this.url, this.envToken));
+		return new Error(this.redact(message));
+	}
+
+	/** The text with the token of this client, and the value of any `token` query field, replaced by `***`. */
+	redact(text: string): string {
+		return redactTokens(text, this.url, this.envToken);
 	}
 
 	/** Detach from a socket and close it, so that nothing it reports later reaches this client. */
