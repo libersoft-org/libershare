@@ -158,21 +158,28 @@ it('download resume fails when the backend did not resume', async () => {
 	expect(code).toBe(1);
 });
 
-it('download list shows what is not finished, with speed and peers of what runs', async () => {
+it('download list shows what is not finished and what each download is doing', async () => {
 	server.answer({ 'lishs.list': LIST, 'transfer.getActiveTransfers': TRANSFERS });
 	const { code, out } = await server.run('download', 'list');
-	expect(out.trimEnd().split('\n')).toEqual(['ID                                    NAME     DONE  SIZE   STATE                       SPEED     PEERS', 'bbbb2222-0000-4000-8000-000000000002  Archive  40%   20 MB  downloading                 1.5 MB/s  3', 'bbbb3333-0000-4000-8000-000000000003           0%    1 kB   error IO_NOT_FOUND, paused  -         -']);
+	expect(out.trimEnd().split('\n')).toEqual(['ID                                    NAME     DONE  SIZE   STATE', 'bbbb2222-0000-4000-8000-000000000002  Archive  40%   20 MB  downloading', 'bbbb3333-0000-4000-8000-000000000003           0%    1 kB   error IO_NOT_FOUND, paused']);
 	expect(code).toBe(0);
+});
+
+it('download list prints no speed or peer count, which the backend does not report for a download', async () => {
+	server.answer({ 'lishs.list': LIST, 'transfer.getActiveTransfers': [{ lishID: ARCHIVE.id, type: 'downloading', peers: 0, bytesPerSecond: 0 }] });
+	const { out } = await server.run('download', 'list', '--json');
+	expect(JSON.parse(out).map((row: object) => ['bytesPerSecond' in row, 'peers' in row])).toEqual([
+		[false, false],
+		[false, false],
+	]);
+	expect((await server.run('download', 'list')).out).not.toContain('0 B/s');
 });
 
 it('download list tells allocating and waiting apart from downloading', async () => {
 	const waiting = { ...ARCHIVE, id: 'waiting' };
 	server.answer({ 'lishs.list': { ...LIST, items: [ARCHIVE, waiting], downloadEnabled: [ARCHIVE.id, 'waiting'] }, 'transfer.getActiveTransfers': [{ lishID: ARCHIVE.id, type: 'allocating', peers: 0, bytesPerSecond: 0 }] });
 	const { out } = await server.run('download', 'list', '--json');
-	expect(JSON.parse(out).map((row: { state: string; peers: number | null }) => [row.state, row.peers])).toEqual([
-		['allocating', 0],
-		['waiting', null],
-	]);
+	expect(JSON.parse(out).map((row: { state: string }) => row.state)).toEqual(['allocating', 'waiting']);
 });
 
 it('download list and resume take a LISH whose manifest has not come as not complete', async () => {

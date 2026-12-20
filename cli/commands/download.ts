@@ -243,24 +243,20 @@ function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTrans
 
 const listDownloads: Command = {
 	name: 'list',
-	summary: 'List the LISHs that are not complete, with the speed and the peers of those that download',
-	notes: ['"waiting" is a download that is on but not running: the LISH is being verified, or no peer has it yet.'],
+	summary: 'List the LISHs that are not complete, and what each download is doing',
+	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
+	notes: ['"waiting" is a download that is on but not running: the LISH is being verified, or no peer has it yet.', `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const [list, transfers] = await Promise.all([api.lishs.list(), api.call<ActiveTransfer[]>('transfer.getActiveTransfers')]);
 		const running = new Map(transfers.filter(transfer => transfer.type === 'allocating' || transfer.type === 'downloading').map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
-		const rows = list.items
-			.filter(lish => !isComplete(lish))
-			.map(lish => {
-				const transfer = running.get(lish.id);
-				return { ...lish, state: downloadState(lish, sets, transfer), bytesPerSecond: transfer?.bytesPerSecond ?? null, peers: transfer?.peers ?? null };
-			});
+		const rows = list.items.filter(lish => !isComplete(lish)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
 		invocation.show(rows, rows => {
 			if (rows.length === 0) return 'No unfinished downloads.';
 			return table(
-				['ID', 'NAME', 'DONE', 'SIZE', 'STATE', 'SPEED', 'PEERS'],
-				rows.map(row => [row.id, row.name ?? '', percent(row.verifiedChunks, row.totalChunks), size(row.totalSize), row.state, row.bytesPerSecond === null ? '-' : speed(row.bytesPerSecond), row.peers === null ? '-' : String(row.peers)])
+				['ID', 'NAME', 'DONE', 'SIZE', 'STATE'],
+				rows.map(row => [row.id, row.name ?? '', percent(row.verifiedChunks, row.totalChunks), size(row.totalSize), row.state])
 			);
 		});
 	},
