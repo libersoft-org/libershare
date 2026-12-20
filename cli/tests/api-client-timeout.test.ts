@@ -131,12 +131,18 @@ it('waits a minute for an ordinary request and an hour for a creation by default
 		const client = await connected();
 		expect(timers.armed.size).toBe(0);
 		// `toString` is on every object: a method with such a name is still an ordinary request.
+		// The signed creation waits for the first one to end, so its limit is not armed yet.
 		const waiting = [client.call('lishs.list'), client.call('toString'), client.call('lishs.create', { dataPath: 'demo' }), client.call('lishs.createSigned', { dataPath: 'demo' })].map(call => call.catch(error => error));
-		expect([...timers.armed.values()]).toEqual([60_000, 60_000, 3_600_000, 3_600_000]);
+		expect([...timers.armed.values()]).toEqual([60_000, 60_000, 3_600_000]);
 		client.close();
 		// Nothing may keep the process alive, or fire into a closed client, after close().
 		expect(timers.armed.size).toBe(0);
 		for (const error of await Promise.all(waiting)) expect(error.message).toBe('Connection closed');
+		const signing = await connected();
+		const signed = signing.call('lishs.createSigned', { dataPath: 'demo' }).catch(error => error);
+		expect([...timers.armed.values()]).toEqual([3_600_000]);
+		signing.close();
+		expect((await signed).message).toBe('Connection closed');
 	} finally {
 		timers.restore();
 	}
@@ -157,6 +163,32 @@ it('counts the limit of a creation from its last progress message', async () => 
 	expect(await client.call('lishs.create', { dataPath: 'demo' })).toEqual({ lishID: 'test-item' });
 	// Longer than the limit, so the request lived only because progress kept arriving.
 	expect(performance.now() - started).toBeGreaterThan(600);
+}, 5_000);
+
+it('sends a creation made while another runs only when that one has ended, and counts its limit from then', async () => {
+	const order: string[] = [];
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.create') return;
+		const name = String(request.params?.['name']);
+		order.push(`start ${name}`);
+		// The second creation is never answered: its own limit has to end it, whatever the first reports.
+		if (name !== 'first') return;
+		let sent = 0;
+		const timer = setInterval(() => {
+			if (++sent < 6) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'chunk' } }));
+			clearInterval(timer);
+			order.push('end first');
+			ws.send(JSON.stringify({ id: request.id, result: { lishID: 'first' } }));
+		}, 50);
+	};
+	const client = await connected({ requestTimeoutMs: 120 });
+	const first = client.call('lishs.create', { name: 'first' });
+	const second = client.call('lishs.create', { name: 'second' }).catch(error => error);
+	expect(await first).toEqual({ lishID: 'first' });
+	const firstEnded = performance.now();
+	expect((await second).code).toBe('REQUEST_TIMEOUT');
+	expect(performance.now() - firstEnded).toBeLessThan(1_000);
+	expect(order).toEqual(['start first', 'end first', 'start second']);
 }, 5_000);
 
 it('does not let progress of a creation, or any other event, extend another request', async () => {

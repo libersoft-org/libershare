@@ -194,6 +194,10 @@ export class APIClient {
 	private pending = new Map<string, PendingRequest>();
 	private eventHandlers = new Map<string, ((data: any) => void)[]>();
 	private lostHandlers: ((error: Error) => void)[] = [];
+	/** Ends when the last creation made has ended; `undefined` when none runs. */
+	private creationTurn: Promise<void> | undefined;
+	/** Raised by close(), so that a creation still waiting for its turn is not sent over a later connection. */
+	private generation = 0;
 
 	constructor(url: string, options: APIClientOptions = {}) {
 		try {
@@ -330,8 +334,8 @@ export class APIClient {
 			else request.resolve(msg.result);
 			return;
 		}
-		// Progress restarts the limit of every creation that waits — the event does not say which
-		// one it reports on — and of no other request.
+		// Progress restarts the limit of the creation that runs, and of no other request. The event
+		// does not say which creation it reports on, which is why one runs at a time (see call()).
 		for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
 		for (const handler of [...(this.eventHandlers.get(msg.event) || [])]) {
 			try {
@@ -348,9 +352,26 @@ export class APIClient {
 	 *
 	 * @param timeoutMs limit for this request; otherwise the one of the client, otherwise the default
 	 * for the method. A creation counts it from its last progress message, which arrives only when
-	 * the caller subscribed to it.
+	 * the caller subscribed to it. A creation made while another runs is sent when that one ends,
+	 * and its limit starts then.
 	 */
-	async call<T = any>(method: string, params?: Record<string, any>, timeoutMs?: number): Promise<T> {
+	call<T = any>(method: string, params?: Record<string, any>, timeoutMs?: number): Promise<T> {
+		if (!PROGRESS_EVENTS.has(method)) return this.send<T>(method, params, timeoutMs);
+		const generation = this.generation;
+		const run = (): Promise<T> => (this.generation === generation ? this.send<T>(method, params, timeoutMs) : Promise.reject(new Error('Connection closed')));
+		const turn = this.creationTurn ? this.creationTurn.then(run) : run();
+		const ended: Promise<void> = turn.then(
+			() => {},
+			() => {}
+		);
+		this.creationTurn = ended;
+		void ended.then(() => {
+			if (this.creationTurn === ended) this.creationTurn = undefined;
+		});
+		return turn;
+	}
+
+	private async send<T>(method: string, params: Record<string, any> | undefined, timeoutMs: number | undefined): Promise<T> {
 		const socket = this.ws;
 		if (!socket || socket.readyState !== WebSocket.OPEN) throw this.lost ?? new Error('Not connected');
 		const id = crypto.randomUUID();
@@ -388,6 +409,7 @@ export class APIClient {
 	/** Close the connection and end everything that waits on it, without waiting for the server. Safe to repeat. */
 	close(): void {
 		const error = new Error('Connection closed');
+		this.generation++;
 		this.abortConnect?.(error);
 		if (this.ws) this.drop(this.ws);
 		this.lost = null;

@@ -490,6 +490,27 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
+	'makelish: leaves an interrupted creation whose stop the server accepts but never ends, and says so',
+	async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'events.subscribe' || request.method === 'lishs.stopCreate') return answer(ws, request, true);
+			if (request.method !== 'lishs.create') return;
+			// Progress keeps the creation within its limit, so only the deadline of the stop can end the wait.
+			const timer = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: 1, total: 12 }] })), 50);
+			setTimeout(() => clearInterval(timer), 10_000);
+		};
+		const started = performance.now();
+		const { code, output } = await interruptedMakelish('--timeout-ms', '500');
+		expect(performance.now() - started).toBeLessThan(4_000);
+		expect(sent('lishs.stopCreate').length).toBe(1);
+		expect(output).toContain(UNCONFIRMED);
+		expect(output).not.toContain('LISH creation cancelled.');
+		expect(code).toBe(130);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
 	'makelish: does not call an interrupted creation cancelled when the connection is lost instead',
 	async () => {
 		onRequest = (ws, request) => {
