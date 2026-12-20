@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 
 /** A whole LISH of one empty file on disk, with the transfer handlers and the moves to the final directory they ask for. */
-async function fixture(finalDirectory?: string) {
+async function fixture(finalDirectory?: string, finalize: () => Promise<void> = async () => {}) {
 	const dir = await mkdtemp(join(tmpdir(), 'lish-owed-move-'));
 	const db = new Database(':memory:');
 	initLISHsTables(db);
@@ -40,6 +40,7 @@ async function fixture(finalDirectory?: string) {
 		undefined,
 		async lishID => {
 			moves.push(lishID);
+			await finalize();
 			return { success: true };
 		}
 	);
@@ -57,6 +58,28 @@ test('enabling the download of whole data that still wait in the temporary direc
 	const f = await fixture(join(tmpdir(), 'lish-owed-move-final'));
 	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
 	expect(f.moves).toEqual([f.id]);
+});
+
+test('clearing the transfers waits for the move that enabling the download started', async () => {
+	let release!: () => void;
+	const moveGate = new Promise<void>(resolve => {
+		release = resolve;
+	});
+	let moved = false;
+	const f = await fixture(join(tmpdir(), 'lish-owed-move-final'), async () => {
+		await moveGate;
+		moved = true;
+	});
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
+	let cleared = false;
+	const clearing = f.handlers.clearAll().then(() => {
+		cleared = true;
+	});
+	await Bun.sleep(50);
+	expect(cleared).toBe(false);
+	release();
+	await clearing;
+	expect(moved).toBe(true);
 });
 
 test('enabling the download of whole data that are in their place moves nothing', async () => {

@@ -879,7 +879,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, yet still in the temporary directory: the move its download owed did not
 						// happen, and no download will run to end with it.
-						if (lish.finalDirectory) finalizeDownloadAdmitted?.(p.lishID).catch(err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err));
+						if (lish.finalDirectory && finalizeDownloadAdmitted) {
+							trackDownloadLifecycle(
+								finalizeDownloadAdmitted(p.lishID).then(
+									() => {},
+									err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err)
+								)
+							);
+						}
 						return { success: true };
 					}
 				} else {
