@@ -490,6 +490,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		// Nothing revokes the move that ends a download: it writes its destination into the item it finds when it ends.
 		if (movingLISHs.get(lish.id) === 'final') throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, 'A dataset move is already running');
+		// Registered before the first await, so a move that ends a download meanwhile waits for it.
+		return trackImport(lish.id, storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading));
+	}
+
+	async function storeImported(lish: ILISH, checks: LISHChecks, downloadPath: string, existing: IStoredLISH | null, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
 		assertStoredPublisher(lish, checks);
 		const dirName = datasetRootName(lish);
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
@@ -693,6 +698,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	// LISHs being moved: at a request, or as the last step of a download
 	const movingLISHs = new Map<string, 'requested' | 'final'>();
+	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
+	const importsRunning = new Map<string, Set<Promise<unknown>>>();
+
+	function trackImport<T>(lishID: string, run: Promise<T>): Promise<T> {
+		let runs = importsRunning.get(lishID);
+		if (!runs) importsRunning.set(lishID, (runs = new Set()));
+		const tracked = runs;
+		tracked.add(run);
+		const untrack = (): void => {
+			tracked.delete(run);
+			if (tracked.size === 0 && importsRunning.get(lishID) === tracked) importsRunning.delete(lishID);
+		};
+		run.then(untrack, untrack);
+		return run;
+	}
 	const moveRecoveryTokens = new Map<string, object>();
 
 	function enqueueVerification(lishID: string): void {
@@ -986,8 +1006,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function finalizeDownloadAdmitted(lishID: string): Promise<SuccessResponse> {
+		// The item as the finished download left it: an import that replaces it brings its own download.
+		const downloaded = dataServer.get(lishID);
+		for (let runs = importsRunning.get(lishID); runs; runs = importsRunning.get(lishID)) await Promise.allSettled([...runs]);
 		const lish = dataServer.get(lishID);
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
+		const isDownloaded = (item: IStoredLISH | null): boolean => item?.directory === downloaded?.directory && item?.finalDirectory === downloaded?.finalDirectory;
+		if (!isDownloaded(lish)) return { success: false };
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
 		const targetRoot = storedRoot(lish, true);
@@ -1003,6 +1028,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						storedRoot(lish),
 						targetRoot,
 						() => {
+							if (!isDownloaded(dataServer.get(lishID))) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 							dataServer.relocateDataset(lishID, targetRoot, true);
 						},
 						progress,
@@ -1017,8 +1043,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} catch (error) {
 			const code = error instanceof CodedError ? error.code : (error as NodeJS.ErrnoException).code === 'EEXIST' ? ErrorCodes.LISH_ALREADY_EXISTS : ErrorCodes.IO_NOT_FOUND;
 			const detail = error instanceof CodedError ? error.detail : (error as Error).message;
-			dataServer.setError(lishID, code, detail);
-			broadcast('lishs:finalize:error', { lishID, error: code, errorDetail: detail });
+			if (isDownloaded(dataServer.get(lishID))) {
+				dataServer.setError(lishID, code, detail);
+				broadcast('lishs:finalize:error', { lishID, error: code, errorDetail: detail });
+			}
 			return { success: false };
 		} finally {
 			movingLISHs.delete(lishID);

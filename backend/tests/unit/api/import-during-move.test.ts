@@ -6,6 +6,9 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
+import { setActiveDownloadersRef } from '../../../src/api/transfer.ts';
+import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
+import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
 import type { ILISH } from '@shared';
 
 /**
@@ -95,5 +98,76 @@ describe('overwrite import of a download that is being moved to its place', () =
 		const stored = dataServer.get('moving' as never);
 		expect(stored?.directory).toBe(finalDir);
 		expect(stored?.finalDirectory).toBeUndefined();
+	});
+
+	it('started first, keeps its item when the download it replaces ends during the import', async () => {
+		const tempDir = join(temp, 'moving');
+		const finalDir = join(base, 'moving');
+		await mkdir(tempDir);
+		await writeFile(join(tempDir, 'payload.bin'), PAYLOAD);
+		dataServer.add({ ...manifest, directory: tempDir, finalDirectory: finalDir, chunks: manifest.files![0]!.checksums });
+
+		let importHeld!: () => void;
+		let releaseImport!: () => void;
+		const importWaits = new Promise<void>(resolve => {
+			importHeld = resolve;
+		});
+		const importGate = new Promise<void>(resolve => {
+			releaseImport = resolve;
+		});
+		// The import stops the old download before it stores its item, which is where it is kept waiting.
+		setActiveDownloadersRef(
+			new Map([
+				[
+					'moving',
+					{
+						destroy: async () => {
+							importHeld();
+							await importGate;
+						},
+					},
+				],
+			])
+		);
+		let moveHeld!: () => void;
+		let releaseMove!: () => void;
+		const moveWaits = new Promise<void>(resolve => {
+			moveHeld = resolve;
+		});
+		const moveGate = new Promise<void>(resolve => {
+			releaseMove = resolve;
+		});
+		// A move that ran would be kept here: its source is read and its data copied, its item not yet written.
+		const originalBinding = SafeDataset.prototype.assertPathBinding;
+		const binding = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
+			const selection = (this as unknown as { selection?: DatasetRoot }).selection;
+			if (selection && datasetRootPath(selection) === finalDir) {
+				moveHeld();
+				await moveGate;
+			}
+			return originalBinding.call(this);
+		});
+		try {
+			const importing = handlers.importManifest(manifest, base, { enableSharing: false, enableDownloading: true, acceptUnverified: true, overwrite: true });
+			await importWaits;
+			const moving = handlers.finalizeDownloadAdmitted('moving');
+			// Only a move that does not wait for the import gets this far; one that waits is never held.
+			await Promise.race([moveWaits, Bun.sleep(500)]);
+			releaseImport();
+			await importing;
+			releaseMove();
+			expect(await moving).toEqual({ success: false });
+		} finally {
+			releaseImport();
+			releaseMove();
+			binding.mockRestore();
+			setActiveDownloadersRef(new Map());
+		}
+
+		const stored = dataServer.get('moving' as never);
+		expect(stored?.directory).toBe(join(temp, 'moving (1)'));
+		expect(stored?.finalDirectory).toBe(finalDir);
+		expect(dataServer.listSummaries().find(item => item.id === 'moving')?.errorCode).toBeUndefined();
+		expect(await readFile(join(tempDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
 });
