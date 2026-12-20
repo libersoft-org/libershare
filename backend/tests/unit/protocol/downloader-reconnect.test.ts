@@ -226,6 +226,58 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(priv(dl)['noPeersRetryCount']).toBe(0);
 	});
 
+	it('keeps a paused peer for the next resume when another pause interrupts its dial', async () => {
+		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		dl = s.dl;
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+		let openDial!: () => void;
+		s.net.gate = new Promise<void>(resolve => (openDial = resolve));
+
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+		dl.disable();
+		openDial();
+		await settle(50);
+		expect(peerManager(dl).has('peer-paused')).toBe(false);
+
+		s.net.gate = undefined;
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([
+			{ kind: 'id', target: 'peer-paused' },
+			{ kind: 'id', target: 'peer-paused' },
+		]);
+		expect(peerManager(dl).has('peer-paused')).toBe(true);
+	});
+
+	it('does not arm a retry when the download is resumed before the run its pause ended is over', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		const net = new DialingNetwork();
+		// The resume dials the paused peer once the run ends; a failed dial keeps that from starting another run.
+		net.failDials = true;
+		dl = new Downloader(mkdtempSync(join(tmpdir(), 'lish-resume-')), net as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let endRun!: () => void;
+		(dl as any).chunkDownloader.run = (): Promise<void> => new Promise(resolve => (endRun = resolve));
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+
+		const work = dl.doWork();
+		await settle(20);
+		dl.disable();
+		await dl.enable();
+		endRun();
+		await work;
+
+		expect(priv(dl)['retryTimer']).toBeUndefined();
+		expect(priv(dl)['noPeersRetryCount']).toBe(0);
+	});
+
 	it('does not arm a retry when the download is paused while it waits for peers to answer', async () => {
 		const ds = new MockDataServer();
 		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];

@@ -148,6 +148,8 @@ export class Downloader {
 	private readonly reconnectTimers = new Set<ReturnType<typeof setTimeout>>();
 	/** Peers a pause closed that no resume has dialed again yet. */
 	private pausedPeers: NodeID[] = [];
+	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
+	private pauses = 0;
 	private static readonly RECONNECT_MAX_ATTEMPTS = 3;
 	private static readonly RECONNECT_WINDOW_MS = 120_000;
 	// Fix D: exponential backoff for no-peers retry
@@ -378,6 +380,7 @@ export class Downloader {
 	disable(): void {
 		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
 		for (const [peerID] of this.peerManager.snapshot()) if (!this.pausedPeers.includes(peerID)) this.pausedPeers.push(peerID);
+		this.pauses++;
 		this.disabled = true;
 		this.clearRetryTimer();
 		this.clearPeerDiscoveryTimer();
@@ -415,7 +418,15 @@ export class Downloader {
 			// every peer as it ends, so the dial waits for it.
 			void this.workMutex.waitForUnlock().then(() => {
 				if (this.wantsNoPeers()) return;
-				for (const peerID of this.pausedPeers.splice(0)) this.reconnectPeer(peerID).catch(e => trace(`[DL] resume reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
+				const pauses = this.pauses;
+				for (const peerID of [...this.pausedPeers]) {
+					this.reconnectPeer(peerID)
+						.catch(e => trace(`[DL] resume reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`))
+						.finally(() => {
+							// A pause during the dial drops the connection, so the next resume still owes this peer.
+							if (this.pauses === pauses) this.pausedPeers = this.pausedPeers.filter(id => id !== peerID);
+						});
+				}
 			});
 			this.callForPeers().catch((err: any) => trace(`[DL] enable callForPeers failed (will retry): ${err?.message ?? err}`));
 			this.doWork().catch(e => {
@@ -725,6 +736,8 @@ export class Downloader {
 		await this.workMutex.runExclusive(async () => {
 			// Re-check after acquiring the mutex — destroy() may have fired while we were queued.
 			if (this.destroyed) return;
+			const pausesAtStart = this.pauses;
+			const pausedSinceStart = (): boolean => this.disabled || this.pauses !== pausesAtStart;
 			// Phase 1: fetch manifest from a peer if needed
 			if (this.state === 'awaiting-manifest') {
 				if (this.peerManager.size() === 0) return;
@@ -862,7 +875,7 @@ export class Downloader {
 					// Wait briefly for have responses via GossipSub before giving up
 					if (this.peerManager.size() === 0) await new Promise(r => setTimeout(r, 2000));
 					// A pause is not a search that found nobody: the resume starts the next one.
-					if (this.destroyed || this.disabled) return;
+					if (this.destroyed || pausedSinceStart()) return;
 					if (this.peerManager.size() === 0) {
 						console.debug(`[DL] no peers found, retry in 10s`);
 						this.lastExhaustedTime = Date.now();
@@ -901,7 +914,7 @@ export class Downloader {
 						// Fall through to retry with reset chunks
 					}
 					// A pause closed the peers under the run; they did not run out, and the resume dials them again.
-					if (this.disabled) return;
+					if (pausedSinceStart()) return;
 					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
 					this.peerManager.closeAll('doWork retry');
 					this.lastExhaustedTime = Date.now();
