@@ -273,17 +273,22 @@ async function makeLISH(args: IArgs): Promise<void> {
 	// that is gone. It is asked to stop, and the creation then ends with an error of its own.
 	let interrupted = false;
 	let ended = false;
+	let stopDeadline: ReturnType<typeof setTimeout> | undefined;
 	const onInterrupt = (): void => {
 		interrupted = true;
 		if (lastProgress) process.stdout.write('\n');
 		lastProgress = '';
 		console.error('Interrupted; asking the backend to stop the creation. Ctrl+C again leaves at once.');
-		client.call('lishs.stopCreate', undefined, Math.min(STOP_TIMEOUT_MS, args.timeoutMs ?? STOP_TIMEOUT_MS)).catch(() => {
-			// Closing the connection after the creation ended fails this call too.
+		const unconfirmed = (): void => {
+			// Closing the connection after the creation ended fails the stop call too.
 			if (ended) return;
 			console.error(STOP_UNCONFIRMED);
 			process.exit(INTERRUPTED_EXIT_CODE);
-		});
+		};
+		const stopTimeoutMs = Math.min(STOP_TIMEOUT_MS, args.timeoutMs ?? STOP_TIMEOUT_MS);
+		client.call('lishs.stopCreate', undefined, stopTimeoutMs).catch(unconfirmed);
+		// A stop the backend accepts is confirmed only by the creation ending; one that never ends would otherwise be waited for as long as the creation limit.
+		stopDeadline = setTimeout(unconfirmed, stopTimeoutMs);
 	};
 	process.once('SIGINT', onInterrupt);
 
@@ -318,6 +323,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 		process.exit(1);
 	} finally {
 		ended = true;
+		clearTimeout(stopDeadline);
 		process.off('SIGINT', onInterrupt);
 		// No unsubscribe first: the backend drops a client's subscriptions when its socket closes,
 		// and waiting for that answer would hold a finished run for as long as the request limit.
