@@ -328,3 +328,13 @@ it('names the publisher of a LISH that was not added without letting it steer th
 	const { err } = await server.run('lish', 'import', '/lish/film.lish');
 	expect(err.trim().split('\n')).toEqual(['Error: Not added: the signature does not match: the content changed after signing, or 12D3\\x1b[1mKoo\\x0aW did not sign it', 'To add it anyway, repeat the command with --accept-unverified.']);
 });
+
+it('lish show keeps the token out of the error of a LISH', async () => {
+	const token = 'secret-token-5f3a91';
+	const failed = { ...ARCHIVE, errorCode: 'IO_ERROR', errorDetail: `could not reach ws://127.0.0.1:1158/?token=${token}` };
+	server.answer({ 'lishs.list': { ...LIST, items: [failed] }, 'lishs.get': ARCHIVE_DETAIL });
+	const { code, out } = await server.runWith({ env: { LISH_TOKEN: token } }, 'lish', 'show', ARCHIVE.id);
+	expect(out).toContain('IO_ERROR: could not reach');
+	expect(out).not.toContain(token);
+	expect(code).toBe(0);
+});

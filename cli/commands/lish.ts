@@ -102,7 +102,7 @@ function publisherOf(lish: ILISHDetail): string {
 	return lish.checks.signatureValid === true ? 'not verified: the ID does not belong to the one who signed' : 'not verified: the signature does not hold';
 }
 
-function describe(lish: ILISHDetail, summary: ILISHSummary, state: string, withFiles: boolean): string[] {
+function describe(lish: ILISHDetail, error: string | undefined, state: string, withFiles: boolean): string[] {
 	const lines = fields([
 		['ID', lish.id],
 		['Name', lish.name],
@@ -112,7 +112,7 @@ function describe(lish: ILISHDetail, summary: ILISHSummary, state: string, withF
 		['Size', `${size(lish.totalSize)} in ${lish.fileCount} ${lish.fileCount === 1 ? 'file' : 'files'}`],
 		['Chunks', `${lish.verifiedChunks} of ${lish.totalChunks} verified (${percent(lish.verifiedChunks, lish.totalChunks)}), ${size(lish.chunkSize)} each, ${lish.checksumAlgo}`],
 		['State', state],
-		['Error', summary.errorCode ? [summary.errorCode, summary.errorDetail].filter(Boolean).join(': ') : undefined],
+		['Error', error],
 		['Directory', lish.directory],
 		['Downloaded', size(lish.totalDownloadedBytes)],
 		['Uploaded', size(lish.totalUploadedBytes)],
@@ -135,11 +135,13 @@ const show: Command = {
 	options: [{ name: '--files', summary: 'List the files too, each with how much of it is here' }],
 	notes: [LISH_NOTE],
 	run: async invocation => {
-		const { api } = await invocation.connect();
+		const { api, client } = await invocation.connect();
 		const found = await findLISH(api, invocation.args[0]!);
 		const detail = await api.lishs.get(found.lish.id);
 		if (!detail) throw new Error(`No LISH with the ID ${found.lish.id}`);
-		invocation.show(detail, detail => describe(detail, found.lish, stateOf(found.lish, setsOf(found.list)), invocation.has('--files')));
+		const { errorCode, errorDetail } = found.lish;
+		const error = errorCode && client.redact([errorCode, errorDetail].filter(Boolean).join(': '));
+		invocation.show(detail, detail => describe(detail, error, stateOf(found.lish, setsOf(found.list)), invocation.has('--files')));
 	},
 };
 
