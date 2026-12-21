@@ -278,6 +278,34 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(priv(dl)['noPeersRetryCount']).toBe(0);
 	});
 
+	it('downloads from a peer that joined after the resume while the run its pause ended was still waiting', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader(mkdtempSync(join(tmpdir(), 'lish-resume-')), new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let runs = 0;
+		(dl as any).chunkDownloader.run = (): Promise<void> => {
+			runs++;
+			return new Promise(() => {});
+		};
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+
+		const work = dl.doWork();
+		await settle(100);
+		dl.disable();
+		await dl.enable();
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-new', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		// What a HAVE does once its peer is connected; the old run still holds the mutex, so this start is skipped.
+		await dl.doWork();
+		await work;
+		await settle(50);
+
+		expect(runs).toBe(1);
+		// The run above never ends by itself, and destroying the download would wait for it.
+		(priv(dl)['activeLifecyclePromises'] as Set<Promise<unknown>>).clear();
+	});
+
 	it('does not arm a retry when the download is paused while it waits for peers to answer', async () => {
 		const ds = new MockDataServer();
 		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];

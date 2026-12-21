@@ -427,6 +427,10 @@ export class Downloader {
 							if (this.pauses === pauses) this.pausedPeers = this.pausedPeers.filter(id => id !== peerID);
 						});
 				}
+				// The interrupted run ended without a retry, and every start made while it held the mutex was skipped.
+				this.doWork().catch(e => {
+					if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
+				});
 			});
 			this.callForPeers().catch((err: any) => trace(`[DL] enable callForPeers failed (will retry): ${err?.message ?? err}`));
 			this.doWork().catch(e => {
