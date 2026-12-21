@@ -1006,9 +1006,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function finalizeDownloadAdmitted(lishID: string): Promise<SuccessResponse> {
-		// The item as the finished download left it: an import that replaces it brings its own download.
 		const downloaded = dataServer.get(lishID);
-		for (let runs = importsRunning.get(lishID); runs; runs = importsRunning.get(lishID)) await Promise.allSettled([...runs]);
+		for (let runs = importsRunning.get(lishID); runs; runs = importsRunning.get(lishID)) {
+			const imports = await Promise.allSettled([...runs]);
+			// The item is a new one with a download of its own, even when it names the same directories.
+			if (imports.some(run => run.status === 'fulfilled')) return { success: false };
+		}
 		const lish = dataServer.get(lishID);
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		const isDownloaded = (item: IStoredLISH | null): boolean => item?.directory === downloaded?.directory && item?.finalDirectory === downloaded?.finalDirectory;

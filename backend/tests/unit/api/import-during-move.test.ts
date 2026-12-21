@@ -100,6 +100,35 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(stored?.finalDirectory).toBeUndefined();
 	});
 
+	it('started first, keeps its item free of the old move even when both name the same directories', async () => {
+		const tempDir = join(temp, 'moving');
+		const finalDir = join(base, 'moving');
+		// The directory of the old item is gone, so the import makes one with the same name.
+		dataServer.add({ ...manifest, directory: tempDir, finalDirectory: finalDir, chunks: manifest.files![0]!.checksums });
+		let importHeld!: () => void;
+		let releaseImport!: () => void;
+		const importWaits = new Promise<void>(resolve => (importHeld = resolve));
+		const importGate = new Promise<void>(resolve => (releaseImport = resolve));
+		const destroy = async (): Promise<void> => {
+			importHeld();
+			await importGate;
+		};
+		setActiveDownloadersRef(new Map([['moving', { destroy }]]));
+		try {
+			const importing = handlers.importManifest(manifest, base, { enableSharing: false, enableDownloading: true, acceptUnverified: true, overwrite: true });
+			await importWaits;
+			const moving = handlers.finalizeDownloadAdmitted('moving');
+			releaseImport();
+			await importing;
+			expect(await moving).toEqual({ success: false });
+		} finally {
+			releaseImport();
+			setActiveDownloadersRef(new Map());
+		}
+		expect(dataServer.get('moving' as never)?.directory).toBe(tempDir);
+		expect(dataServer.listSummaries().find(item => item.id === 'moving')?.errorCode).toBeUndefined();
+	});
+
 	it('started first, keeps its item when the download it replaces ends during the import', async () => {
 		const tempDir = join(temp, 'moving');
 		const finalDir = join(base, 'moving');
