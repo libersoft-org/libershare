@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -86,7 +87,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 				() => 'imported',
 				error => `${error.code}: ${error.detail}`
 			);
-			expect(outcome).toBe('LISH_ALREADY_EXISTS: A dataset move is already running');
+			expect(outcome).toBe('LISH_ALREADY_EXISTS: A dataset move is already running: moving');
 		} finally {
 			release();
 			await moving.catch(() => {});
@@ -98,6 +99,42 @@ describe('overwrite import of a download that is being moved to its place', () =
 		const stored = dataServer.get('moving' as never);
 		expect(stored?.directory).toBe(finalDir);
 		expect(stored?.finalDirectory).toBeUndefined();
+	});
+
+	it('is accepted once the moved LISH was deleted, and the old move takes its copy back', async () => {
+		const tempDir = join(temp, 'moving');
+		const finalDir = join(base, 'moving');
+		await mkdir(tempDir);
+		await writeFile(join(tempDir, 'payload.bin'), PAYLOAD);
+		dataServer.add({ ...manifest, directory: tempDir, finalDirectory: finalDir, chunks: manifest.files![0]!.checksums });
+		let held!: () => void;
+		let release!: () => void;
+		const copied = new Promise<void>(resolve => (held = resolve));
+		const gate = new Promise<void>(resolve => (release = resolve));
+		const originalBinding = SafeDataset.prototype.assertPathBinding;
+		const binding = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
+			const selection = (this as unknown as { selection?: DatasetRoot }).selection;
+			if (selection && datasetRootPath(selection) === finalDir && existsSync(join(finalDir, 'payload.bin'))) {
+				held();
+				await gate;
+			}
+			return originalBinding.call(this);
+		});
+		const moving = handlers.finalizeDownloadAdmitted('moving');
+		try {
+			await copied;
+			expect(await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false })).toBe(true);
+			const again = await handlers.importManifest(manifest, join(base, 'other'), { enableSharing: false, enableDownloading: true, acceptUnverified: true });
+			release();
+			expect(await moving).toEqual({ success: false });
+			expect(dataServer.get('moving' as never)?.directory).toBe(again.directory);
+		} finally {
+			release();
+			await moving.catch(() => {});
+			binding.mockRestore();
+		}
+		expect(existsSync(finalDir)).toBe(false);
+		expect(await readFile(join(tempDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
 
 	it('started first, keeps its item free of the old move even when both name the same directories', async () => {
@@ -158,6 +195,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 				],
 			])
 		);
+		let moveRan = false;
 		let moveHeld!: () => void;
 		let releaseMove!: () => void;
 		const moveWaits = new Promise<void>(resolve => {
@@ -171,19 +209,22 @@ describe('overwrite import of a download that is being moved to its place', () =
 		const binding = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
 			const selection = (this as unknown as { selection?: DatasetRoot }).selection;
 			if (selection && datasetRootPath(selection) === finalDir) {
+				moveRan = true;
 				moveHeld();
 				await moveGate;
 			}
 			return originalBinding.call(this);
 		});
+		const other = join(base, 'other');
+		let imported!: string;
 		try {
-			const importing = handlers.importManifest(manifest, base, { enableSharing: false, enableDownloading: true, acceptUnverified: true, overwrite: true });
+			const importing = handlers.importManifest(manifest, other, { enableSharing: false, enableDownloading: true, acceptUnverified: true, overwrite: true });
 			await importWaits;
 			const moving = handlers.finalizeDownloadAdmitted('moving');
 			// Only a move that does not wait for the import gets this far; one that waits is never held.
 			await Promise.race([moveWaits, Bun.sleep(500)]);
 			releaseImport();
-			await importing;
+			imported = (await importing).directory;
 			releaseMove();
 			expect(await moving).toEqual({ success: false });
 		} finally {
@@ -194,8 +235,11 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 
 		const stored = dataServer.get('moving' as never);
-		expect(stored?.directory).toBe(join(temp, 'moving (1)'));
-		expect(stored?.finalDirectory).toBe(finalDir);
+		expect(stored?.directory).toBe(imported);
+		expect(stored?.finalDirectory).toBe(join(other, 'moving'));
+		// A move that had not waited would have copied the data before it was turned away.
+		expect(moveRan).toBe(false);
+		expect(existsSync(finalDir)).toBe(false);
 		expect(dataServer.listSummaries().find(item => item.id === 'moving')?.errorCode).toBeUndefined();
 		expect(await readFile(join(tempDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
