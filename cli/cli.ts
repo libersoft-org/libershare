@@ -5,7 +5,7 @@ import { refuseUnknown, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError } from '@shared';
 import { describeEnabled, describeMutation, unverifiedReason } from './describe';
-import { clean, json } from './output';
+import { clean, cleanLines, json } from './output';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
 const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
@@ -275,8 +275,8 @@ async function main(): Promise<void> {
 					}
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
-					const result = await api.lishnets.findPeer(networkID, arg);
-					console.log(`Peer info: ${json(result, 2)}`);
+					await api.lishnets.findPeer(networkID, arg);
+					say('✓ Search finished; the server writes what it found into its log');
 					break;
 				}
 
@@ -445,7 +445,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const content = await api.fs.readText(arg);
-					say(content);
+					console.log(cleanLines(content));
 					break;
 				}
 

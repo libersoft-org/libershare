@@ -45,6 +45,8 @@ export interface OptionSpec {
 export interface Connection {
 	readonly api: API;
 	readonly client: APIClient;
+	/** The text without the token of the connection; for what the backend sent, before it is printed. */
+	readonly redact: (text: string) => string;
 }
 
 /** One run of a command: what was typed after its name, and the ways out to the backend and the terminal. */

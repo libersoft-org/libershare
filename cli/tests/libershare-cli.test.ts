@@ -162,7 +162,7 @@ it('takes what follows -- as arguments, not options', async () => {
 
 it('says what to check when it cannot connect', async () => {
 	const { code, out, err } = await server.bare(['--url', NOWHERE, 'lish', 'list']);
-	expect(err).toContain(`Failed to connect to ${NOWHERE}: WebSocket connection failed`);
+	expect(err).toContain(`Failed to connect to ${NOWHERE}/: WebSocket connection failed`);
 	expect(err).toContain('Check that the backend runs at this address and that LISH_TOKEN holds its token.');
 	expect(out).toBe('');
 	expect(code).toBe(1);
@@ -170,10 +170,13 @@ it('says what to check when it cannot connect', async () => {
 
 it('names the address it could not reach when the address was not typed', async () => {
 	const fromVariable = await server.bare(['lish', 'list'], { env: { LISH_URL: NOWHERE } });
-	expect(fromVariable.err).toContain(`Failed to connect to ${NOWHERE} (from LISH_URL): WebSocket connection failed`);
+	expect(fromVariable.err).toContain(`Failed to connect to ${NOWHERE}/ (from LISH_URL): WebSocket connection failed`);
 	const withToken = await server.bare(['--url', `${NOWHERE}/?token=typed-secret`, 'lish', 'list']);
 	expect(withToken.err).toContain(`Failed to connect to ${NOWHERE}/`);
 	expect(withToken.err).not.toContain('typed-secret');
+	const withPassword = await server.bare(['lish', 'list'], { env: { LISH_URL: NOWHERE.replace('ws://', 'ws://operator:hidden@') } });
+	expect(withPassword.err).toContain('Failed to connect to ');
+	expect(withPassword.err).not.toMatch(/operator|hidden/);
 });
 
 it('refuses an address it cannot read', async () => {
@@ -358,4 +361,12 @@ it('keeps the token out of the refusal of a command line that repeats it', async
 	expect(err).toContain('Invalid --sort');
 	expect(out + err).not.toContain(token);
 	expect(code).toBe(1);
+});
+
+it('console prints the content of a file with its lines, and answers without a result', async () => {
+	server.answer({ 'fs.readText': { content: '127.0.0.1\tlocalhost\nnext \u001b[2J line\n' }, 'lishnets.list': [{ networkID: 'n', name: 'N', enabled: true }], 'lishnets.get': undefined as never, 'lishnets.findPeer': undefined as never });
+	const { out } = await server.runWith({ input: 'fs.read /etc/hosts\nlishnets.get unknown\nlishnets.findPeer 12D3\n' }, 'console');
+	expect(out).toContain('127.0.0.1\tlocalhost\nnext \\x1b[2J line\n');
+	expect(out).toContain('Search finished');
+	expect(out).not.toContain('Error');
 });

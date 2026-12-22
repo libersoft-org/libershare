@@ -19,6 +19,11 @@ export const PATH_NOTE = 'The backend reads a path on its own machine; a relativ
 /** What the help of a command says about naming a LISH. */
 export const LISH_NOTE = 'A LISH is named by its ID, or by the start of the ID when no other LISH begins the same way.';
 
+/** The name of a file the backend is to compress: it knows a compressed file by its ending only. */
+export function compressedName(file: string, compress: boolean): string {
+	return compress && !/\.gz$/i.test(file) ? `${file}.gz` : file;
+}
+
 /**
  * Whether every chunk of the LISH is here and verified. Without chunks it is complete when it lists a
  * file or a folder; one that lists nothing is a placeholder whose manifest has not come yet.
@@ -156,6 +161,8 @@ export const ADD_OPTIONS: readonly OptionSpec[] = [
 
 /** What adding a LISH came to. */
 export interface Added extends ImportLISHResponse {
+	/** The ID of every LISH added: a file can hold several, and the answer of the backend names the last one. */
+	lishIDs: string[];
 	/** The directory the LISH was added under: the one given, or the download directory of the backend. */
 	downloadPath: string;
 	sharing: boolean;
@@ -171,6 +178,10 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 	if (invocation.has('--share') && invocation.has('--no-share')) throw new Refusal('Give --share or --no-share, not both', helpOf);
 	const source = invocation.args[0]!;
 	const { api } = await invocation.connect();
+	const lishIDs: string[] = [];
+	const onAdd = (lish: { id?: unknown } | null): void => {
+		if (typeof lish?.id === 'string' && !lishIDs.includes(lish.id)) lishIDs.push(lish.id);
+	};
 	let directory = invocation.value('--to');
 	let sharing = invocation.has('--share') ? true : invocation.has('--no-share') ? false : undefined;
 	if (directory === undefined || sharing === undefined) {
@@ -183,9 +194,12 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 		sharing ??= settings?.network?.autoStartSharing === true;
 	}
 	const rest = [directory, invocation.has('--overwrite'), sharing, download, invocation.has('--accept-unverified')] as const;
+	api.on('lishs:add', onAdd);
+	await api.subscribe('lishs:add');
 	try {
 		const added = /^https?:\/\//i.test(source) ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
-		return { ...added, downloadPath: directory, sharing };
+		if (!added) throw new Error(`Nothing was added: ${source} holds no LISH`);
+		return { ...added, lishIDs: lishIDs.includes(added.lishID) ? lishIDs : [added.lishID], downloadPath: directory, sharing };
 	} catch (error) {
 		const unverified = unverifiedLISHFromError(error);
 		if (!unverified) throw error;
@@ -205,8 +219,8 @@ const importLISH: Command = {
 		const added = await addLISH(invocation, false, 'lish import');
 		invocation.show(added, added =>
 			fields([
-				['Added', added.lishID],
-				['Directory', added.directory],
+				['Added', added.lishIDs],
+				['Directory', added.lishIDs.length > 1 ? added.downloadPath : added.directory],
 				['Sharing', added.sharing ? 'on' : 'off'],
 			])
 		);
@@ -219,11 +233,11 @@ const exportLISH: Command = {
 	args: ['<lish>', '<file>'],
 	options: [
 		{ name: '--minify', summary: 'Write the JSON without line breaks and indentation' },
-		{ name: '--compress', summary: 'Compress the file with gzip' },
+		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz' },
 	],
 	notes: [LISH_NOTE, PATH_NOTE],
 	run: async invocation => {
-		const file = invocation.args[1]!;
+		const file = compressedName(invocation.args[1]!, invocation.has('--compress'));
 		const { api } = await invocation.connect();
 		const { lish } = await findLISH(api, invocation.args[0]!);
 		const response = await api.lishs.exportToFile(lish.id, file, invocation.has('--minify'), invocation.has('--compress'));

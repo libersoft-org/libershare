@@ -215,7 +215,7 @@ it('lish export has the backend write the LISH file', async () => {
 	expect(out.trim()).toBe('Written: /lish/film.lish');
 	expect(code).toBe(0);
 	await server.run('lish', 'export', 'aaaa', 'film.lish', '--minify', '--compress');
-	expect(server.sent('lishs.exportToFile')[1]!.params).toEqual({ lishID: FILM.id, filePath: 'film.lish', minifyJSON: true, compress: true });
+	expect(server.sent('lishs.exportToFile')[1]!.params).toEqual({ lishID: FILM.id, filePath: 'film.lish.gz', minifyJSON: true, compress: true });
 });
 
 it('lish delete forgets the LISH and keeps its data', async () => {

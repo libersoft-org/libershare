@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { API, DEFAULT_API_URL, productVersion } from '@shared';
-import { APIClient, CONNECT_HINT, redactTokens } from './api-client.ts';
+import { APIClient, CONNECT_HINT, displayURL, redactTokens } from './api-client.ts';
 import { Advised, commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions } from './command.ts';
 import { ENTRIES } from './commands.ts';
 import { clean, json } from './output.ts';
@@ -33,6 +33,18 @@ function address(tool: ToolOptions): { url: string; source: string } {
 }
 
 /** Everything the tool prints about a failure goes through here: a token never reaches the terminal. */
+/**
+ * {@link redact} for the data of an answer. A token of a few characters is left to its `token` field
+ * there: the same characters occur in IDs and paths, and a script could not use those any more.
+ */
+function redactData(text: string, tool: ToolOptions): string {
+	const { url } = address(tool);
+	const long = (token: string | null | undefined): token is string => !!token && token.length >= 8;
+	const fromURL = URL.canParse(url) ? new URL(url).searchParams.get('token') : null;
+	const fromEnv = process.env['LISH_TOKEN'];
+	return redactTokens(text, long(fromURL) ? url : '', long(fromEnv) ? fromEnv : undefined);
+}
+
 function redact(text: string, tool: ToolOptions): string {
 	return redactTokens(text, address(tool).url, process.env['LISH_TOKEN']);
 }
@@ -49,9 +61,9 @@ async function open(tool: ToolOptions): Promise<Connection> {
 		await client.connect();
 	} catch (error) {
 		// The address is named: one from LISH_URL or the default was never typed, so it is not on the screen.
-		throw new Plain(`Failed to connect to ${url}${source === 'LISH_URL' ? ' (from LISH_URL)' : ''}: ${error instanceof Error ? error.message : String(error)}`, CONNECT_HINT);
+		throw new Plain(`Failed to connect to ${displayURL(url)}${source === 'LISH_URL' ? ' (from LISH_URL)' : ''}: ${error instanceof Error ? error.message : String(error)}`, CONNECT_HINT);
 	}
-	return { api: new API(client), client };
+	return { api: new API(client), client, redact: text => redactData(text, tool) };
 }
 
 /** Run a command that answers through an {@link Invocation}; the connection it opened is closed on the way out. */
@@ -73,10 +85,10 @@ async function runCommand(command: Command, path: string, words: readonly string
 		},
 		connect: () => (connection ??= open(tool)),
 		show: (data, text) => {
-			if (tool.json) return console.log(json(data, 2));
+			if (tool.json) return console.log(json(data, 2, text => redactData(text, tool)));
 			const lines = text(data);
 			// What the backend keeps was written by others: a line of text is cleaned here, as JSON is where it is made.
-			console.log((typeof lines === 'string' ? [lines] : lines).map(clean).join('\n'));
+			console.log((typeof lines === 'string' ? [lines] : lines).map(line => redactData(clean(line), tool)).join('\n'));
 		},
 	};
 	try {

@@ -1,3 +1,4 @@
+import { failureText } from '../api-client.ts';
 import type { Command, Group } from '../command.ts';
 
 /**
@@ -43,6 +44,13 @@ function readValue(typed: string): unknown {
 	}
 }
 
+/** What kind of value a setting holds, in a word. */
+function kindOf(value: unknown): string {
+	if (value === null) return 'null';
+	if (Array.isArray(value)) return 'a list';
+	return { number: 'a number', boolean: 'true or false', string: 'text', object: 'a group of settings' }[typeof value as string] ?? typeof value;
+}
+
 const set: Command = {
 	name: 'set',
 	summary: 'Change one setting',
@@ -52,8 +60,28 @@ const set: Command = {
 		const path = invocation.args[0]!;
 		const value = readValue(invocation.args[1]!);
 		const { api } = await invocation.connect();
-		if ((await api.settings.set(path, value)) !== true) throw new Error(`The backend did not save ${path}`);
-		invocation.show({ path, value }, () => `${path} = ${JSON.stringify(value)}`);
+		// The backend stores whatever it is given, under any name.
+		const before = await api.settings.get<unknown>(path);
+		if (before === undefined) throw new Error(`No setting ${path}`);
+		const kind = kindOf(before);
+		if (kind === 'a group of settings') throw new Error(`${path} is a group of settings; change one of them, such as ${path}.${Object.keys(before as object)[0]}`);
+		if (before !== null && kind !== kindOf(value)) throw new Error(`${path} takes ${kind}, not ${kindOf(value)}`);
+		let failure: unknown;
+		try {
+			if ((await api.settings.set(path, value)) !== true) throw new Error(`The backend did not save ${path}`);
+		} catch (error) {
+			failure = error;
+		}
+		// Read back: the backend adjusts some values, and saves network settings before it applies them.
+		const stored = await api.settings.get<unknown>(path).catch(error => {
+			throw failure ?? error;
+		});
+		const line = `${path} = ${JSON.stringify(stored)}`;
+		if (failure !== undefined) {
+			if (JSON.stringify(stored) === JSON.stringify(before)) throw failure;
+			throw new Error(`Saved, but not applied: ${line}: ${failureText(failure)}`);
+		}
+		invocation.show({ path, value: stored }, () => line);
 	},
 };
 

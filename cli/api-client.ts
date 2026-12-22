@@ -346,7 +346,7 @@ export class APIClient {
 			// Response to a request; one that already timed out is not waited for any more.
 			const request = this.take(msg.id);
 			if (!request) return;
-			if (msg.error) request.reject(Object.assign(this.error(msg.error), { code: msg.error, detail: msg.errorDetail }));
+			if (msg.error) request.reject(Object.assign(this.error(msg.error), { code: msg.error, detail: typeof msg.errorDetail === 'string' ? this.redact(msg.errorDetail) : msg.errorDetail }));
 			else request.resolve(msg.result);
 			return;
 		}

@@ -21,9 +21,9 @@ export const call: Command = {
 			if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Refusal('The parameters must be a JSON object, such as \'{"lishID":"..."}\'', 'call');
 			params = parsed as Record<string, unknown>;
 		}
-		const { api } = await invocation.connect();
+		const { api, redact } = await invocation.connect();
 		const answer = await api.call<unknown>(method, params);
 		// An answer without a result is `undefined` here, which JSON has no word for.
-		console.log(json(answer ?? null, 2));
+		console.log(json(answer, 2, redact));
 	},
 };

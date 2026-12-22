@@ -58,6 +58,16 @@ export interface RunOptions {
 	input?: string;
 }
 
+/** What the tool asks about on the way, answered as by a node with nothing to say; a test that cares gives its own answer. */
+const QUIET: Record<string, Answer> = {
+	'events.subscribe': true,
+	'lishs.get': null as never,
+	'settings.get': null as never,
+	'transfer.getActiveTransfers': [],
+	'lishnets.infoAll': [{ networkID: 'joined', name: 'Joined', enabled: true, bootstrapPeers: [] }],
+	'lishnets.parseFromFile': [],
+};
+
 /**
  * A stand-in for the backend: it answers from a table, records what it was asked, and stays
  * silent about a method the table does not hold. Registers its own cleanup with the test runner.
@@ -101,7 +111,7 @@ export function standIn() {
 	beforeEach(() => {
 		requests.length = 0;
 		handshakes.length = 0;
-		answers = {};
+		answers = { ...QUIET };
 		onRequest = () => {};
 	});
 
@@ -126,7 +136,7 @@ export function standIn() {
 		handshakes,
 		/** Set what the server answers; a method left out gets no answer at all. */
 		answer(table: Record<string, Answer>): void {
-			answers = table;
+			answers = { ...QUIET, ...table };
 		},
 		/** Run a function after every request, once its answer was sent. */
 		afterRequest(hook: (request: TestRequest) => void): void {

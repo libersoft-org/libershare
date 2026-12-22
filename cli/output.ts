@@ -1,3 +1,4 @@
+import { writeSync } from 'node:fs';
 import { formatBytes } from '@shared';
 
 /** The characters that steer a terminal (C0, DEL, C1) and those that reorder the text it shows. */
@@ -16,14 +17,45 @@ export function clean(text: string): string {
 	});
 }
 
+/** {@link clean} for text that has lines of its own, such as the content of a file: line breaks and tabs stay. */
+export function cleanLines(text: string): string {
+	return text
+		.split(/(\r?\n|\t)/)
+		.map((part, index) => (index % 2 === 1 ? part : clean(part)))
+		.join('');
+}
+
+/**
+ * Print one line and notice when nobody reads any more: the run then ends, as a program in a pipe
+ * does. `console.log` drops such a line in silence.
+ */
+export function printLine(text: string): void {
+	const bytes = Buffer.from(`${text}\n`);
+	for (let written = 0; written < bytes.length;) {
+		try {
+			written += writeSync(1, bytes, written);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			// A full pipe of a slow reader takes the rest in a moment.
+			if (code === 'EAGAIN') Bun.sleepSync(5);
+			else if (code === 'EPIPE' || code === 'EOF') process.exit(0);
+			else throw error;
+		}
+	}
+}
+
 /**
  * JSON for the terminal. `JSON.stringify` escapes the control characters up to U+001F and leaves
  * the others that steer a terminal or reorder its text as they are; here those become `\u`
  * escapes, which a JSON reader turns back into the same characters.
+ *
+ * @param redact applied to every text in the value, before it is written as JSON: afterwards it could
+ * cut an escape in half or change a number.
  */
-export function json(value: unknown, indent?: number): string {
+export function json(value: unknown, indent?: number, redact?: (text: string) => string): string {
 	// Of the first 32 characters only the line breaks between the lines of the JSON are left to match.
-	return JSON.stringify(value, null, indent).replace(STEERING, character => (character === '\n' ? character : `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`));
+	const replacer = redact && ((_key: string, inner: unknown): unknown => (typeof inner === 'string' ? redact(inner) : inner));
+	return JSON.stringify(value ?? null, replacer, indent).replace(STEERING, character => (character === '\n' ? character : `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`));
 }
 
 /** A table for the terminal: columns padded to their widest cell, no trailing spaces. */

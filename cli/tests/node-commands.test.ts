@@ -54,8 +54,58 @@ it('settings get prints one value, text as it is and the rest as JSON', async ()
 	expect(missing.code).toBe(1);
 });
 
+/** A backend that keeps these settings; `store` is what it makes of a value it is told to save. */
+function keepSettings(settings: Record<string, unknown>, store: (value: unknown) => unknown = value => value, saved: unknown = true): void {
+	server.answer({
+		'settings.get': (params: any) => settings[params.path] as never,
+		'settings.set': (params: any) => {
+			settings[params.path] = store(params.value);
+			return saved as never;
+		},
+	});
+}
+
+it('settings set refuses a name, a kind of value or a group the backend would take without a word', async () => {
+	keepSettings({ 'network.maxUploadSpeed': 0, storage: { downloadPath: '/data' } });
+	const cases = [
+		['network.maxUplodSpeed', '512', 'Error: No setting network.maxUplodSpeed'],
+		['network.maxUploadSpeed', '512KB', 'Error: network.maxUploadSpeed takes a number, not text'],
+		['storage', '/data', 'Error: storage is a group of settings; change one of them, such as storage.downloadPath'],
+	] as const;
+	for (const [path, value, message] of cases) {
+		const { code, err } = await server.run('settings', 'set', path, value);
+		expect(err.trim()).toBe(message);
+		expect(code).toBe(1);
+	}
+	expect(server.sent('settings.set')).toEqual([]);
+});
+
+it('settings set prints what the backend stored, also when it could not apply it', async () => {
+	keepSettings({ 'network.maxMessageSize': 5 }, () => 1000);
+	expect((await server.run('settings', 'set', 'network.maxMessageSize', '10')).out.trim()).toBe('network.maxMessageSize = 1000');
+	keepSettings({ 'network.incomingPort': 9090 }, value => value, new Failure('NETWORK_PORT_IN_USE', '9191'));
+	const { code, err } = await server.run('settings', 'set', 'network.incomingPort', '9191');
+	expect(err.trim()).toBe('Error: Saved, but not applied: network.incomingPort = 9191: NETWORK_PORT_IN_USE: 9191');
+	expect(code).toBe(1);
+});
+
+it('--json keeps the token out of every answer and stays JSON', async () => {
+	const token = 'secret"token-5f3a91';
+	server.answer({ 'lishs.list': { items: [{ id: 'x', errorDetail: `"ws://127.0.0.1/?token=abc" and ${token}` }] } });
+	for (const args of [
+		['call', 'lishs.list'],
+		['lish', 'list', '--json'],
+	]) {
+		const { out } = await server.runWith({ env: { LISH_TOKEN: token } }, ...args);
+		expect(JSON.parse(out).items[0].errorDetail).toBe('"ws://127.0.0.1/?token=***" and ***');
+	}
+	// A short token also occurs in numbers and IDs, which have to stay usable.
+	server.answer({ 'lishs.list': { items: [{ id: 'ab1234cd', totalSize: 1234567 }] } });
+	expect(JSON.parse((await server.runWith({ env: { LISH_TOKEN: '1234' } }, 'call', 'lishs.list')).out)).toEqual({ items: [{ id: 'ab1234cd', totalSize: 1234567 }] });
+});
+
 it('settings set reads the value as JSON, and as text when it is not JSON', async () => {
-	server.answer({ 'settings.set': true });
+	keepSettings({ 'storage.downloadPath': '/data', 'network.maxUploadSpeed': 0, 'network.autoStartSharing': true, 'network.announceAddresses': [], 'ui.name': '' });
 	const { code, out } = await server.run('settings', 'set', 'storage.downloadPath', '/data/finished');
 	await server.run('settings', 'set', 'network.maxUploadSpeed', '100');
 	await server.run('settings', 'set', 'network.autoStartSharing', 'false');
@@ -112,7 +162,7 @@ it('call reports an error of the backend and fails', async () => {
 });
 
 it('settings set takes a negative number as the value, not as an option', async () => {
-	server.answer({ 'settings.set': true });
+	keepSettings({ 'network.maxUploadSpeed': 0 });
 	const { code } = await server.run('settings', 'set', 'network.maxUploadSpeed', '-1');
 	expect(server.sent('settings.set')[0]!.params).toEqual({ path: 'network.maxUploadSpeed', value: -1 });
 	expect(code).toBe(0);

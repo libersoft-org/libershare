@@ -76,8 +76,8 @@ it('network import says when an older backend did not tell whether it applied th
 it('network export has the backend write the network file', async () => {
 	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.exportToFile': { success: true } });
 	const { code, out } = await server.run('network', 'export', '1111', '/nets/lab.lishnet', '--minify', '--compress');
-	expect(server.sent('lishnets.exportToFile')[0]!.params).toEqual({ networkID: LAB.networkID, filePath: '/nets/lab.lishnet', minifyJSON: true, compress: true });
-	expect(out.trim()).toBe('Written: /nets/lab.lishnet');
+	expect(server.sent('lishnets.exportToFile')[0]!.params).toEqual({ networkID: LAB.networkID, filePath: '/nets/lab.lishnet.gz', minifyJSON: true, compress: true });
+	expect(out.trim()).toBe('Written: /nets/lab.lishnet.gz');
 	expect(code).toBe(0);
 });
 
@@ -175,4 +175,14 @@ it('network peers lists the connected peers, of every network or of one', async 
 	expect(server.sent('lishnets.getPeers')[1]!.params).toEqual({ networkID: LAB.networkID });
 	server.answer({ 'lishnets.getPeers': [] });
 	expect((await server.run('network', 'peers')).out.trim()).toBe('No peers connected.');
+});
+
+it('network import leaves a network the node knows as it is unless told to replace it', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.parseFromFile': [LAB], 'lishnets.importFromFile': { stored: true, applied: true, transitioned: true, value: [LAB], items: [] } });
+	const refused = await server.run('network', 'import', 'lab.lishnet', '--disabled');
+	expect(refused.err).toContain(`Error: Nothing imported: the node already knows Lab (${LAB.networkID})`);
+	expect(refused.err).toContain('--overwrite');
+	expect(refused.code).toBe(1);
+	expect(server.sent('lishnets.importFromFile')).toEqual([]);
+	expect((await server.run('network', 'import', 'lab.lishnet', '--disabled', '--overwrite')).code).toBe(0);
 });

@@ -1,4 +1,5 @@
 import { expect, it } from 'bun:test';
+import { join } from 'node:path';
 import { ARCHIVE, BROKEN, FILM, LIST, SETTINGS, TRANSFERS, UNSIGNED_DETAIL } from './samples.ts';
 import { Failure, standIn } from './stand-in.ts';
 
@@ -38,7 +39,7 @@ it('download start adds the LISH and starts downloading it', async () => {
 	const { code, out } = await server.run('download', 'start', '/lish/archive.lish');
 	expect(server.sent('lishs.importFromFile')[0]!.params).toEqual({ filePath: '/lish/archive.lish', downloadPath: '/data/finished', overwrite: false, enableSharing: true, enableDownloading: true, acceptUnverified: false });
 	expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Then moved into:  /data/finished', 'Sharing:          on']);
-	expect(server.sent('events.subscribe')).toHaveLength(0);
+	expect(server.sent('events.subscribe').map(request => request.params)).toEqual([{ events: ['lishs:add'] }]);
 	expect(code).toBe(0);
 });
 
@@ -147,7 +148,8 @@ it('download pause and resume refuse a LISH that is all here', async () => {
 		expect(err.trim()).toBe(`Error: ${FILM.id} is complete; there is no download to ${action}`);
 		expect(code).toBe(1);
 	}
-	expect(server.requests.filter(request => request.method.startsWith('transfer.'))).toHaveLength(0);
+	// Only the backend sees whether the files of a complete LISH are still there, so a resume is asked for.
+	expect(server.requests.filter(request => request.method.startsWith('transfer.')).map(request => request.method)).toEqual(['transfer.enableDownload']);
 });
 
 it('download resume fails when the backend did not resume', async () => {
@@ -343,8 +345,22 @@ it('download watch reports the allocation of disk space', async () => {
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): allocating disk space, 37%', 'Archive (bbbb2222): complete']);
 });
 
+/** The list before and after a further download was switched on. */
+function listThenEnabled(...items: object[]): () => never {
+	let asked = 0;
+	return () => (asked++ === 0 ? LIST : { ...LIST, items: [...LIST.items, ...items], downloadEnabled: [ARCHIVE.id, BROKEN.id, ...items.map(item => (item as { id: string }).id)] }) as never;
+}
+
+it('download watch leaves alone a paused download and data long here that are reported on', async () => {
+	server.answer({ 'lishs.list': LIST });
+	emitAfterList(['transfer.download:progress', { lishID: BROKEN.id, downloadedChunks: 0, totalChunks: 0, peers: 0, bytesPerSecond: 0 }], ['transfer.download:enabled', { lishID: FILM.id }], ['transfer.download:complete', { lishID: ARCHIVE.id }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out.trim()).toBe('Archive (bbbb2222): complete');
+	expect(code).toBe(0);
+});
+
 it('download watch takes in a download that starts while it follows everything', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+	server.answer({ 'events.subscribe': true, 'lishs.list': listThenEnabled() });
 	emitAfterList(['transfer.download:enabled', { lishID: BROKEN.id }], ['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:error', { lishID: BROKEN.id, error: 'DOWNLOAD_ERROR' }]);
 	const { code, out } = await server.run('download', 'watch');
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'bbbb3333: error DOWNLOAD_ERROR']);
@@ -352,7 +368,7 @@ it('download watch takes in a download that starts while it follows everything',
 });
 
 it('download watch takes in a download that reports progress while it follows everything', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+	server.answer({ 'events.subscribe': true, 'lishs.list': listThenEnabled() });
 	emitAfterList(['transfer.download:progress', { lishID: BROKEN.id, downloadedChunks: 1, totalChunks: 2, peers: 1, bytesPerSecond: 0 }], ['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:complete', { lishID: BROKEN.id }]);
 	const { code, out } = await server.run('download', 'watch');
 	expect(out.trimEnd().split('\n')).toEqual(['bbbb3333: 50%, 0 B/s, 1 peer', 'Archive (bbbb2222): complete', 'bbbb3333: complete']);
@@ -520,8 +536,84 @@ it('download watch names a LISH without letting its name steer the terminal', as
 });
 
 it('download watch names a LISH that is not in the list without letting its ID steer the terminal', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+	server.answer({ 'events.subscribe': true, 'lishs.list': listThenEnabled({ ...ARCHIVE, id: 'ab\u001b[2Jcd-new' }) });
 	emitAfterList(['transfer.download:enabled', { lishID: 'ab\u001b[2Jcd-new' }], ['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:error', { lishID: 'ab\u001b[2Jcd-new', error: 'DOWNLOAD_ERROR' }]);
 	const { out } = await server.run('download', 'watch');
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'ab\\x1b[2Jcd: error DOWNLOAD_ERROR']);
 });
+
+it('download start --watch ends with the reason when the backend downloads nothing', async () => {
+	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishs.list': { ...LIST, downloadEnabled: [] }, 'lishnets.infoAll': [] });
+	const { code, out } = await server.run('download', 'start', 'archive.lish', '--watch');
+	expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): not downloading: no network is joined; join one with "libershare-cli network enable" or "libershare-cli network import"');
+	expect(code).toBe(1);
+}, 20_000);
+
+it('download start and resume say that no network is joined', async () => {
+	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishnets.infoAll': [], 'lishs.list': LIST, 'transfer.enableDownload': { success: false } });
+	const started = await server.run('download', 'start', 'archive.lish');
+	expect(started.err).toContain('No network is joined, so nothing is downloaded until one is');
+	expect(started.code).toBe(0);
+	const resumed = await server.run('download', 'resume', ARCHIVE.id);
+	expect(resumed.err).toContain('waits for a network: none is joined');
+	expect(resumed.code).toBe(1);
+});
+
+it('download watch keeps waiting for a download that runs without a word', async () => {
+	server.answer({ 'lishs.list': LIST, 'transfer.getActiveTransfers': TRANSFERS });
+	server.afterRequest(request => {
+		if (request.method === 'lishs.list' && server.sent('lishs.list').length === 1) setTimeout(() => server.emit('transfer.download:complete', { lishID: ARCHIVE.id }), 7_500);
+	});
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trim()).toBe('Archive (bbbb2222): complete');
+	expect(code).toBe(0);
+}, 20_000);
+
+it('download watch does not call data in the temporary directory finished', async () => {
+	const temp = { 'lishs.get': { id: FILM.id, directory: 'C:\\data\\Temp\\Film' }, 'settings.get': 'c:/data/temp/', 'lishs.list': LIST };
+	server.answer(temp);
+	emitAfterList(['lishs:move:status', { lishID: FILM.id, moving: true }]);
+	const left = await server.run('download', 'watch', FILM.id);
+	expect(left.out.trim()).toBe('Film (aaaa1111): complete, but still in the temporary directory');
+	expect(left.code).toBe(1);
+}, 20_000);
+
+it('download start --watch follows every LISH of a file that holds several', async () => {
+	const second = { ...ARCHIVE, id: 'cccc4444-0000-4000-8000-000000000004', name: 'Second' };
+	server.answer({
+		'settings.list': SETTINGS,
+		'lishs.list': { ...LIST, items: [ARCHIVE, second], downloadEnabled: [ARCHIVE.id, second.id] },
+		'lishs.importFromFile': () => {
+			for (const id of [ARCHIVE.id, second.id]) server.emit('lishs:add', { id });
+			return { lishID: second.id, directory: '/data/temp/Second' };
+		},
+	});
+	emitAfterList(['transfer.download:complete', { lishID: second.id }], ['transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' }]);
+	const { code, out } = await server.run('download', 'start', 'both.lishs', '--watch');
+	expect(out).toContain(ARCHIVE.id);
+	expect(out).toContain('Second (cccc4444): complete');
+	expect(out).toContain('Archive (bbbb2222): error DOWNLOAD_ERROR');
+	expect(code).toBe(1);
+});
+
+it.skipIf(process.platform === 'win32')(
+	'download watch ends once nobody reads its output',
+	async () => {
+		server.answer({ 'lishs.list': LIST, 'transfer.getActiveTransfers': TRANSFERS });
+		let chunks = 0;
+		const timer = setInterval(() => server.emit('transfer.download:error', { lishID: 'other', chunks: chunks++ }), 100);
+		const progress = setInterval(() => server.emit('transfer.download:retrying', { lishID: ARCHIVE.id, errorCode: 'IO_ERROR', retryCount: chunks, maxRetries: 3 }), 200);
+		try {
+			const tool = [process.execPath, join(import.meta.dir, '..', 'libershare-cli.ts'), '--url', server.url, 'download', 'watch', ARCHIVE.id].map(word => `'${word}'`).join(' ');
+			const started = performance.now();
+			const proc = Bun.spawn(['sh', '-c', `${tool} | head -n 1`], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+			expect(await new Response(proc.stdout).text()).toContain('retrying after IO_ERROR');
+			await proc.exited;
+			expect(performance.now() - started).toBeLessThan(6_000);
+		} finally {
+			clearInterval(timer);
+			clearInterval(progress);
+		}
+	},
+	20_000
+);

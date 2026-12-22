@@ -1,9 +1,10 @@
+import { Advised } from '../command.ts';
 import type { API, NetworkInfo, NetworkMutationResponse } from '@shared';
 import type { Command, Group } from '../command.ts';
 import { runMakenet } from '../makenet.ts';
 import { matchID } from '../match.ts';
 import { fields, table } from '../output.ts';
-import { PATH_NOTE, mustSucceed } from './lish.ts';
+import { compressedName, PATH_NOTE, mustSucceed } from './lish.ts';
 
 /** What the help of a command says about naming a network. */
 const NETWORK_NOTE = 'A network is named by its ID, or by the start of the ID when no other network begins the same way.';
@@ -58,10 +59,18 @@ const importNetwork: Command = {
 	name: 'import',
 	summary: 'Add the networks of a network file and join them',
 	args: ['<file>'],
-	options: [{ name: '--disabled', summary: 'Add the networks without joining them' }],
+	options: [
+		{ name: '--disabled', summary: 'Add the networks without joining them' },
+		{ name: '--overwrite', summary: 'Replace a network the node already knows, its name, bootstrap peers and state included' },
+	],
 	notes: [PATH_NOTE],
 	run: async invocation => {
 		const { api } = await invocation.connect();
+		if (!invocation.has('--overwrite')) {
+			const [offered, known] = await Promise.all([api.lishnets.parseFromFile(invocation.args[0]!), api.lishnets.infoAll()]);
+			const taken = known.filter(network => offered.some(({ networkID }) => networkID === network.networkID));
+			if (taken.length > 0) throw new Advised(`Nothing imported: the node already knows ${taken.map(network => `${network.name} (${network.networkID})`).join(', ')}`, 'To replace it with what the file holds, repeat the command with --overwrite.');
+		}
 		const response = await api.lishnets.importFromFileDetailed(invocation.args[0]!, !invocation.has('--disabled'));
 		const legacy = 'legacy' in response;
 		const notApplied = new Set(legacy ? [] : (response.items ?? []).filter(item => !item.applied).map(item => item.networkID));
@@ -78,11 +87,11 @@ const exportNetwork: Command = {
 	args: ['<network>', '<file>'],
 	options: [
 		{ name: '--minify', summary: 'Write the JSON without line breaks and indentation' },
-		{ name: '--compress', summary: 'Compress the file with gzip' },
+		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz' },
 	],
 	notes: [NETWORK_NOTE, PATH_NOTE],
 	run: async invocation => {
-		const file = invocation.args[1]!;
+		const file = compressedName(invocation.args[1]!, invocation.has('--compress'));
 		const { api } = await invocation.connect();
 		const network = await findNetwork(api, invocation.args[0]!);
 		const response = await api.lishnets.exportToFile(network.networkID, file, invocation.has('--minify'), invocation.has('--compress'));
