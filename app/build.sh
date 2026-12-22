@@ -598,14 +598,13 @@ docker_inner_build() {
 		fi
 	fi
 
-	bun "$PACKAGES" finish "$BUILD_OS" "$BUILD_ARCH" $_all_expected_formats
 	if [ "$_inner_fail" != "0" ]; then
 		echo "=== Build PARTIAL: OS=$BUILD_OS ARCH=$BUILD_ARCH (some formats failed, total $(elapsed_since $BUILD_TOTAL_START)) ==="
-	else
-		echo "=== Build complete: OS=$BUILD_OS ARCH=$BUILD_ARCH (total $(elapsed_since $BUILD_TOTAL_START)) ==="
+		exit 1
 	fi
+	bun "$PACKAGES" finish "$BUILD_OS" "$BUILD_ARCH" $_all_expected_formats
+	echo "=== Build complete: OS=$BUILD_OS ARCH=$BUILD_ARCH (total $(elapsed_since $BUILD_TOTAL_START)) ==="
 	echo "Output: $OUTPUT_DIR/"
-	if [ "$_inner_fail" != "0" ]; then exit 1; fi
 }
 
 # ─── Docker inner mode ──────────────────────────────────────────────────────
@@ -810,6 +809,7 @@ done
 _build_ok=""
 _build_fail=""
 _build_skip=""
+_build_kept=""
 _build_count=0
 _fail_count=0
 _skip_count=0
@@ -905,10 +905,13 @@ for os in $OS_LIST; do
 			for _fmt in $_expected; do
 				_build_count=$((_build_count + 1))
 				if grep -q "^OK $_fmt$" "$_results_file"; then
-					_build_ok="${_build_ok} ${os}/${target}/${_fmt}"
-				elif grep -q "^SKIP $_fmt$" "$_results_file"; then
-					_build_skip="${_build_skip} ${os}/${target}/${_fmt}"
-					_skip_count=$((_skip_count + 1))
+					# A target is published only as a whole.
+					if [ "$_rc" = 0 ]; then
+						_build_ok="${_build_ok} ${os}/${target}/${_fmt}"
+					else
+						_build_kept="${_build_kept} ${os}/${target}/${_fmt}"
+						_fail_count=$((_fail_count + 1))
+					fi
 				else
 					_build_fail="${_build_fail} ${os}/${target}/${_fmt}"
 					_fail_count=$((_fail_count + 1))
@@ -953,6 +956,13 @@ if [ -n "$_build_fail" ]; then
 	echo "  Failed:"
 	for _f in $_build_fail; do
 		echo "    - $_f"
+	done
+fi
+
+if [ -n "$_build_kept" ]; then
+	echo "  Built but not published, because another step of the same target failed (see .stage-* in the output):"
+	for _k in $_build_kept; do
+		echo "    - $_k"
 	done
 fi
 

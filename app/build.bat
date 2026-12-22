@@ -311,6 +311,7 @@ rem ─── Build tracking ─────────────────
 set "_build_ok="
 set "_build_fail="
 set "_build_skip="
+set "_build_kept="
 set "_build_count=0"
 set "_fail_count=0"
 set "_skip_count=0"
@@ -397,12 +398,13 @@ for %%o in (!OS_LIST!) do (
                         set /a _build_count+=1
                         set "_fmt_status=fail"
                         findstr /b /c:"OK %%f" "!_results_file!" >nul 2>&1 && set "_fmt_status=ok"
-                        findstr /b /c:"SKIP %%f" "!_results_file!" >nul 2>&1 && set "_fmt_status=skip"
+                        rem A target is published only as a whole.
+                        if "!_fmt_status!"=="ok" if not "!_rc!"=="0" set "_fmt_status=kept"
                         if "!_fmt_status!"=="ok" (
                             set "_build_ok=!_build_ok! !_os!/!_target!/%%f"
-                        ) else if "!_fmt_status!"=="skip" (
-                            set "_build_skip=!_build_skip! !_os!/!_target!/%%f"
-                            set /a _skip_count+=1
+                        ) else if "!_fmt_status!"=="kept" (
+                            set "_build_kept=!_build_kept! !_os!/!_target!/%%f"
+                            set /a _fail_count+=1
                         ) else (
                             set "_build_fail=!_build_fail! !_os!/!_target!/%%f"
                             set /a _fail_count+=1
@@ -459,6 +461,11 @@ if not "!_build_ok!"=="" (
 if not "!_build_fail!"=="" (
     echo   Failed:
     for %%f in (!_build_fail!) do echo     - %%f
+)
+
+if not "!_build_kept!"=="" (
+    echo   Built but not published, because another step of the same target failed ^(see .stage-* in the output^):
+    for %%s in (!_build_kept!) do echo     - %%s
 )
 
 if not "!_build_skip!"=="" (
