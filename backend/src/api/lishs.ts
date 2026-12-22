@@ -547,6 +547,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// import from JSON carries the whole text next to the manifests parsed from it.
 		const { downloadPath } = p;
 		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+			// One of several that would be refused later is found now, before the others are added.
+			if (lishs.length > 1 && !each.overwrite) {
+				const taken = lishs.find((lish, index) => dataServer.getNamedPublisher(lish.id) !== undefined || lishs.findIndex(other => other.id === lish.id) !== index);
+				if (taken) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, taken.id);
+			}
 			let lastResponse!: ImportLISHResponse;
 			const lishIDs = new Set<string>();
 			for (const lish of lishs) {
@@ -569,11 +574,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// hold something else by the time the answer comes.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		for (const lish of lishs) validateLISHStructure(lish, maxChunkSize);
-		// One that would be refused later is found now, before the others are added.
-		if (!opts.overwrite) {
-			const taken = lishs.find((lish, index) => dataServer.getNamedPublisher(lish.id) !== undefined || lishs.findIndex(other => other.id === lish.id) !== index);
-			if (taken) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, taken.id);
-		}
 		return admission.admitAll(lishs, opts.acceptUnverified === true, () => importAll({ ...opts, acceptUnverified: true }));
 	}
 
