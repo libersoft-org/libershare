@@ -56,8 +56,8 @@ const show: Command = {
 };
 
 /**
- * Add the networks of a file the node does not know, each in one step of the backend: a network
- * that another client adds at the same moment is left as it is.
+ * Add the networks of a file the node does not know, each stored and joined in one step of the
+ * backend: a network that another client adds or replaces at the same moment is left as it is.
  *
  * @returns the answer an import gives, and the networks that were there first.
  */
@@ -70,15 +70,15 @@ async function addUnknown(api: API, path: string, join: boolean): Promise<{ resp
 	const taken: { name: string; networkID: string }[] = [];
 	let legacy = false;
 	for (const network of new Map(offered.map(network => [network.networkID, network])).values()) {
-		if (!(await api.lishnets.addIfNotExistsDetailed(network)).value) {
+		const config: LISHNetworkConfig = { ...network, enabled: join };
+		const added = await api.lishnets.addDetailed(config);
+		if (!added.value) {
 			taken.push(network);
 			continue;
 		}
-		value.push({ ...network, enabled: join });
-		// Added without joining it, which is a request of its own.
-		const joined = join ? await api.lishnets.setEnabled(network.networkID, true) : { applied: true, transitioned: false };
-		if (joined.applied === undefined) legacy = true;
-		items.push({ networkID: network.networkID, stored: true, applied: joined.applied === true, transitioned: joined.transitioned === true, value: null });
+		value.push(config);
+		if ('legacy' in added) legacy = true;
+		else items.push({ networkID: network.networkID, stored: true, applied: added.applied, transitioned: added.transitioned, value: null });
 	}
 	return { response: legacy ? { legacy, value } : { stored: true, applied: items.every(item => item.applied), transitioned: items.some(item => item.transitioned), value, items }, taken };
 }
