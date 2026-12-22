@@ -741,9 +741,9 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 it('cli: sends no import that waited for the end of a timed-out one when Ctrl+C is typed', async () => {
 	onRequest = (ws, request) => {
 		if (request.method === 'lishs.create') return;
-		answer(ws, request, true);
 		// The server confirms the end of the timed-out creation only once the console is being left.
 		if (sent('lishs.stopCreate').length === 2) ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+		answer(ws, request, true);
 	};
 	const cli = start(CLI, ['--url', url, '--timeout-ms', '1500']);
 	cli.send(`datasets.import ${input}\ndatasets.import ${join(fixture, 'second')}`);
