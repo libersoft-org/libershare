@@ -772,6 +772,16 @@ for _requested in $FORMAT_LIST; do
 	done
 	[ "$_supported" = 1 ] || { echo "Unsupported format: $_requested" >&2; exit 1; }
 done
+# An OS that none of the requested formats belongs to has nothing to package, so do not compile it.
+_os_with_formats=""
+for _os in $OS_LIST; do
+	if [ -n "$(resolve_formats_for_os "$_os" "$FORMAT_LIST")" ]; then
+		_os_with_formats="$_os_with_formats $_os"
+	else
+		echo "Skipping $_os: no requested format is for this OS"
+	fi
+done
+OS_LIST="$_os_with_formats"
 # Note: target 'all' is expanded per-OS in the build loop
 
 # Check Docker availability (needed for non-macOS builds)

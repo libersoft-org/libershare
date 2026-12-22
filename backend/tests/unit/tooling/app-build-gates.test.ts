@@ -154,6 +154,32 @@ it('keeps the same macOS app for DMG, ZIP and updater and excludes bundler scrip
 	}
 });
 
+it('builds only the systems that a requested format belongs to', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'lish-app-systems-')));
+	roots.push(root);
+	for (const dir of ['app/scripts', 'shared/src', 'bin', 'home']) mkdirSync(join(root, dir), { recursive: true });
+	for (const name of ['build.sh', 'build-steps.sh', 'build-packages.sh', 'Dockerfile', 'scripts/package-output.ts']) copyFileSync(join(repo, 'app', name), join(root, 'app', name));
+	writeFileSync(join(root, 'shared/src/product.json'), '{"name":"Demo","version":"0.0.1"}');
+	const log = join(root, 'docker-log').replaceAll('\\', '/');
+	for (const [name, body] of [
+		['docker', `[ "$1" != run ] || printf '%s\\n' "$*" >> '${log}'`],
+		['id', 'echo 0'],
+		['uname', 'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac'],
+	] as const) {
+		writeFileSync(join(root, 'bin', name), `#!/bin/sh\n${body}\n`);
+		chmodSync(join(root, 'bin', name), 0o755);
+	}
+	const env = { ...process.env, HOME: join(root, 'home').replaceAll('\\', '/'), PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
+	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), '--target', 'x86_64', '--format', 'deb'], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
+	const output = result.stdout.toString() + result.stderr.toString();
+	expect(existsSync(log), output).toBe(true);
+	const runs = readFileSync(log, 'utf8').trim().split('\n');
+	expect(runs.length, output).toBe(1);
+	expect(runs[0]).toContain('--inner-os linux --inner-arch x86_64');
+	expect(output).toContain('Skipping windows');
+	expect(output).toContain('Skipping macos');
+});
+
 it('rejects a missing DMG even when Cargo reports success', () => {
 	const result = build('missing', ['dmg', 'zip']);
 	expect(result.code).not.toBe(0);
