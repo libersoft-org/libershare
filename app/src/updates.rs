@@ -304,7 +304,7 @@ async fn download(app: &AppHandle, offer: Offer, id: &str) -> Result<manifest::V
 	let updates = app.state::<Updates>();
 	let mut last = Instant::now();
 	let data = manifest::bounded_get(
-		&offer.update.download_url, manifest::PACKAGE_LIMIT, Duration::from_secs(900),
+		&offer.update.download_url, manifest::PACKAGE_LIMIT, None,
 		|received, total| {
 			if last.elapsed() < Duration::from_millis(150) && Some(received as u64) != total {
 				return;

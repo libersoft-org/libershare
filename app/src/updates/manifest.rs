@@ -9,6 +9,8 @@ use super::{Failure, Policy};
 
 pub const METADATA_LIMIT: usize = 256 * 1024;
 pub const PACKAGE_LIMIT: usize = 512 * 1024 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -104,7 +106,7 @@ pub struct Candidate {
 }
 
 pub async fn check(app: &AppHandle, policy: &Policy) -> Result<Candidate, Failure> {
-	let body = bounded_get(&policy.endpoint, METADATA_LIMIT, Duration::from_secs(15), |_, _| {}).await?;
+	let body = bounded_get(&policy.endpoint, METADATA_LIMIT, Some(Duration::from_secs(15)), |_, _| {}).await?;
 	select(app, policy, &body)
 }
 
@@ -141,27 +143,36 @@ fn validate(doc: &Value) -> Result<Version, Failure> {
 	doc["version"].as_str().and_then(stable).ok_or(Failure::Invalid)
 }
 
-pub async fn bounded_get(
-	url: &Url,
-	limit: usize,
-	timeout: Duration,
-	progress: impl FnMut(usize, Option<u64>),
-) -> Result<Vec<u8>, Failure> {
-	if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-		return Err(Failure::Invalid);
-	}
+fn client(idle: Duration) -> Result<reqwest::ClientBuilder, Failure> {
 	if rustls::crypto::CryptoProvider::get_default().is_none() {
 		// Use the updater plugin's provider when it has not built its client yet.
 		#[allow(deprecated)]
 		let _ = rustls::crypto::ring::default_provider().install_default();
 		rustls::crypto::CryptoProvider::get_default().ok_or(Failure::Network)?;
 	}
-	let client = reqwest::Client::builder()
+	Ok(reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT).read_timeout(idle))
+}
+
+/// Without a total timeout, the transfer may take as long as data keeps arriving.
+pub async fn bounded_get(
+	url: &Url,
+	limit: usize,
+	timeout: Option<Duration>,
+	progress: impl FnMut(usize, Option<u64>),
+) -> Result<Vec<u8>, Failure> {
+	if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+		return Err(Failure::Invalid);
+	}
+	let client = client(IDLE_TIMEOUT)?
 		.https_only(true)
 		.redirect(reqwest::redirect::Policy::limited(5))
 		.build()
 		.map_err(|_| Failure::Network)?;
-	let response = client.get(url.clone()).timeout(timeout).send().await.map_err(|_| Failure::Network)?;
+	let mut request = client.get(url.clone());
+	if let Some(timeout) = timeout {
+		request = request.timeout(timeout);
+	}
+	let response = request.send().await.map_err(|_| Failure::Network)?;
 	read_body(response, limit, progress).await
 }
 
@@ -275,7 +286,7 @@ mod tests {
 
 		tauri::async_runtime::block_on(async {
 			let url = Url::parse("http://example.invalid/latest.json").unwrap();
-			assert_eq!(bounded_get(&url, 16, Duration::from_secs(1), |_, _| {}).await, Err(Failure::Invalid));
+			assert_eq!(bounded_get(&url, 16, Some(Duration::from_secs(1)), |_, _| {}).await, Err(Failure::Invalid));
 
 			let response = Response::new("abcd").into();
 			assert_eq!(read_body(response, 3, |_, _| panic!("over limit")).await, Err(Failure::Invalid));
@@ -293,6 +304,40 @@ mod tests {
 			let read = read_body(response, 3, |_, _| handle.abort());
 			assert!(Abortable::new(read, reg).await.is_err());
 		});
+	}
+
+	#[test]
+	fn a_slow_download_finishes_and_a_stalled_one_is_given_up() {
+		use std::io::{Read, Write};
+
+		let idle = Duration::from_millis(1500);
+		let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+		let url = format!("http://{}/package", listener.local_addr().unwrap());
+		let server = std::thread::spawn(move || {
+			for stall in [false, true] {
+				let (mut peer, _) = listener.accept().unwrap();
+				let _ = peer.read(&mut [0; 4096]).unwrap();
+				peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n").unwrap();
+				for _ in 0..if stall { 1 } else { 6 } {
+					std::thread::sleep(Duration::from_millis(400));
+					peer.write_all(b"x").unwrap();
+				}
+				if stall {
+					// Keep the connection open until the client leaves.
+					let _ = peer.read(&mut [0; 1]);
+				}
+			}
+		});
+		tauri::async_runtime::block_on(async {
+			let client = client(idle).unwrap().no_proxy().build().unwrap();
+			let started = std::time::Instant::now();
+			let response = client.get(&url).send().await.unwrap();
+			assert_eq!(read_body(response, 6, |_, _| {}).await, Ok(b"xxxxxx".to_vec()));
+			assert!(started.elapsed() > idle);
+			let response = client.get(&url).send().await.unwrap();
+			assert_eq!(read_body(response, 6, |_, _| {}).await, Err(Failure::Network));
+		});
+		server.join().unwrap();
 	}
 
 	// The manual build supplies two signed feeds. Exercise the real plugin without
