@@ -50,17 +50,17 @@ it('refuses the start of an ID that several networks share, and fails for one th
 
 it('network import has the backend read the file and joins the networks it holds', async () => {
 	server.answer({ 'lishnets.importFromFile': { stored: true, applied: true, transitioned: true, value: [LAB, HOME], items: [{ networkID: LAB.networkID, stored: true, applied: true, transitioned: true, value: null }] } });
-	const { code, out } = await server.run('network', 'import', '/nets/lab.lishnet');
+	const { code, out } = await server.run('network', 'import', '/nets/lab.lishnet', '--overwrite');
 	expect(server.sent('lishnets.importFromFile')[0]!.params).toEqual({ path: '/nets/lab.lishnet', enabled: true, detailed: true });
 	expect(out.trimEnd().split('\n')).toEqual([`Imported: Lab (${LAB.networkID})`, `Imported: Home (${HOME.networkID})`]);
 	expect(code).toBe(0);
-	await server.run('network', 'import', 'lab.lishnet', '--disabled');
+	await server.run('network', 'import', 'lab.lishnet', '--disabled', '--overwrite');
 	expect(server.sent('lishnets.importFromFile')[1]!.params).toEqual({ path: 'lab.lishnet', enabled: false, detailed: true });
 });
 
 it('network import fails when the running node did not apply a network', async () => {
 	server.answer({ 'lishnets.importFromFile': { stored: true, applied: false, transitioned: false, value: [LAB, HOME], items: [{ networkID: HOME.networkID, stored: true, applied: false, transitioned: false, value: null }] } });
-	const { code, out, err } = await server.run('network', 'import', 'lab.lishnet');
+	const { code, out, err } = await server.run('network', 'import', 'lab.lishnet', '--overwrite');
 	expect(out.trim()).toBe(`Imported: Lab (${LAB.networkID})`);
 	expect(err.trim()).toBe(`Error: Saved, but the running node has not applied it yet: Home (${HOME.networkID})`);
 	expect(code).toBe(1);
@@ -68,7 +68,7 @@ it('network import fails when the running node did not apply a network', async (
 
 it('network import says when an older backend did not tell whether it applied the networks', async () => {
 	server.answer({ 'lishnets.importFromFile': [LAB] });
-	const { code, out } = await server.run('network', 'import', 'lab.lishnet');
+	const { code, out } = await server.run('network', 'import', 'lab.lishnet', '--overwrite');
 	expect(out.trim()).toBe(`Imported: Lab (${LAB.networkID}); the backend did not report whether the running node applied it`);
 	expect(code).toBe(0);
 });
@@ -93,9 +93,9 @@ it('network import writes out the control characters of the names in the file', 
 	const hostile = { ...LAB, name: 'La\u001b[2Jb\nError: forged' };
 	const answer = (applied: boolean): unknown => ({ stored: true, applied, transitioned: applied, value: [hostile], items: [{ networkID: LAB.networkID, stored: true, applied, transitioned: applied, value: null }] });
 	server.answer({ 'lishnets.importFromFile': answer(true) });
-	expect((await server.run('network', 'import', 'lab.lishnet')).out.trim()).toBe(`Imported: La\\x1b[2Jb\\x0aError: forged (${LAB.networkID})`);
+	expect((await server.run('network', 'import', 'lab.lishnet', '--overwrite')).out.trim()).toBe(`Imported: La\\x1b[2Jb\\x0aError: forged (${LAB.networkID})`);
 	server.answer({ 'lishnets.importFromFile': answer(false) });
-	expect((await server.run('network', 'import', 'lab.lishnet')).err.trim()).toBe(`Error: Saved, but the running node has not applied it yet: La\\x1b[2Jb\\x0aError: forged (${LAB.networkID})`);
+	expect((await server.run('network', 'import', 'lab.lishnet', '--overwrite')).err.trim()).toBe(`Error: Saved, but the running node has not applied it yet: La\\x1b[2Jb\\x0aError: forged (${LAB.networkID})`);
 });
 
 it('network enable and disable ask the backend and report what it applied', async () => {
@@ -185,4 +185,39 @@ it('network import leaves a network the node knows as it is unless told to repla
 	expect(refused.code).toBe(1);
 	expect(server.sent('lishnets.importFromFile')).toEqual([]);
 	expect((await server.run('network', 'import', 'lab.lishnet', '--disabled', '--overwrite')).code).toBe(0);
+});
+
+const { networkID, name, description, bootstrapPeers, created } = LAB;
+const OFFERED = { networkID, name, description, bootstrapPeers, created };
+const ADDED = { stored: true, applied: true, transitioned: false, value: true };
+
+it('network import adds a new network without writing over it and then joins it', async () => {
+	server.answer({ 'lishnets.infoAll': [HOME], 'lishnets.parseFromFile': [OFFERED], 'lishnets.addIfNotExists': ADDED, 'lishnets.setEnabled': APPLIED });
+	const { code, out } = await server.run('network', 'import', '/nets/lab.lishnet');
+	expect(server.sent('lishnets.parseFromFile')[0]!.params).toEqual({ path: '/nets/lab.lishnet' });
+	expect(server.sent('lishnets.addIfNotExists').map(request => request.params)).toEqual([{ network: OFFERED, detailed: true }]);
+	expect(server.sent('lishnets.setEnabled').map(request => request.params)).toEqual([{ networkID, enabled: true }]);
+	expect(server.sent('lishnets.importFromFile')).toEqual([]);
+	expect(out.trim()).toBe(`Imported: Lab (${networkID})`);
+	expect(code).toBe(0);
+	expect((await server.run('network', 'import', 'lab.lishnet', '--disabled')).code).toBe(0);
+	expect(server.sent('lishnets.setEnabled').length).toBe(1);
+});
+
+it('network import leaves alone a network that another client adds at the same moment', async () => {
+	const other = { ...OFFERED, networkID: HOME.networkID, name: 'Home' };
+	server.answer({ 'lishnets.infoAll': [], 'lishnets.parseFromFile': [OFFERED, other], 'lishnets.addIfNotExists': (params: Record<string, unknown>) => ((params['network'] as typeof OFFERED).networkID === networkID ? { ...ADDED, stored: false, applied: false, value: false } : ADDED), 'lishnets.setEnabled': APPLIED });
+	const { code, out, err } = await server.run('network', 'import', 'lab.lishnet');
+	expect(server.sent('lishnets.setEnabled').map(request => request.params['networkID'])).toEqual([HOME.networkID]);
+	expect(out.trim()).toBe(`Imported: Home (${HOME.networkID})`);
+	expect(err).toContain(`Not imported, as the node has just been told of it by someone else: Lab (${networkID})`);
+	expect(err).toContain('--overwrite');
+	expect(code).toBe(1);
+});
+
+it('network import says which added network the running node did not join', async () => {
+	server.answer({ 'lishnets.infoAll': [], 'lishnets.parseFromFile': [OFFERED], 'lishnets.addIfNotExists': ADDED, 'lishnets.setEnabled': { ...APPLIED, applied: false, transitioned: false } });
+	const { code, err } = await server.run('network', 'import', 'lab.lishnet');
+	expect(err.trim()).toBe(`Error: Saved, but the running node has not applied it yet: Lab (${networkID})`);
+	expect(code).toBe(1);
 });

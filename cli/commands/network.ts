@@ -1,5 +1,5 @@
 import { Advised } from '../command.ts';
-import type { API, NetworkInfo, NetworkMutationResponse } from '@shared';
+import type { API, LISHNetworkConfig, NetworkInfo, NetworkMutationOutcome, NetworkMutationResponse } from '@shared';
 import type { Command, Group } from '../command.ts';
 import { runMakenet } from '../makenet.ts';
 import { matchID } from '../match.ts';
@@ -55,6 +55,38 @@ const show: Command = {
 	},
 };
 
+/**
+ * Add the networks of a file the node does not know, each in one step of the backend: a network
+ * that another client adds at the same moment is left as it is.
+ *
+ * @returns the answer an import gives, and the networks that were there first.
+ */
+async function addUnknown(api: API, path: string, join: boolean): Promise<{ response: NetworkMutationResponse<LISHNetworkConfig[]>; taken: { name: string; networkID: string }[] }> {
+	const [offered, known] = await Promise.all([api.lishnets.parseFromFile(path), api.lishnets.infoAll()]);
+	const already = known.filter(network => offered.some(({ networkID }) => networkID === network.networkID));
+	if (already.length > 0) throw new Advised(`Nothing imported: the node already knows ${already.map(named).join(', ')}`, OVERWRITE_ADVICE);
+	const value: LISHNetworkConfig[] = [];
+	const items: NonNullable<NetworkMutationOutcome<unknown>['items']> = [];
+	const taken: { name: string; networkID: string }[] = [];
+	let legacy = false;
+	for (const network of new Map(offered.map(network => [network.networkID, network])).values()) {
+		if (!(await api.lishnets.addIfNotExistsDetailed(network)).value) {
+			taken.push(network);
+			continue;
+		}
+		value.push({ ...network, enabled: join });
+		// Added without joining it, which is a request of its own.
+		const joined = join ? await api.lishnets.setEnabled(network.networkID, true) : { applied: true, transitioned: false };
+		if (joined.applied === undefined) legacy = true;
+		items.push({ networkID: network.networkID, stored: true, applied: joined.applied === true, transitioned: joined.transitioned === true, value: null });
+	}
+	return { response: legacy ? { legacy, value } : { stored: true, applied: items.every(item => item.applied), transitioned: items.some(item => item.transitioned), value, items }, taken };
+}
+
+const named = (network: { name: string; networkID: string }): string => `${network.name} (${network.networkID})`;
+
+const OVERWRITE_ADVICE = 'To replace it with what the file holds, repeat the command with --overwrite.';
+
 const importNetwork: Command = {
 	name: 'import',
 	summary: 'Add the networks of a network file and join them',
@@ -66,18 +98,16 @@ const importNetwork: Command = {
 	notes: [PATH_NOTE],
 	run: async invocation => {
 		const { api } = await invocation.connect();
-		if (!invocation.has('--overwrite')) {
-			const [offered, known] = await Promise.all([api.lishnets.parseFromFile(invocation.args[0]!), api.lishnets.infoAll()]);
-			const taken = known.filter(network => offered.some(({ networkID }) => networkID === network.networkID));
-			if (taken.length > 0) throw new Advised(`Nothing imported: the node already knows ${taken.map(network => `${network.name} (${network.networkID})`).join(', ')}`, 'To replace it with what the file holds, repeat the command with --overwrite.');
-		}
-		const response = await api.lishnets.importFromFileDetailed(invocation.args[0]!, !invocation.has('--disabled'));
+		const file = invocation.args[0]!;
+		const join = !invocation.has('--disabled');
+		const { response, taken } = invocation.has('--overwrite') ? { response: await api.lishnets.importFromFileDetailed(file, join), taken: [] } : await addUnknown(api, file, join);
 		const legacy = 'legacy' in response;
 		const notApplied = new Set(legacy ? [] : (response.items ?? []).filter(item => !item.applied).map(item => item.networkID));
-		const named = (network: { name: string; networkID: string }): string => `${network.name} (${network.networkID})`;
 		invocation.show(response, () => response.value.filter(network => !notApplied.has(network.networkID)).map(network => `Imported: ${named(network)}${legacy ? '; the backend did not report whether the running node applied it' : ''}`));
 		const waiting = response.value.filter(network => notApplied.has(network.networkID));
-		if (waiting.length > 0) throw new Error(`Saved, but the running node has not applied it yet: ${waiting.map(named).join(', ')}`);
+		const unapplied = waiting.length > 0 ? `Saved, but the running node has not applied it yet: ${waiting.map(named).join(', ')}` : '';
+		if (taken.length > 0) throw new Advised([unapplied, `Not imported, as the node has just been told of it by someone else: ${taken.map(named).join(', ')}`].filter(Boolean).join('. '), OVERWRITE_ADVICE);
+		if (unapplied) throw new Error(unapplied);
 	},
 };
 
