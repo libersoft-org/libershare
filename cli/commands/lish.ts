@@ -168,6 +168,13 @@ export interface Added extends ImportLISHResponse {
 	sharing: boolean;
 }
 
+/** The LISHs of a source among those added meanwhile: another client may have been adding its own. */
+async function ofSource(api: API, source: string, isURL: boolean, lishIDs: readonly string[]): Promise<string[]> {
+	if (lishIDs.length <= 1) return [...lishIDs];
+	const offered = await (isURL ? api.lishs.parseFromURL(source) : api.lishs.parseFromFile(source)).catch(() => []);
+	return lishIDs.filter(lishID => offered.some(({ id }) => id === lishID));
+}
+
 /**
  * Have the backend add what a LISH file or an address holds. A LISH that is not verified is
  * added only when the command line says so; otherwise the backend is told to let it go.
@@ -197,9 +204,11 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 	api.on('lishs:add', onAdd);
 	await api.subscribe('lishs:add');
 	try {
-		const added = /^https?:\/\//i.test(source) ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
+		const isURL = /^https?:\/\//i.test(source);
+		const added = isURL ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
 		if (!added) throw new Error(`Nothing was added: ${source} holds no LISH`);
-		return { ...added, lishIDs: lishIDs.includes(added.lishID) ? lishIDs : [added.lishID], downloadPath: directory, sharing };
+		const own = await ofSource(api, source, isURL, lishIDs);
+		return { ...added, lishIDs: own.includes(added.lishID) ? own : [added.lishID], downloadPath: directory, sharing };
 	} catch (error) {
 		const unverified = unverifiedLISHFromError(error);
 		if (!unverified) throw error;

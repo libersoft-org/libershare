@@ -1,4 +1,4 @@
-import type { ILISHListResult, ILISHSummary } from '@shared';
+import { productName, type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
 import { ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
@@ -86,8 +86,8 @@ function labelOf(lish: Pick<ILISHSummary, 'id' | 'name'>): string {
 }
 
 /** Say that a LISH has all its data, the way a report of the backend about it is said. */
-function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, asJSON: boolean): void {
-	printLine(asJSON ? json({ event: 'transfer.download:complete', data: { lishID: lish.id } }) : `${labelOf(lish)}: complete`);
+function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, asJSON: boolean, { redact }: Connection): void {
+	printLine(asJSON ? json({ event: 'transfer.download:complete', data: { lishID: lish.id } }, undefined, redact) : redact(`${labelOf(lish)}: complete`));
 }
 
 /**
@@ -104,16 +104,26 @@ function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'e
 
 /** A directory in one spelling, so that two can be compared: the backend may run on another system. */
 function samePlace(directory: string): string {
-	const plain = directory.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '');
+	const parts: string[] = [];
+	for (const part of directory.replace(/\\/g, '/').split('/')) {
+		if (part === '..' && parts.length > 0) parts.pop();
+		else if (part !== '' && part !== '.' && part !== '..') parts.push(part);
+	}
+	const plain = `${/^[\\/]/.test(directory) ? '/' : ''}${parts.join('/')}`;
 	return /^[A-Za-z]:/.test(plain) ? plain.toLowerCase() : plain;
 }
 
 /** Whether the data of a LISH is still in the temporary directory of the backend, from where a finished download is moved. */
 async function isInTemp({ api }: Connection, lishID: string): Promise<boolean> {
 	const [detail, temp] = await Promise.all([api.lishs.get(lishID), api.settings.get<unknown>('storage.tempPath')]);
-	if (!detail?.directory || typeof temp !== 'string') return false;
-	const base = temp.startsWith('~') ? `${(await api.fs.info()).home}${temp.slice(1)}` : temp;
-	return samePlace(detail.directory).startsWith(`${samePlace(base)}/`);
+	if (!detail?.directory) return false;
+	const set = typeof temp === 'string' ? temp : `~/${productName}/temp/`;
+	const base = samePlace(set.startsWith('~') ? `${(await api.fs.info()).home}${set.slice(1)}` : set);
+	const directory = samePlace(detail.directory);
+	if (/^(\/|[A-Za-z]:)/.test(base)) return directory.startsWith(`${base}/`);
+	// A relative one starts in the working directory of the backend, which the backend does not tell.
+	// Every download lies right in the temporary directory, so the end of the path has to do.
+	return base !== '' && `/${directory.slice(0, directory.lastIndexOf('/'))}`.endsWith(`/${base}`);
 }
 
 /** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. */
@@ -228,7 +238,7 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 			if (lish && isComplete(lish) && !(await isInTemp(connection, lishID))) {
 				if (tellKeptError(lish, asJSON, connection)) end(lishID, false);
 				else {
-					tellComplete(lish, asJSON);
+					tellComplete(lish, asJSON, connection);
 					end(lishID, true);
 				}
 				continue;
@@ -267,12 +277,20 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 		let complete: boolean | undefined;
 		if (kind === 'complete' || kind === 'enabled') {
 			const now = await api.lishs.list();
+			if (!now.items.some(lish => lish.id === lishID)) {
+				// Complete, and deleted right after. Its report may still be on the way, or have come before the run subscribed.
+				if (reports.has(lishID, [REMOVE_EVENT])) continue;
+				if (asJSON) printLine(json({ event: 'stopped', data: { lishID, reason: 'deleted' } }, undefined, redact));
+				else tell(lishID, 'stopped', 'deleted');
+				end(lishID, false);
+				continue;
+			}
 			// Enabled with every chunk here: the backend checked data it already had and downloads
 			// nothing, so it never reports this download as complete.
 			const whole = kind === 'enabled' ? now.items.find(lish => lish.id === lishID && isComplete(lish)) : undefined;
 			// Whole but in the temporary directory, it is about to be moved, or stays there: the check of the state tells.
 			if (whole && !now.moving.includes(lishID) && !reports.has(lishID, MOVE_EVENTS) && (await isInTemp(connection, lishID))) continue;
-			if (whole) tellComplete(whole, asJSON);
+			if (whole) tellComplete(whole, asJSON, connection);
 			if (kind === 'complete' || whole) {
 				// The backend starts the move before it reads another request. So once it has answered,
 				// a move either shows in its list or has reported its end, which then waits to be read.
@@ -319,7 +337,7 @@ const start: Command = {
 		// What is already here needs no download: the backend found the data in place.
 		if (lish && !reports.has(lish.id) && (await isSettled(connection, lish, list))) {
 			if (tellKeptError(lish, invocation.json, connection)) return 1;
-			tellComplete(lish, invocation.json);
+			tellComplete(lish, invocation.json, connection);
 			return 0;
 		}
 		return await follow(connection, reports, list, added.lishIDs, invocation.json);
@@ -381,7 +399,7 @@ const watch: Command = {
 	name: 'watch',
 	summary: 'Report downloads until they end: one LISH, or everything that downloads',
 	args: ['[lish]'],
-	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused, or its data could not be moved there.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON.', LISH_NOTE],
+	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused or deleted, its data could not be moved there, or the backend does not download it, as when no network is joined.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON; the reason of a download that stopped without a report has the event "stopped".', LISH_NOTE],
 	run: async invocation => {
 		const connection = await invocation.connect();
 		const reports = await listen(connection);
@@ -391,7 +409,7 @@ const watch: Command = {
 		if (isComplete(lish)) {
 			const settled = await isSettled(connection, lish, list);
 			if (!list.moving.includes(lish.id) && tellKeptError(lish, invocation.json, connection)) return 1;
-			if (settled || list.moving.includes(lish.id)) tellComplete(lish, invocation.json);
+			if (settled || list.moving.includes(lish.id)) tellComplete(lish, invocation.json, connection);
 			if (settled) return 0;
 		} else if (!list.downloadEnabled.includes(lish.id) && !reports.has(lish.id)) throw new Error(`${lish.id} is paused; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
 		return await follow(connection, reports, list, [lish.id], invocation.json);

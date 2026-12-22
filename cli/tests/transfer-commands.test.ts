@@ -583,6 +583,7 @@ it('download start --watch follows every LISH of a file that holds several', asy
 	server.answer({
 		'settings.list': SETTINGS,
 		'lishs.list': { ...LIST, items: [ARCHIVE, second], downloadEnabled: [ARCHIVE.id, second.id] },
+		'lishs.parseFromFile': [{ id: ARCHIVE.id }, { id: second.id }],
 		'lishs.importFromFile': () => {
 			for (const id of [ARCHIVE.id, second.id]) server.emit('lishs:add', { id });
 			return { lishID: second.id, directory: '/data/temp/Second' };
@@ -617,3 +618,70 @@ it.skipIf(process.platform === 'win32')(
 	},
 	20_000
 );
+
+it('download start follows only the LISHs of its own source when another client adds one meanwhile', async () => {
+	server.answer({
+		'settings.list': SETTINGS,
+		'lishs.parseFromFile': [{ id: ARCHIVE.id }, { id: BROKEN.id }],
+		'lishs.importFromFile': () => {
+			for (const id of [ARCHIVE.id, FILM.id, BROKEN.id]) server.emit('lishs:add', { id });
+			return { lishID: BROKEN.id, directory: '/data/temp/Broken' };
+		},
+	});
+	const several = await server.run('download', 'start', 'two.lish', '--json');
+	expect(JSON.parse(several.out).lishIDs).toEqual([ARCHIVE.id, BROKEN.id]);
+	server.answer({
+		'settings.list': SETTINGS,
+		'lishs.parseFromFile': new Failure('IO_NOT_FOUND', 'gone meanwhile'),
+		'lishs.importFromFile': () => {
+			for (const id of [ARCHIVE.id, FILM.id]) server.emit('lishs:add', { id });
+			return { lishID: ARCHIVE.id, directory: '/data/temp/Archive' };
+		},
+	});
+	const unreadable = await server.run('download', 'start', 'one.lish', '--json');
+	expect(JSON.parse(unreadable.out).lishIDs).toEqual([ARCHIVE.id]);
+});
+
+it('download watch fails for a LISH that is deleted right after its download is complete', async () => {
+	for (const extra of [[], ['--json']]) {
+		let lists = 0;
+		server.answer({ 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, items: [FILM] }) });
+		emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }]);
+		const { code, out } = await server.run('download', 'watch', ARCHIVE.id, ...extra);
+		const last = out.trimEnd().split('\n').at(-1)!;
+		if (extra.length > 0) expect(JSON.parse(last)).toEqual({ event: 'stopped', data: { lishID: ARCHIVE.id, reason: 'deleted' } });
+		else expect(last).toBe('Archive (bbbb2222): deleted');
+		expect(code).toBe(1);
+	}
+});
+
+it('download watch keeps the token out of the name of a complete LISH', async () => {
+	const token = 'secret-token-5f3a91';
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...FILM, name: `copy of ${token}` }] } });
+	const { code, out } = await server.runWith({ env: { LISH_TOKEN: token } }, 'download', 'watch', FILM.id);
+	expect(out).toContain('complete');
+	expect(out).not.toContain(token);
+	expect(code).toBe(0);
+});
+
+for (const [temp, directory] of [
+	['/data/x/../temp', '/data/temp/Film'],
+	['/data/./temp/', '/data/temp/Film'],
+	['D:\\data\\x\\..\\temp', 'd:\\data\\temp\\Film'],
+	['data/temp', '/srv/node/data/temp/Film'],
+	['../temp', '/srv/temp/Film'],
+	[null, '/home/node/LiberShare/temp/Film'],
+] as const)
+	it(`download watch finds a complete LISH in the temporary directory set as ${temp}`, async () => {
+		server.answer({ 'lishs.list': LIST, 'settings.get': temp, 'lishs.get': { ...FILM, directory }, 'fs.info': { home: '/home/node' } });
+		const { code, out } = await server.run('download', 'watch', FILM.id);
+		expect(out.trim()).toBe('Film (aaaa1111): complete, but still in the temporary directory');
+		expect(code).toBe(1);
+	}, 30_000);
+
+it('download watch takes a complete LISH next to the temporary directory as being in its place', async () => {
+	server.answer({ 'lishs.list': LIST, 'settings.get': 'data/temp', 'lishs.get': { ...FILM, directory: '/srv/node/data/temporary/Film' } });
+	const { code, out } = await server.run('download', 'watch', FILM.id);
+	expect(out.trim()).toBe('Film (aaaa1111): complete');
+	expect(code).toBe(0);
+});
