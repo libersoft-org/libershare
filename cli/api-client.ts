@@ -173,6 +173,11 @@ function readMessage(data: unknown): ServerResponse | ServerEvent | null {
 	return typeof event === 'string' && event !== '' ? (message as ServerEvent) : null;
 }
 
+/** Whether progress carries the list of files, which every creation reports once, before anything else. */
+function startsCreation(data: unknown): boolean {
+	return (Array.isArray(data) ? data : [data]).some(item => item?.type === 'file-list');
+}
+
 /** An answer carries the id of its request; an event may carry an empty one or none. */
 function isResponse(message: ServerResponse | ServerEvent): message is ServerResponse {
 	return typeof (message as ServerResponse).id === 'string';
@@ -363,8 +368,13 @@ export class APIClient {
 		}
 		// Progress restarts the limit of the creation that runs, and of no other request. The event
 		// does not say which creation it reports on, which is why one runs at a time (see call()), and
-		// why it counts for nothing while one that was given up on may still be reporting.
-		if (this.abandoned.size === 0) for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
+		// why it counts for nothing while one that was given up on may still be reporting. The server
+		// may never say that one has ended; the list of files then tells that the next one reports.
+		for (const [id, request] of this.pending) {
+			if (request.progressEvent !== msg.event) continue;
+			if (startsCreation(msg.data)) this.abandoned.clear();
+			if (this.abandoned.size === 0) this.arm(id, request);
+		}
 		for (const handler of [...(this.eventHandlers.get(msg.event) || [])]) {
 			try {
 				handler(msg.data);

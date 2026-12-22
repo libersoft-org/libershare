@@ -121,6 +121,18 @@ it('keeps accepting every well-formed message until the first malformed one', as
 	await expect(client.call('malformed')).rejects.toThrow(UNREADABLE);
 }, 5_000);
 
+it('hides its token in the message and in the detail of an error', async () => {
+	onRequest = (ws, request) => ws.send(JSON.stringify({ id: request.id, error: 'INTERNAL_ERROR', errorDetail: 'refused ws://127.0.0.1/?token=detail-secret' }));
+	const client = new APIClient(`ws://127.0.0.1:${server.port}/?token=detail-secret`);
+	await client.connect();
+	try {
+		const error = await client.call('anything').catch(reason => reason);
+		expect(error.detail).toBe('refused ws://127.0.0.1/?token=***');
+	} finally {
+		client.close();
+	}
+}, 5_000);
+
 it('ends every waiting request on a malformed message, not only the latest', async () => {
 	let received = 0;
 	onRequest = ws => {
