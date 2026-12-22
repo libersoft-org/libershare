@@ -166,10 +166,6 @@ export class LISHMutationGate {
 /** Signs a manifest as its publisher; supplied by the running network, absent in tests without one. */
 export type ManifestSigner = (lish: ILISH) => Promise<ILISH>;
 
-/**
- * `checkSigner` throws what `signManifest` would throw right now, so a create that asks for a
- * signature is refused before it hashes the whole dataset.
- */
 /** A move of a dataset that is running. */
 interface DatasetMove {
 	/** Asked for by the user, or the last step of a download. */
@@ -180,6 +176,10 @@ interface DatasetMove {
 	ended: Promise<void>;
 }
 
+/**
+ * `checkSigner` throws what `signManifest` would throw right now, so a create that asks for a
+ * signature is refused before it hashes the whole dataset.
+ */
 export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcast: BroadcastFn, settings: Settings, signManifest?: ManifestSigner, checkSigner?: () => void): LISHsHandlers {
 	// Progress events that come close together leave in one message, as an array: per-chunk values of
 	// a file replace each other, a file started or done waits with them. A list or an end goes out as it comes.
