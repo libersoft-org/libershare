@@ -850,6 +850,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		return result;
 	}
 
+	/** Whether the item stored now has the data of `lish`, in the same directory and with no chunk missing. */
+	function isStillWhole(lish: IStoredLISH): boolean {
+		return dataServer.get(lish.id)?.directory === lish.directory && dataServer.getMissingChunks(lish.id).length === 0;
+	}
+
 	/**
 	 * The body of {@link enableDownload}: everything from the busy check to starting
 	 * the downloader. Split out so the caller can own the in-flight bookkeeping.
@@ -963,7 +968,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 							created = structureOk = await storedDatasetStructurePresent(dataServer, lish);
 						}
 						// Whole data need nothing more, and the last word of the user is then told from the success.
-						if (isSuperseded() && !structureOk) return { success: false };
+						// Those of an item added again elsewhere meanwhile are not the ones looked at here.
+						if (isSuperseded() && (!structureOk || !isStillWhole(lish))) return { success: false };
 					}
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download

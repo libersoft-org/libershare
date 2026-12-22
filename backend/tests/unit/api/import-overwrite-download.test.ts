@@ -1093,7 +1093,7 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
-	for (const before of ['an unfinished download', 'whole data'] as const) {
+	for (const before of ['an unfinished download', 'whole data', 'whole data not moved to their place yet'] as const) {
 		it(`downloads a LISH added again while a resume of ${before} was under way`, async () => {
 			const lish = three('resumed-and-added');
 			const downloads = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === lish.id && (type === 'downloading' || type === 'allocating'));
@@ -1104,7 +1104,17 @@ describe('overwrite import that downloads', () => {
 				await Bun.sleep(50);
 			};
 			let resuming: { mockRestore: () => void };
-			if (before === 'whole data') {
+			if (before === 'whole data not moved to their place yet') {
+				await mkdir(join(temp, lish.id));
+				for (const { path } of lish.files!) await writeFile(join(temp, lish.id, path), PAYLOAD);
+				waiting(lish);
+				await handlers.verify({ lishID: lish.id });
+				await until(() => !isBusy(lish.id));
+				resuming = atNextLook(
+					() => true,
+					() => addAgain(join(base, 'elsewhere'))
+				);
+			} else if (before === 'whole data') {
 				await handlers.importManifest(lish, base, share);
 				for (const { path } of lish.files!) await writeFile(join(base, lish.id, path), PAYLOAD);
 				await handlers.verify({ lishID: lish.id });
