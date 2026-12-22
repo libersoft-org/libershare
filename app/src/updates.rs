@@ -95,6 +95,8 @@ struct Inner {
 	offer: Option<Offer>,
 	/// The offer being downloaded, to be offered again when the user cancels.
 	claimed: Option<Offer>,
+	/// The record of a finished update could not be deleted yet.
+	leftover: bool,
 }
 
 pub struct Updates {
@@ -409,6 +411,8 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 				return Ok(Updates::publish(&app, &mut inner));
 			}
 		};
+		// The new record has replaced the old one and must stay.
+		inner.leftover = false;
 		inner.status.state = "stopping";
 		Updates::publish(&app, &mut inner);
 		data
