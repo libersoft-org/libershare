@@ -372,6 +372,42 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 		});
 
+		it('is not listed as moving once it replaced the item whose move waits for the request to end', async () => {
+			dataServer.add({ ...manifest, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+			dataServer.add({ ...first, directory: join(temp, 'first'), finalDirectory: join(base, 'first') });
+			const held = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			let moving: Promise<{ success: boolean }> | undefined;
+			let before: string[] = [];
+			// The old download ends just before its item is replaced; the request then goes on with the other one.
+			const endDownload = async (): Promise<void> => {
+				moving ??= handlers.finalizeDownloadAdmitted('moving');
+				before = handlers.list().moving;
+			};
+			const hold = async (): Promise<void> => {
+				held.resolve();
+				await gate.promise;
+			};
+			setActiveDownloadersRef(
+				new Map([
+					['moving', { destroy: endDownload }],
+					['first', { destroy: hold }],
+				])
+			);
+			try {
+				const importing = handlers.importFromJSON({ json: JSON.stringify([manifest, first]), downloadPath: join(base, 'other'), overwrite: true, ...again });
+				await held.promise;
+				expect(before).toEqual(['moving']);
+				expect(handlers.list().moving).toEqual([]);
+				gate.resolve();
+				await importing;
+				expect(await moving!).toEqual({ success: false });
+			} finally {
+				gate.resolve();
+				setActiveDownloadersRef(new Map());
+			}
+		});
+
 		it('is stored although its download ends while an earlier one is being stored', async () => {
 			await mkdir(join(temp, 'moving'));
 			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);

@@ -243,8 +243,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
-			// The move of an item deleted since may still be on its way out; the one added in its place does not move.
-			moving: [...new Set([...[...movingLISHs].filter(([lishID, move]) => move.version === itemVersions.get(lishID)).map(([lishID]) => lishID), ...waitingMoves])],
+			moving: movingNow(),
 			uploadEnabled: [...getEnabledUploads()],
 			downloadEnabled: [...getDownloadEnabledLishs()],
 		};
@@ -732,7 +731,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	// LISHs being moved: at a request, or as the last step of a download
 	const movingLISHs = new Map<string, DatasetMove>();
 	/** Items whose final move waits for an import or for another move to end. */
-	const waitingMoves = new Set<string>();
+	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined }>();
 	/** One object per stored item, new with every import of its ID: tells an item from the one that replaced it, whatever paths they name. */
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
@@ -750,6 +749,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		run.then(untrack, untrack);
 		return run;
 	}
+	/** The stored items that move or wait to. The move of an item deleted since may still be on its way out; the one added in its place does not move. */
+	function movingNow(): string[] {
+		const moves = [...[...movingLISHs].map(([lishID, { version }]) => ({ lishID, version })), ...waitingMoves];
+		return [...new Set(moves.filter(({ lishID, version }) => version === itemVersions.get(lishID) && dataServer.getDirectory(lishID) !== undefined).map(({ lishID }) => lishID))];
+	}
+
 	/** Register a move of the item stored now; the function returned ends it. */
 	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; end: () => void } {
 		const version = itemVersions.get(lishID);
@@ -1062,17 +1067,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const version = itemVersions.get(lishID);
 		// An item that replaced the downloaded one brings a download of its own.
 		const isDownloaded = (): boolean => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) === directory;
+		const waiting = { lishID, version };
 		for (;;) {
 			const runs = importsRunning.get(lishID);
 			const move = movingLISHs.get(lishID);
 			// The move of an item deleted since is still on its way out; it may hold the very same directories.
 			const waitsFor = runs ? Promise.allSettled([...runs]) : move && move.version !== version ? move.ended : undefined;
 			if (!waitsFor) break;
-			waitingMoves.add(lishID);
+			waitingMoves.add(waiting);
 			await waitsFor;
 		}
 		// A list read meanwhile showed the item as moving; it does not move when it was replaced or deleted.
-		if (waitingMoves.delete(lishID) && !isDownloaded() && getBusyReason(lishID) !== 'moving') broadcast('lishs:move:status', { lishID, moving: false });
+		if (waitingMoves.delete(waiting) && !isDownloaded() && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
 		const lish = dataServer.get(lishID);
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!isDownloaded()) return { success: false };
