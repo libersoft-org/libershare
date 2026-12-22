@@ -857,7 +857,7 @@ it('sends no creation while one given up on may still be reporting, and sends th
 }, 30_000);
 
 it('counts progress for the next creation once the server has answered the one given up on', async () => {
-	const client = new APIClient(url, { requestTimeoutMs: 300 });
+	const client = new APIClient(url, { requestTimeoutMs: 1000 });
 	let reporting: ReturnType<typeof setInterval> | undefined;
 	onRequest = (ws, request) => {
 		if (request.method === 'lishs.stopCreate') {
@@ -866,13 +866,13 @@ it('counts progress for the next creation once the server has answered the one g
 		}
 		if (request.method !== 'lishs.create' || sent('lishs.create').length < 2) return;
 		reporting = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [] })), 50);
-		setTimeout(() => answer(ws, request, 'created'), 900);
+		setTimeout(() => answer(ws, request, 'created'), 2500);
 	};
 	await client.connect();
 	try {
 		const first = client.call('lishs.create', {}).catch(error => String(error.message));
 		const second = client.call('lishs.create', {});
-		expect(await first).toContain('got neither an answer nor progress for 300 ms');
+		expect(await first).toContain('got neither an answer nor progress for 1000 ms');
 		expect(await second).toBe('created');
 	} finally {
 		clearInterval(reporting);
