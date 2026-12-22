@@ -13,6 +13,8 @@ const names = packageNames(product, 'windows', arch);
 const backend = resolve(import.meta.dir, '../../backend/build');
 const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const thumbprint = process.env['WINDOWS_CERTIFICATE_THUMBPRINT']?.replaceAll(' ', '');
+// Git Bash puts GNU tar first in PATH, which takes the drive letter for a remote host.
+const tar = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'tar.exe');
 const sevenZip = Bun.which('7z') ?? join(process.env['ProgramFiles'] ?? 'C:\\Program Files', '7-Zip', '7z.exe');
 
 function run(args: string[], env = process.env): void {
@@ -81,7 +83,7 @@ for (const format of formats) {
 	const dir = mkdtempSync(join(tmpdir(), 'lish-win-'));
 	try {
 		if (format === 'zip') {
-			run(['tar.exe', '-xf', file, '-C', dir]);
+			run([tar, '-xf', file, '-C', dir]);
 		} else {
 			verifySignature(file);
 			if (!existsSync(sevenZip)) throw Error('7-Zip is required to verify Windows installers');

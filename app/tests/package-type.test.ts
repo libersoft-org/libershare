@@ -102,8 +102,8 @@ it('rejects missing and ambiguous markers, the wrong architecture and switched i
 	expect(() => verifyType(original, label(original, 'msi'), 'nsis')).toThrow('NSS');
 });
 
-// Windows ships bsdtar as tar.exe. On Linux the packaging image provides bsdtar.
-const tar = Bun.which('bsdtar') || (process.platform !== 'linux' ? Bun.which('tar') : null);
+// Windows ships bsdtar as tar.exe, but Git Bash puts GNU tar before it. On Linux the packaging image provides bsdtar.
+const tar = Bun.which('bsdtar') || (process.platform === 'win32' ? join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'tar.exe') : process.platform !== 'linux' ? Bun.which('tar') : null);
 it.skipIf(!tar || !Bun.which('sh') || !Bun.which('xz'))('portable ZIP and pacman payloads retain the unpatched slot', () => {
 	const root = mkdtempSync(join(tmpdir(), 'lish-portable-'));
 	dirs.push(root);
@@ -113,7 +113,7 @@ it.skipIf(!tar || !Bun.which('sh') || !Bun.which('xz'))('portable ZIP and pacman
 	const shell = `
 		set -eu
 		. "$1"
-		if ! command -v bsdtar >/dev/null; then bsdtar() { tar "$@"; }; fi
+		if ! command -v bsdtar >/dev/null; then bsdtar() { "$BSDTAR_PATH" "$@"; }; fi
 		ROOT_DIR=$PWD FINAL_DIR=$PWD WORK=$PWD/work PKG_STAGING=$PWD/staging ZIP_STAGING=$PWD/zip
 		BUILD_RELEASE_DIR=$PKG_STAGING/usr/bin PRODUCT_NAME=Demo PRODUCT_NAME_LOWER=demo
 		PRODUCT_VERSION=1.0.0 PRODUCT_WEBSITE=https://example.invalid PKG_PACMAN_ARCH=x86_64 XZ_FLAGS=-0
@@ -122,7 +122,7 @@ it.skipIf(!tar || !Bun.which('sh') || !Bun.which('xz'))('portable ZIP and pacman
 		bsdtar -acf demo.zip -C zip demo lish-backend
 		_build_pacman
 	`;
-	const result = Bun.spawnSync(['sh', '-c', shell, 'sh', resolve(import.meta.dir, '../build-packages.sh').replaceAll('\\', '/')], { cwd: root });
+	const result = Bun.spawnSync(['sh', '-c', shell, 'sh', resolve(import.meta.dir, '../build-packages.sh').replaceAll('\\', '/')], { cwd: root, env: { ...process.env, BSDTAR_PATH: tar!.replaceAll('\\', '/') } });
 	expect(result.exitCode, result.stderr.toString()).toBe(0);
 	for (const [name, path] of [
 		['demo.zip', 'demo'],

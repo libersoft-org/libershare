@@ -22,7 +22,9 @@ it('every app and helper compilation embeds both native workers', () => {
 	}
 });
 
-const bsdtar = Bun.which('bsdtar') ?? (process.platform !== 'linux' ? Bun.which('tar') : null);
+// Git Bash puts GNU tar first in PATH, which takes a drive letter for a remote host.
+const tar = process.platform === 'win32' ? join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'tar.exe') : Bun.which('tar');
+const bsdtar = Bun.which('bsdtar') ?? (process.platform !== 'linux' ? tar : null);
 it.skipIf(!bsdtar || !Bun.which('xz'))('Pacman payload paths do not start with the metadata dot prefix', () => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), 'lish-pacman-gate-')));
 	roots.push(root);
@@ -102,7 +104,7 @@ exit 0`
 		`printf 'called' > '${shellRoot}/zip-called'
 [ "$FAIL_STAGE" != zip ] || exit 25
 if [ -n "$ZIP_EXE" ]; then exec "$ZIP_EXE" "$@"; fi
-'${Bun.which('tar')!.replaceAll('\\', '/')}' -acf "$3" Demo.app debug.sh`
+'${tar!.replaceAll('\\', '/')}' -acf "$3" Demo.app debug.sh`
 	);
 	const env = { ...process.env, APPLE_SIGNING_IDENTITY: '', FAIL_STAGE: failure, ZIP_EXE: Bun.which('zip')?.replaceAll('\\', '/') ?? '', LISH_EXPECTED_UPDATE_MODE: mode, LISH_UPDATE_MODE: mode, WANT_DMG: formats.includes('dmg') ? '1' : '0', PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
 	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), '--docker-inner', '--inner-os', 'macos', '--inner-arch', 'aarch64', '--format', ...formats], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
@@ -146,7 +148,7 @@ it('keeps the same macOS app for DMG, ZIP and updater and excludes bundler scrip
 		const path = 'Demo.app/Contents/MacOS/' + binary;
 		for (const ext of ['zip', 'app.tar.gz']) {
 			const archive = join(dir, 'Demo_0.0.1_macos_aarch64.' + ext);
-			const command = ext === 'zip' && process.platform !== 'win32' ? ['unzip', '-p', archive, path] : ['tar', '-xOf', archive, path];
+			const command = ext === 'zip' && process.platform !== 'win32' ? ['unzip', '-p', archive, path] : [tar!, '-xOf', archive, path];
 			const read = Bun.spawnSync(command);
 			expect(read.exitCode, read.stderr.toString()).toBe(0);
 			expect(read.stdout.toString()).toBe('#!' + contents);
@@ -163,8 +165,8 @@ function orchestrate(args: string[], options: { inner?: string; uid?: number; en
 	writeFileSync(join(root, 'shared/src/product.json'), '{"name":"Demo","version":"0.0.1"}');
 	const log = join(root, 'docker-log').replaceAll('\\', '/');
 	for (const [name, body] of [
-		['docker', `[ "$1" != run ] || printf '%s\\n' "$*" >> '${log}'`],
-		['id', 'echo 0'],
+		['docker', `[ "$1" = run ] || exit 0\nprintf '%s\\n' "$*" >> '${log}'\ncd '${root.replaceAll('\\', '/')}'\n${options.inner ?? ''}`],
+		['id', `echo ${options.uid ?? 0}`],
 		['uname', 'case "$1" in -m) echo x86_64 ;; *) echo Linux ;; esac'],
 	] as const) {
 		writeFileSync(join(root, 'bin', name), `#!/bin/sh\n${body}\n`);
