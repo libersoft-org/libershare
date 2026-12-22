@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'bun:test';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
@@ -53,6 +53,14 @@ async function setup(directory = '/tmp/dl'): Promise<{ dl: Downloader; net: Dial
 
 const lost = (dl: Downloader, peerID: string): void => (dl as any).onPeerConnectionLost(peerID);
 const peerManager = (dl: Downloader): { has(id: string): boolean; isDropped(id: string): boolean } => priv(dl)['peerManager'] as never;
+const directories: string[] = [];
+/** A directory a resume finds in place; removed after the test. */
+const resumeDirectory = (): string => {
+	const directory = mkdtempSync(join(tmpdir(), 'lish-resume-'));
+	directories.push(directory);
+	return directory;
+};
+const joined = (dl: Downloader, peerID: string): boolean => (priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd(peerID, Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
 const settle = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
 
 describe('Downloader – reconnecting a seeder after a lost connection', () => {
@@ -60,6 +68,78 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	afterEach(async () => {
 		await dl?.destroy();
 		dl = undefined;
+		for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+	});
+
+	it('dials on resume a seeder that was waiting to reconnect at the pause, and one that announced itself meanwhile', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		lost(dl, 'peer-reconnecting');
+		dl.disable();
+		await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-announced', multiaddrs: [RELAYED], chunks: 'all' });
+		expect(s.net.dials).toEqual([]);
+		await dl.enable();
+		await settle(50);
+		expect(peerManager(dl).has('peer-reconnecting')).toBe(true);
+		expect(peerManager(dl).has('peer-announced')).toBe(true);
+	});
+
+	it('still owes a peer whose dial after a resume failed when the next pause comes', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		joined(dl, 'peer-paused');
+		(dl as any).transitionTo('downloading', 'test', true);
+		s.net.failDials = true;
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		s.net.failDials = false;
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		expect(peerManager(dl).has('peer-paused')).toBe(true);
+	});
+
+	it('dials a paused peer once after several pauses during one busy run', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		joined(dl, 'peer-paused');
+		(dl as any).transitionTo('downloading', 'test', true);
+		const endRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+		for (let round = 0; round < 4; round++) {
+			dl.disable();
+			await dl.enable();
+		}
+		endRun();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+	});
+
+	it('starts nothing after a run that failed while it was paused and resumed', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		const net = new DialingNetwork();
+		dl = new Downloader(resumeDirectory(), net as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let fail!: (error: Error) => void;
+		let runs = 0;
+		(dl as any).chunkDownloader.run = (): Promise<void> => {
+			runs++;
+			return new Promise((_, reject) => (fail = reject));
+		};
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		joined(dl, 'peer-paused');
+		const work = dl.doWork().catch(error => error);
+		await settle(20);
+		dl.disable();
+		await dl.enable();
+		fail(new Error('file is locked'));
+		expect((await work).message).toBe('file is locked');
+		await settle(50);
+		expect(runs).toBe(1);
+		expect(net.dials).toEqual([]);
 	});
 
 	it('redials through the addresses of its last HAVE', async () => {
@@ -152,7 +232,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	});
 
 	it('dials again on resume the peer its pause closed, without waiting a minute for the next HAVE', async () => {
-		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		const s = await setup(resumeDirectory());
 		dl = s.dl;
 		const client = Object.assign(new MockLISHClient(), { abort(): void {} });
 		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', client, 'DIRECT');
@@ -170,7 +250,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	});
 
 	it('dials on resume only after the run its pause interrupted has ended, as that run closes every peer on its way out', async () => {
-		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		const s = await setup(resumeDirectory());
 		dl = s.dl;
 		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
 		(dl as any).transitionTo('downloading', 'test', true);
@@ -187,7 +267,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	});
 
 	it('keeps the peers of a pause for the next resume when another pause comes before they were dialed', async () => {
-		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		const s = await setup(resumeDirectory());
 		dl = s.dl;
 		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
 		(dl as any).transitionTo('downloading', 'test', true);
@@ -227,7 +307,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	});
 
 	it('keeps a paused peer for the next resume when another pause interrupts its dial', async () => {
-		const s = await setup(mkdtempSync(join(tmpdir(), 'lish-resume-')));
+		const s = await setup(resumeDirectory());
 		dl = s.dl;
 		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
 		(dl as any).transitionTo('downloading', 'test', true);
@@ -259,7 +339,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		const net = new DialingNetwork();
 		// The resume dials the paused peer once the run ends; a failed dial keeps that from starting another run.
 		net.failDials = true;
-		dl = new Downloader(mkdtempSync(join(tmpdir(), 'lish-resume-')), net as never, ds as never, 'net-001');
+		dl = new Downloader(resumeDirectory(), net as never, ds as never, 'net-001');
 		await dl.initFromManifest(makeLISH());
 		let endRun!: () => void;
 		(dl as any).chunkDownloader.run = (): Promise<void> => new Promise(resolve => (endRun = resolve));
@@ -281,7 +361,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	it('downloads from a peer that joined after the resume while the run its pause ended was still waiting', async () => {
 		const ds = new MockDataServer();
 		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
-		dl = new Downloader(mkdtempSync(join(tmpdir(), 'lish-resume-')), new DialingNetwork() as never, ds as never, 'net-001');
+		dl = new Downloader(resumeDirectory(), new DialingNetwork() as never, ds as never, 'net-001');
 		await dl.initFromManifest(makeLISH());
 		let runs = 0;
 		(dl as any).chunkDownloader.run = (): Promise<void> => {
