@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
+import { Utils } from '../../../src/utils.ts';
 import { VERIFIED } from '../helpers/signing.ts';
 import { signManifestAs } from '../../../src/lish/manifest-signature.ts';
 
@@ -59,6 +60,41 @@ function create(dataPath: string, sign: boolean) {
 	);
 	handlers.push(handler);
 	return handler.create({ dataPath, addToSharing: true, chunkSize: 1024, sign } as never, undefined as never);
+}
+
+for (const when of ['once the data is hashed', 'once its file is written'] as const) {
+	it(`stores nothing when it is stopped ${when}`, async () => {
+		const source = await tempDir('lish-stopped-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-out-'), 'out.lish');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			(_client, _event, data) => {
+				// What is held back of the progress is reported right after the hashing has ended.
+				if (when === 'once the data is hashed' && [data].flat().some((one: { type: string }) => one.type === 'file')) void handler.stopCreate(undefined, client);
+			},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const write = Utils.writeJSONToFile.bind(Utils);
+		const writing = spyOn(Utils, 'writeJSONToFile').mockImplementation(async (...args) => {
+			await write(...args);
+			void handler.stopCreate(undefined, client);
+		});
+		try {
+			const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+				() => 'created',
+				error => error.code
+			);
+			expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+			expect(writing).toHaveBeenCalledTimes(when === 'once the data is hashed' ? 0 : 1);
+		} finally {
+			writing.mockRestore();
+		}
+		expect(dataServer.list()).toEqual([]);
+	});
 }
 
 for (const sign of [false, true]) {
