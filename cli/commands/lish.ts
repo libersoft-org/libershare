@@ -1,8 +1,9 @@
 import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type ILISHSummary, type ImportLISHResponse, type LISHSortField } from '@shared';
-import { Advised, Refusal, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
+import { Advised, Refusal, TOOL_NAME, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
 import { runMakelish } from '../makelish.ts';
 import { matchID } from '../match.ts';
+import type { ActiveTransfer } from './download.ts';
 import { fields, percent, size, table } from '../output.ts';
 
 /** What `--sort` takes, and the field of the backend each stands for. A map: "constructor" is a name every plain object answers to. */
@@ -19,9 +20,12 @@ export const PATH_NOTE = 'The backend reads a path on its own machine; a relativ
 /** What the help of a command says about naming a LISH. */
 export const LISH_NOTE = 'A LISH is named by its ID, or by the start of the ID when no other LISH begins the same way.';
 
-/** The name of a file the backend is to compress: it knows a compressed file by its ending only. */
-export function compressedName(file: string, compress: boolean): string {
-	return compress && !/\.gz$/i.test(file) ? `${file}.gz` : file;
+/** The file an export writes and whether it is compressed. The backend knows a compressed file by its ending only, so the two always agree. */
+export function outputFile(invocation: Invocation): { file: string; compress: boolean } {
+	const file = invocation.args[1]!;
+	const named = /\.gz$/i.test(file);
+	const compress = named || invocation.has('--compress');
+	return { file: compress && !named ? `${file}.gz` : file, compress };
 }
 
 /**
@@ -47,14 +51,27 @@ export function setsOf(list: ILISHListResult): ListSets {
 	return { verifying: list.verifying, pendingVerification: new Set(list.pendingVerification), moving: new Set(list.moving), uploadEnabled: new Set(list.uploadEnabled), downloadEnabled: new Set(list.downloadEnabled) };
 }
 
-/** What a LISH is doing, in a few words. */
-export function stateOf(lish: ILISHSummary, sets: ListSets): string {
+/** The LISHs a download runs for. It also runs for one with all its data here, to create a folder or an empty file that is missing. */
+export async function runningDownloads(api: API): Promise<Set<string>> {
+	const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
+	return new Set(transfers.filter(transfer => transfer.type === 'downloading' || transfer.type === 'allocating').map(transfer => transfer.lishID));
+}
+
+/** Why the backend starts nothing for a LISH at the moment, or nothing when it is free. */
+export function busyWith(lishID: string, sets: ListSets): string | undefined {
+	if (sets.moving.has(lishID)) return `${lishID} is being moved; repeat the command once that is over`;
+	if (sets.verifying === lishID || sets.pendingVerification.has(lishID)) return `${lishID} is being verified; repeat the command once "${TOOL_NAME} lish list" no longer says so`;
+	return undefined;
+}
+
+/** What a LISH is doing, in a few words. A download can run without being on: one started in the console is not kept for the next start. */
+export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet<string>): string {
 	const parts: string[] = [];
 	if (lish.errorCode) parts.push(`error ${lish.errorCode}`);
 	if (sets.verifying === lish.id) parts.push('verifying');
 	else if (sets.pendingVerification.has(lish.id)) parts.push('waiting to verify');
 	if (sets.moving.has(lish.id)) parts.push('moving');
-	if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) ? 'downloading' : 'paused');
+	if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) || running.has(lish.id) ? 'downloading' : 'paused');
 	if (sets.uploadEnabled.has(lish.id)) parts.push('sharing');
 	else if (isComplete(lish)) parts.push('not shared');
 	return parts.join(', ');
@@ -88,13 +105,14 @@ const list: Command = {
 		const field = sort === undefined ? undefined : SORT_FIELDS.get(sort);
 		if (sort !== undefined && !field) throw new Refusal(`Invalid --sort ${sort}; give one of ${[...SORT_FIELDS.keys()].join(', ')}`, 'lish list');
 		const { api } = await invocation.connect();
+		const running = await runningDownloads(api);
 		const result = await api.lishs.list(field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined);
 		invocation.show(result, result => {
 			if (result.items.length === 0) return 'No LISHs.';
 			const sets = setsOf(result);
 			return table(
 				['ID', 'NAME', 'SIZE', 'FILES', 'DONE', 'STATE'],
-				result.items.map(lish => [lish.id, lish.name ?? '', size(lish.totalSize), String(lish.fileCount), percent(lish.verifiedChunks, lish.totalChunks), stateOf(lish, sets)])
+				result.items.map(lish => [lish.id, lish.name ?? '', size(lish.totalSize), String(lish.fileCount), percent(lish.verifiedChunks, lish.totalChunks), stateOf(lish, sets, running)])
 			);
 		});
 	},
@@ -141,12 +159,13 @@ const show: Command = {
 	notes: [LISH_NOTE],
 	run: async invocation => {
 		const { api, client } = await invocation.connect();
+		const running = await runningDownloads(api);
 		const found = await findLISH(api, invocation.args[0]!);
 		const detail = await api.lishs.get(found.lish.id);
 		if (!detail) throw new Error(`No LISH with the ID ${found.lish.id}`);
 		const { errorCode, errorDetail } = found.lish;
 		const error = errorCode && client.redact([errorCode, errorDetail].filter(Boolean).join(': '));
-		invocation.show(detail, detail => describe(detail, error, stateOf(found.lish, setsOf(found.list)), invocation.has('--files')));
+		invocation.show(detail, detail => describe(detail, error, stateOf(found.lish, setsOf(found.list), running), invocation.has('--files')));
 	},
 };
 
@@ -227,14 +246,14 @@ const exportLISH: Command = {
 	args: ['<lish>', '<file>'],
 	options: [
 		{ name: '--minify', summary: 'Write the JSON without line breaks and indentation' },
-		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz' },
+		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz, and a name with that ending asks for it' },
 	],
 	notes: [LISH_NOTE, PATH_NOTE],
 	run: async invocation => {
-		const file = compressedName(invocation.args[1]!, invocation.has('--compress'));
+		const { file, compress } = outputFile(invocation);
 		const { api } = await invocation.connect();
 		const { lish } = await findLISH(api, invocation.args[0]!);
-		const response = await api.lishs.exportToFile(lish.id, file, invocation.has('--minify'), invocation.has('--compress'));
+		const response = await api.lishs.exportToFile(lish.id, file, invocation.has('--minify'), compress);
 		mustSucceed(response, `write the LISH file of ${lish.id}`);
 		invocation.show({ ...response, lishID: lish.id, filePath: file }, () => `Written: ${file}`);
 	},
@@ -267,7 +286,7 @@ const verify: Command = {
 	summary: 'Queue a check of the data against the checksums: of one LISH, or of all',
 	args: ['[lish]'],
 	options: [{ name: '--stop', summary: 'Stop the check instead of queueing it' }],
-	notes: ['The check runs in the backend after the command ends; "lish list" shows how far it is.', LISH_NOTE],
+	notes: ['The check runs in the backend after the command ends; "lish list" shows whether it still runs.', LISH_NOTE],
 	run: async invocation => {
 		const typed = invocation.args[0];
 		const stop = invocation.has('--stop');

@@ -340,7 +340,7 @@ async function main(): Promise<void> {
 					const peers = await api.lishnets.getPeers(networkID);
 					say('Peers:');
 					if (peers.length === 0) say('  (none)');
-					else peers.forEach(p => say(`  ${p}`));
+					else peers.forEach(p => say(`  ${p.peerID}`));
 					break;
 				}
 

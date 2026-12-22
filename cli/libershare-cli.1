@@ -147,6 +147,7 @@ The signature publicly links the LISH to the peer ID of the node.
 Write the JSON without line breaks and indentation.
 .It Fl -compress
 Compress the LISH file with gzip.
+Its name gets the ending of the compression when it lacks it.
 .It Fl -compression Ar algorithm
 Compress the LISH file with
 .Cm gzip ,
@@ -194,7 +195,7 @@ Delete the data and keep the LISH, to download it again.
 Queue a check of the data against the checksums, of one LISH or of all.
 The check runs in the backend after the command ends;
 .Ic lish list
-shows how far it is.
+shows whether it still runs.
 .Bl -tag -width Ds
 .It Fl -stop
 Stop the check instead of queueing it.
@@ -230,9 +231,12 @@ Resume the download of a LISH.
 .It Ic download list
 List the downloads that have not ended, and what each is doing.
 The state
+.Dq downloading
+is a download that runs, also while no peer has the data.
 .Dq waiting
-is a download that is on but not running: the LISH is being verified, or no peer
-has it yet.
+is one that is on but does not run yet, as while the LISH is verified.
+.Dq paused
+is one that is off, or waits for a network to be joined.
 .It Ic download watch Op Ar lish
 Report one download, or everything that downloads, until the data is in its
 place.

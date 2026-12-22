@@ -189,3 +189,11 @@ it('settings get prints a setting that holds null, and fails only for one that i
 	expect(empty.code).toBe(0);
 	expect((await server.run('settings', 'get', 'ui.nothing')).err.trim()).toBe('Error: No setting ui.nothing');
 });
+
+it('settings set refuses a number too large to be stored', async () => {
+	server.answer({ 'settings.get': 0 });
+	const { code, err } = await server.run('settings', 'set', 'network.maxUploadSpeed', '1e999');
+	expect(err).toContain('Error: 1e999 is too large a number');
+	expect(server.sent('settings.set')).toHaveLength(0);
+	expect(code).toBe(1);
+});

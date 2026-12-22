@@ -34,3 +34,16 @@ it('share list says so when nothing is shared', async () => {
 	server.answer({ 'lishs.list': { ...LIST, uploadEnabled: [] }, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('share', 'list')).out.trim()).toBe('Nothing is shared.');
 });
+
+for (const [what, busy] of [
+	['verified', { verifying: FILM.id }],
+	['verified', { pendingVerification: [FILM.id] }],
+	['moved', { moving: [FILM.id] }],
+] as const) {
+	it(`share resume says that the LISH is being ${what} (${Object.keys(busy)[0]})`, async () => {
+		server.answer({ 'lishs.list': { ...LIST, ...busy }, 'transfer.enableUpload': { success: false } });
+		const { code, err } = await server.run('share', 'resume', FILM.id);
+		expect(err).toContain(`Error: ${FILM.id} is being ${what}; repeat the command once`);
+		expect(code).toBe(1);
+	});
+}

@@ -183,7 +183,7 @@ export function readCommandLine(command: Command, words: readonly string[], tool
 			continue;
 		}
 		const option = own.get(word);
-		if (!option) throw new Refusal(`Unknown option ${word}`, helpOf);
+		if (!option) throw new Refusal(unknownOption(word), helpOf);
 		if (option.value) options.set(word, valueAt(words, i++, known, helpOf));
 		else options.set(word, true);
 	}
@@ -191,8 +191,14 @@ export function readCommandLine(command: Command, words: readonly string[], tool
 	const expected = command.args ?? [];
 	const missing = expected.find((name, index) => name.startsWith('<') && args[index] === undefined);
 	if (missing) throw new Refusal(`Missing ${missing}`, helpOf);
-	if (args.length > expected.length) throw new Refusal(`Unexpected argument ${args[expected.length]}`, helpOf);
+	if (args.length > expected.length) throw new Refusal(`Too many arguments: ${expected.length === 0 ? 'none is expected' : `at most ${expected.length} expected`}`, helpOf);
 	return { args, options };
+}
+
+/** What to say about an option that is not known. What follows its name is left out: it may be a password or a token. */
+export function unknownOption(word: string): string {
+	const [name] = word.split('=', 1);
+	return `Unknown option ${name}${name === word ? '' : '; an option and its value are written as two words'}`;
 }
 
 /** Lines of names and what they stand for, the names padded to one width. */

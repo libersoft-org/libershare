@@ -155,7 +155,7 @@ it('download pause refuses a LISH that is all here, and resume says there is not
 it('download resume fails when the backend did not resume', async () => {
 	server.answer({ 'lishs.list': LIST, 'transfer.enableDownload': { success: false } });
 	const { code, out, err } = await server.run('download', 'resume', BROKEN.id);
-	expect(err.trim()).toBe(`Error: The backend did not resume the download of ${BROKEN.id}`);
+	expect(err.trim()).toBe(`Error: The backend did not resume the download of ${BROKEN.id}: error IO_NOT_FOUND: missing directory`);
 	expect(out).toBe('');
 	expect(code).toBe(1);
 });
@@ -271,8 +271,12 @@ it('download watch says that a LISH is complete or paused instead of waiting for
 	const complete = await server.run('download', 'watch', FILM.id);
 	expect(complete.out.trim()).toBe('Film (aaaa1111): complete');
 	expect(complete.code).toBe(0);
-	const paused = await server.run('download', 'watch', BROKEN.id);
-	expect(paused.err.trim()).toBe(`Error: ${BROKEN.id} is paused; resume it with "libershare-cli download resume ${BROKEN.id}"`);
+	const stopped = await server.run('download', 'watch', BROKEN.id);
+	expect(stopped.err.trim()).toBe(`Error: ${BROKEN.id} stopped on the error IO_NOT_FOUND: missing directory; resume it with "libershare-cli download resume ${BROKEN.id}"`);
+	expect(stopped.code).toBe(1);
+	server.answer({ 'lishs.list': { ...LIST, downloadEnabled: [] } });
+	const paused = await server.run('download', 'watch', ARCHIVE.id);
+	expect(paused.err.trim()).toBe(`Error: ${ARCHIVE.id} is paused; resume it with "libershare-cli download resume ${ARCHIVE.id}"`);
 	expect(paused.code).toBe(1);
 });
 
@@ -676,16 +680,24 @@ it('download resume during a verification says whether the download goes on afte
 		expect(on.out.trim()).toBe(`The download is on and goes on once the data are verified: ${ARCHIVE.id}`);
 		expect(on.code).toBe(0);
 		server.answer({ ...refused, 'lishs.list': { ...LIST, ...busy, downloadEnabled: [] } });
-		expect((await server.run('download', 'resume', ARCHIVE.id)).code).toBe(1);
+		const off = await server.run('download', 'resume', ARCHIVE.id);
+		expect(off.err).toContain(`${ARCHIVE.id} is being verified; repeat the command`);
+		expect(off.code).toBe(1);
 	}
 });
 
 it('download resume moves whole data that wait in the temporary directory', async () => {
-	server.answer({ 'lishs.list': LIST, 'lishs.get': { ...FILM, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' }, 'transfer.enableDownload': { success: true } });
+	const waiting = { 'lishs.get': { ...FILM, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' }, 'transfer.enableDownload': { success: true } };
+	let lists = 0;
+	server.answer({ ...waiting, 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, moving: [FILM.id] }) });
 	const { code, out, err } = await server.run('download', 'resume', FILM.id);
 	expect(err).toBe('');
 	expect(out.trim()).toBe(`Download resumed: ${FILM.id}`);
 	expect(code).toBe(0);
+	server.answer({ ...waiting, 'lishs.list': LIST });
+	const left = await server.run('download', 'resume', FILM.id);
+	expect(left.err.trim()).toBe(`Error: ${FILM.id} is complete, but still in the temporary directory: the backend did not move it`);
+	expect(left.code).toBe(1);
 });
 
 it('download watch and start --watch fail for a complete LISH that is deleted while they ask where its data is', async () => {
@@ -1052,3 +1064,30 @@ for (const [state, list, transfers] of [
 		expect(JSON.parse(out).map((row: { id: string; state: string }) => [row.id, row.state])).toEqual([[FILM.id, state]]);
 	});
 }
+
+it('a download that runs without being on, as one started in the console, is listed and watched like any other', async () => {
+	const transfer = { lishID: ARCHIVE.id, type: 'downloading', peers: 1, bytesPerSecond: 0 };
+	let done = false;
+	server.answer({ 'lishs.list': () => ({ ...LIST, items: [done ? WHOLE : ARCHIVE], downloadEnabled: [] }), 'transfer.getActiveTransfers': () => (done ? [] : [transfer]) });
+	expect((await server.run('lish', 'list')).out).toContain('downloading');
+	for (const args of [['watch'], ['watch', ARCHIVE.id]]) {
+		done = false;
+		let lists = 0;
+		server.afterRequest(request => {
+			if (request.method !== 'lishs.list' || lists++ !== 0) return;
+			done = true;
+			server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+		});
+		const { code, out, err } = await server.run('download', ...args);
+		expect(err).toBe('');
+		expect(out.trim()).toBe('Archive (bbbb2222): complete');
+		expect(code).toBe(0);
+	}
+});
+
+it('download watch tells the check after a file was gone from the progress of the download', async () => {
+	server.answer({ 'lishs.list': LIST });
+	emitAfterList(['transfer.download:progress', { lishID: ARCHIVE.id, filePath: '__verifying__', downloadedChunks: 1, totalChunks: 20, peers: 0, bytesPerSecond: 0 }], ['transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' }]);
+	const { out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): verifying the data on the disk', 'Archive (bbbb2222): error DOWNLOAD_ERROR']);
+});

@@ -1,7 +1,7 @@
 import type { Command, Group } from '../command.ts';
 import { percent, size, table } from '../output.ts';
 import { speed, type ActiveTransfer } from './download.ts';
-import { LISH_NOTE, findLISH, mustSucceed } from './lish.ts';
+import { LISH_NOTE, busyWith, findLISH, mustSucceed, setsOf } from './lish.ts';
 
 /** `share pause` and `share resume`: the same but for the method and the words. */
 function toggle(name: 'pause' | 'resume', method: string, done: string, summary: string): Command {
@@ -14,6 +14,8 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const { api } = await invocation.connect();
 			const { lish } = await findLISH(api, invocation.args[0]!);
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
+			const busy = response?.success === true ? undefined : busyWith(lish.id, setsOf(await api.lishs.list()));
+			if (busy) throw new Error(busy);
 			mustSucceed(response, `${name} the sharing of ${lish.id}`);
 			invocation.show({ ...response, lishID: lish.id }, () => `Sharing ${done}: ${lish.id}`);
 		},

@@ -67,6 +67,7 @@ const set: Command = {
 	run: async invocation => {
 		const path = invocation.args[0]!;
 		const value = readValue(invocation.args[1]!);
+		if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`${invocation.args[1]} is too large a number`);
 		const { api } = await invocation.connect();
 		// The backend stores whatever it is given, under any name.
 		const before = await read(api, path);

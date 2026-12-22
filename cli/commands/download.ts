@@ -1,7 +1,7 @@
 import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
-import { ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
+import { busyWith, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -123,12 +123,6 @@ async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promis
 	return isComplete(detail) ? 'place' : 'partial';
 }
 
-/** The LISHs a download runs for. It also runs for one with all its data here, to create a folder or an empty file that is missing. */
-async function runningDownloads({ api }: Pick<Connection, 'api'>): Promise<Set<string>> {
-	const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
-	return new Set(transfers.filter(transfer => transfer.type === 'downloading' || transfer.type === 'allocating').map(transfer => transfer.lishID));
-}
-
 /** Whether the backend checks the data of a LISH, or is going to. */
 function isChecked(lishID: string, sets: ListSets): boolean {
 	return sets.verifying === lishID || sets.pendingVerification.has(lishID);
@@ -143,16 +137,16 @@ interface ILISHState {
 
 /** What the backend has and does, asked in the order that shows a download which ends meanwhile as running, or with the error it ended with. */
 async function stateNow(connection: Pick<Connection, 'api'>): Promise<ILISHState> {
-	return stateFrom(await runningDownloads(connection), await connection.api.lishs.list());
+	return stateFrom(await runningDownloads(connection.api), await connection.api.lishs.list());
 }
 
 function stateFrom(running: ReadonlySet<string>, list: ILISHListResult): ILISHState {
 	return { running, items: list.items, sets: setsOf(list) };
 }
 
-/** Whether the backend still works on the download of a LISH. That of complete data has not ended while they are moved to their place or checked, or while a missing empty file is made. */
+/** Whether the backend still works on the download of a LISH. One started in the console runs without being on. That of complete data has not ended while they are moved to their place or checked, or while a missing empty file is made. */
 function goesOn(lish: ILISHSummary, state: ILISHState): boolean {
-	return isComplete(lish) ? isWorkedOn(lish.id, state) : state.sets.downloadEnabled.has(lish.id);
+	return isComplete(lish) ? isWorkedOn(lish.id, state) : state.sets.downloadEnabled.has(lish.id) || state.running.has(lish.id);
 }
 
 /** Whether the backend moves, checks or writes the data of a LISH for its download, unlike for one that only waits. */
@@ -187,6 +181,8 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 		case 'progress': {
 			// While the files are being made on the disk, the backend reports that under this name.
 			if (data['filePath'] === '__allocating__') return `allocating disk space, ${Number(data['fileDownloadedChunks'] ?? 0)}%`;
+			// So it is told of a check after a file was gone; its numbers are those of the file being read.
+			if (data['filePath'] === '__verifying__') return 'verifying the data on the disk';
 			const peers = Number(data['peers'] ?? 0);
 			return `${percent(Number(data['downloadedChunks'] ?? 0), Number(data['totalChunks'] ?? 0))}, ${speed(Number(data['bytesPerSecond'] ?? 0))}, ${peers} ${peers === 1 ? 'peer' : 'peers'}`;
 		}
@@ -433,19 +429,28 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		args: ['<lish>'],
 		notes: [LISH_NOTE],
 		run: async invocation => {
-			const { api } = await invocation.connect();
+			const { api, client } = await invocation.connect();
 			const { lish } = await findLISH(api, invocation.args[0]!);
 			if (name === 'pause' && isComplete(lish)) throw new Error(`${lish.id} is complete; there is no download to pause`);
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
 			if (name === 'resume') {
-				const running = (await runningDownloads({ api })).has(lish.id);
+				const running = (await runningDownloads(api)).has(lish.id);
 				const now = await api.lishs.list();
+				const sets = setsOf(now);
 				// The backend refuses while it verifies the data, or checks first what it kept, and downloads by itself afterwards when the download is on.
-				if (isChecked(lish.id, setsOf(now)) && now.downloadEnabled.includes(lish.id)) {
+				if (isChecked(lish.id, sets) && sets.downloadEnabled.has(lish.id)) {
 					return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
 				}
+				const { errorCode, errorDetail } = now.items.find(item => item.id === lish.id) ?? {};
+				const reason = errorCode ? `: ${client.redact(clean(`error ${failureOf({ error: errorCode, errorDetail })}`))}` : '';
+				if (response?.success !== true) {
+					const busy = busyWith(lish.id, sets);
+					if (busy) throw new Error(busy);
+					if (reason) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
+				}
+				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
 				if (response?.success !== true && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
 				if (!waits && !running && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
@@ -467,7 +472,7 @@ const listDownloads: Command = {
 	name: 'list',
 	summary: 'List the downloads that have not ended, and what each is doing',
 	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
-	notes: ['"waiting" is a download that is on but not running: the LISH is being verified, or no peer has it yet.', `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
+	notes: ['"downloading" is a download that runs, also while no peer has the data. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
@@ -496,7 +501,7 @@ const watch: Command = {
 		const reports = await listen(connection);
 		const typed = invocation.args[0];
 		if (typed === undefined) return await follow(connection, reports, await stateNow(connection), undefined, invocation.json);
-		const running = await runningDownloads(connection);
+		const running = await runningDownloads(connection.api);
 		const { lish, list } = await findLISH(connection.api, typed);
 		const state = stateFrom(running, list);
 		if (isComplete(lish)) {
@@ -504,7 +509,7 @@ const watch: Command = {
 			if (!list.moving.includes(lish.id) && tellKeptError(lish, invocation.json, connection)) return 1;
 			if (settled || list.moving.includes(lish.id)) tellComplete(lish, invocation.json, connection);
 			if (settled) return 0;
-		} else if (!list.downloadEnabled.includes(lish.id) && !reports.has(lish.id)) throw new Error(`${lish.id} is paused; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
+		} else if (!goesOn(lish, state) && !reports.has(lish.id)) throw new Error(`${lish.id} ${lish.errorCode ? `stopped on the ${connection.redact(clean(`error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`))}` : 'is paused'}; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
 		return await follow(connection, reports, state, [lish.id], invocation.json);
 	},
 };

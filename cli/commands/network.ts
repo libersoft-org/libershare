@@ -4,7 +4,7 @@ import type { Command, Group } from '../command.ts';
 import { runMakenet } from '../makenet.ts';
 import { matchID } from '../match.ts';
 import { fields, table } from '../output.ts';
-import { compressedName, PATH_NOTE, mustSucceed } from './lish.ts';
+import { outputFile, PATH_NOTE, mustSucceed } from './lish.ts';
 
 /** What the help of a command says about naming a network. */
 const NETWORK_NOTE = 'A network is named by its ID, or by the start of the ID when no other network begins the same way.';
@@ -118,14 +118,14 @@ const exportNetwork: Command = {
 	args: ['<network>', '<file>'],
 	options: [
 		{ name: '--minify', summary: 'Write the JSON without line breaks and indentation' },
-		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz' },
+		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz, and a name with that ending asks for it' },
 	],
 	notes: [NETWORK_NOTE, PATH_NOTE],
 	run: async invocation => {
-		const file = compressedName(invocation.args[1]!, invocation.has('--compress'));
+		const { file, compress } = outputFile(invocation);
 		const { api } = await invocation.connect();
 		const network = await findNetwork(api, invocation.args[0]!);
-		const response = await api.lishnets.exportToFile(network.networkID, file, invocation.has('--minify'), invocation.has('--compress'));
+		const response = await api.lishnets.exportToFile(network.networkID, file, invocation.has('--minify'), compress);
 		mustSucceed(response, `write the network file of ${network.networkID}`);
 		invocation.show({ ...response, networkID: network.networkID, filePath: file }, () => `Written: ${file}`);
 	},

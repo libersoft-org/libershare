@@ -338,3 +338,10 @@ it('lish show keeps the token out of the error of a LISH', async () => {
 	expect(out).not.toContain(token);
 	expect(code).toBe(0);
 });
+
+it('lish export compresses a file whose name says so', async () => {
+	server.answer({ 'lishs.list': LIST, 'lishs.exportToFile': { success: true } });
+	const { out } = await server.run('lish', 'export', 'aaaa', 'film.lish.gz');
+	expect(server.sent('lishs.exportToFile')[0]!.params).toMatchObject({ filePath: 'film.lish.gz', compress: true });
+	expect(out.trim()).toBe('Written: film.lish.gz');
+});

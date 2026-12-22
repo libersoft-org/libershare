@@ -149,7 +149,8 @@ it('refuses a command line with an argument missing or left over', async () => {
 	expect(missing.err).toContain('Error: Missing <lish>');
 	expect(missing.code).toBe(1);
 	const extra = await server.run('lish', 'show', 'one', 'two');
-	expect(extra.err).toContain('Error: Unexpected argument two');
+	expect(extra.err).toContain('Error: Too many arguments: at most 1 expected');
+	expect(extra.err).not.toContain('two');
 	expect(extra.code).toBe(1);
 	expect(server.handshakes).toHaveLength(0);
 });
@@ -370,4 +371,17 @@ it('console prints the content of a file with its lines, and answers without a r
 	expect(out).toContain('127.0.0.1\tlocalhost\nnext \\x1b[2J line\n');
 	expect(out).toContain('Search finished');
 	expect(out).not.toContain('Error');
+});
+
+it('does not repeat what follows the name of an unknown option', async () => {
+	for (const args of [
+		['lish', 'list', '--address=wss://user:secret-password@example.org'],
+		['--address=wss://user:secret-password@example.org', 'lish', 'list'],
+		['lish', '--address=wss://user:secret-password@example.org', 'list'],
+	]) {
+		const { code, err } = await server.run(...args);
+		expect(err).toContain('Error: Unknown option --address; an option and its value are written as two words');
+		expect(err).not.toContain('secret-password');
+		expect(code).toBe(1);
+	}
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { API, DEFAULT_API_URL, productVersion } from '@shared';
 import { APIClient, CONNECT_HINT, displayURL, redactTokens } from './api-client.ts';
-import { Advised, commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions } from './command.ts';
+import { Advised, commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions, unknownOption } from './command.ts';
 import { ENTRIES } from './commands.ts';
 import { clean, json } from './output.ts';
 
@@ -133,7 +133,7 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		let at = 0;
 		while (at < argv.length && argv[at]!.startsWith('-')) {
 			const taken = takeToolOption(argv, at, known, tool, '');
-			if (taken === 0) throw new Refusal(`Unknown option ${argv[at]}`);
+			if (taken === 0) throw new Refusal(unknownOption(argv[at]!));
 			at += taken;
 		}
 		if (tool.version) return showVersion();
@@ -154,7 +154,7 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		let next = 1;
 		while (next < words.length && words[next]!.startsWith('-')) {
 			const taken = takeToolOption(words, next, known, tool, name);
-			if (taken === 0) throw new Refusal(`Unknown option ${words[next]}`, name);
+			if (taken === 0) throw new Refusal(unknownOption(words[next]!), name);
 			next += taken;
 		}
 		if (tool.version) return showVersion();
