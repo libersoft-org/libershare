@@ -146,6 +146,8 @@ export class Downloader {
 	/** Recent reconnect attempts per peer, to give up on one whose connection keeps dying. */
 	private readonly reconnectAttempts = new Map<NodeID, number[]>();
 	private readonly reconnectTimers = new Map<ReturnType<typeof setTimeout>, NodeID>();
+	/** Peers a reconnect is dialing, with how many such dials run: one begun before a pause can still run next to that of the resume. */
+	private readonly reconnecting = new Map<NodeID, number>();
 	/** Peers a pause cut off, connected or about to be, that no resume has brought back yet. */
 	private readonly pausedPeers = new Set<NodeID>();
 	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
@@ -382,7 +384,7 @@ export class Downloader {
 	disable(): void {
 		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
 		for (const [peerID] of this.peerManager.snapshot()) this.pausedPeers.add(peerID);
-		for (const peerID of this.reconnectTimers.values()) this.pausedPeers.add(peerID);
+		for (const peerID of [...this.reconnectTimers.values(), ...this.reconnecting.keys()]) this.pausedPeers.add(peerID);
 		this.pauses++;
 		this.disabled = true;
 		this.clearRetryTimer();
@@ -1155,6 +1157,7 @@ export class Downloader {
 		if (this.wantsNoPeers() || this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) return;
 		const have = this.seederHave.get(peerID);
 		const pauses = this.pauses;
+		this.reconnecting.set(peerID, (this.reconnecting.get(peerID) ?? 0) + 1);
 		try {
 			if (have) await this.connectToPeer(peerID, have.multiaddrs, have.chunks);
 			else {
@@ -1175,6 +1178,10 @@ export class Downloader {
 			if (this.peerManager.has(peerID) || this.pauses !== pauses) return;
 			this.onPeerConnectionLost(peerID);
 			return;
+		} finally {
+			const left = this.reconnecting.get(peerID)! - 1;
+			if (left > 0) this.reconnecting.set(peerID, left);
+			else this.reconnecting.delete(peerID);
 		}
 		if (this.wantsNoPeers() || !this.peerManager.has(peerID)) return;
 		console.log(`[DL] Peer ${peerID.slice(0, 12)} reconnected (total: ${this.peerManager.size()})`);

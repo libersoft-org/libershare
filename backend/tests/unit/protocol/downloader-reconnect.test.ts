@@ -101,6 +101,26 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(peerManager(dl).has('peer-paused')).toBe(true);
 	});
 
+	it('owes to the resume a peer found by probing whose reconnect was being dialed at the pause', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		let open!: () => void;
+		s.net.gate = new Promise(resolve => (open = resolve));
+		s.net.failDials = true;
+		lost(dl, 'peer-probed');
+		await settle(1100);
+		expect(s.net.dials.length).toBe(1);
+		dl.disable();
+		open();
+		await settle(10);
+		s.net.gate = undefined;
+		s.net.failDials = false;
+		await dl.enable();
+		await settle(50);
+		expect(peerManager(dl).has('peer-probed')).toBe(true);
+	});
+
 	it('keeps a peer that is back when the dials of earlier resumes fail after it', async () => {
 		const s = await setup(resumeDirectory());
 		dl = s.dl;
