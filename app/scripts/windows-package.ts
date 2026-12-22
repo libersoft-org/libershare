@@ -20,10 +20,13 @@ function run(args: string[], env = process.env): void {
 	if (result.exitCode !== 0) throw Error(`${args[0]} could not verify package: ${result.stderr.toString()}`);
 }
 
+// Windows PowerShell started below PowerShell 7 inherits its module path and cannot load Get-AuthenticodeSignature.
+const powershell = Bun.which('pwsh.exe') ?? 'powershell.exe';
+
 function verifySignature(file: string): void {
 	if (!thumbprint) return;
 	const check = "$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath $env:LISH_SIGNED_FILE; if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne $env:LISH_SIGNER) { throw 'Unexpected Authenticode signature' }";
-	run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', check], { ...process.env, LISH_SIGNER: thumbprint, LISH_SIGNED_FILE: file });
+	run([powershell, '-NoProfile', '-NonInteractive', '-Command', check], { ...process.env, LISH_SIGNER: thumbprint, LISH_SIGNED_FILE: file });
 }
 
 function files(dir: string): string[] {

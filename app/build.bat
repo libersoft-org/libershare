@@ -196,6 +196,9 @@ for %%o in (!OS_LIST!) do (
 rem ─── Detect host ──────────────────────────────────────────────────────────
 
 set "HOST_OS=windows"
+rem Windows PowerShell started below PowerShell 7 inherits its module path and cannot load the signing cmdlets.
+set "SIGN_POWERSHELL=powershell.exe"
+where pwsh.exe >nul 2>&1 && set "SIGN_POWERSHELL=pwsh.exe"
 if "%PROCESSOR_ARCHITECTURE%"=="AMD64" ( set "HOST_ARCH=x86_64" ) else (
     if "%PROCESSOR_ARCHITECTURE%"=="ARM64" ( set "HOST_ARCH=aarch64" ) else (
         set "HOST_ARCH=x86_64"
@@ -723,8 +726,6 @@ if exist build rmdir /s /q build
 call bun i --frozen-lockfile
 if errorlevel 1 ( endlocal & exit /b 1 )
 mkdir build
-set "SIGN_POWERSHELL=powershell.exe"
-where pwsh.exe >nul 2>&1 && set "SIGN_POWERSHELL=pwsh.exe"
 call bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-package-json --no-compile-autoload-tsconfig --target !BUN_TGT! src/network-helper.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define LISH_NATIVE_WORKER_ENTRY=\"./native/worker-runtime.ts\" --define LISH_COREWLAN_WORKER_ENTRY=\"./system-network-corewlan-worker.js\" --outfile build\lish-network-helper.exe
 if errorlevel 1 ( endlocal & exit /b 1 )
 call bun scripts\set-windows-gui-subsystem.ts build\lish-network-helper.exe
@@ -784,7 +785,7 @@ if exist "!ZIP_STAGING!" rmdir /s /q "!ZIP_STAGING!"
 mkdir "!ZIP_STAGING!" || exit /b 1
 copy /y "!BUILD_RELEASE_DIR!\!PRODUCT_NAME!.exe" "!ZIP_STAGING!\!PRODUCT_NAME!.exe" >nul || exit /b 1
 if defined WINDOWS_CERTIFICATE_THUMBPRINT (
-    powershell.exe -NoProfile -NonInteractive -File "!ROOT_DIR!\backend\scripts\sign-windows-binary.ps1" -Path "!ZIP_STAGING!\!PRODUCT_NAME!.exe" -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
+    "!SIGN_POWERSHELL!" -NoProfile -NonInteractive -File "!ROOT_DIR!\backend\scripts\sign-windows-binary.ps1" -Path "!ZIP_STAGING!\!PRODUCT_NAME!.exe" -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
     if errorlevel 1 exit /b 1
 )
 copy /y "!ROOT_DIR!\backend\build\lish-backend.exe" "!ZIP_STAGING!\lish-backend.exe" >nul || exit /b 1
