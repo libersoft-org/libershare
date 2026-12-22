@@ -419,8 +419,11 @@ export interface CreateLISHResponse {
 }
 
 export interface ImportLISHResponse {
+	/** The LISH added; the last one of a source that holds several. */
 	lishID: string;
 	directory: string;
+	/** Every LISH an import from a file, a text or an address added. */
+	lishIDs?: string[] | undefined;
 }
 
 export interface DownloadResponse {

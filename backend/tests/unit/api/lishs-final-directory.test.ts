@@ -124,6 +124,12 @@ describe('lishs.importFromJSON', () => {
 		expect(stored!.directory).toBe(join(downloadDir, 'Import strip test'));
 	});
 
+	it('names every LISH of a source that holds several', async () => {
+		const several = ['batch-one', 'batch-two'].map(id => ({ ...JSON.parse(hostileManifestJSON()), id, name: id }));
+		const added = await handlers.importFromJSON({ json: JSON.stringify(several), downloadPath: downloadDir, acceptUnverified: true });
+		expect(added).toEqual({ lishID: 'batch-two', directory: join(downloadDir, 'batch-two'), lishIDs: ['batch-one', 'batch-two'] });
+	});
+
 	it('does not let an imported chunk list pre-flag chunks as downloaded', async () => {
 		await handlers.importFromJSON({ json: preClaimedChunksJSON(), downloadPath: downloadDir, enableSharing: true, acceptUnverified: true });
 		const added = broadcasts.find(b => b.event === 'lishs:add' && b.data?.id === CHUNK_IMPORT_ID);

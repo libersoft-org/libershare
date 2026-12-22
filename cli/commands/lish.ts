@@ -161,26 +161,11 @@ export const ADD_OPTIONS: readonly OptionSpec[] = [
 
 /** What adding a LISH came to. */
 export interface Added extends ImportLISHResponse {
-	/** The ID of every LISH added: a file can hold several, and the answer of the backend names the last one. */
+	/** The ID of every LISH added: a file can hold several. */
 	lishIDs: string[];
 	/** The directory the LISH was added under: the one given, or the download directory of the backend. */
 	downloadPath: string;
 	sharing: boolean;
-}
-
-/**
- * The LISHs of a source among those added meanwhile: another client may have been adding its own.
- * When the source does not say so any more, as an address that answers once, all of them: one too
- * many is better than one whose failure nobody hears of.
- *
- * @param last the one the backend named, which the source held for certain.
- */
-async function ofSource(api: API, source: string, isURL: boolean, lishIDs: readonly string[], last: string): Promise<string[]> {
-	const added = [...new Set([...lishIDs, last])];
-	if (added.length === 1) return added;
-	const offered = await (isURL ? api.lishs.parseFromURL(source) : api.lishs.parseFromFile(source)).catch(() => []);
-	const own = added.filter(lishID => offered.some(({ id }) => id === lishID));
-	return own.includes(last) ? own : added;
 }
 
 /**
@@ -193,10 +178,6 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 	if (invocation.has('--share') && invocation.has('--no-share')) throw new Refusal('Give --share or --no-share, not both', helpOf);
 	const source = invocation.args[0]!;
 	const { api } = await invocation.connect();
-	const lishIDs: string[] = [];
-	const onAdd = (lish: { id?: unknown } | null): void => {
-		if (typeof lish?.id === 'string' && !lishIDs.includes(lish.id)) lishIDs.push(lish.id);
-	};
 	let directory = invocation.value('--to');
 	let sharing = invocation.has('--share') ? true : invocation.has('--no-share') ? false : undefined;
 	if (directory === undefined || sharing === undefined) {
@@ -209,13 +190,10 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 		sharing ??= settings?.network?.autoStartSharing === true;
 	}
 	const rest = [directory, invocation.has('--overwrite'), sharing, download, invocation.has('--accept-unverified')] as const;
-	api.on('lishs:add', onAdd);
-	await api.subscribe('lishs:add');
 	try {
-		const isURL = /^https?:\/\//i.test(source);
-		const added = isURL ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
+		const added = /^https?:\/\//i.test(source) ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
 		if (!added) throw new Error(`Nothing was added: ${source} holds no LISH`);
-		return { ...added, lishIDs: await ofSource(api, source, isURL, lishIDs, added.lishID), downloadPath: directory, sharing };
+		return { ...added, lishIDs: added.lishIDs ?? [added.lishID], downloadPath: directory, sharing };
 	} catch (error) {
 		const unverified = unverifiedLISHFromError(error);
 		if (!unverified) throw error;

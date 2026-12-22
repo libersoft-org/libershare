@@ -583,11 +583,7 @@ it('download start --watch follows every LISH of a file that holds several', asy
 	server.answer({
 		'settings.list': SETTINGS,
 		'lishs.list': { ...LIST, items: [ARCHIVE, second], downloadEnabled: [ARCHIVE.id, second.id] },
-		'lishs.parseFromFile': [{ id: ARCHIVE.id }, { id: second.id }],
-		'lishs.importFromFile': () => {
-			for (const id of [ARCHIVE.id, second.id]) server.emit('lishs:add', { id });
-			return { lishID: second.id, directory: '/data/temp/Second' };
-		},
+		'lishs.importFromFile': { lishID: second.id, directory: '/data/temp/Second', lishIDs: [ARCHIVE.id, second.id] },
 	});
 	emitAfterList(['transfer.download:complete', { lishID: second.id }], ['transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' }]);
 	const { code, out } = await server.run('download', 'start', 'both.lishs', '--watch');
@@ -619,43 +615,48 @@ it.skipIf(process.platform === 'win32')(
 	20_000
 );
 
-it('download start follows only the LISHs of its own source when another client adds one meanwhile', async () => {
+it('download start names the LISHs the backend says it added, and reads the source once', async () => {
 	server.answer({
 		'settings.list': SETTINGS,
-		'lishs.parseFromFile': [{ id: ARCHIVE.id }, { id: BROKEN.id }],
-		'lishs.importFromFile': () => {
+		'lishs.importFromURL': () => {
+			// Another client adds a LISH meanwhile.
 			for (const id of [ARCHIVE.id, FILM.id, BROKEN.id]) server.emit('lishs:add', { id });
-			return { lishID: BROKEN.id, directory: '/data/temp/Broken' };
+			return { lishID: BROKEN.id, directory: '/data/temp/Broken', lishIDs: [ARCHIVE.id, BROKEN.id] };
 		},
 	});
-	const several = await server.run('download', 'start', 'two.lish', '--json');
-	expect(JSON.parse(several.out).lishIDs).toEqual([ARCHIVE.id, BROKEN.id]);
-	server.answer({
-		'settings.list': SETTINGS,
-		'lishs.parseFromFile': new Failure('IO_NOT_FOUND', 'gone meanwhile'),
-		'lishs.importFromFile': () => {
-			for (const id of [ARCHIVE.id, FILM.id]) server.emit('lishs:add', { id });
-			return { lishID: ARCHIVE.id, directory: '/data/temp/Archive' };
-		},
-	});
-	// Nothing tells whose each of them is.
-	const unreadable = await server.run('download', 'start', 'one.lish', '--json');
-	expect(JSON.parse(unreadable.out).lishIDs).toEqual([ARCHIVE.id, FILM.id]);
+	const { out } = await server.run('download', 'start', 'https://example.com/once', '--json');
+	expect(JSON.parse(out).lishIDs).toEqual([ARCHIVE.id, BROKEN.id]);
+	expect(server.requests.map(request => request.method).filter(method => method.startsWith('lishs.parse'))).toEqual([]);
 });
 
-it('download start --watch hears of the failure of every LISH from an address that answers only once', async () => {
-	server.answer({
-		'settings.list': SETTINGS,
-		'lishs.list': { ...LIST, downloadEnabled: [ARCHIVE.id, BROKEN.id] },
-		'lishs.parseFromURL': new Failure('URL_DOWNLOAD_FAILED', 'HTTP 410'),
-		'lishs.importFromURL': () => {
-			for (const id of [BROKEN.id, ARCHIVE.id]) server.emit('lishs:add', { id });
-			return { lishID: ARCHIVE.id, directory: '/data/temp/Archive' };
-		},
+/** A backend whose finished download waits for its move: in its temporary directory, and not in the list of moves. */
+function waitWithMove(then: (request: { method: string }, lists: number) => void): void {
+	let lists = 0;
+	server.answer({ 'lishs.list': () => (lists++, LIST), 'lishs.get': { id: ARCHIVE.id, directory: '/data/temp/Archive', finalDirectory: '/data/finished/Archive' } });
+	server.afterRequest(request => {
+		if (request.method === 'lishs.list' && lists === 1) server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+		then(request, lists);
 	});
-	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:error', { lishID: BROKEN.id, error: 'IO_NOT_FOUND' }]);
-	const { code, out } = await server.run('download', 'start', 'https://example.com/once', '--watch');
-	expect(out).toContain('bbbb3333: error IO_NOT_FOUND');
+}
+
+it('download watch waits for a move that starts only after the download was reported complete', async () => {
+	waitWithMove(({ method }) => {
+		if (method === 'lishs.get') setTimeout(() => server.emit('lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }), 300);
+	});
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): moved to /data/finished/Archive']);
+	expect(code).toBe(0);
+});
+
+it('download watch follows the download of a LISH that replaced the one it waited to see moved', async () => {
+	let asked = 0;
+	waitWithMove(({ method }) => {
+		if (method !== 'lishs.get') return;
+		if (++asked === 1) server.emit('lishs:move:status', { lishID: ARCHIVE.id, moving: false });
+		else server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'IO_NOT_FOUND' });
+	});
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): error IO_NOT_FOUND');
 	expect(code).toBe(1);
 });
 
