@@ -180,10 +180,11 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
 /**
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
- * while a `commit` that fails leaves both copies, since its outcome is not known. A copy that
- * `isCopyUsed` finds in use by then stays as well.
+ * while a `commit` that fails leaves both copies, since its outcome is not known. `isUsed` is asked
+ * about a directory right before its files are removed, the source after a commit or the copy
+ * without one; the files stay when an item uses them by then.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isUsed?: (directory: string) => Promise<boolean>): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const files = manifest.files ?? [];
 	const source = await openDataset(sourceRoot);
@@ -363,16 +364,17 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		commit();
 		committed = true;
 		try {
+			const sourceUsed = await isUsed?.(datasetRootPath(sourceRoot));
 			await source.assertPathBinding();
 			if (linkedMove) {
 				for (const path of linkedPaths) if ((await target.statFile(path))?.identity !== sourceIdentities.get(path)) throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Linked destination was replaced');
 			}
-			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards)) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
+			if (!sourceUsed && (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards))) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
 		} catch (error) {
 			result.cleanupWarnings.push(cleanupWarning('source-cleanup', error));
 		}
 	} catch (error) {
-		if (target && !commitStarted && !(await isCopyUsed?.())) {
+		if (target && !commitStarted && !(await isUsed?.(datasetRootPath(targetRoot)))) {
 			try {
 				const rollbackIdentities = new Map(targetIdentities);
 				// Failed link moves retain both names rather than risk removing the last surviving one.
