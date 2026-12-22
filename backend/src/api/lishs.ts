@@ -577,7 +577,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const importBatch = (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
 			// Refused before the first is stored, and registered before the first await: a move that ends
 			// the download of a later one would otherwise start meanwhile and cut the batch in half.
-			if (each.overwrite) for (const { id } of lishs) if (dataServer.get(id)) refuseDuringFinalMove(id);
+			if (each.overwrite) for (const { id } of lishs) if (dataServer.getDirectory(id) !== undefined) refuseDuringFinalMove(id);
 			const run = importAll(each);
 			for (const { id } of lishs) void trackImport(id, run);
 			return run;
@@ -748,7 +748,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		movingLISHs.set(lishID, { kind, version, ended: promise });
 		return {
-			isCurrent: () => dataServer.get(lishID) !== null && itemVersions.get(lishID) === version,
+			// Asked with every progress report, so without reading the manifest.
+			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
 			end: () => {
 				movingLISHs.delete(lishID);
 				ended();
@@ -1049,10 +1050,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function finalizeDownloadAdmitted(lishID: string): Promise<SuccessResponse> {
-		const directory = dataServer.get(lishID)?.directory;
+		const directory = dataServer.getDirectory(lishID);
 		const version = itemVersions.get(lishID);
 		// An item that replaced the downloaded one brings a download of its own.
-		const isDownloaded = (): boolean => itemVersions.get(lishID) === version && dataServer.get(lishID)?.directory === directory;
+		const isDownloaded = (): boolean => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) === directory;
 		for (;;) {
 			const runs = importsRunning.get(lishID);
 			const move = movingLISHs.get(lishID);

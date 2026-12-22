@@ -305,6 +305,22 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	it('reads the manifest once, however many reports of its progress go out', async () => {
+		const files = Array.from({ length: 60 }, (_, index) => ({ path: `${index}.bin`, size: PAYLOAD.length, checksums: manifest.files![0]!.checksums }));
+		await mkdir(join(temp, 'moving'));
+		for (const { path } of files) await writeFile(join(temp, 'moving', path), PAYLOAD);
+		dataServer.add({ ...manifest, files, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+		events.length = 0;
+		const read = spyOn(dataServer, 'get');
+		try {
+			expect(await handlers.finalizeDownloadAdmitted('moving')).toEqual({ success: true });
+			expect(events.filter(event => event.startsWith('lishs:move:progress')).length).toBeGreaterThan(0);
+			expect(read).toHaveBeenCalledTimes(1);
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	it('moves an item added again once the move of the deleted one is over', async () => {
 		const { moving, release } = await heldAfterCommit(() => handlers.finalizeDownloadAdmitted('moving'));
 		try {
