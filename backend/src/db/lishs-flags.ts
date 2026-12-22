@@ -62,9 +62,20 @@ export function getVerifyPendingLishs(db: Database): string[] {
 		.map(r => r.lish_id);
 }
 
-/** Persists whether the data of a LISH may be the user's own, so that no download writes over them. */
-export function setUnproven(db: Database, lishID: LISHid, unproven: boolean): void {
-	db.run('UPDATE lishs SET unproven = ? WHERE lish_id = ?', [unproven ? 1 : 0, lishID]);
+/**
+ * What is known of data an import found in the destination. No download writes into `unproven` nor
+ * `kept` ones: the first still have to be verified, the second were found whole and belong to the user.
+ */
+export type DataProtection = 'none' | 'unproven' | 'kept';
+
+/** Persists the protection of the data of a LISH. */
+export function setDataProtection(db: Database, lishID: LISHid, protection: DataProtection): void {
+	db.run('UPDATE lishs SET unproven = ?, kept = ? WHERE lish_id = ?', [Number(protection === 'unproven'), Number(protection === 'kept'), lishID]);
+}
+
+/** Whether the data of a LISH were found whole in the destination and stay the user's. */
+export function isKept(db: Database, lishID: LISHid): boolean {
+	return db.query<{ kept: number }, [string]>('SELECT kept FROM lishs WHERE lish_id = ?').get(lishID)?.kept === 1;
 }
 
 /** Whether the data of a LISH still have to be proven the expected ones before a download may write there. */

@@ -6,7 +6,7 @@ import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset, type AddDatasetOptions } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
-import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUnprovenDownloads as dbGetUnprovenDownloads, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isUnproven as dbIsUnproven, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUnproven as dbSetUnproven, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
+import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUnprovenDownloads as dbGetUnprovenDownloads, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isUnproven as dbIsUnproven, isKept as dbIsKept, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setDataProtection as dbSetDataProtection, type DataProtection, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { type MissingChunk, type VerificationProgress, type FileVerificationProgress, type ChunkSlot, type FileForVerification, type TransferStats, getLISH, getLISHMeta, addLISH, deleteLISH as dbDeleteLISH, updateLISHDirectory as dbUpdateLISHDirectory, updateLISHFinalDirectory as dbUpdateLISHFinalDirectory, listLISHSummaries, getLISHDetail, listAllStoredLISHs, getDatasets as dbGetDatasets, isChunkDownloaded as dbIsChunkDownloaded, markChunkDownloaded as dbMarkChunkDownloaded, isComplete as dbIsComplete, getHaveChunks as dbGetHaveChunks, getMissingChunks as dbGetMissingChunks, getAllChunkSlots as dbGetAllChunkSlots, findChunkLocation, getVerificationProgress as dbGetVerificationProgress, getFileVerificationProgress as dbGetFileVerificationProgress, markChunkVerified as dbMarkChunkVerified, markChunkFailed as dbMarkChunkFailed, markAllFileChunksFailed as dbMarkAllFileChunksFailed, resetVerification as dbResetVerification, isVerified as dbIsVerified, getFilesForVerification as dbGetFilesForVerification, incrementUploadedBytes as dbIncrementUploadedBytes, incrementDownloadedBytes as dbIncrementDownloadedBytes, getTransferStats as dbGetTransferStats, setLISHError as dbSetLISHError, clearLISHError as dbClearLISHError, resetFileChunks as dbResetFileChunks, getFileInternalID as dbGetFileInternalID } from '../db/lishs.ts';
 
@@ -159,9 +159,13 @@ export class DataServer {
 		return dbGetVerifyPendingLishs(this.db);
 	}
 
-	/** Says that the data of a LISH may be written over again: they were proven the expected ones, or are gone. */
-	clearUnproven(lishID: LISHid): void {
-		dbSetUnproven(this.db, lishID, false);
+	setDataProtection(lishID: LISHid, protection: DataProtection): void {
+		dbSetDataProtection(this.db, lishID, protection);
+	}
+
+	/** Whether the data of a LISH were found whole in the destination and stay the user's: no download writes there either. */
+	isKept(lishID: LISHid): boolean {
+		return dbIsKept(this.db, lishID);
 	}
 
 	/** Whether the data of a LISH may be the user's own, so that a download must not write there. */

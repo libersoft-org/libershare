@@ -423,7 +423,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				throw error;
 			}
 			dataServer.resetVerification(p.lishID);
-			dataServer.clearUnproven(p.lishID);
+			dataServer.setDataProtection(p.lishID, 'none');
 			// Transition directly from 'deleting' to 'verifying' — no busy gap
 			setBusy(p.lishID, 'verifying');
 			enqueueVerification(p.lishID);
@@ -531,8 +531,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		// Data that were not proven stay so when they are only added again where they lie.
-		const unproven = !moves && (kept !== undefined || (existing?.directory !== undefined && resolve(existing.directory) === directory && dataServer.isUnproven(lish.id)));
+		// Data of the user stay protected when they are only added again where they lie.
+		const unproven = !moves && (kept !== undefined || (existing?.directory !== undefined && resolve(existing.directory) === directory && (dataServer.isUnproven(lish.id) || dataServer.isKept(lish.id))));
 		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, unproven });
 		return { lishID: lish.id, directory };
 	}
@@ -760,17 +760,26 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const keptData: KeptData = {
 		isUnproven,
 		isVerified: lishID => settling.get(lishID)?.whole === true,
-		release: lishID => {
+		isKept: lishID => dataServer.isKept(lishID),
+		hold: lishID => {
+			dataServer.setDataProtection(lishID, 'unproven');
+			startVerification(lishID);
+		},
+		settle: lishID => {
+			// Another verification asked for since, or a pause: what this one found no longer decides.
+			if (!settling.get(lishID)?.whole || !getDownloadEnabledLishs().has(lishID)) return false;
 			settling.delete(lishID);
-			dataServer.clearUnproven(lishID);
+			dataServer.setDataProtection(lishID, 'kept');
 			// A list read meanwhile showed the item as waiting for its verification.
 			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
+			return true;
 		},
 	};
 
 	function enqueueVerification(lishID: string): void {
 		settling.delete(lishID);
-		if (currentVerification?.lishID === lishID) return;
+		// One that was stopped decides nothing any more, however long it takes to end.
+		if (currentVerification?.lishID === lishID && !currentVerification.ac.signal.aborted) return;
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
 		dataServer.setVerifyPending(lishID, true);
@@ -833,6 +842,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Go on with the download of a LISH whose verification reached its end; `seen` are its files as that verification found them. */
 	async function settleVerified(lishID: string, seen: ReadonlyMap<string, DatasetEntryInfo>): Promise<void> {
+		// Kept data may have been changed since they were found whole: decided the same way as the first time.
+		if (dataServer.isKept(lishID) && getDownloadEnabledLishs().has(lishID)) dataServer.setDataProtection(lishID, 'unproven');
 		// Resume download if enabled — no-op if download not enabled or LISH deleted.
 		if (!isUnproven(lishID)) return void restartDownloadIfEnabled(lishID);
 		// The user can change the data for as long as the download is off. They stay held, and turning it on asks for another verification.
@@ -860,7 +871,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// A file written to while the others were being read: only its content tells whether it is still the expected one.
 		if (decides && !failure && changed) return enqueueVerification(lishID);
 		if (decides && !failure && whole) {
-			// The start looks at the files once more and releases the data only when it has nothing to write among them.
+			// The start looks at the files once more: it either has nothing to write among them, or asks for another verification.
 			verification.whole = true;
 			await restartDownloadIfEnabled(lishID);
 			if (!isLast()) return;
@@ -875,7 +886,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/**
 	 * Create the folders and the empty files that whole data lack, without touching what is there. Done
-	 * before the data are released, so that no download has a reason to write among them afterwards.
+	 * before the data are said to be whole, so that no download has a reason to write among them.
 	 */
 	async function createStructure(lishID: string, isLast: () => boolean): Promise<void> {
 		await runMutation(() =>
@@ -915,8 +926,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/**
 	 * Whether a download must not write where the data of a LISH lie, as they may be the user's own.
-	 * An overwrite that downloads finds them in the destination, and only a verification that finds
-	 * all of the expected content lifts this. It is kept with the item, for a restart in between.
+	 * An overwrite that downloads finds them in the destination, and a verification decides about them:
+	 * whole, they are kept and there is nothing to download; otherwise the download goes aside.
+	 * Stored with the item, for a restart in between.
 	 */
 	function isUnproven(lishID: string): boolean {
 		return dataServer.isUnproven(lishID);

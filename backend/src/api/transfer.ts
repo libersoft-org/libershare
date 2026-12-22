@@ -355,8 +355,12 @@ export interface KeptData {
 	readonly isUnproven: (lishID: string) => boolean;
 	/** Whether a verification has just found all of the content, so that the start decides. */
 	readonly isVerified: (lishID: string) => boolean;
-	/** The data are the expected ones and nothing is missing: they need no protection any more. */
-	readonly release: (lishID: string) => void;
+	/** Whether the data were once found whole. They stay the user's: a download that would write among them asks for a verification instead. */
+	readonly isKept: (lishID: string) => boolean;
+	/** Have the data verified, to find out whether to download aside. */
+	readonly hold: (lishID: string) => void;
+	/** The verified data are whole and on the disk. Returns false when they are to be verified again, as after a pause. */
+	readonly settle: (lishID: string) => boolean;
 }
 
 export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, keptData?: KeptData): TransferHandlers {
@@ -809,8 +813,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// `true`, so an unchecked start writes the older request over the newer one.
 		if (lastManualIntent.get(p.lishID) === false) return { success: false };
 		if (isBusy(p.lishID)) return { success: false };
-		const kept = keptData?.isUnproven(p.lishID) === true;
-		if (kept && !keptData?.isVerified(p.lishID)) {
+		const unproven = keptData?.isUnproven(p.lishID) === true;
+		if (unproven && !keptData?.isVerified(p.lishID)) {
 			// What lies there may be the user's own: the verification decides where to download.
 			dataServer.clearError(p.lishID);
 			markDownloadEnabled(p.lishID);
@@ -886,13 +890,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				// DB says complete — but verify files and folders actually exist on disk
 				if (lish.directory) {
 					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
-					if (kept) {
+					if (keptData && (unproven || keptData.isKept(p.lishID))) {
+						// The user changed the data after the verification ended. Another one finds out what is there.
 						if (!diskOk || !(await storedDatasetStructurePresent(dataServer, lish))) {
-							// The user changed the data after the verification ended. Another one finds out what is there.
-							triggerVerification?.(p.lishID);
+							keptData.hold(p.lishID);
 							return { success: true };
 						}
-						keptData?.release(p.lishID);
+						// Paused meanwhile, or being verified again, which then starts the download.
+						if (unproven && !keptData.settle(p.lishID)) return { success: downloadEnabledLishs.has(p.lishID) };
 					}
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download
@@ -922,6 +927,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					send('transfer.download:enabled', { lishID: p.lishID });
 					return { success: true };
 				}
+			}
+			if (keptData && (unproven || keptData.isKept(p.lishID))) {
+				// A verification found other content there, or did not get to the end.
+				keptData.hold(p.lishID);
+				return { success: true };
 			}
 			let joinedNetworks = getJoinedEnabledNetworkIDs(networks);
 			let originalNetworkIDs = joinedNetworks;
@@ -1238,6 +1248,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				}
 				const lish = dataServer.get(lishID);
 				if (!lish) throw new Error(`Cannot restore download ${lishID}: LISH is missing`);
+				const kept = keptData?.isKept(lishID) === true;
 				if (isStoredComplete(lishID)) {
 					// Complete on record: only a copy that is really on disk needs nothing more.
 					let onDisk = true;
@@ -1252,7 +1263,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					}
 					// A missing folder or empty file leaves the other files as they are: the resumed download only creates it again.
 					if (onDisk && (!lish.directory || (await storedDatasetStructurePresent(dataServer, lish).catch(() => false)))) return { kind: 'complete' };
-					if (!onDisk) dataServer.resetVerification(lishID);
+					if (!onDisk && !kept) dataServer.resetVerification(lishID);
+				}
+				if (kept) {
+					keptData!.hold(lishID);
+					return { kind: 'suspend', networkIDs: getJoinedEnabledNetworkIDs(networks) };
 				}
 				const joined = getJoinedEnabledNetworkIDs(networks);
 				if (joined.length === 0) return { kind: 'suspend', networkIDs: [] };

@@ -506,6 +506,110 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	/** Import whole data again to download and let the backend find them whole. */
+	const keptWhole = async (lish: ILISH): Promise<string> => {
+		const dir = join(base, lish.id);
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		for (const { path, size } of lish.files!) await writeFile(join(dir, path), size === 0 ? '' : PAYLOAD);
+		await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		await until(() => dataServer.isKept(lish.id as never));
+		// The start that found them so is over.
+		await until(() => events[events.length - 1] === 'transfer.download:enabled');
+		await Bun.sleep(0);
+		return dir;
+	};
+	/** Run `act` in the last look at the files that the start of the download takes, after it saw the first of them. */
+	const duringLastLook = async (lish: ILISH, act: () => Promise<unknown>): Promise<void> => {
+		const { isVerified } = handlers.keptData;
+		const statFile = SafeDataset.prototype.statFile;
+		let started = false;
+		let done = false;
+		const start = spyOn(handlers.keptData, 'isVerified').mockImplementation(id => (started = isVerified(id)));
+		const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path: string) {
+			const info = await statFile.call(this, path);
+			if (started && !done) {
+				done = true;
+				await act();
+			}
+			return info;
+		});
+		try {
+			await handlers.importManifest(lish, base, share);
+			await until(() => !isBusy(lish.id));
+			for (const { path } of lish.files!) await writeFile(join(base, lish.id, path), PAYLOAD);
+			await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			await until(() => done);
+		} finally {
+			look.mockRestore();
+			start.mockRestore();
+		}
+	};
+
+	it('leaves a file changed in the last look at the data when the user asks for another verification', async () => {
+		const lish = three('verified-late');
+		const file = join(base, lish.id, 'a.bin');
+		await duringLastLook(lish, async () => {
+			await writeFile(file, 'user edit');
+			await handlers.verify({ lishID: lish.id });
+		});
+		await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+		expect(await readFile(file, 'utf8')).toBe('user edit');
+	});
+
+	it('keeps the data held when the download is paused in the last look at them', async () => {
+		const lish = three('paused-late');
+		const file = join(base, lish.id, 'a.bin');
+		await duringLastLook(lish, async () => expect(transfer.disableDownload({ lishID: lish.id })).toEqual({ success: true }));
+		await until(() => handlers.list().pendingVerification.length === 0);
+		expect(handlers.isUnproven(lish.id)).toBe(true);
+		expect(dataServer.getDownloadEnabledLishs().has(lish.id as never)).toBe(false);
+		await writeFile(file, 'user edit');
+		expect(await transfer.enableDownload({ lishID: lish.id })).toEqual({ success: true });
+		await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+		expect(await readFile(file, 'utf8')).toBe('user edit');
+	});
+
+	for (const [how, act] of [
+		['a pause and a resume', async (id: string) => (transfer.disableDownload({ lishID: id }), transfer.enableDownload({ lishID: id }))],
+		['a verification', (id: string) => handlers.verify({ lishID: id })],
+		['a verification that was stopped, and a resume', async (id: string) => (await handlers.verify({ lishID: id }), await handlers.stopVerify({ lishID: id }), await until(() => !isBusy(id)), transfer.enableDownload({ lishID: id }))],
+		['a restart and a resume', async (id: string) => (start(), await transfer.enableDownload({ lishID: id }))],
+		['a network reset', async () => (start(), await transfer.restoreAll(new Set(dataServer.getDownloadEnabledLishs())))],
+	] as const) {
+		it(`leaves a file the user changed long after the data were found whole, at ${how}`, async () => {
+			const lish = three('changed-later');
+			const dir = await keptWhole(lish);
+			await writeFile(join(dir, 'b.bin'), 'user edit');
+			await act(lish.id);
+			await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+			expect(await readFile(join(dir, 'b.bin'), 'utf8')).toBe('user edit');
+			expect(await readFile(join(dir, 'a.bin'))).toEqual(PAYLOAD);
+		});
+	}
+
+	it('verifies nothing again when kept data are paused and resumed untouched', async () => {
+		const lish = three('at-rest');
+		await keptWhole(lish);
+		events.length = 0;
+		transfer.disableDownload({ lishID: lish.id });
+		expect(await transfer.enableDownload({ lishID: lish.id })).toEqual({ success: true });
+		expect(events).toEqual(['transfer.download:disabled', 'transfer.download:enabled']);
+		expect(dataServer.isKept(lish.id as never)).toBe(true);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('creates an empty file again that kept data lost', async () => {
+		const lish = three('hollow-later');
+		lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+		const dir = await keptWhole(lish);
+		await rm(join(dir, 'empty.txt'));
+		expect(await transfer.enableDownload({ lishID: lish.id })).toEqual({ success: true });
+		await until(() => existsSync(join(dir, 'empty.txt')) && dataServer.isKept(lish.id as never));
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
 	it('checks a file again that was only written anew with the same content, and goes on in place', async () => {
 		const lish = three('rewritten');
 		const file = join(base, lish.id, 'a.bin');
