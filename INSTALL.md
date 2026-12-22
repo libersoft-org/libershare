@@ -404,7 +404,7 @@ cd cli
 build.bat
 ```
 
-The address of the backend is taken from **--url**, then from `LISH_URL`, and is `ws://localhost:1158` when neither is given. The token is read from `LISH_TOKEN`; one in the address of **--url** goes before it. Help is available at every level:
+The address of the backend is taken from **--url**, then from `LISH_URL`, and is `ws://localhost:1158` when neither is given. The token is read from `LISH_TOKEN`; one in the address of **--url** goes before it. [cli/README.md](./cli/README.md) goes through all commands and their options. Help is available at every level:
 
 ```sh
 libershare-cli --help

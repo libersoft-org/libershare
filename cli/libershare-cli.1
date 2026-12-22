@@ -1,4 +1,4 @@
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt LIBERSHARE-CLI 1
 .Os
 .Sh NAME
@@ -175,6 +175,12 @@ Add the LISH even if it is not signed or its signature does not hold.
 .El
 .It Ic lish export Ar lish file Oo Fl -minify Oc Oo Fl -compress Oc
 Have the backend write the LISH file of a LISH.
+A name that ends with
+.Pa .gz ,
+.Pa .br
+or
+.Pa .zst
+gets a compressed file.
 .Bl -tag -width Ds
 .It Fl -minify
 Write the JSON without line breaks and indentation.
@@ -301,6 +307,12 @@ included.
 .El
 .It Ic network export Ar network file Oo Fl -minify Oc Oo Fl -compress Oc
 Have the backend write the network file of a network.
+A name that ends with
+.Pa .gz ,
+.Pa .br
+or
+.Pa .zst
+gets a compressed file.
 .Bl -tag -width Ds
 .It Fl -minify
 Write the JSON without line breaks and indentation.
