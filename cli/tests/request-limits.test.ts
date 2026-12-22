@@ -738,6 +738,42 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 	expect(sent('lishs.create').length).toBe(1);
 }, 30_000);
 
+it('cli: sends no import that waited for the end of a timed-out one when Ctrl+C is typed', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'lishs.create') return;
+		answer(ws, request, true);
+		// The server confirms the end of the timed-out creation only once the console is being left.
+		if (sent('lishs.stopCreate').length === 2) ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+	};
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '1500']);
+	cli.send(`datasets.import ${input}\ndatasets.import ${join(fixture, 'second')}`);
+	await cli.waitFor(`Importing: ${join(fixture, 'second')}`);
+	await Bun.sleep(200);
+	cli.press('\x03');
+	expect(await cli.exit()).toBe(130);
+	expect(sent('lishs.stopCreate').length).toBe(2);
+	expect(sent('lishs.create').length).toBe(1);
+}, 30_000);
+
+it('sends no creation that waits for its turn once the creations are stopped', async () => {
+	const client = new APIClient(url);
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.stopCreate') return;
+		answer(ws, request, true);
+		ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+	};
+	await client.connect();
+	try {
+		const calls = [client.call('lishs.create', {}), client.call('lishs.create', {})].map(call => call.catch(error => String(error.message)));
+		await client.stopCreation();
+		expect(await calls[0]).toBe('LISH_CREATE_CANCELLED');
+		expect(await calls[1]).toContain('lishs.create was not sent');
+		expect(sent('lishs.create').length).toBe(1);
+	} finally {
+		client.close();
+	}
+}, 30_000);
+
 it('sends no creation while one given up on may still be reporting, and sends the next once the server ends it', async () => {
 	const client = new APIClient(url, { requestTimeoutMs: 300 });
 	let reporting: ReturnType<typeof setInterval> | undefined;
