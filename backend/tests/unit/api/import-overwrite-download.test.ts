@@ -674,6 +674,41 @@ describe('overwrite import that downloads', () => {
 		expect(await readFile(join(dir, 'b.bin'), 'utf8')).toBe('user edit');
 	});
 
+	for (const how of ['added there again', 'pointed there again'] as const) {
+		for (const size of [5000, 1024]) {
+			it(`leaves a verified file the user changed to ${size} bytes before the LISH was ${how} without a download`, async () => {
+				const lish = three('same-place');
+				const dir = join(base, lish.id);
+				await handlers.importManifest(lish, base, share);
+				await until(() => !isBusy(lish.id));
+				for (const { path } of lish.files!) await writeFile(join(dir, path), PAYLOAD);
+				await handlers.verify({ lishID: lish.id });
+				await until(() => !isBusy(lish.id));
+				expect(dataServer.getMissingChunks(lish.id as never)).toEqual([]);
+				const mine = Buffer.alloc(size, 9);
+				await writeFile(join(dir, 'b.bin'), mine);
+				if (how === 'added there again') await handlers.importManifest(lish, base, { ...share, overwrite: true });
+				else await handlers.move({ lishID: lish.id, newDirectory: base, moveData: false });
+				await until(() => !isBusy(lish.id));
+				await transfer.enableDownload({ lishID: lish.id });
+				await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id) && !isBusy(lish.id));
+				expect(await readFile(join(dir, 'b.bin'))).toEqual(mine);
+			});
+		}
+	}
+
+	it('downloads in place after a LISH with no data yet was added there again', async () => {
+		const lish = three('still-empty');
+		const dir = join(base, lish.id);
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		await handlers.importManifest(lish, base, { ...share, overwrite: true });
+		await until(() => !isBusy(lish.id));
+		expect(dataServer.isUnproven(lish.id as never)).toBe(false);
+		await transfer.enableDownload({ lishID: lish.id });
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+	});
+
 	it('protects the data when their directory is named in another case', async () => {
 		const other = base.replace('lish-overwrite-dl-base-', 'LISH-overwrite-dl-base-');
 		if (!existsSync(other)) return;

@@ -541,12 +541,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/**
 	 * Whether a LISH added again without a download finds data of the user in its directory: those
-	 * protected so far, or any in a directory the item did not have until now. Nothing is known about
-	 * the latter, even when they once were its own, as the user may have changed them since.
+	 * protected so far, or any that lie there. Nothing is known about the latter, even when they were
+	 * verified in this very directory, as the user may have changed them since.
 	 */
 	async function isOfUser(existing: IStoredLISH, lish: ILISH, root: DatasetRoot): Promise<boolean> {
 		const directory = datasetRootPath(root);
-		if (existing.directory && (await isSameDirectory(existing.directory, directory))) return dataServer.isUnproven(lish.id) || dataServer.isKept(lish.id);
+		if ((dataServer.isUnproven(lish.id) || dataServer.isKept(lish.id)) && existing.directory && (await isSameDirectory(existing.directory, directory))) return true;
 		return holdsDatasetFiles(root, lish);
 	}
 
@@ -1238,9 +1238,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				const elsewhere = !lish.directory || !(await isSameDirectory(lish.directory, newDir));
 				const holdsFiles = await holdsDatasetFiles(root, lish);
 				commit(elsewhere && holdsFiles);
-				// The protected data stay where they were. Those found in the new directory may be the user's as well.
+				// The protected data stay where they were. Those found in the new directory may be the user's as well,
+				// and so may those in the one it has, unless a download still has to move them from there.
 				if (!holdsFiles) dataServer.setDataProtection(p.lishID, 'none');
-				else if (elsewhere) dataServer.setDataProtection(p.lishID, 'unproven');
+				else if (elsewhere || !lish.finalDirectory) dataServer.setDataProtection(p.lishID, 'unproven');
 			}
 			broadcast('lishs:move', { lishID: p.lishID, directory: newDir });
 		} catch (error) {
