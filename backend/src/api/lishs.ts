@@ -337,8 +337,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// Same check every receiver runs, so this node never publishes a signature it would refuse.
 			validateLISHStructure(lish, maxChunkSize);
 			await ManifestAdmission.requireUnattended(lish);
-			if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		}
+		if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		// 2. Export to .lish(.gz) file if requested
 		let resultLISHFile: string | undefined;
 		if (p.lishFile) {
@@ -375,7 +375,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (addToSharing || addToDownloading) {
 			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
-			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true }));
+			await withLISHOwnership(stored.id, () => {
+				// The last moment a stop is still told as one: from here on the LISH is stored and shared.
+				if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+				return addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true });
+			});
 		}
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}

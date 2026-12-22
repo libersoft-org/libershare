@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { APIClient, failureText, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
+import { APIClient, failureText, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
 import { refuseUnknown, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
-import { API, DEFAULT_API_URL, unverifiedLISHFromError } from '@shared';
+import { API, DEFAULT_API_URL, ErrorCodes, unverifiedLISHFromError } from '@shared';
 import { describeEnabled, describeMutation, unverifiedReason } from './describe';
 import { clean, cleanLines, json } from './output';
 
@@ -135,6 +135,8 @@ async function main(): Promise<void> {
 	/** Ends when the import typed last has ended: they run in the order they were typed. */
 	let importTail: Promise<unknown> = Promise.resolve();
 	let leaving = false;
+	/** Whether an import ended without a word of the server while the console was being left. */
+	let endUnknown = false;
 
 	/**
 	 * Create a LISH from a path and have the server keep and share it; without that the server
@@ -162,12 +164,22 @@ async function main(): Promise<void> {
 		return info?.localFilesystem === false ? typed : resolved;
 	}
 
-	/** Leave at once. An import still running would be finished and shared for somebody who has just left it, so the server is asked to stop it. */
+	/**
+	 * Leave at once. An import still running would be finished and shared for somebody who has just
+	 * left it, so the server is asked to stop it. A stop can come too late: the server confirms it
+	 * all the same, and only the end of the import, which is printed, tells what became of the data.
+	 */
 	async function leaveNow(): Promise<void> {
-		if (leaving) process.exit(INTERRUPTED_EXIT_CODE);
+		const exit = (): void => {
+			if (importsRunning > 0 || endUnknown) console.error('The server did not confirm the stop and may still import and share the data.');
+			process.exit(INTERRUPTED_EXIT_CODE);
+		};
+		if (leaving || importsRunning === 0) exit();
 		leaving = true;
-		if (importsRunning > 0) await client.stopCreation().catch(() => console.error('The server did not confirm the stop and may still import and share the data.'));
-		process.exit(INTERRUPTED_EXIT_CODE);
+		setTimeout(exit, Math.min(STOP_TIMEOUT_MS, requestTimeoutMs ?? STOP_TIMEOUT_MS));
+		client.stopCreation().catch(exit);
+		await importTail;
+		exit();
 	}
 	process.on('SIGINT', () => void leaveNow());
 
@@ -403,21 +415,24 @@ async function main(): Promise<void> {
 						break;
 					}
 					importsRunning++;
-					const turn = importTail.then(async () => {
-						const path = await serverPath(arg);
-						say(`Importing: ${path}`);
-						say(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
-					});
-					importTail = turn.catch(() => {});
-					try {
-						await turn;
-					} finally {
+					// Its end is told within its turn, so that whoever waits for the turn has it on the screen.
+					importTail = importTail.then(async () => {
+						try {
+							const path = await serverPath(arg);
+							say(`Importing: ${path}`);
+							say(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
+						} catch (error) {
+							say(`✗ Error: ${failureText(error)}`);
+							const { code, message } = error as { code?: unknown; message?: string };
+							endUnknown ||= leaving && (code === ErrorCodes.REQUEST_TIMEOUT || message === 'Connection closed');
+						}
 						if (--importsRunning === 0) {
 							progressSubscribed = undefined;
 							// Not awaited: the import has ended either way, and a silent server would hold the command for one more limit.
 							void api.unsubscribe(CREATE_PROGRESS_EVENT).catch(() => {});
 						}
-					}
+					});
+					await importTail;
 					break;
 				}
 
