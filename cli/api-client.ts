@@ -205,6 +205,10 @@ export class APIClient {
 	private eventHandlers = new Map<string, ((data: any) => void)[]>();
 	/** Ends when the last creation made has ended; `undefined` when none runs. */
 	private creationTurn: Promise<void> | undefined;
+	/** Creations given up on that the server has not answered yet: until it does, progress may be theirs. */
+	private readonly abandoned = new Set<string>();
+	/** Called when the last of {@link abandoned} has been answered. */
+	private onNoneAbandoned: (() => void) | undefined;
 	/** Raised by close(), so that a creation still waiting for its turn is not sent over a later connection. */
 	private generation = 0;
 
@@ -274,6 +278,9 @@ export class APIClient {
 			socket.close();
 		} catch {}
 		if (this.ws === socket) this.ws = null;
+		// No answer comes over a connection that is gone.
+		this.abandoned.clear();
+		this.onNoneAbandoned?.();
 	}
 
 	/** The connection is gone: every waiting request ends with the reason, and later ones are told it too. */
@@ -308,6 +315,7 @@ export class APIClient {
 		request.timer = setTimeout(() => {
 			if (this.pending.get(id) !== request) return;
 			this.pending.delete(id);
+			if (request.progressEvent) this.abandoned.add(id);
 			// A creation that reported for an hour and then fell silent did not go "without an answer" for its limit.
 			const missed = request.progressEvent ? 'neither an answer nor progress' : 'no answer';
 			const after = request.progressEvent ? 'the server was asked to stop it' : 'the server may still be working on it';
@@ -328,14 +336,18 @@ export class APIClient {
 		if (isResponse(msg)) {
 			// Response to a request; one that already timed out is not waited for any more.
 			const request = this.take(msg.id);
-			if (!request) return;
+			if (!request) {
+				if (this.abandoned.delete(msg.id) && this.abandoned.size === 0) this.onNoneAbandoned?.();
+				return;
+			}
 			if (msg.error) request.reject(Object.assign(this.error(msg.error), { code: msg.error, detail: msg.errorDetail }));
 			else request.resolve(msg.result);
 			return;
 		}
 		// Progress restarts the limit of the creation that runs, and of no other request. The event
-		// does not say which creation it reports on, which is why one runs at a time (see call()).
-		for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
+		// does not say which creation it reports on, which is why one runs at a time (see call()), and
+		// why it counts for nothing while one that was given up on may still be reporting.
+		if (this.abandoned.size === 0) for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
 		for (const handler of [...(this.eventHandlers.get(msg.event) || [])]) {
 			try {
 				handler(msg.data);
@@ -363,7 +375,10 @@ export class APIClient {
 				return await this.send<T>(method, params, timeoutMs);
 			} catch (error) {
 				// Left running, it would report progress that the limit of the next creation takes for its own.
-				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) await this.stopCreation(timeoutMs).catch(() => {});
+				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) {
+					await this.stopCreation(timeoutMs).catch(() => {});
+					await this.noneAbandoned(this.stopLimit(timeoutMs));
+				}
 				throw error;
 			}
 		};
@@ -381,7 +396,24 @@ export class APIClient {
 
 	/** Ask the server to stop the creation of this client; waits no longer than the creation itself was allowed to be silent. */
 	stopCreation(timeoutMs?: number): Promise<unknown> {
-		return this.send('lishs.stopCreate', undefined, Math.min(STOP_TIMEOUT_MS, usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? STOP_TIMEOUT_MS));
+		return this.send('lishs.stopCreate', undefined, this.stopLimit(timeoutMs));
+	}
+
+	private stopLimit(timeoutMs: number | undefined): number {
+		return Math.min(STOP_TIMEOUT_MS, usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? STOP_TIMEOUT_MS);
+	}
+
+	/** Wait until the server has answered every creation given up on, but no longer than the limit. */
+	private async noneAbandoned(limitMs: number): Promise<void> {
+		if (this.abandoned.size === 0) return;
+		await new Promise<void>(resolve => {
+			const timer = setTimeout(resolve, limitMs);
+			this.onNoneAbandoned = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+		});
+		this.onNoneAbandoned = undefined;
 	}
 
 	private async send<T>(method: string, params: Record<string, any> | undefined, timeoutMs: number | undefined): Promise<T> {

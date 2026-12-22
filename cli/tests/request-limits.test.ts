@@ -2,6 +2,7 @@ import { afterAll, beforeEach, expect, it } from 'bun:test';
 import { basename, join, parse } from 'node:path';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { APIClient } from '../api-client.ts';
 
 /**
  * Both programs as real processes against a stand-in server that misbehaves on request: it stays
@@ -74,6 +75,8 @@ interface Running {
 	output(): string;
 	/** Wait until the text is printed after whatever was awaited before; fails the test when it never is. */
 	waitFor(text: string): Promise<void>;
+	/** Press a key: what it types is sent without an end of line. */
+	press(key: string): void;
 	/** Close the input and wait for the program to end. */
 	exit(): Promise<number>;
 	/** What Ctrl+C sends. Windows has no such signal to send: there it would end the program outright. */
@@ -98,6 +101,10 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 	return {
 		send: line => {
 			proc.stdin.write(`${line}\n`);
+			proc.stdin.flush();
+		},
+		press: key => {
+			proc.stdin.write(key);
 			proc.stdin.flush();
 		},
 		output: () => output,
@@ -710,3 +717,64 @@ it.skipIf(process.platform === 'win32')(
 	},
 	30_000
 );
+
+// A terminal hands readline the key; the signal of the test above reaches only a console whose input has ended.
+it('cli: has the server stop the import when Ctrl+C is typed into the console, and sends none that waits', async () => {
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.create') answer(ws, request, true);
+		if (request.method !== 'lishs.stopCreate') return;
+		// The stopped creation ends, which lets the next one in line go.
+		ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+	};
+	const cli = start(CLI, ['--url', url]);
+	cli.send(`datasets.import ${input}\ndatasets.import ${join(fixture, 'second')}\ndatasets.import ${join(fixture, 'third')}`);
+	for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+	cli.press('\x03');
+	for (let waited = 0; sent('lishs.stopCreate').length === 0 && waited < 300; waited++) await Bun.sleep(10);
+	expect(await cli.exit()).toBe(130);
+	expect(sent('lishs.stopCreate').length).toBe(1);
+	expect(sent('lishs.create').length).toBe(1);
+}, 30_000);
+
+it('does not count the progress of a creation given up on as progress of the next one', async () => {
+	const client = new APIClient(url, { requestTimeoutMs: 300 });
+	let reporting: ReturnType<typeof setInterval> | undefined;
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.create') return answer(ws, request, true);
+		// The first creation falls silent, is given up on, and then goes on reporting without an end.
+		if (sent('lishs.create').length === 2) reporting = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [] })), 50);
+	};
+	await client.connect();
+	try {
+		const failed = [client.call('lishs.create', {}), client.call('lishs.create', {})].map(call => call.catch(error => String(error.message)));
+		expect(await failed[0]).toContain('got neither an answer nor progress for 300 ms');
+		expect(await Promise.race([failed[1], Bun.sleep(3_000).then(() => 'still waiting')])).toContain('got neither an answer nor progress for 300 ms');
+	} finally {
+		clearInterval(reporting);
+		client.close();
+	}
+}, 30_000);
+
+it('counts progress for the next creation once the server has answered the one given up on', async () => {
+	const client = new APIClient(url, { requestTimeoutMs: 300 });
+	let reporting: ReturnType<typeof setInterval> | undefined;
+	onRequest = (ws, request) => {
+		if (request.method === 'lishs.stopCreate') {
+			answer(ws, request, true);
+			ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+		}
+		if (request.method !== 'lishs.create' || sent('lishs.create').length < 2) return;
+		reporting = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [] })), 50);
+		setTimeout(() => answer(ws, request, 'created'), 900);
+	};
+	await client.connect();
+	try {
+		const first = client.call('lishs.create', {}).catch(error => String(error.message));
+		const second = client.call('lishs.create', {});
+		expect(await first).toContain('got neither an answer nor progress for 300 ms');
+		expect(await second).toBe('created');
+	} finally {
+		clearInterval(reporting);
+		client.close();
+	}
+}, 30_000);
