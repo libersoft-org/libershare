@@ -28,6 +28,14 @@ it('node connect has the node dial an address', async () => {
 	expect(code).toBe(0);
 });
 
+it('node connect says so when the shell turned the address into a path, and asks the backend for nothing', async () => {
+	const { code, out, err } = await server.run('node', 'connect', `C:/Program Files/Git${PEER}`);
+	expect(code).toBe(1);
+	expect(out).toBe('');
+	expect(err).toContain('MSYS_NO_PATHCONV=1');
+	expect(server.sent('lishnets.connect')).toEqual([]);
+});
+
 it('node connect fails when the node did not connect', async () => {
 	server.answer({ 'lishnets.connect': { success: false } });
 	const { code, out, err } = await server.run('node', 'connect', PEER);

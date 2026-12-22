@@ -1,6 +1,7 @@
 import { brotliCompressSync } from 'node:zlib';
 import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
+import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from './path-utils.ts';
 
 /**
  * Characters a file name cannot hold on at least one of the systems a network file travels
@@ -119,8 +120,7 @@ export async function runMakenet(argv: string[], program = './makenet.sh'): Prom
 	for (const peer of args.bootstrap) {
 		if (!validateMultiaddr(peer)) {
 			console.error('Error: Invalid multiaddr format: ' + peer);
-			// Git Bash on Windows turns an argument that starts with a slash into a path under its own directory.
-			if (/^[A-Za-z]:[\\/].*\/p2p\//.test(peer)) console.error('The shell turned the address into a path. In Git Bash, start the command with MSYS_NO_PATHCONV=1.');
+			if (isAddressTurnedPath(peer)) console.error(ADDRESS_TURNED_PATH);
 			console.error('Expected format: /ip4/<address>/tcp/<port>/p2p/<peerID>');
 			console.error('See --help for examples');
 			process.exit(1);

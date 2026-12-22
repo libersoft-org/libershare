@@ -1,6 +1,7 @@
 import type { SuccessResponse } from '@shared';
-import type { Command, Group } from '../command.ts';
+import { Advised, type Command, type Group } from '../command.ts';
 import { fields } from '../output.ts';
+import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from '../path-utils.ts';
 import { mustSucceed } from './lish.ts';
 
 const info: Command = {
@@ -26,6 +27,7 @@ const connect: Command = {
 	notes: ['The address is a multiaddr that ends with the peer ID, such as /ip4/192.0.2.10/tcp/9090/p2p/<peer-id>.'],
 	run: async invocation => {
 		const multiaddr = invocation.args[0]!;
+		if (isAddressTurnedPath(multiaddr)) throw new Advised(`Not an address: ${multiaddr}`, ADDRESS_TURNED_PATH);
 		const { api } = await invocation.connect();
 		const response = await api.call<SuccessResponse>('lishnets.connect', { multiaddr });
 		mustSucceed(response, `connect to ${multiaddr}`);
