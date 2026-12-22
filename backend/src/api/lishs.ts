@@ -15,7 +15,7 @@ import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
-import { storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
+import { storedDatasetFilesPresent } from '../lish/stored-dataset.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -559,8 +559,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * The dataset an overwrite goes on downloading into instead of a new temporary directory: the one
 	 * the stored item already has for the same destination, when the manifest describes the very same
 	 * content. A download writes over every file its manifest names, so a destination is kept only
-	 * while everything named is there, and until its content is verified nothing is downloaded into
-	 * it (see {@link isUnproven}). Any doubt means a new temporary directory.
+	 * while every file named is there, except for empty ones, which are created again as folders are.
+	 * Until its content is verified nothing is downloaded into it (see {@link isUnproven}). Any doubt
+	 * means a new temporary directory.
 	 */
 	async function keptDataset(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
@@ -574,10 +575,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const dataset = await openDataset(root);
 			try {
 				await dataset.prepare(lish, { reserve: false, writable: true });
-				if (inPlace) {
-					for (const file of lish.files ?? []) if ((await dataset.statFile(file.path))?.size !== file.size) return undefined;
-					for (const folder of lish.directories ?? []) if (!(await dataset.statDirectory(folder.path))) return undefined;
-				}
+				if (inPlace) for (const file of lish.files ?? []) if (((await dataset.statFile(file.path))?.size ?? 0) !== file.size) return undefined;
 			} finally {
 				await dataset.close();
 			}
@@ -831,12 +829,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		restartDownloadIfEnabled(lishID);
 	}
 
-	/** Whether all of a LISH is on the disk, its empty files and folders included, which no chunk stands for. */
+	/** Whether the content of every file is on the disk. A download writes over none of them then: it only creates the folders and the empty files that are missing. */
 	async function isWhole(lishID: string): Promise<boolean> {
 		const lish = dataServer.get(lishID);
 		if (!lish || dataServer.getMissingChunks(lishID).length > 0) return false;
 		try {
-			return (await storedDatasetFilesPresent(dataServer, lish)) && (await storedDatasetFoldersPresent(dataServer, lish));
+			return await storedDatasetFilesPresent(dataServer, lish);
 		} catch {
 			return false;
 		}

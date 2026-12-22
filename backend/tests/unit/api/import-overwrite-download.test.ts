@@ -333,17 +333,29 @@ describe('overwrite import that downloads', () => {
 		expect(dataServer.get('whole' as never)?.finalDirectory).toBeUndefined();
 	});
 
-	it('does not report whole a download that waited without its empty file', async () => {
+	it('creates the empty file that a finished download waited without, and moves the data to their place', async () => {
 		const lish = manifest('no-empty');
 		lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
 		await mkdir(join(temp, 'no-empty'));
 		await writeFile(join(temp, 'no-empty', 'a.bin'), PAYLOAD);
 		waiting(lish);
 		await handlers.importManifest(lish, base, { ...download, overwrite: true });
-		events.length = 0;
-		await until(() => !dataServer.isVerifyPending('no-empty'));
-		await Bun.sleep(100);
-		expect(events.filter(event => event === 'transfer.download:complete' || event.startsWith('lishs:finalize'))).toEqual([]);
+		await until(() => dataServer.get('no-empty' as never)?.finalDirectory === undefined);
+		expect(readdirSync(join(base, 'no-empty')).sort()).toEqual(['a.bin', 'empty.txt']);
+	});
+
+	it('creates only what is missing when the destination lacks an empty file and a folder', async () => {
+		const lish: ILISH = { ...manifest('hollow'), directories: [{ path: 'folder' }] };
+		lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy('hollow'));
+		await writeFile(join(base, 'hollow', 'a.bin'), PAYLOAD);
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'hollow'));
+		await until(() => existsSync(join(base, 'hollow', 'empty.txt')) && existsSync(join(base, 'hollow', 'folder')));
+		expect(dataServer.getMissingChunks('hollow' as never)).toEqual([]);
+		expect(await readFile(join(base, 'hollow', 'a.bin'))).toEqual(PAYLOAD);
+		expect(readdirSync(temp)).toEqual([]);
 	});
 
 	for (const [how, again] of [
