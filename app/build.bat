@@ -166,32 +166,30 @@ echo !OS_LIST! | findstr /i "all" >nul && set "OS_LIST=linux windows macos"
 rem Note: target 'all' is expanded per-OS in the build loop
 rem Note: FORMAT_LIST 'all' is expanded per-OS in the build loop
 
-rem ─── Validate formats for each requested OS ──────────────────────────────
+rem ─── Match formats with the requested OSes ───────────────────────────────
 
-for %%o in (!OS_LIST!) do (
-    for %%f in (!FORMAT_LIST!) do (
-        set "_fmt_ok=0"
-        if "%%f"=="all" set "_fmt_ok=1"
-        if "%%f"=="zip" set "_fmt_ok=1"
-        if "%%o"=="linux" (
-            if "%%f"=="deb" set "_fmt_ok=1"
-            if "%%f"=="rpm" set "_fmt_ok=1"
-            if "%%f"=="pacman" set "_fmt_ok=1"
-            if "%%f"=="appimage" set "_fmt_ok=1"
-        )
-        if "%%o"=="windows" (
-            if "%%f"=="nsis" set "_fmt_ok=1"
-            if "%%f"=="msi" set "_fmt_ok=1"
-        )
-        if "%%o"=="macos" (
-            if "%%f"=="dmg" set "_fmt_ok=1"
-        )
-        if "!_fmt_ok!"=="0" (
-            echo Error: Format '%%f' is not valid for OS '%%o'
-            exit /b 1
-        )
+for %%f in (!FORMAT_LIST!) do (
+    set "_fmt_ok=0"
+    for %%o in (!OS_LIST!) do (
+        call :resolve_formats_for_os "%%o" "%%f" _os_fmts
+        if defined _os_fmts set "_fmt_ok=1"
+    )
+    if "!_fmt_ok!"=="0" (
+        echo Error: Format '%%f' is not valid for any requested OS
+        exit /b 1
     )
 )
+rem An OS that none of the requested formats belongs to has nothing to package, so do not compile it.
+set "_os_with_formats="
+for %%o in (!OS_LIST!) do (
+    call :resolve_formats_for_os "%%o" "!FORMAT_LIST!" _os_fmts
+    if defined _os_fmts (
+        set "_os_with_formats=!_os_with_formats! %%o"
+    ) else (
+        echo Skipping %%o: no requested format is for this OS
+    )
+)
+set "OS_LIST=!_os_with_formats!"
 
 rem ─── Detect host ──────────────────────────────────────────────────────────
 
