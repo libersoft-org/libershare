@@ -92,6 +92,51 @@ test('a clock moved back after a failed check neither blocks the next one nor dr
 	}
 });
 
+test('a failed manual check is retried soon although the last good one is recent', async () => {
+	jest.useFakeTimers();
+	let requests = 0;
+	let now = Date.now();
+	const request = async () => (++requests === 2 ? new Response(null, { status: 503 }) : Response.json(manifest));
+	const checks = new UpdateChecks(directory(), false, () => {}, { available: true, now: () => now, elapsed: () => now, request });
+	const pass = (ms: number) => {
+		now += ms;
+		jest.advanceTimersByTime(ms);
+	};
+	try {
+		checks.configure(true);
+		expect(await checks.check()).toMatchObject({ state: 'ok' });
+		pass(3_600_000);
+		expect(requests).toBe(1);
+		expect(await checks.check()).toMatchObject({ state: 'error' });
+		pass(60_000);
+		expect(checks.get().state).toBe('checking');
+		expect(await checks.check()).toMatchObject({ state: 'ok' });
+		pass(3_600_000);
+		expect(requests).toBe(3);
+	} finally {
+		checks.stop();
+		jest.useRealTimers();
+	}
+});
+
+test('turning the checks off does not leave a manual check without an effect', async () => {
+	let requests = 0;
+	const checks = new UpdateChecks(directory(), false, () => {}, {
+		available: true,
+		request: async () => {
+			requests++;
+			return Response.json(manifest);
+		},
+	});
+	checks.configure(true);
+	await checks.check();
+	checks.configure(false);
+	expect(checks.get().state).toBe('disabled');
+	expect(await checks.check()).toMatchObject({ state: 'ok', enabled: false });
+	expect(requests).toBe(2);
+	checks.stop();
+});
+
 test('automatic check is cancelled on opt-out and cannot report a late version', async () => {
 	const start = Promise.withResolvers<AbortSignal>();
 	const result = Promise.withResolvers<Response>();

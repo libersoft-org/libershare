@@ -109,7 +109,11 @@ export class UpdateChecks {
 
 	configure(enabled: boolean): void {
 		if (this.stopped || enabled === this.status.enabled) return;
-		if (!enabled) this.cancel();
+		if (!enabled) {
+			this.cancel();
+			// The last result is hidden now, so a manual check must be able to bring it back at once.
+			this.manualAt = 0;
+		}
 		const state = !enabled || !this.status.available ? 'disabled' : this.active ? 'checking' : this.status.checkedAt ? 'ok' : 'unknown';
 		this.publish({ enabled, state });
 		this.schedule();
@@ -119,7 +123,8 @@ export class UpdateChecks {
 		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
 		if (this.stopped || this.active || !this.status.enabled || !this.status.available) return;
-		const due = this.status.checkedAt ? Date.parse(this.status.checkedAt) + day - this.now() : 0;
+		// Only a successful check may wait a day. After a failed one, the growing retry limit decides.
+		const due = this.status.checkedAt && !this.failures ? Date.parse(this.status.checkedAt) + day - this.now() : 0;
 		const delay = Math.max(this.retryAt - this.elapsed(), due);
 		this.timer = setTimeout(
 			() => {
