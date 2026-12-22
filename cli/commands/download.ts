@@ -413,7 +413,7 @@ const watch: Command = {
 	name: 'watch',
 	summary: 'Report downloads until they end: one LISH, or everything that downloads',
 	args: ['[lish]'],
-	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused or deleted, its data could not be moved there, or the backend does not download it, as when no network is joined.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON; the reason of a download that stopped without a report has the event "stopped".', LISH_NOTE],
+	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused or deleted, its data could not be moved there, or the backend does not download it, as when no network is joined.', 'Without a LISH, and with nothing that downloads, it says so and ends with 0.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON; the reason of a download that stopped without a report has the event "stopped".', LISH_NOTE],
 	run: async invocation => {
 		const connection = await invocation.connect();
 		const reports = await listen(connection);

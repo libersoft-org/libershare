@@ -112,7 +112,8 @@ it('says in the help of a command that the options of the tool apply to it', asy
 	expect(out).toContain('The options of the tool apply too: --url, --timeout-ms, --json (see "libershare-cli --help").');
 });
 
-it('refuses --json for the programs it carries, which print text only', async () => {
+it('refuses --json for the programs it carries, which print text only, and says so in its help', async () => {
+	expect((await server.run('--help')).out).toContain('not for console, lish create and network create');
 	for (const path of ['console', 'lish create', 'network create']) {
 		const { code, out, err } = await server.run('--json', ...path.split(' '));
 		expect(err.trim().split('\n')).toEqual([`Error: --json is not available for ${path}`, `See "libershare-cli ${path} --help".`]);

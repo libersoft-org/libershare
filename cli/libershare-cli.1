@@ -53,6 +53,11 @@ Give up on a request the backend has not answered for this long.
 The default is 60000.
 .It Fl -json
 Print what the backend answered as JSON.
+.Ic console ,
+.Ic lish create
+and
+.Ic network create
+do not take it.
 .It Fl h , -help
 Show help.
 After a command, show the help of that command.
@@ -231,6 +236,7 @@ has it yet.
 .It Ic download watch Op Ar lish
 Report one download, or everything that downloads, until the data is in its
 place.
+Without a LISH, and with nothing that downloads, it says so and ends with 0.
 Ctrl+C ends the report; the download goes on in the backend.
 With
 .Fl -json

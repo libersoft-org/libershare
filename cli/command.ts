@@ -106,7 +106,7 @@ export type Entry = Group | Command | Program;
 export const TOOL_OPTIONS: readonly OptionSpec[] = [
 	{ name: '--url', value: '<url>', summary: `Backend WebSocket URL (default: LISH_URL, else ${DEFAULT_API_URL})` },
 	{ name: '--timeout-ms', value: '<ms>', summary: `Give up on a request the backend has not answered for this long (default: ${REQUEST_TIMEOUT_MS})` },
-	{ name: '--json', summary: 'Print what the backend answered as JSON' },
+	{ name: '--json', summary: 'Print what the backend answered as JSON; not for console, lish create and network create' },
 	{ name: '--help', summary: 'Show help; -h for short, and after a command for the help of that command' },
 	{ name: '--version', summary: 'Show the version' },
 ];
