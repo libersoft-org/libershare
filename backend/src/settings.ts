@@ -390,6 +390,7 @@ export class Settings {
 				draft => {
 					Settings.checkChunkWindow(this.storage.list().network, draft.network);
 					Settings.checkAddresses(this.storage.list().network, draft.network);
+					Settings.checkLimits(this.storage.list().network, draft.network);
 					Settings.repairDraft(draft);
 				},
 				'throw'
@@ -484,6 +485,18 @@ export class Settings {
 			} catch {
 				throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`);
 			}
+		}
+	}
+
+	/**
+	 * Refuse a network limit below zero, which would be taken for none at all, and an mDNS
+	 * interval under a second, which would have the node ask the local network without a pause.
+	 */
+	private static checkLimits(before: SettingsData['network'], after: SettingsData['network']): void {
+		for (const [key, value] of Object.entries(after)) {
+			if (typeof value !== 'number' || value === before[key as keyof typeof before]) continue;
+			const least = key === 'mdnsInterval' ? 1000 : 0;
+			if (!(value >= least)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.${key} takes a number from ${least} up`);
 		}
 	}
 

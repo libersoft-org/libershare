@@ -33,6 +33,25 @@ for (const [path, value] of [
 	});
 }
 
+for (const [path, value] of [
+	['network.maxUploadSpeed', -5],
+	['network.maxDownloadPeersPerLISH', -1],
+	['network.mdnsInterval', 0],
+	['network.mdnsInterval', 999],
+] as const) {
+	it(`does not save ${path} = ${value}, which is no limit or interval`, async () => {
+		const before = settings.get(path);
+		await expect(settings.set(path, value)).rejects.toMatchObject({ code: 'INVALID_INPUT_TYPE' });
+		expect(settings.get(path)).toEqual(before);
+	});
+}
+
+it('saves the smallest limit and interval', async () => {
+	await settings.set('network.maxUploadSpeed', 0);
+	await settings.set('network.mdnsInterval', 1000);
+	expect(settings.get('network.mdnsInterval')).toBe(1000);
+});
+
 it('saves addresses and ports a node can be built from', async () => {
 	await settings.set('network.announceAddresses', ['/ip4/203.0.113.5/tcp/9090', '/dns4/example.org/tcp/9090']);
 	await settings.set('network.incomingPort', 0);
