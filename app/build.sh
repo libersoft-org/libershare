@@ -742,8 +742,13 @@ HOST_ARCH=$(detect_host_arch)
 # individual commands die with "permission denied" partway through.
 if [ "$HOST_OS" = "linux" ] && [ "$(id -u)" != "0" ]; then
 	echo "Error: This script must be run as root on Linux."
+	# sudo drops the environment, and without these the build would quietly make something else.
+	_keep=""
+	for _name in LISH_UPDATE_MODE WINDOWS_CERTIFICATE_PFX WINDOWS_CERTIFICATE_PASSWORD; do
+		[ -z "$(printenv "$_name")" ] || _keep="$_keep,$_name"
+	done
 	echo "Re-run it with sudo:"
-	echo "    sudo ./build.sh $*"
+	echo "    sudo ${_keep:+--preserve-env=${_keep#,} }./build.sh $*"
 	exit 1
 fi
 
