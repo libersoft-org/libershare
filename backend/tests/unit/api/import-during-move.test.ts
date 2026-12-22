@@ -292,6 +292,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 				for (let waited = 0; dataServer.isVerifyPending('moving' as never) && waited < 300; waited++) await Bun.sleep(10);
 				setBusy('moving', 'verifying');
 				events.length = 0;
+				expect(handlers.list().moving).toEqual([]);
 				release();
 				await moving;
 				expect(events.filter(event => event.startsWith('lishs:move') || event.startsWith('lishs:finalize'))).toEqual([]);

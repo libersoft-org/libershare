@@ -243,7 +243,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
-			moving: [...movingLISHs.keys()],
+			// The move of an item deleted since may still be on its way out; the one added in its place does not move.
+			moving: [...movingLISHs].filter(([lishID, move]) => move.version === itemVersions.get(lishID)).map(([lishID]) => lishID),
 			uploadEnabled: [...getEnabledUploads()],
 			downloadEnabled: [...getDownloadEnabledLishs()],
 		};
