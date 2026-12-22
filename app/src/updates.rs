@@ -9,7 +9,7 @@ use futures_util::future::{AbortHandle, Abortable};
 use serde::Serialize;
 use std::{
 	path::{Path, PathBuf},
-	sync::Mutex,
+	sync::{mpsc, Mutex},
 	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewWindow};
@@ -19,6 +19,7 @@ use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 const DAY: Duration = Duration::from_secs(86_400);
 const RETRY: Duration = Duration::from_secs(3600);
 const MANUAL_LIMIT: Duration = Duration::from_secs(60);
+const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -435,10 +436,24 @@ fn install_verified(
 	Ok(())
 }
 
+// The window-state plugin holds its lock while it asks the main thread about the window, and that
+// thread needs the same lock when the window moves. On any other thread they can block each other.
+fn save_window(app: &AppHandle) {
+	let (done, saved) = mpsc::channel();
+	let handle = app.clone();
+	let queued = app.run_on_main_thread(move || {
+		let _ = handle.save_window_state(StateFlags::all());
+		let _ = done.send(());
+	});
+	if queued.is_ok() {
+		let _ = saved.recv_timeout(SAVE_TIMEOUT);
+	}
+}
+
 fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified) {
 	let updates = app.state::<Updates>();
 	let lifecycle = app.state::<Lifecycle>();
-	let _ = app.save_window_state(StateFlags::all());
+	save_window(app);
 	#[cfg(windows)]
 	let env = app.env();
 	let outcome = install_verified(
