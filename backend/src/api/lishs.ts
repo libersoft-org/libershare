@@ -443,10 +443,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await dataset.close();
 		}
 		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
-		if (opts.aside) unprovenInPlace.set(lish.id, opts.aside);
-		else unprovenInPlace.delete(lish.id);
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
+		if (opts.aside) unprovenInPlace.set(lish.id, opts.aside);
+		else unprovenInPlace.delete(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
 		dataServer.setDownloadEnabled(lish.id, false);
 		removeUploadState(lish.id);
