@@ -62,6 +62,16 @@ describe('LISH files', () => {
 		expect(stored()).toEqual(['fourth', 'two']);
 	});
 
+	for (const ending of ['gz', 'br', 'zst']) {
+		it(`compresses a LISH file whose name ends with .${ending} without being told to`, async () => {
+			const data = join(dir, 'data.bin');
+			await writeFile(data, 'content');
+			const { lishFile, lishID } = await handlers.create({ dataPath: data, lishFile: join(dir, `plain.lish.${ending}`) }, null);
+			expect(lishFile).toBe(join(dir, `plain.lish.${ending}`));
+			expect((await handlers.parseFromFile({ filePath: lishFile! })).map(({ id }) => id)).toEqual([lishID]);
+		});
+	}
+
 	it('gives a compressed LISH file the ending an import knows it by', async () => {
 		const data = join(dir, 'film.bin');
 		await writeFile(data, 'film');

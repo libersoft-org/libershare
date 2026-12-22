@@ -292,11 +292,13 @@ export class Utils {
 	}
 
 	/**
-	 * Write JSON data to a file, optionally minified and/or compressed.
+	 * Write JSON data to a file, optionally minified and/or compressed. A name with the ending of a
+	 * compression asks for that one, as an import tells a compressed file by its ending only.
 	 */
 	static async writeJSONToFile(data: unknown, filePath: string, minifyJSON: boolean = false, compress: boolean = false, compressionAlgorithm: CompressionAlgorithm = 'gzip'): Promise<void> {
 		const jsonContent = minifyJSON ? JSON.stringify(data) : JSON.stringify(data, null, '\t');
-		if (compress) await Bun.write(filePath, Utils.compress(Buffer.from(jsonContent, 'utf-8'), compressionAlgorithm));
+		const algorithm = compress ? compressionAlgorithm : detectCompression(filePath);
+		if (algorithm) await Bun.write(filePath, Utils.compress(Buffer.from(jsonContent, 'utf-8'), algorithm));
 		else await Bun.write(filePath, jsonContent);
 	}
 

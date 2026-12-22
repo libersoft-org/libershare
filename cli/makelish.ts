@@ -1,4 +1,4 @@
-import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
+import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, detectCompression, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
 import { APIClient, failureText, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
 import { refuse, refuseUnknown, valueOf } from './arguments.ts';
 import { clean } from './output.ts';
@@ -33,6 +33,7 @@ function showHelp(program: string): void {
 	console.log('  --input <path>          Input file or directory (required)');
 	console.log('  --output <path>         Where the backend writes the LISH file (optional)');
 	console.log('                          An existing directory gets a file named after the LISH ID.');
+	console.log('                          A name that ends with .gz, .br or .zst gets a compressed file.');
 	console.log('                          Without it no file is written.');
 	console.log('  --name <text>           LISH name (optional)');
 	console.log('  --description <text>    Description for the LISH (optional)');
@@ -205,9 +206,10 @@ async function makeLISH(args: IArgs): Promise<void> {
 	const addToSharing = args.addToSharing || false;
 	const minifyJSON = args.minifyJSON || false;
 	const sign = args.sign || false;
-	const compress = args.compress || false;
-	const compressionAlgorithm: CompressionAlgorithm = args.compressionAlgorithm ?? 'gzip';
 	const lishFile = args.output;
+	const named = lishFile === undefined ? null : detectCompression(lishFile);
+	const compress = args.compress || named !== null;
+	const compressionAlgorithm: CompressionAlgorithm = args.compressionAlgorithm ?? named ?? 'gzip';
 
 	const startTime = Date.now();
 	console.log('\x1b[33mStart time:\x1b[0m           ' + new Date().toLocaleString());
