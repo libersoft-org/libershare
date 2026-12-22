@@ -102,17 +102,32 @@ function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'e
 	return true;
 }
 
-/** Where the data of a LISH is: where it was downloaded to and still has to be moved from, or in its place. `gone` when the LISH was deleted since it was listed. */
-async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promise<'temp' | 'place' | 'gone'> {
+/**
+ * Where the data of a LISH is: where it was downloaded to and still has to be moved from, or whole in its place.
+ * `partial` when the place does not hold all of it, as after the LISH was added again elsewhere; `gone` when the
+ * LISH was deleted since it was listed.
+ */
+async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promise<'temp' | 'place' | 'partial' | 'gone'> {
 	const detail = await api.lishs.get(lishID);
 	if (!detail) return 'gone';
-	return detail.finalDirectory ? 'temp' : 'place';
+	if (detail.finalDirectory) return 'temp';
+	return isComplete(detail) ? 'place' : 'partial';
+}
+
+/** The LISHs a download runs for. It also runs for one with all its data here, to create a folder or an empty file that is missing. */
+async function runningDownloads({ api }: Pick<Connection, 'api'>): Promise<Set<string>> {
+	const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
+	return new Set(transfers.filter(transfer => transfer.type === 'downloading' || transfer.type === 'allocating').map(transfer => transfer.lishID));
+}
+
+/** Whether the backend checks the data of a LISH, or is going to. */
+function isChecked(lishID: string, list: ILISHListResult): boolean {
+	return list.verifying === lishID || list.pendingVerification.includes(lishID);
 }
 
 /** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. */
 async function isSettled(connection: Connection, lish: ILISHSummary, list: ILISHListResult): Promise<boolean> {
-	const sets = setsOf(list);
-	if (!isComplete(lish) || sets.moving.has(lish.id) || sets.verifying === lish.id || sets.pendingVerification.has(lish.id)) return false;
+	if (!isComplete(lish) || list.moving.includes(lish.id) || isChecked(lish.id, list) || (await runningDownloads(connection)).has(lish.id)) return false;
 	return (await whereIs(connection, lish.id)) === 'place';
 }
 
@@ -205,9 +220,8 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 	/** Those the last check found idle. Twice in a row means that no report about them is going to come. */
 	let idle = new Set<string>();
 	const checkState = async (): Promise<void> => {
-		const [now, transfers] = await Promise.all([api.lishs.list(), api.call<ActiveTransfer[]>('transfer.getActiveTransfers')]);
+		const [now, running] = await Promise.all([api.lishs.list(), runningDownloads(connection)]);
 		const sets = setsOf(now);
-		const running = new Set(transfers.filter(transfer => transfer.type === 'downloading' || transfer.type === 'allocating').map(transfer => transfer.lishID));
 		const idleBefore = idle;
 		idle = new Set();
 		for (const lishID of [...following]) {
@@ -261,6 +275,8 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
 		if (kind === 'complete' || kind === 'enabled') {
+			// Asked before the list, which then holds the error of a download that has just ended with one.
+			const running = kind === 'enabled' && (await runningDownloads(connection)).has(lishID);
 			const now = await api.lishs.list();
 			if (!now.items.some(lish => lish.id === lishID)) {
 				// Complete, and deleted right after. Its report may still be on the way, or have come before the run subscribed.
@@ -273,6 +289,8 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 			// Enabled with every chunk here: the backend checked data it already had and downloads
 			// nothing, so it never reports this download as complete.
 			const whole = kind === 'enabled' ? now.items.find(lish => lish.id === lishID && isComplete(lish)) : undefined;
+			// Not over yet, or over with an error: the report of its end follows, or the check of the state tells.
+			if (whole && (running || isChecked(lishID, now) || whole.errorCode)) continue;
 			// Whole but in the temporary directory, it is about to be moved, or stays there: the check of the state tells. So it does of one deleted since.
 			if (whole && !now.moving.includes(lishID) && !reports.has(lishID, MOVE_EVENTS) && (await whereIs(connection, lishID)) !== 'place') continue;
 			if (whole) tellComplete(whole, asJSON, connection);
@@ -292,7 +310,7 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 		else if (kind === 'finalize') complete = true;
 		else if (kind === 'move:status' && report.data['moving'] === false) {
 			if ((await whereIs(connection, lishID)) === 'place') complete = true;
-			// Another import replaced the LISH before the move: what it downloads is followed instead.
+			// Another import replaced the LISH before the move: what it downloads is followed instead, and the check of the state tells when that is nothing.
 			else placing.delete(lishID);
 		}
 		if (complete !== undefined) end(lishID, complete);
@@ -330,7 +348,7 @@ const start: Command = {
 		const list = await connection.api.lishs.list();
 		const lish = added.lishIDs.length > 1 ? undefined : list.items.find(item => item.id === added.lishID);
 		// What is already here needs no download: the backend found the data in place.
-		if (lish && !reports.has(lish.id) && (await isSettled(connection, lish, list))) {
+		if (lish && !reports.has(lish.id) && (await isSettled(connection, lish, list)) && !reports.has(lish.id)) {
 			if (tellKeptError(lish, invocation.json, connection)) return 1;
 			tellComplete(lish, invocation.json, connection);
 			return 0;
@@ -354,15 +372,15 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
 			if (name === 'resume') {
-				if (response?.success !== true) {
-					// The backend refuses while it verifies the data, and downloads by itself afterwards when the download is on.
-					const now = await api.lishs.list();
-					const verified = now.verifying === lish.id || now.pendingVerification.includes(lish.id);
-					if (verified && now.downloadEnabled.includes(lish.id)) return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
+				const running = (await runningDownloads({ api })).has(lish.id);
+				const now = await api.lishs.list();
+				// The backend refuses while it verifies the data, or checks first what it kept, and downloads by itself afterwards when the download is on.
+				if (isChecked(lish.id, now) && now.downloadEnabled.includes(lish.id)) {
+					return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
 				}
 				if (response?.success !== true && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
-				if (!waits && isComplete(lish) && response?.success === true && isComplete((await findLISH(api, lish.id)).lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
+				if (!waits && !running && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
 			}
 			mustSucceed(response, `${name} the download of ${lish.id}`);
 			invocation.show({ ...response, lishID: lish.id }, () => `Download ${done}: ${lish.id}`);

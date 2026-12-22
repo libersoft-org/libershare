@@ -61,7 +61,7 @@ export interface RunOptions {
 /** What the tool asks about on the way, answered as by a node with nothing to say; a test that cares gives its own answer. */
 const QUIET: Record<string, Answer> = {
 	'events.subscribe': true,
-	'lishs.get': (params: Record<string, unknown>) => ({ id: params['lishID'], directory: `/data/finished/${params['lishID']}` }),
+	'lishs.get': (params: Record<string, unknown>) => ({ id: params['lishID'], directory: `/data/finished/${params['lishID']}`, fileCount: 1, directoryCount: 0, verifiedChunks: 1, totalChunks: 1 }),
 	'transfer.getActiveTransfers': [],
 	'lishnets.infoAll': [{ networkID: 'joined', name: 'Joined', enabled: true, bootstrapPeers: [] }],
 	'lishnets.parseFromFile': [],

@@ -149,7 +149,7 @@ it('download pause refuses a LISH that is all here, and resume says there is not
 	expect(resumed.out.trim()).toBe(`Nothing to download, the LISH is complete: ${FILM.id}`);
 	expect(resumed.code).toBe(0);
 	// Only the backend sees whether the files of a complete LISH are still there, so a resume is asked for.
-	expect(server.requests.filter(request => request.method.startsWith('transfer.')).map(request => request.method)).toEqual(['transfer.enableDownload']);
+	expect(server.requests.filter(request => request.method.startsWith('transfer.')).map(request => request.method)).toEqual(['transfer.enableDownload', 'transfer.getActiveTransfers']);
 });
 
 it('download resume fails when the backend did not resume', async () => {
@@ -729,4 +729,102 @@ it('download watch keeps the token out of the name of a complete LISH', async ()
 	expect(out).toContain('complete');
 	expect(out).not.toContain(token);
 	expect(code).toBe(0);
+});
+
+/** The archive with all its data here. */
+const WHOLE = { ...ARCHIVE, verifiedChunks: ARCHIVE.totalChunks };
+
+it('download watch does not take the end of a move for success when the LISH was added again elsewhere, without its data', async () => {
+	let moved = false;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [moved ? { ...ARCHIVE, verifiedChunks: 0 } : WHOLE], moving: moved ? [] : [ARCHIVE.id], downloadEnabled: [] }),
+		'lishs.get': () => (moved ? { ...ARCHIVE, verifiedChunks: 0, directory: '/data/other/Archive' } : { ...WHOLE, directory: '/data/temp/Archive', finalDirectory: '/data/finished/Archive' }),
+	});
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || moved) return;
+		setTimeout(() => {
+			moved = true;
+			server.emit('lishs:move:status', { lishID: ARCHIVE.id, moving: false });
+		}, 300);
+	});
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n').at(-1)).toContain('Archive (bbbb2222): not downloading; start it with');
+	expect(code).toBe(1);
+}, 20_000);
+
+it('download watch does not take a complete report for success when the place lacks the data', async () => {
+	server.answer({ 'lishs.list': { ...LIST, downloadEnabled: [ARCHIVE.id] }, 'lishs.get': { ...ARCHIVE, directory: '/data/other/Archive' } });
+	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }]);
+	const { code } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(code).toBe(1);
+}, 20_000);
+
+/** A backend whose LISH has all its data, but still lacks an empty file that its download creates. */
+function createsEmptyFile(...end: [string, object]): void {
+	let running = true;
+	let lists = 0;
+	const failed = end[0].endsWith(':error');
+	server.answer({
+		'settings.list': SETTINGS,
+		'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/finished/Archive' },
+		'lishs.list': () => (lists++, { ...LIST, items: [!running && failed ? { ...WHOLE, errorCode: 'DIRECTORY_ACCESS_DENIED' } : WHOLE] }),
+		'transfer.getActiveTransfers': () => (running ? [{ lishID: ARCHIVE.id, type: 'downloading', peers: 0, bytesPerSecond: 0 }] : []),
+	});
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || lists !== 1) return;
+		server.emit('transfer.download:enabled', { lishID: ARCHIVE.id });
+		setTimeout(() => {
+			running = false;
+			server.emit(...end);
+		}, 500);
+	});
+}
+
+for (const args of [
+	['watch', ARCHIVE.id],
+	['start', 'archive.lish', '--overwrite', '--watch'],
+]) {
+	it(`download ${args[0]} waits for a missing empty file and fails when it cannot be created`, async () => {
+		createsEmptyFile('transfer.download:error', { lishID: ARCHIVE.id, error: 'DIRECTORY_ACCESS_DENIED', errorDetail: '/data/finished/Archive' });
+		const { code, out } = await server.run('download', ...args);
+		expect(out).not.toContain('(bbbb2222): complete');
+		expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): error DIRECTORY_ACCESS_DENIED: /data/finished/Archive');
+		expect(code).toBe(1);
+	});
+
+	it(`download ${args[0]} tells of a LISH that lacked only an empty file once it is created`, async () => {
+		createsEmptyFile('transfer.download:complete', { lishID: ARCHIVE.id });
+		const { code, out } = await server.run('download', ...args);
+		expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): complete');
+		expect(out.match(/: complete/g)).toHaveLength(1);
+		expect(code).toBe(0);
+	});
+}
+
+it('download watch waits for the check of whole data whose download was turned on', async () => {
+	let checking = true;
+	server.answer({ 'lishs.list': () => ({ ...LIST, items: [WHOLE], ...(checking ? { pendingVerification: [ARCHIVE.id] } : {}) }) });
+	let first = true;
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || !first) return;
+		first = false;
+		server.emit('transfer.download:enabled', { lishID: ARCHIVE.id });
+		setTimeout(() => {
+			checking = false;
+			server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' });
+		}, 500);
+	});
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out).not.toContain('complete');
+	expect(code).toBe(1);
+});
+
+it('download resume of a LISH with all its data says when something is still checked or created', async () => {
+	const resumed = { 'transfer.enableDownload': { success: true } };
+	server.answer({ ...resumed, 'lishs.list': { ...LIST, items: [WHOLE], verifying: ARCHIVE.id } });
+	expect((await server.run('download', 'resume', ARCHIVE.id)).out.trim()).toBe(`The download is on and goes on once the data are verified: ${ARCHIVE.id}`);
+	server.answer({ ...resumed, 'lishs.list': { ...LIST, items: [WHOLE] }, 'transfer.getActiveTransfers': TRANSFERS });
+	expect((await server.run('download', 'resume', ARCHIVE.id)).out.trim()).toBe(`Download resumed: ${ARCHIVE.id}`);
+	server.answer({ ...resumed, 'lishs.list': { ...LIST, items: [WHOLE] } });
+	expect((await server.run('download', 'resume', ARCHIVE.id)).out.trim()).toBe(`Nothing to download, the LISH is complete: ${ARCHIVE.id}`);
 });
