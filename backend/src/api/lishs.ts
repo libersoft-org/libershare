@@ -365,6 +365,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} catch {
 				// Path doesn't exist yet — treat as a file path
 			}
+			// An import tells a compressed file by its ending only.
+			const ending = compress ? compressionExtension(compressionAlgorithm) : '';
+			if (!lishFilePath.toLowerCase().endsWith(ending)) lishFilePath += ending;
 			await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm);
 			resultLISHFile = lishFilePath;
 		}
@@ -547,7 +550,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			let lastResponse!: ImportLISHResponse;
 			const lishIDs = new Set<string>();
 			for (const lish of lishs) {
-				lastResponse = await importCommon(lish, downloadPath, each);
+				try {
+					lastResponse = await importCommon(lish, downloadPath, each);
+				} catch (error) {
+					// The ones before it stay added, and nobody else says so.
+					if (lishIDs.size === 0) throw error;
+					const code = error instanceof CodedError ? error.code : ErrorCodes.INTERNAL_ERROR;
+					const reason = error instanceof CodedError ? error.detail : (error as Error).message;
+					throw new CodedError(code, `${reason ?? lish.id}; added before it: ${[...lishIDs].join(', ')}`);
+				}
 				lishIDs.add(lish.id);
 			}
 			return lastResponse && { ...lastResponse, lishIDs: [...lishIDs] };
@@ -558,6 +569,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// hold something else by the time the answer comes.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		for (const lish of lishs) validateLISHStructure(lish, maxChunkSize);
+		// One that would be refused later is found now, before the others are added.
+		if (!opts.overwrite) {
+			const taken = lishs.find((lish, index) => dataServer.getNamedPublisher(lish.id) !== undefined || lishs.findIndex(other => other.id === lish.id) !== index);
+			if (taken) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, taken.id);
+		}
 		return admission.admitAll(lishs, opts.acceptUnverified === true, () => importAll({ ...opts, acceptUnverified: true }));
 	}
 
