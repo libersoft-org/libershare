@@ -373,7 +373,13 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 		inner.download = None;
 		inner.status.offer_id = None;
 		let result = result.map_err(|_| "UPDATE_CANCELLED")?;
-		let data = match result {
+		let prepared = result.and_then(|data| {
+			recovery::prepare(&updates.dir, data.version(), || {
+				bridge.update_readiness() == Ok((true, true)) && app.state::<Lifecycle>().begin_update()
+			})?;
+			Ok(data)
+		});
+		let data = match prepared {
 			Ok(data) => data,
 			Err(error) => {
 				inner.status.state = "error";
@@ -381,12 +387,6 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 				return Ok(Updates::publish(&app, &mut inner));
 			}
 		};
-		if bridge.update_readiness() != Ok((true, true)) || !app.state::<Lifecycle>().begin_update() {
-			inner.status.state = "error";
-			inner.status.error = Some(Failure::Backend);
-			Updates::publish(&app, &mut inner);
-			return Err("UPDATE_BUSY".into());
-		}
 		inner.status.state = "stopping";
 		Updates::publish(&app, &mut inner);
 		data
@@ -400,7 +400,6 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 fn install_verified(
 	verified: manifest::Verified,
 	lifecycle: &Lifecycle,
-	dir: &Path,
 	shutdown: impl FnOnce() -> i32,
 	ready: impl FnOnce(),
 	handoff: impl FnOnce(manifest::Verified),
@@ -408,7 +407,6 @@ fn install_verified(
 	if shutdown() != 0 {
 		return Err(Failure::Backend);
 	}
-	recovery::record(dir, verified.version()).map_err(|_| Failure::Storage)?;
 	ready();
 	if lifecycle.handoff() {
 		handoff(verified);
@@ -423,7 +421,7 @@ fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified)
 	#[cfg(windows)]
 	let env = app.env();
 	let outcome = install_verified(
-		verified, &lifecycle, &updates.dir,
+		verified, &lifecycle,
 		|| bridge.finish_shutdown(),
 		|| {
 			let mut inner = updates.inner.lock().unwrap();

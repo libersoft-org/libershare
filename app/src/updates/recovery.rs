@@ -29,8 +29,19 @@ fn write(dir: &Path, file: &str, data: Value) -> io::Result<()> {
 	Ok(())
 }
 
-pub fn record(dir: &Path, version: &str) -> io::Result<()> {
+fn record(dir: &Path, version: &str) -> io::Result<()> {
 	write(dir, ATTEMPT, json!({"expectedVersion": version}))
+}
+
+// The attempt is on disk before anything stops. Whatever ends it afterwards, the next start
+// finds the old version still running and reports that the update did not happen.
+pub fn prepare(dir: &Path, version: &str, begin: impl FnOnce() -> bool) -> Result<(), Failure> {
+	record(dir, version).map_err(|_| Failure::Storage)?;
+	if !begin() {
+		let _ = fs::remove_file(dir.join(ATTEMPT));
+		return Err(Failure::Backend);
+	}
+	Ok(())
 }
 
 pub fn save_cache(dir: &Path, version: &str, checked: u64) -> io::Result<()> {
@@ -207,6 +218,24 @@ mod tests {
 		record(dir, "1.10.0").unwrap();
 		assert_eq!(complete(dir, "1.9.9", "1.9.9", expected), Err(Failure::Install));
 		assert!(!dir.join(ATTEMPT).exists());
+	}
+
+	#[test]
+	fn an_attempt_that_stops_before_the_installer_is_reported_on_the_next_start() {
+		let tmp = tempfile::tempdir().unwrap();
+		let dir = tmp.path();
+		assert_eq!(prepare(&dir.join("missing"), "1.10.0", || panic!("nothing may stop")), Err(Failure::Storage));
+		assert_eq!(prepare(dir, "1.10.0", || false), Err(Failure::Backend));
+		assert!(!dir.join(ATTEMPT).exists());
+		assert_eq!(prepare(dir, "1.10.0", || dir.join(ATTEMPT).exists()), Ok(()));
+		// The backend failed to stop, so the old version starts again.
+		let mut inner = Inner::default();
+		inner.status.mode = "install";
+		read(dir, &mut inner.status);
+		assert_eq!(inner.status.recovery, Some("pending"));
+		inner.confirm(dir, "1.9.9", "1.9.9");
+		assert_eq!(inner.status.recovery, Some("failed"));
+		assert_eq!(inner.status.error, Some(Failure::Install));
 	}
 
 	#[test]

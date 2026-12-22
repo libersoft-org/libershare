@@ -535,7 +535,7 @@ mod tests {
 
 	#[test]
 	fn only_clean_shutdown_of_a_verified_package_reaches_the_installer() {
-		use crate::updates::{install_verified, recovery, Lifecycle, Status};
+		use crate::updates::{install_verified, Lifecycle};
 
 		let update = signed_offer("1.10.0");
 		for (bytes, code, exit_before, expected_stops, expected_installs, expected_error) in [
@@ -544,14 +544,13 @@ mod tests {
 			(BYTES, 0, true, 1, 0, None),
 			(BYTES, 0, false, 1, 1, None),
 		] {
-			let tmp = tempfile::tempdir().unwrap();
 			let lifecycle = Lifecycle::default();
 			let mut stops = 0;
 			let mut installs = 0;
 			let result = verify(update.clone(), FILENAME, bytes.to_vec()).and_then(|package| {
 				assert!(lifecycle.begin_update());
 				install_verified(
-					package, &lifecycle, tmp.path(),
+					package, &lifecycle,
 					|| { stops += 1; code },
 					|| { if exit_before { assert!(!lifecycle.finish()); } },
 					|received| {
@@ -563,22 +562,6 @@ mod tests {
 			});
 			assert_eq!(result.err(), expected_error);
 			assert_eq!((stops, installs), (expected_stops, expected_installs));
-			if installs > 0 {
-				let mut status = Status { mode: "install", ..Status::default() };
-				recovery::read(tmp.path(), &mut status);
-				assert_eq!(status.expected_version.as_deref(), Some("1.10.0"));
-			}
 		}
-
-		let tmp = tempfile::tempdir().unwrap();
-		let lifecycle = Lifecycle::default();
-		assert!(lifecycle.begin_update());
-		let package = verify(update, FILENAME, BYTES.to_vec()).unwrap();
-		let error = install_verified(
-			package, &lifecycle, &tmp.path().join("missing"),
-			|| 0, || panic!("cannot persist attempt"), |_| panic!("cannot install"),
-		);
-		assert_eq!(error, Err(Failure::Storage));
-		assert!(lifecycle.relaunch());
 	}
 }
