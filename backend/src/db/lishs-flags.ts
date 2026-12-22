@@ -62,6 +62,24 @@ export function getVerifyPendingLishs(db: Database): string[] {
 		.map(r => r.lish_id);
 }
 
+/** Persists whether the data of a LISH may be the user's own, so that no download writes over them. */
+export function setUnproven(db: Database, lishID: LISHid, unproven: boolean): void {
+	db.run('UPDATE lishs SET unproven = ? WHERE lish_id = ?', [unproven ? 1 : 0, lishID]);
+}
+
+/** Whether the data of a LISH still have to be proven the expected ones before a download may write there. */
+export function isUnproven(db: Database, lishID: LISHid): boolean {
+	return db.query<{ unproven: number }, [string]>('SELECT unproven FROM lishs WHERE lish_id = ?').get(lishID)?.unproven === 1;
+}
+
+/** Returns the LISHids whose data are not proven and whose download is on. */
+export function getUnprovenDownloads(db: Database): string[] {
+	return db
+		.query<{ lish_id: string }, []>('SELECT lish_id FROM lishs WHERE unproven = TRUE AND download_enabled = TRUE ORDER BY id')
+		.all()
+		.map(r => r.lish_id);
+}
+
 // -- Transfer stats persistence --
 
 /** Adds to the cumulative uploaded-bytes counter for a LISH. */

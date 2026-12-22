@@ -5,9 +5,9 @@ import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-function createHandlers(dataServer: unknown = {}): ReturnType<typeof initLISHsHandlers> {
+function createHandlers(dataServer: object = {}): ReturnType<typeof initLISHsHandlers> {
 	return initLISHsHandlers(
-		dataServer as never,
+		{ getUnprovenDownloads: () => [], ...dataServer } as never,
 		() => {},
 		() => {},
 		{} as never
@@ -124,7 +124,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('cancels a create still checking its path, so the gate can drain', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getUnprovenDownloads: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub
@@ -157,7 +157,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('does not read the directory it was told to stop scanning', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getUnprovenDownloads: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub
@@ -182,7 +182,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('cancels only what the asking window started', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getUnprovenDownloads: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub
@@ -224,7 +224,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('cancels the newest of its own creations, not an older one', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getUnprovenDownloads: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub
@@ -261,7 +261,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('does not fall back to an older creation once the cancelled one is gone', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getUnprovenDownloads: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub
@@ -301,7 +301,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('cancels every creation under way for maintenance, not just the last one', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getUnprovenDownloads: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub

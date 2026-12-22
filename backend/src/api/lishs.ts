@@ -8,7 +8,7 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, stat, access } from 'fs/promises';
+import { readdir, stat, access, rmdir } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
@@ -393,7 +393,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const lish = dataServer.get(p.lishID);
 		if (!lish) return false;
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
-		unprovenInPlace.delete(p.lishID);
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
 			stopRecoveryForLISH(p.lishID);
@@ -420,6 +419,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				throw error;
 			}
 			dataServer.resetVerification(p.lishID);
+			dataServer.clearUnproven(p.lishID);
 			// Transition directly from 'deleting' to 'verifying' — no busy gap
 			setBusy(p.lishID, 'verifying');
 			enqueueVerification(p.lishID);
@@ -433,7 +433,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * broadcasts, applies sharing/downloading flags, and starts verification.
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; aside?: (enableDownloading: boolean) => Promise<void> }): Promise<void> {
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; unproven?: boolean }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
@@ -442,11 +442,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			await dataset.close();
 		}
-		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
+		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, unproven: opts.unproven ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
-		if (opts.aside) unprovenInPlace.set(lish.id, opts.aside);
-		else unprovenInPlace.delete(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
 		dataServer.setDownloadEnabled(lish.id, false);
 		removeUploadState(lish.id);
@@ -457,8 +455,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// After verify completes, restartDownloadIfEnabled picks up the enabled flag automatically.
 		if (opts.enableSharing) enableUpload(lish.id);
 		if (opts.enableDownloading) markDownloadEnabled(lish.id);
-		// Not stored until the data are proven: a start after a crash would download over them.
-		if (opts.aside) dataServer.setDownloadEnabled(lish.id, false);
 		enqueueVerification(lish.id);
 	}
 
@@ -531,13 +527,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		const aside = async (enabled: boolean): Promise<void> => {
-			const tempRoot = await createTempRoot(dirName);
-			// Where the data lie now: a requested move may have taken them elsewhere since.
-			const place = storedRoot(dataServer.get(lish.id)!);
-			await addLISH({ ...storedLISH, directory: datasetRootPath(tempRoot), finalDirectory: datasetRootPath(place) }, { root: tempRoot, finalRoot: place, enableSharing: getEnabledUploads().has(lish.id), enableDownloading: enabled, checks });
-		};
-		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, ...(kept && !moves ? { aside } : {}) });
+		// Data that were not proven stay so when they are only added again where they lie.
+		const unproven = !moves && (kept !== undefined || (existing?.directory !== undefined && resolve(existing.directory) === directory && dataServer.isUnproven(lish.id)));
+		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, unproven });
 		return { lishID: lish.id, directory };
 	}
 
@@ -568,7 +560,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * the stored item already has for the same destination, when the manifest describes the very same
 	 * content. A download writes over every file its manifest names, so a destination is kept only
 	 * while everything named is there, and until its content is verified nothing is downloaded into
-	 * it (see {@link unprovenInPlace}). Any doubt means a new temporary directory.
+	 * it (see {@link isUnproven}). Any doubt means a new temporary directory.
 	 */
 	async function keptDataset(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
@@ -751,12 +743,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	let currentVerification: VerificationRun | null = null;
 	const activeVerificationRuns = new Set<VerificationRun>();
 	const verificationQueue: string[] = [];
-	/**
-	 * LISHs an overwrite that downloads found in their destination, until a verification proves that
-	 * the content is the expected one. What differs may be the user's own change, so the function
-	 * kept here then moves the item, not the data, to a temporary directory to download into.
-	 */
-	const unprovenInPlace = new Map<string, (enableDownloading: boolean) => Promise<void>>();
 	let stoppingAllVerifications = false;
 
 	// Track LISHs currently being moved
@@ -815,7 +801,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					}
 					currentVerification = null;
 				}
-				if (isOwner && unsafe) unprovenInPlace.delete(lishID);
 				if (isOwner && !unsafe && !ac.signal.aborted && !mutationAdmission.isClosed) {
 					if (failed) downloadAside(lishID);
 					else void settleVerified(lishID);
@@ -827,14 +812,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Go on with the download of a LISH whose verification reached its end. */
 	async function settleVerified(lishID: string): Promise<void> {
-		const aside = unprovenInPlace.get(lishID);
-		if (aside) {
+		if (isUnproven(lishID)) {
 			const whole = await isWhole(lishID);
 			// Reading the disk took a while: another verification settles the item, or another item is there.
-			if (getBusyReason(lishID) || unprovenInPlace.get(lishID) !== aside) return;
+			if (getBusyReason(lishID) || !isUnproven(lishID)) return;
 			if (!whole) return downloadAside(lishID);
-			unprovenInPlace.delete(lishID);
-			if (getDownloadEnabledLishs().has(lishID)) markDownloadEnabled(lishID);
+			dataServer.clearUnproven(lishID);
 		}
 		// Resume download if enabled — no-op if download not enabled or LISH deleted.
 		restartDownloadIfEnabled(lishID);
@@ -851,23 +834,40 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	/** Whether a download must not write where the data of a LISH lie, as they may be the user's own. */
+	/**
+	 * Whether a download must not write where the data of a LISH lie, as they may be the user's own.
+	 * An overwrite that downloads finds them in the destination, and only a verification that finds
+	 * all of the expected content lifts this. It is kept with the item, for a restart in between.
+	 */
 	function isUnproven(lishID: string): boolean {
-		return unprovenInPlace.has(lishID);
+		return dataServer.isUnproven(lishID);
+	}
+
+	/** Whether the item is to be taken off its data now. A move settles it with the verification that follows, and a pause leaves everything as it is. */
+	function goesAside(lishID: string): boolean {
+		return isUnproven(lishID) && getDownloadEnabledLishs().has(lishID) && !movingLISHs.has(lishID);
 	}
 
 	/** Leave data that are not proven to be the expected ones to the user, and download into a temporary directory. */
 	function downloadAside(lishID: string): void {
-		const aside = unprovenInPlace.get(lishID);
-		if (!aside) return;
+		if (!goesAside(lishID)) return;
 		runMutation(() =>
 			withLISHOwnership(lishID, async () => {
-				if (unprovenInPlace.get(lishID) !== aside) return;
-				console.warn(`[Verify] ${lishID.slice(0, 8)}: the data in ${dataServer.get(lishID)?.directory} are not the expected ones, downloading aside`);
-				const enabled = getDownloadEnabledLishs().has(lishID);
-				await stopDatasetWork(lishID);
+				if (!goesAside(lishID)) return;
 				try {
-					await aside(enabled);
+					const root = await createTempRoot(datasetRootName(dataServer.get(lishID)!));
+					await stopDatasetWork(lishID);
+					// The rest runs without a wait: a pause or a move made until now stands.
+					if (!goesAside(lishID)) {
+						if (getBusyReason(lishID) === 'verifying') enqueueVerification(lishID);
+						return void (await rmdir(datasetRootPath(root)).catch(() => {}));
+					}
+					const { chunks: _chunks, ...lish } = dataServer.get(lishID)!;
+					const place = storedRoot(lish);
+					console.warn(`[Verify] ${lishID.slice(0, 8)}: the data in ${lish.directory} are not the expected ones, downloading aside`);
+					dataServer.addDataset({ ...lish, directory: datasetRootPath(root), finalDirectory: datasetRootPath(place) }, root, place, { checks: dataServer.getDetail(lishID)!.checks });
+					broadcast('lishs:add', dataServer.getDetail(lishID));
+					enqueueVerification(lishID);
 				} catch (error) {
 					const code = error instanceof CodedError ? error.code : ErrorCodes.DOWNLOAD_ERROR;
 					const detail = error instanceof CodedError ? error.detail : (error as Error).message;
@@ -980,7 +980,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// itself afterwards and must keep its mark.
 		dataServer.clearAllVerifyPending();
 		const stopped = await stopVerifyAll();
-		for (const lishID of [...unprovenInPlace.keys()]) downloadAside(lishID);
+		for (const lishID of dataServer.getUnprovenDownloads()) downloadAside(lishID);
 		return stopped;
 	}
 
@@ -1186,6 +1186,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function resumeMutations(): void {
 		mutationAdmission.open();
+		// A verification that ended as the changes were being paused could not decide where to download.
+		for (const lishID of dataServer.getUnprovenDownloads()) if (!movingLISHs.has(lishID)) enqueueVerification(lishID);
 		processVerificationQueue();
 	}
 

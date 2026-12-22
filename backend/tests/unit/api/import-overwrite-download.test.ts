@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, readdirSync } from 'node:fs';
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
-import { isBusy } from '../../../src/api/busy.ts';
+import { clearBusy, isBusy } from '../../../src/api/busy.ts';
 import type { ILISH } from '@shared';
 
 /**
@@ -28,18 +28,16 @@ describe('overwrite import that downloads', () => {
 	let joined = true;
 	const events: string[] = [];
 
-	beforeAll(async () => {
-		dataDir = await mkdtemp(join(tmpdir(), 'lish-overwrite-dl-data-'));
-		db = openDatabase(dataDir);
+	/** Start the backend over the database: nothing but what is stored there is known. */
+	const start = (): void => {
 		dataServer = new DataServer(db);
-		settings = await Settings.create(dataDir);
 		handlers = initLISHsHandlers(
 			dataServer,
 			() => {},
 			event => void events.push(event),
 			settings
 		);
-		initDownloadState(new Set(), (id, enabled) => dataServer.setDownloadEnabled(id as never, enabled));
+		initDownloadState(dataServer.getDownloadEnabledLishs(), (id, enabled) => dataServer.setDownloadEnabled(id as never, enabled));
 		const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
 		const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined };
 		transfer = initTransferHandlers(
@@ -53,6 +51,13 @@ describe('overwrite import that downloads', () => {
 			handlers.finalizeDownloadAdmitted,
 			handlers.isUnproven
 		);
+	};
+
+	beforeAll(async () => {
+		dataDir = await mkdtemp(join(tmpdir(), 'lish-overwrite-dl-data-'));
+		db = openDatabase(dataDir);
+		settings = await Settings.create(dataDir);
+		start();
 	});
 
 	beforeEach(async () => {
@@ -66,7 +71,15 @@ describe('overwrite import that downloads', () => {
 		await until(() => !dataServer.list().some(({ id }) => isBusy(id)));
 		// The download flag is process-wide state the transfer tests of this suite read.
 		for (const { id } of dataServer.list()) await handlers.delete({ lishID: id, deleteLISH: true, deleteData: false });
-		for (const dir of [base, temp]) await rm(dir, { recursive: true, force: true });
+		for (const dir of [base, temp]) {
+			// The last look at the files on the disk runs on after the item is no longer busy.
+			for (let attempt = 0; existsSync(dir); attempt++) {
+				await rm(dir, { recursive: true, force: true }).catch(async error => {
+					if (attempt === 50) throw error;
+					await Bun.sleep(20);
+				});
+			}
+		}
 	});
 
 	afterAll(async () => {
@@ -104,8 +117,6 @@ describe('overwrite import that downloads', () => {
 		const mine = Buffer.alloc(1024, 1);
 		await writeFile(join(base, 'changed', 'a.bin'), mine);
 		await handlers.importManifest(manifest('changed'), base, { ...download, overwrite: true });
-		// Until the content is known, a restart of the backend must not go on downloading here.
-		expect(dataServer.getDownloadEnabledLishs().has('changed')).toBe(false);
 		await until(() => dataServer.get('changed' as never)?.directory === join(temp, 'changed'));
 		await until(() => dataServer.getDownloadEnabledLishs().has('changed'));
 		expect(dataServer.get('changed' as never)?.finalDirectory).toBe(join(base, 'changed'));
@@ -123,6 +134,103 @@ describe('overwrite import that downloads', () => {
 		await until(() => dataServer.get('impatient' as never)?.directory === join(temp, 'impatient'));
 		expect(handlers.isUnproven('impatient')).toBe(false);
 		expect(await readFile(join(base, 'impatient', 'a.bin'))).toEqual(mine);
+	});
+
+	/** Add an item, change its file without changing the size and import it again to download, up to the start of the check. */
+	const changedByUser = async (id: string) => {
+		await handlers.importManifest(manifest(id), base, share);
+		await until(() => !isBusy(id));
+		const mine = Buffer.alloc(1024, 1);
+		await writeFile(join(base, id, 'a.bin'), mine);
+		await handlers.importManifest(manifest(id), base, { ...download, overwrite: true });
+		return mine;
+	};
+
+	for (const goesOn of ['by itself', 'at the request of the user'] as const) {
+		it(`writes nothing into the destination after a restart during the check, when the download goes on ${goesOn}`, async () => {
+			const mine = await changedByUser('crashed');
+			// What a shutdown does; the check stays owed.
+			await handlers.stopVerifyAll();
+			start();
+			expect(handlers.isUnproven('crashed')).toBe(true);
+			if (goesOn === 'by itself') handlers.resumePendingVerifications();
+			else expect(await transfer.enableDownload({ lishID: 'crashed' })).toEqual({ success: true });
+			await until(() => dataServer.get('crashed' as never)?.directory === join(temp, 'crashed'));
+			expect(dataServer.get('crashed' as never)?.finalDirectory).toBe(join(base, 'crashed'));
+			expect(dataServer.getDownloadEnabledLishs().has('crashed')).toBe(true);
+			expect(await readFile(join(base, 'crashed', 'a.bin'))).toEqual(mine);
+		});
+	}
+
+	it('goes on aside with the download on after a network restart during the check', async () => {
+		const mine = await changedByUser('reconfigured');
+		await handlers.pauseForNetworkRestart();
+		await transfer.clearAll({ preserveRecovery: true });
+		await transfer.restoreAll(dataServer.getDownloadEnabledLishs());
+		transfer.resumeAll();
+		handlers.resumeMutations();
+		await until(() => dataServer.get('reconfigured' as never)?.directory === join(temp, 'reconfigured'));
+		await until(() => !isBusy('reconfigured'));
+		expect(dataServer.getDownloadEnabledLishs().has('reconfigured')).toBe(true);
+		expect(await readFile(join(base, 'reconfigured', 'a.bin'))).toEqual(mine);
+	});
+
+	it('goes on aside after a network restart that began as the check ended', async () => {
+		await changedByUser('just-checked');
+		await handlers.stopVerifyAll();
+		// The end of a check whose outcome could not be acted on any more.
+		dataServer.setVerifyPending('just-checked' as never, false);
+		clearBusy('just-checked');
+		await handlers.pauseForNetworkRestart();
+		handlers.resumeMutations();
+		await until(() => dataServer.get('just-checked' as never)?.directory === join(temp, 'just-checked'));
+	});
+
+	it('stays paused, with the data where they are, when the pause comes while the directory aside is made', async () => {
+		const mine = await changedByUser('paused-aside');
+		const get = settings.get.bind(settings);
+		let asked = false;
+		const read = spyOn(settings, 'get').mockImplementation(((key: string) => {
+			// Asked for as the first step of making the directory.
+			if (key === 'storage.tempPath' && !asked) {
+				asked = true;
+				expect(transfer.disableDownload({ lishID: 'paused-aside' })).toEqual({ success: true });
+			}
+			return get(key as never);
+		}) as never);
+		try {
+			await until(() => asked);
+			await until(() => !isBusy('paused-aside'));
+			await Bun.sleep(100);
+		} finally {
+			read.mockRestore();
+		}
+		expect(dataServer.getDownloadEnabledLishs().has('paused-aside')).toBe(false);
+		expect(dataServer.get('paused-aside' as never)?.directory).toBe(join(base, 'paused-aside'));
+		expect(readdirSync(temp)).toEqual([]);
+		expect(await transfer.enableDownload({ lishID: 'paused-aside' })).toEqual({ success: true });
+		await until(() => dataServer.get('paused-aside' as never)?.directory === join(temp, 'paused-aside'));
+		expect(await readFile(join(base, 'paused-aside', 'a.bin'))).toEqual(mine);
+	});
+
+	it('keeps the data protected after a deletion that deletes nothing and after adding them again without a download', async () => {
+		const mine = await changedByUser('held');
+		transfer.disableDownload({ lishID: 'held' });
+		expect(await handlers.delete({ lishID: 'held', deleteLISH: false, deleteData: false })).toBe(true);
+		expect(handlers.isUnproven('held')).toBe(true);
+		await handlers.importManifest(manifest('held'), base, { ...share, overwrite: true });
+		await until(() => !isBusy('held'));
+		expect(handlers.isUnproven('held')).toBe(true);
+		expect(await transfer.enableDownload({ lishID: 'held' })).toEqual({ success: true });
+		await until(() => dataServer.get('held' as never)?.directory === join(temp, 'held'));
+		expect(await readFile(join(base, 'held', 'a.bin'))).toEqual(mine);
+	});
+
+	it('downloads into the destination once the user deleted the data there', async () => {
+		await changedByUser('emptied');
+		transfer.disableDownload({ lishID: 'emptied' });
+		await handlers.delete({ lishID: 'emptied', deleteLISH: false, deleteData: true });
+		expect(handlers.isUnproven('emptied')).toBe(false);
 	});
 
 	it('downloads aside when the check of the data in the destination is stopped', async () => {

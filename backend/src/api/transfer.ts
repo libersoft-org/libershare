@@ -800,9 +800,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (isBusy(p.lishID)) return { success: false };
 		if (isUnproven?.(p.lishID)) {
 			// What lies there may be the user's own: the verification decides where to download.
-			downloadEnabledLishs.add(p.lishID);
+			markDownloadEnabled(p.lishID);
 			triggerVerification?.(p.lishID);
-			return { success: false };
+			broadcast?.('transfer.download:enabled', { lishID: p.lishID });
+			return { success: true };
 		}
 		dataServer.clearError(p.lishID);
 		downloadEnabledLishs.add(p.lishID);
@@ -1196,9 +1197,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		clearAllUploads();
 	}
 
-	/** A verification running now, or one that failed and is still owed: the download waits for it either way. */
+	/** A verification running now, or one that failed or was stopped and is still owed: the download waits for it either way. */
 	function verificationOwed(lishID: string): boolean {
-		return getBusyReason(lishID) === 'verifying' || dataServer.isVerifyPending(lishID);
+		return getBusyReason(lishID) === 'verifying' || dataServer.isVerifyPending(lishID) || isUnproven?.(lishID) === true;
 	}
 
 	/** Restore a batch without rewriting saved intent; retain bindings from its snapshot. */

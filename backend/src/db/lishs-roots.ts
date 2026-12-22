@@ -3,7 +3,13 @@ import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
 import type { DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { isAbsolute } from 'node:path';
 import { datasetRootPath } from '../lish/dataset-root.ts';
-import { addLISH, type AddLISHOptions } from './lishs.ts';
+import { addLISH, setUnproven, type AddLISHOptions } from './lishs.ts';
+
+/** Options of {@link addDataset}. */
+export interface AddDatasetOptions extends AddLISHOptions {
+	/** What lies in the directory may be the user's own: no download writes there until a verification proves it. */
+	readonly unproven?: boolean;
+}
 
 function validatedRoot(value: unknown): DatasetRoot {
 	if (value && typeof value === 'object') {
@@ -36,9 +42,10 @@ export function getDatasetRoot(db: Database, lishID: string, final = false): Dat
 	}
 }
 
-export function addDataset(db: Database, lish: IStoredLISH, root: DatasetRoot, finalRoot?: DatasetRoot, options: AddLISHOptions = {}): void {
+export function addDataset(db: Database, lish: IStoredLISH, root: DatasetRoot, finalRoot?: DatasetRoot, options: AddDatasetOptions = {}): void {
 	db.transaction(() => {
 		addLISH(db, lish, options);
+		setUnproven(db, lish.id, options.unproven === true);
 		setDatasetRoot(db, lish.id, root);
 		setDatasetRoot(db, lish.id, finalRoot ?? null, true);
 	})();
