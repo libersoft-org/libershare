@@ -68,7 +68,7 @@ Options:
 
   --format    Output package formats (combinable):
                 Linux:   deb, rpm, pacman, appimage, zip
-                Windows: nsis, msi, zip
+                Windows: nsis, zip (msi only with build.bat on Windows)
                 macOS:   dmg, zip
                 all (= all valid formats for chosen OS)
               Default: all (= all valid formats for chosen OS)
@@ -481,7 +481,6 @@ docker_inner_build() {
 	# We use --config with bundle.targets instead of --bundles because Tauri CLI
 	# filters --bundles by host OS (Linux host rejects 'nsis', 'dmg').
 	TAURI_BUNDLE_TARGETS=""
-	SKIPPED_FORMATS=""
 	MAKE_ZIP=0
 	MAKE_DEB=0
 	MAKE_RPM=0
@@ -494,17 +493,7 @@ docker_inner_build() {
 		rpm) MAKE_RPM=1 ;;
 		pacman) MAKE_PACMAN=1 ;;
 		appimage) MAKE_APPIMAGE=1 ;;
-		msi)
-			if [ "$DOCKER_INNER" = 1 ]; then
-				# The default cross build only includes supported formats. Explicit MSI must fail.
-				case "$FORMAT_LIST" in
-				*all*) echo "MSI requires Windows and is not part of the default Docker build" ;;
-				*) SKIPPED_FORMATS="$SKIPPED_FORMATS msi" ;;
-				esac
-			else
-				TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS msi"
-			fi
-			;;
+		msi) echo "MSI requires Windows and is not part of the Docker build" ;;
 		*) TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $fmt" ;;
 		esac
 	done
@@ -539,7 +528,6 @@ docker_inner_build() {
 	[ "$MAKE_PACMAN" = "1" ] && _all_expected_formats="$_all_expected_formats pacman"
 	[ "$MAKE_APPIMAGE" = "1" ] && _all_expected_formats="$_all_expected_formats appimage"
 	[ "$MAKE_ZIP" = "1" ] && _all_expected_formats="$_all_expected_formats zip"
-	for _sf in $SKIPPED_FORMATS; do _all_expected_formats="$_all_expected_formats $_sf"; done
 	_all_expected_formats=$(echo $_all_expected_formats) # trim leading space
 
 	# ── Output directory (needed for results file before build starts) ──
@@ -551,7 +539,6 @@ docker_inner_build() {
 
 	BUILD_RESULTS_FILE="$OUTPUT_DIR/.build-results-${BUILD_OS}-${BUILD_ARCH}"
 	echo "EXPECTED $_all_expected_formats" >"$BUILD_RESULTS_FILE"
-	for _sf in $SKIPPED_FORMATS; do echo "SKIP $_sf" >>"$BUILD_RESULTS_FILE"; done
 	_inner_fail=0
 
 	PACKAGES="$SCRIPT_DIR/scripts/package-output.ts"
@@ -771,6 +758,7 @@ case "$OS_LIST" in
 esac
 for _requested in $FORMAT_LIST; do
 	[ "$_requested" = all ] && continue
+	[ "$_requested" != msi ] || { echo "MSI packages require Windows. Build them there with build.bat." >&2; exit 1; }
 	_supported=0
 	for _os in $OS_LIST; do
 		case " $(expand_formats_for_os "$_os") " in *" $_requested "*) _supported=1 ;; esac
