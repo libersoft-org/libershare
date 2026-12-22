@@ -308,7 +308,8 @@ it('download watch ends when the LISH it follows is deleted', async () => {
 });
 
 it('download watch without a LISH follows complete data that are being moved to their place', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, moving: [FILM.id], downloadEnabled: [] } });
+	let asked = 0;
+	server.answer({ 'events.subscribe': true, 'lishs.list': () => ({ ...LIST, moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [] }) });
 	emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 	const { code, out } = await server.run('download', 'watch');
 	expect(out.trim()).toBe('Film (aaaa1111): moved to /data/Film');
@@ -981,5 +982,73 @@ for (const event of ['transfer.download:error', 'lishs:finalize:error']) {
 		expect(out).toContain('IO_NOT_FOUND');
 		expect(out).not.toContain('Nothing is downloading.');
 		expect(code).toBe(1);
+	});
+}
+
+for (const [what, transfers, event] of [
+	['shows as running only later', [{ lishID: FILM.id, type: 'allocating', peers: 0, bytesPerSecond: 0 }], undefined],
+	['is reported before it shows as running', [], ['transfer.download:progress', { lishID: FILM.id, filePath: '__allocating__', fileDownloadedChunks: 0 }]],
+] as const) {
+	it(`download watch does not say that nothing downloads while a missing folder begins to be created (${what})`, async () => {
+		let asked = 0;
+		let failed = false;
+		server.answer({
+			'lishs.list': { ...LIST, items: [FILM], downloadEnabled: [FILM.id] },
+			'transfer.getActiveTransfers': () => (asked++ === 0 || failed ? [] : event ? [{ lishID: FILM.id, type: 'allocating', peers: 0, bytesPerSecond: 0 }] : transfers) as never,
+		});
+		let lists = 0;
+		server.afterRequest(request => {
+			if (request.method !== 'lishs.list' || lists++ !== 0) return;
+			if (event) server.emit(event[0], event[1]);
+			setTimeout(() => {
+				failed = true;
+				server.emit('transfer.download:error', { lishID: FILM.id, error: 'DIRECTORY_ACCESS_DENIED' });
+			}, 300);
+		});
+		const { code, out } = await server.run('download', 'watch');
+		expect(out).toContain('Film (aaaa1111): error DIRECTORY_ACCESS_DENIED');
+		expect(out).not.toContain('Nothing is downloading.');
+		expect(code).toBe(1);
+	});
+}
+
+it('download watch follows a LISH again that is checked once more after its download ended', async () => {
+	let archiveDone = false;
+	let filmDone = false;
+	let filmFailed = false;
+	const film = { ...FILM, verifiedChunks: 8 };
+	server.answer({
+		'lishs.get': (params: Record<string, unknown>) => ({ id: params['lishID'], directory: '/data/finished', fileCount: 1, directoryCount: 0, verifiedChunks: 1, totalChunks: 1 }),
+		'lishs.list': () => ({ ...LIST, items: [filmDone ? FILM : film, archiveDone ? WHOLE : ARCHIVE], downloadEnabled: [ARCHIVE.id, FILM.id], verifying: archiveDone && !filmFailed ? FILM.id : null }),
+	});
+	let lists = 0;
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || lists++ !== 0) return;
+		filmDone = true;
+		server.emit('transfer.download:complete', { lishID: FILM.id });
+		setTimeout(() => {
+			archiveDone = true;
+			server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+		}, 300);
+		setTimeout(() => {
+			filmFailed = true;
+			server.emit('transfer.download:error', { lishID: FILM.id, error: 'IO_NOT_FOUND' });
+		}, 900);
+	});
+	const { code, out } = await server.run('download', 'watch');
+	expect(out.trimEnd().split('\n')).toEqual(['Film (aaaa1111): complete', 'Archive (bbbb2222): complete', 'Film (aaaa1111): error IO_NOT_FOUND']);
+	expect(code).toBe(1);
+});
+
+for (const [state, list, transfers] of [
+	['moving', { moving: [FILM.id] }, []],
+	['verifying', { verifying: FILM.id }, []],
+	['waiting to verify', { pendingVerification: [FILM.id] }, []],
+	['allocating', {}, [{ lishID: FILM.id, type: 'allocating', peers: 0, bytesPerSecond: 0 }]],
+] as const) {
+	it(`download list shows a LISH with all its data whose download has not ended (${state})`, async () => {
+		server.answer({ 'lishs.list': { ...LIST, items: [FILM], downloadEnabled: [FILM.id], ...list }, 'transfer.getActiveTransfers': transfers as never });
+		const { out } = await server.run('download', 'list', '--json');
+		expect(JSON.parse(out).map((row: { id: string; state: string }) => [row.id, row.state])).toEqual([[FILM.id, state]]);
 	});
 }
