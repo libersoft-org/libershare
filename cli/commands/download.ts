@@ -124,10 +124,11 @@ async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promis
 	const set = typeof temp === 'string' ? temp : `~/${productName}/temp/`;
 	const base = samePlace(set.startsWith('~') ? `${(await api.fs.info()).home}${set.slice(1)}` : set);
 	const directory = samePlace(detail.directory);
-	if (/^(\/|[A-Za-z]:)/.test(base)) return directory.startsWith(`${base}/`) ? 'temp' : 'place';
-	// A relative one starts in the working directory of the backend, which the backend does not tell.
-	// Every download lies right in the temporary directory, so the end of the path has to do.
-	return base !== '' && `/${directory.slice(0, directory.lastIndexOf('/'))}`.endsWith(`/${base}`) ? 'temp' : 'place';
+	// Every download lies right in the temporary directory; what is deeper in it was put there to stay.
+	const parent = directory.slice(0, directory.lastIndexOf('/'));
+	if (/^(\/|[A-Za-z]:)/.test(base)) return parent === base ? 'temp' : 'place';
+	// A relative one starts in the working directory of the backend, which the backend does not tell, so the end of the path has to do.
+	return base !== '' && `/${parent}`.endsWith(`/${base}`) ? 'temp' : 'place';
 }
 
 /** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. */

@@ -726,9 +726,14 @@ for (const [temp, directory] of [
 		expect(code).toBe(1);
 	}, 30_000);
 
-it('download watch takes a complete LISH next to the temporary directory as being in its place', async () => {
-	server.answer({ 'lishs.list': LIST, 'settings.get': 'data/temp', 'lishs.get': { ...FILM, directory: '/srv/node/data/temporary/Film' } });
-	const { code, out } = await server.run('download', 'watch', FILM.id);
-	expect(out.trim()).toBe('Film (aaaa1111): complete');
-	expect(code).toBe(0);
-});
+for (const [temp, directory] of [
+	['data/temp', '/srv/node/data/temporary/Film'],
+	['/data/temp', '/data/temp/finished/Film'],
+	['data/temp', '/srv/node/data/temp/finished/Film'],
+] as const)
+	it(`download watch takes a complete LISH in ${directory} as being in its place, not in ${temp}`, async () => {
+		server.answer({ 'lishs.list': LIST, 'settings.get': temp, 'lishs.get': { ...FILM, directory } });
+		const { code, out } = await server.run('download', 'watch', FILM.id);
+		expect(out.trim()).toBe('Film (aaaa1111): complete');
+		expect(code).toBe(0);
+	}, 30_000);
