@@ -331,21 +331,24 @@ describe('adding a manifest that is not verified', () => {
 		}
 	});
 
-	it('a waiting request of several manifests does not keep the text it was read from', async () => {
+	it('waiting requests of several manifests do not keep the text they were read from', async () => {
 		const lishs = handlers();
 		// Asked from a function of its own, so nothing of the request stays on this one's stack.
 		const ask = async () => {
-			const params = { json: JSON.stringify([manifest(), manifest({ id: plainID, name: 'Plain' })]), downloadPath: downloadDir };
+			// IDs of their own: another question about the same first one would replace it.
+			const params = { json: JSON.stringify(['One', 'Two'].map(name => manifest({ id: crypto.randomUUID(), name }))), downloadPath: downloadDir };
 			return { token: (await asked(lishs.importFromJSON(params))).token!, params: new WeakRef(params) };
 		};
-		const { token, params } = await ask();
-		// Collection takes a moment; a request the open question holds on to would never go.
-		for (let tries = 0; tries < 50 && params.deref(); tries++) {
+		const questions: Awaited<ReturnType<typeof ask>>[] = [];
+		for (let index = 0; index < 5; index++) questions.push(await ask());
+		const kept = (): number => questions.filter(({ params }) => params.deref()).length;
+		// Collection takes a moment; a request an open question holds on to would never go.
+		for (let tries = 0; tries < 50 && kept() > 0; tries++) {
 			await Bun.sleep(10);
 			Bun.gc(true);
 		}
-		expect(params.deref()).toBeUndefined();
-		expect(await lishs.answerUnverified({ token, accept: false })).toBeNull();
+		expect(kept()).toBe(0);
+		for (const { token } of questions) expect(await lishs.answerUnverified({ token, accept: false })).toBeNull();
 	});
 
 	it('names the manifest that failed a check among several unverified ones, and a no adds none', async () => {

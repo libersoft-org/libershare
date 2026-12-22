@@ -547,11 +547,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Import every manifest of one request, in order. */
-	async function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
-		const opts = importOptions(p);
-		// Taken out of the request here: what waits for the answer must not keep `p`, which for an
-		// import from JSON carries the whole text next to the manifests parsed from it.
-		const { downloadPath } = p;
+	function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
+		// What waits for the answer must not keep `p`, which for an import from JSON carries the whole
+		// text next to the manifests parsed from it. It gets a function without `p` in its scope: a
+		// closure can keep a variable it does not name.
+		return importAdmitted(lishs, p.downloadPath, importOptions(p));
+	}
+
+	async function importAdmitted(lishs: ILISH[], downloadPath: string, opts: ImportManifestOptions): Promise<ImportLISHResponse> {
 		// Several are owned together: another import could otherwise store a later one after the check below.
 		const importAll = (each: ImportManifestOptions): Promise<ImportLISHResponse> =>
 			lishs.length > 1
