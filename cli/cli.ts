@@ -142,7 +142,11 @@ async function main(): Promise<void> {
 	 * counts from the server's last sign of life, as it does in makelish; none of it is shown.
 	 */
 	async function importDataset(dataPath: string): Promise<string> {
-		await (progressSubscribed ??= api.subscribe(CREATE_PROGRESS_EVENT));
+		await (progressSubscribed ??= api.subscribe(CREATE_PROGRESS_EVENT).catch(error => {
+			// The next import in line asks again.
+			progressSubscribed = undefined;
+			throw error;
+		}));
 		if (leaving) throw new Error('Not imported: the console is being left');
 		return (await api.lishs.create(dataPath, undefined, true)).lishID;
 	}
