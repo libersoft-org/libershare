@@ -1154,6 +1154,7 @@ export class Downloader {
 	private async reconnectPeerInternal(peerID: NodeID): Promise<void> {
 		if (this.wantsNoPeers() || this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) return;
 		const have = this.seederHave.get(peerID);
+		const pauses = this.pauses;
 		try {
 			if (have) await this.connectToPeer(peerID, have.multiaddrs, have.chunks);
 			else {
@@ -1169,6 +1170,9 @@ export class Downloader {
 			}
 		} catch (err: any) {
 			console.debug(`[DL] reconnect ${peerID.slice(0, 12)} failed: ${err?.message?.slice(0, 80) ?? err}`);
+			// Says nothing about a peer that got here another way meanwhile, and a dial begun before a
+			// pause was replaced by the one its resume made: counted, a few of them drop a working peer.
+			if (this.peerManager.has(peerID) || this.pauses !== pauses) return;
 			this.onPeerConnectionLost(peerID);
 			return;
 		}

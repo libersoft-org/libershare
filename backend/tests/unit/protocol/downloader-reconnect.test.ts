@@ -101,6 +101,30 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(peerManager(dl).has('peer-paused')).toBe(true);
 	});
 
+	it('keeps a peer that is back when the dials of earlier resumes fail after it', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		joined(dl, 'peer-a');
+		const failures: Array<() => void> = [];
+		s.net.dialProtocolByPeerId = (): Promise<never> => new Promise((_resolve, reject) => failures.push(() => reject(new Error('dial failed'))));
+		for (let i = 0; i < 5; i++) {
+			dl.disable();
+			await dl.enable();
+			await settle(10);
+		}
+		expect(failures.length).toBe(5);
+		// Two fail while the peer is still away, the others once it is connected again.
+		for (const fail of failures.splice(0, 2)) fail();
+		await settle(10);
+		expect(joined(dl, 'peer-a')).toBe(true);
+		for (const fail of failures) fail();
+		await settle(10);
+		expect(peerManager(dl).has('peer-a')).toBe(true);
+		expect(peerManager(dl).isDropped('peer-a')).toBe(false);
+		expect((priv(dl)['reconnectAttempts'] as Map<string, number[]>).get('peer-a') ?? []).toEqual([]);
+	});
+
 	it('dials a paused peer once after several pauses during one busy run', async () => {
 		const s = await setup(resumeDirectory());
 		dl = s.dl;
