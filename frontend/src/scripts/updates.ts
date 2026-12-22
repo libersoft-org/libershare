@@ -42,6 +42,8 @@ export const matchedBackend = writable(false);
 export const dismissedVersion = writable<string | null>(null);
 export const installing = writable(false);
 const installError = writable(false);
+/** The last error came from an installation, not from a check. Stays set after its dialog is closed. */
+export const installFailed = writable(false);
 const recoveryDismissed = writable(false);
 export const updateDialog = derived([desktopUpdate, connected, dismissedVersion, installError, recoveryDismissed], ([update, online, later, failed, continued]) => {
 	if (!update) return null;
@@ -73,7 +75,11 @@ function applyWeb(status: UpdateStatus): void {
 function applyDesktop(status: DesktopUpdate): void {
 	const previous = get(desktopUpdate);
 	if (previous && status.revision <= previous.revision) return;
-	if (status.state === 'error' && (get(installing) || get(updateDialog) === 'progress')) installError.set(true);
+	if (status.state !== 'error') installFailed.set(false);
+	else if (get(installing) || get(updateDialog) === 'progress') {
+		installError.set(true);
+		installFailed.set(true);
+	}
 	desktopUpdate.set(status);
 	checkingError.set(false);
 }
