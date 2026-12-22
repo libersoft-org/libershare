@@ -113,5 +113,6 @@ sign_macos_binary() {
 		echo "=== Unsigned macOS $1, host network settings are read-only ==="
 		return 0
 	fi
-	codesign --force --options runtime --timestamp --identifier "${PRODUCT_IDENTIFIER}.$1" --sign "$APPLE_SIGNING_IDENTITY" "$ROOT_DIR/backend/build/lish-$1"
+	# The hardened runtime refuses the executable memory of Bun's JIT without this entitlement.
+	codesign --force --options runtime --timestamp --entitlements "$SCRIPT_DIR/BackendEntitlements.plist" --identifier "${PRODUCT_IDENTIFIER}.$1" --sign "$APPLE_SIGNING_IDENTITY" "$ROOT_DIR/backend/build/lish-$1"
 }

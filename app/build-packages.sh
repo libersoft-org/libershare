@@ -220,6 +220,10 @@ verify_macos_app() {
 	done
 	if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
 		codesign --verify --strict --deep "$APP_BUNDLE" || return 1
+		# A valid signature does not prove that the Bun binaries may use their JIT.
+		for _bin in lish-backend lish-network-helper; do
+			codesign -d --entitlements - --xml "$APP_BUNDLE/Contents/MacOS/$_bin" | grep -q com.apple.security.cs.allow-jit || return 1
+		done
 	fi
 	if [ "${LISH_UPDATE_MODE:-}" = release ]; then
 		xcrun stapler validate "$APP_BUNDLE" || return 1
