@@ -31,7 +31,8 @@ export function buildDownloadCompleteEvent(dataServer: Pick<DataServer, 'getTran
 
 interface ActiveTransfer {
 	lishID: string;
-	type: 'downloading' | 'allocating' | 'uploading' | 'upload-disabled' | 'upload-enabled' | 'download-enabled';
+	/** `starting`: a download was asked for and the backend still looks at what is on the disk. */
+	type: 'downloading' | 'allocating' | 'starting' | 'uploading' | 'upload-disabled' | 'upload-enabled' | 'download-enabled';
 	peers: number;
 	bytesPerSecond: number;
 }
@@ -1028,6 +1029,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				transfers.push({ lishID, type: 'download-enabled', peers: 0, bytesPerSecond: 0 });
 			}
 		}
+		for (const lishID of pendingDownloads.keys()) if (!activeDownloaders.has(lishID)) transfers.push({ lishID, type: 'starting', peers: 0, bytesPerSecond: 0 });
 		return transfers;
 	}
 
