@@ -64,7 +64,8 @@
 								return { ...offer, state: 'downloading', received: 123, total: 1024, revision: 3 };
 							}
 							if (cmd === 'app_update_cancel') return { ...offer, revision: 4, offerId: 'approved-again' };
-							if (cmd === 'app_update_confirm' && late) return { ...initial, revision: 11, recovery: 'success' };
+							if (cmd === 'app_update_continue') return { ...initial, revision: 9 };
+							if (cmd === 'app_update_confirm' && late) return { ...initial, revision: 12, recovery: 'success' };
 							if (cmd === 'app_update_confirm') {
 								assert(args.serverVersion === productVersion, 'confirmation requires the actual backend version');
 								return { ...initial, revision: 7, recovery: 'success' };
@@ -202,6 +203,8 @@
 				activateArea('late-page');
 				assert(get(activeArea) === 'update-dialog', 'a page mounted under the dialog does not take its input');
 				button('updates.continue').click();
+				await settle();
+				assert(calls.includes('app_update_continue') && get(updates.desktopUpdate).recovery === null, 'the app learns that checks may go on');
 				assert(!get(updates.updateDialog), 'can continue with a matching backend after an unsuccessful upgrade');
 				await unmount(modal);
 				await settle();
@@ -210,22 +213,23 @@
 				connected.set(false);
 				late = true;
 				lost = 1;
-				receive({ payload: { ...initial, revision: 9, recovery: 'pending' } });
+				receive({ payload: { ...initial, revision: 10, recovery: 'pending' } });
 				connected.set(true);
 				await settle();
-				receive({ payload: { ...initial, revision: 10, recovery: 'failed', error: 'backend' } });
+				receive({ payload: { ...initial, revision: 11, recovery: 'failed', error: 'backend' } });
 				await waitFor(() => get(updates.desktopUpdate).recovery === 'success', 'a lost version request is repeated and confirms a slow start');
-				const expired = { ...offer, revision: 12, offerId: 'expired' };
+				const expired = { ...offer, revision: 13, offerId: 'expired' };
 				receive({ payload: expired });
 				const invoke = window.__TAURI__.core.invoke;
 				window.__TAURI__.core.invoke = async (cmd, args) => {
 					calls.push(cmd);
 					if (cmd === 'app_update_install' && args.offerId === 'expired') {
-						receive({ payload: { ...expired, revision: 13, offerId: null } });
+						receive({ payload: { ...expired, revision: 14, offerId: null } });
 						throw 'UPDATE_EXPIRED';
 					}
-					if (cmd === 'app_update_check') return { ...offer, revision: 14, offerId: 'fresh' };
-					if (cmd === 'app_update_install') return { ...offer, revision: 15, state: 'error', error: 'network', offerId: null };
+					if (cmd === 'app_update_check') return { ...offer, revision: 15, offerId: 'fresh' };
+					if (cmd === 'app_update_install' && checkStarted) throw 'UPDATE_BUSY';
+					if (cmd === 'app_update_install') return { ...offer, revision: 16, state: 'error', error: 'network', offerId: null };
 					return invoke(cmd, args);
 				};
 				await updates.installUpdate('expired');

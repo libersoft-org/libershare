@@ -53,11 +53,10 @@ export const installing = writable(false);
 const installError = writable(false);
 /** The last error came from an installation, not from a check. Stays set after its dialog is closed. */
 export const installFailed = writable(false);
-const recoveryDismissed = writable(false);
 /** Which update dialog to show, null for none. */
-export const updateDialog = derived([desktopUpdate, connected, dismissedVersion, installError, recoveryDismissed], ([update, online, later, failed, continued]) => {
+export const updateDialog = derived([desktopUpdate, connected, dismissedVersion, installError], ([update, online, later, failed]) => {
 	if (!update) return null;
-	if (update.recovery === 'failed' && !continued) return 'recovery';
+	if (update.recovery === 'failed') return 'recovery';
 	if (['downloading', 'verifying', 'stopping', 'installing'].includes(update.state)) return 'progress';
 	if (failed) return 'error';
 	if (online && update.mode === 'install' && update.state === 'ok' && update.offerId && update.latestVersion && update.latestVersion !== later && isNewerVersion(update.latestVersion, productVersion)) return 'offer';
@@ -247,6 +246,17 @@ export async function cancelUpdate(offerId: string): Promise<void> {
 	}
 }
 
+/** Leave a failed update behind, so that the app checks for new versions again. */
+async function continueWithout(version: string | null): Promise<void> {
+	dismissedVersion.set(version);
+	checkingError.set(false);
+	try {
+		await invoke('app_update_continue');
+	} catch {
+		checkingError.set(true);
+	}
+}
+
 /** Close the current dialog in the way that is safe for its state. */
 export function dismissUpdate(): void {
 	const update = get(desktopUpdate);
@@ -256,7 +266,7 @@ export function dismissUpdate(): void {
 			if (!get(installing)) dismissedVersion.set(update.latestVersion);
 			break;
 		case 'recovery':
-			if (get(connected) && get(matchedBackend)) recoveryDismissed.set(true);
+			if (get(connected) && get(matchedBackend)) void continueWithout(update.expectedVersion);
 			break;
 		case 'error':
 			dismissedVersion.set(update.latestVersion);

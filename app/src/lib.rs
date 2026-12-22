@@ -173,6 +173,7 @@ pub fn run() {
 			updates::app_update_cancel,
 			updates::app_update_open,
 			updates::app_update_retry,
+			updates::app_update_continue,
 			updates::app_update_confirm,
 			backend_open,
 			backend_send,
