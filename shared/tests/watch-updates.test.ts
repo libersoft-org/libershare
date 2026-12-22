@@ -98,6 +98,27 @@ test('a refused subscription or an old server cannot leave a listener behind', a
 	}
 });
 
+test('a lost first answer does not end a watch that already receives events', async () => {
+	const c = connection();
+	const got: string[] = [];
+	const call = c.api.call;
+	c.api.call = async <T>(method: string) => {
+		if (method !== 'system.updateStatus') return call<T>(method);
+		c.emit({ ...status, state: 'checking', revision: 3 });
+		throw new Error('Request timed out');
+	};
+	const stop = watchUpdates(
+		c.api,
+		value => got.push(value.state),
+		() => got.push('unavailable')
+	);
+	await Bun.sleep(0);
+	c.emit({ ...status, revision: 4 });
+	stop();
+	expect(got).toEqual(['checking', 'ok']);
+	expect(c.calls).toEqual(['events.subscribe', 'events.unsubscribe']);
+});
+
 test('an explicit check keeps a shorter client timeout and rejects malformed status', async () => {
 	const api = { call: async <T>(_method: string, _p?: object, ms?: number) => ({ ...status, revision: ms }) as T };
 	expect((await checkForUpdates(api, 40)).revision).toBe(40);

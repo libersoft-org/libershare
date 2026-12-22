@@ -54,9 +54,10 @@ export function watchUpdates(api: IRpcClient, onStatus: (status: UpdateStatus) =
 			if ((await api.call('events.subscribe', params, limit)) !== true) throw new Error('Update subscription refused');
 			if (active) receive(await api.call<UpdateStatus>('system.updateStatus', {}, limit));
 		} catch {
-			if (!active) return;
+			// An event already carried the whole status, so the subscription works without this answer.
+			if (!active || revision >= 0) return;
 			stop();
-			if (revision < 0) unavailable();
+			unavailable();
 		}
 	}
 	void start();
