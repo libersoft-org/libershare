@@ -238,7 +238,7 @@ test.skipIf(!cli)(
 	60000
 );
 
-test('verify public download status, size and digest without credentials', async () => {
+test('verify public download status, size and digest', async () => {
 	const expected = { name: 'file', size: 5, sha256: hash('hello') };
 	await verifyDownload(new Response('hello'), expected);
 	for (const response of [new Response('error'), new Response('hello!'), new Response(''), new Response('hello', { status: 403 })]) await expect(verifyDownload(response, expected)).rejects.toThrow();
