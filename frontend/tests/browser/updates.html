@@ -39,6 +39,8 @@
 			let saved;
 			let late = false;
 			let lost = 0;
+			let returns = 0;
+			const writes = [];
 			if (desktop) {
 				window.__BACKEND_IPC__ = true;
 				window.__TAURI__ = {
@@ -102,6 +104,7 @@
 				if (method === 'system.updateCheck') return { ...web, revision: 2 };
 				return true;
 			};
+			api.settings.set = async path => writes.push(path);
 			const stop = updates.startUpdates();
 			await settle();
 			assert(!calls.includes('events.subscribe'), 'no remote request before login');
@@ -142,7 +145,7 @@
 				acceptUpdateCheck(false);
 				await settle();
 				assert(calls.includes('configured-false'), 'read disabled preference');
-				const settings = mount(SettingsSystem, { target, props: { areaID: 'system' } });
+				const settings = mount(SettingsSystem, { target, props: { areaID: 'system', onBack: () => returns++ } });
 				await tick();
 				const toggle = target.querySelector('[role=switch][aria-label="' + get(t)('updates.automatic') + '"]');
 				toggle.click();
@@ -151,13 +154,21 @@
 				assert(!calls.includes('configured-true') && get(updateCheck) === false, 'no speculative enable');
 				saved(false);
 				await settle();
+				assert(writes.includes('system.notificationTimeout') && writes.includes('export.compress') && !returns, 'the other settings are saved and the page stays open');
 				assert(calls.includes('settings.get') && !calls.includes('configured-true') && toggle.getAttribute('aria-checked') === 'false', 'read back after failed save');
 				toggle.click();
 				button('common.save').click();
 				saved(true);
 				await settle();
-				assert(calls.includes('configured-true'), 'enable after confirmation');
+				assert(calls.includes('configured-true') && returns === 1, 'enable after confirmation');
+				toggle.click();
+				button('common.save').click();
+				await settle();
 				await unmount(settings);
+				saved(true);
+				await settle();
+				assert(returns === 1, 'a page the user has left does not navigate');
+				acceptUpdateCheck(true);
 				button('updates.check').click();
 				await settle();
 				assert(get(updates.updateDialog) === 'offer', 'manual check returns offer');

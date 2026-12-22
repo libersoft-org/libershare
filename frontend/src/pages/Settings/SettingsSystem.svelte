@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { t } from '../../scripts/language.ts';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
@@ -29,6 +30,8 @@
 	let timeout = $state($notificationTimeout.toString());
 	let updateChoice = $state<boolean | null>(null);
 	let saving = $state(false);
+	let left = false;
+	onDestroy(() => (left = true));
 
 	function toggleAutoStart(): void {
 		autoStart = !autoStart;
@@ -53,15 +56,6 @@
 
 	async function saveSettings(): Promise<void> {
 		if (saving) return;
-		if (updateChoice !== null && updateChoice !== $updateCheck && $updateAvailable) {
-			saving = true;
-			const saved = await setUpdateCheck(updateChoice);
-			saving = false;
-			if (!saved) {
-				updateChoice = null;
-				return;
-			}
-		}
 		setAutoStartOnBoot(autoStart);
 		setShowInTray(trayVisible);
 		setMinimizeToTray(trayMinimize);
@@ -71,6 +65,17 @@
 		setDefaultSign(sign);
 		setNotificationTimeout(parseInt(timeout) || 0);
 		timeout = $notificationTimeout.toString();
+		if (updateChoice !== null && updateChoice !== $updateCheck && $updateAvailable) {
+			saving = true;
+			const saved = await setUpdateCheck(updateChoice);
+			saving = false;
+			// The header and the breadcrumb stay usable while the server answers.
+			if (left) return;
+			if (!saved) {
+				updateChoice = null;
+				return;
+			}
+		}
 		onBack?.();
 	}
 
