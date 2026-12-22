@@ -234,6 +234,8 @@ List the downloads that have not ended, and what each is doing.
 The state
 .Dq downloading
 is a download that runs, also while no peer has the data.
+.Dq starting
+is one whose data on the disk the backend looks at first.
 .Dq waiting
 is one that is on but does not run yet, as while the LISH is verified.
 .Dq paused
@@ -281,6 +283,12 @@ in it stands for the ID of the network and
 for its name.
 The default is
 .Pa [NAME].lishnet .
+A name that ends with
+.Pa .gz ,
+.Pa .br
+or
+.Pa .zst
+gets a compressed file.
 .El
 .It Ic network import Ar file Oo Fl -disabled Oc Oo Fl -overwrite Oc
 Add the networks of a network file and join them.
