@@ -1,4 +1,5 @@
 import type { IRpcClient } from './api.ts';
+import { ErrorCodes } from './errors.ts';
 import { isNewerVersion, isReleaseVersion, type UpdateStatus } from './updates.ts';
 
 const event = 'system:updateStatus';
@@ -52,14 +53,19 @@ export function watchUpdates(api: IRpcClient, onStatus: (status: UpdateStatus) =
 	}
 	async function start(): Promise<void> {
 		api.on(event, receive);
-		try {
-			if ((await api.call('events.subscribe', params, limit)) !== true) throw new Error('Update subscription refused');
-			if (active) receive(await api.call<UpdateStatus>('system.updateStatus', {}, limit));
-		} catch {
-			// An event already carried the whole status, so the subscription works without this answer.
-			if (!active || revision >= 0) return;
-			stop();
-			unavailable();
+		// An event carries the whole status, so once one arrives the first answer is not needed.
+		while (active && revision < 0) {
+			try {
+				if ((await api.call('events.subscribe', params, limit)) !== true) throw new Error('Update subscription refused');
+				if (active) receive(await api.call<UpdateStatus>('system.updateStatus', {}, limit));
+				return;
+			} catch (error) {
+				// A server busy with its start answers late. Only a refusal means that it cannot tell.
+				if ((error as { code?: string })?.code === ErrorCodes.REQUEST_TIMEOUT) continue;
+				if (!active || revision >= 0) return;
+				stop();
+				unavailable();
+			}
 		}
 	}
 	void start();

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { IRpcClient } from '../src/api.ts';
+import { CodedError, ErrorCodes } from '../src/errors.ts';
 import type { UpdateStatus } from '../src/updates.ts';
 import { checkForUpdates, readUpdateStatus, updateTargets, watchUpdates } from '../src/watch-updates.ts';
 
@@ -117,6 +118,47 @@ test('a lost first answer does not end a watch that already receives events', as
 	stop();
 	expect(got).toEqual(['checking', 'ok']);
 	expect(c.calls).toEqual(['events.subscribe', 'events.unsubscribe']);
+});
+
+test('a server that answers late is asked again until it answers or the watch ends', async () => {
+	for (const slow of ['events.subscribe', 'system.updateStatus']) {
+		const c = connection();
+		const got: string[] = [];
+		let lost = 2;
+		c.api.call = async <T>(method: string) => {
+			c.calls.push(method);
+			await Bun.sleep(1);
+			if (method === slow && lost && lost--) throw new CodedError(ErrorCodes.REQUEST_TIMEOUT, '5000');
+			return (method === 'system.updateStatus' ? status : true) as T;
+		};
+		const stop = watchUpdates(
+			c.api,
+			value => got.push(value.state),
+			() => got.push('unavailable')
+		);
+		await Bun.sleep(100);
+		expect(got).toEqual(['ok']);
+		expect(c.calls.filter(method => method === slow).length).toBe(3);
+		expect(c.listeners.size).toBe(1);
+		stop();
+	}
+	const c = connection();
+	c.api.call = async <T>(method: string): Promise<T> => {
+		c.calls.push(method);
+		await Bun.sleep(1);
+		throw new CodedError(ErrorCodes.REQUEST_TIMEOUT, '5000');
+	};
+	const stop = watchUpdates(
+		c.api,
+		() => {},
+		() => {}
+	);
+	await Bun.sleep(20);
+	stop(false);
+	const asked = c.calls.length;
+	await Bun.sleep(20);
+	expect(asked).toBeGreaterThan(1);
+	expect(c.calls.length).toBe(asked);
 });
 
 test('an explicit check keeps a shorter client timeout and rejects malformed status', async () => {
