@@ -412,6 +412,14 @@ libershare-cli download --help
 libershare-cli download start --help
 ```
 
+On Linux and macOS there is a manual page, `cli/libershare-cli.1`. Read it from the repository with `man ./cli/libershare-cli.1`, or install it:
+
+```sh
+sudo mkdir -p /usr/local/share/man/man1
+sudo install -m 644 cli/libershare-cli.1 /usr/local/share/man/man1/
+man libershare-cli
+```
+
 **For example:**
 
 ```sh

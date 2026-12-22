@@ -3,6 +3,8 @@
 *.sh text eol=lf
 # Apple's codesign entitlement parser rejects CRLF.
 *.plist text eol=lf
+# Manual pages are read on Linux and macOS.
+*.1 text eol=lf
 # Match Prettier's endOfLine setting on every checkout.
 *.js text eol=lf
 *.ts text eol=lf
