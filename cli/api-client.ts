@@ -387,7 +387,7 @@ export class APIClient {
 		if (!PROGRESS_EVENTS.has(method)) return this.send<T>(method, params, timeoutMs);
 		const generation = this.generation;
 		const run = async (): Promise<T> => {
-			if (this.generation === generation) await this.noneAbandoned(usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
+			if (this.generation === generation && this.abandoned.size > 0) await this.noneAbandoned(usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
 			if (this.generation !== generation) throw new Error('Connection closed');
 			// Its progress would extend the limit of this creation.
 			if (this.abandoned.size > 0) throw new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${method} was not sent: the server has not confirmed the end of the creation before it`);
@@ -421,7 +421,6 @@ export class APIClient {
 
 	/** Wait until the server has answered every creation given up on, but no longer than the limit. */
 	private async noneAbandoned(limitMs: number): Promise<void> {
-		if (this.abandoned.size === 0) return;
 		await new Promise<void>(resolve => {
 			const timer = setTimeout(resolve, limitMs);
 			this.onNoneAbandoned = () => {
