@@ -210,7 +210,7 @@ export class APIClient {
 	private readonly abandoned = new Set<string>();
 	/** Called when the last of {@link abandoned} has been answered. */
 	private onNoneAbandoned: (() => void) | undefined;
-	/** Raised by close(), so that a creation still waiting for its turn is not sent over a later connection. */
+	/** Raised by close() and stopCreation(), so that a creation still waiting for its turn is not sent afterwards. */
 	private generation = 0;
 
 	constructor(url: string, options: APIClientOptions = {}) {
@@ -388,13 +388,13 @@ export class APIClient {
 		const generation = this.generation;
 		const run = async (): Promise<T> => {
 			if (this.generation === generation && this.abandoned.size > 0) await this.noneAbandoned(usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
-			if (this.generation !== generation) throw new Error('Connection closed');
+			if (this.generation !== generation) throw new Error(this.ws ? `${method} was not sent: the creations were stopped` : 'Connection closed');
 			// Its progress would extend the limit of this creation.
 			if (this.abandoned.size > 0) throw new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${method} was not sent: the server has not confirmed the end of the creation before it`);
 			try {
 				return await this.send<T>(method, params, timeoutMs);
 			} catch (error) {
-				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) await this.stopCreation(timeoutMs).catch(() => {});
+				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) await this.sendStop(timeoutMs).catch(() => {});
 				throw error;
 			}
 		};
@@ -410,8 +410,13 @@ export class APIClient {
 		return turn;
 	}
 
-	/** Ask the server to stop the creation of this client; waits no longer than the creation itself was allowed to be silent. */
+	/** Ask the server to stop the creation of this client, and drop those that wait for their turn. Waits no longer than the creation itself was allowed to be silent. */
 	stopCreation(timeoutMs?: number): Promise<unknown> {
+		this.generation++;
+		return this.sendStop(timeoutMs);
+	}
+
+	private sendStop(timeoutMs?: number): Promise<unknown> {
 		return this.send('lishs.stopCreate', undefined, this.stopLimit(timeoutMs));
 	}
 
