@@ -228,6 +228,8 @@ export async function installUpdate(offerId: string): Promise<void> {
 	try {
 		await invoke('app_update_install', { offerId });
 	} catch (error) {
+		// A check has just started and will bring its own offer.
+		if (error === 'UPDATE_BUSY') return;
 		// An offer lasts one day. Get a fresh one for the user to confirm instead of reporting a failure.
 		if (error === 'UPDATE_EXPIRED') await checkNow();
 		if (error !== 'UPDATE_EXPIRED' || get(checkingError) || get(desktopUpdate)?.state === 'error') installError.set(true);

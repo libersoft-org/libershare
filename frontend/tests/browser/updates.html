@@ -221,6 +221,7 @@
 				const expired = { ...offer, revision: 13, offerId: 'expired' };
 				receive({ payload: expired });
 				const invoke = window.__TAURI__.core.invoke;
+				let checkStarted = false;
 				window.__TAURI__.core.invoke = async (cmd, args) => {
 					calls.push(cmd);
 					if (cmd === 'app_update_install' && args.offerId === 'expired') {
@@ -234,6 +235,10 @@
 				};
 				await updates.installUpdate('expired');
 				assert(get(updates.updateDialog) === 'offer' && get(updates.desktopUpdate).offerId === 'fresh', 'an expired offer is replaced and confirmed again');
+				checkStarted = true;
+				await updates.installUpdate('fresh');
+				assert(get(updates.updateDialog) === 'offer', 'a check that has just started is not a failed installation');
+				checkStarted = false;
 				await updates.installUpdate('fresh');
 				await tick();
 				assert(get(updates.updateDialog) === 'error', 'a failed download is reported');
