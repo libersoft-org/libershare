@@ -535,12 +535,20 @@ it('download watch names a LISH without letting its name steer the terminal', as
 	expect(out.trim()).toBe('Arch\\x1b[2Jive (bbbb2222): error IO_NOT_FOUND: /tmp/\\x1b[31mx');
 });
 
-it('download watch names a LISH that is not in the list without letting its ID steer the terminal', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.list': listThenEnabled({ ...ARCHIVE, id: 'ab\u001b[2Jcd-new' }) });
-	emitAfterList(['transfer.download:enabled', { lishID: 'ab\u001b[2Jcd-new' }], ['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:error', { lishID: 'ab\u001b[2Jcd-new', error: 'DOWNLOAD_ERROR' }]);
-	const { out } = await server.run('download', 'watch');
-	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'ab\\x1b[2Jcd: error DOWNLOAD_ERROR']);
-});
+for (const [what, listed, name] of [
+	['that is not in the list', false, 'ab\\x1b[2Jcd'],
+	['that came into the list meanwhile', true, 'Archive (ab\\x1b[2Jcd)'],
+] as const) {
+	it(`download watch names a LISH ${what} without letting its ID steer the terminal`, async () => {
+		const late = { ...ARCHIVE, id: 'ab\u001b[2Jcd-new' };
+		let asked = 0;
+		server.answer({ 'events.subscribe': true, 'lishs.list': () => (asked++ === 0 || !listed ? LIST : { ...LIST, items: [...LIST.items, late], downloadEnabled: [ARCHIVE.id, late.id] }) as never });
+		emitAfterList(['transfer.download:enabled', { lishID: late.id }], ['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:error', { lishID: late.id, error: 'DOWNLOAD_ERROR' }]);
+		const { code, out } = await server.run('download', 'watch');
+		expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', `${name}: error DOWNLOAD_ERROR`]);
+		expect(code).toBe(1);
+	});
+}
 
 it('download start --watch ends with the reason when the backend downloads nothing', async () => {
 	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishs.list': { ...LIST, downloadEnabled: [] }, 'lishnets.infoAll': [] });
@@ -915,3 +923,63 @@ it('download watch reads a failure that came while the check of the state asked 
 	expect(out.trim()).toBe('Archive (bbbb2222): error DOWNLOAD_ERROR');
 	expect(code).toBe(1);
 }, 20_000);
+
+/** Follow everything while ARCHIVE downloads; FILM, which has all its data, is what `film` says until it fails. */
+async function filmFails(film: object, event: string, archiveEndsFirst: boolean): Promise<{ code: number; out: string }> {
+	let lists = 0;
+	let filmWorks = true;
+	let archiveDone = false;
+	server.answer({
+		'lishs.list': () => (lists++, { ...LIST, items: [FILM, archiveDone ? WHOLE : ARCHIVE], downloadEnabled: [ARCHIVE.id, FILM.id], ...(lists > 1 && filmWorks ? film : {}) }),
+	});
+	const failFilm = (): void => {
+		filmWorks = false;
+		server.emit(event, { lishID: FILM.id, error: 'IO_NOT_FOUND' });
+	};
+	const endArchive = (): void => {
+		archiveDone = true;
+		server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+	};
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || lists !== 1) return;
+		if (archiveEndsFirst) {
+			endArchive();
+			setTimeout(failFilm, 500);
+		} else {
+			failFilm();
+			setTimeout(endArchive, 100);
+		}
+	});
+	return await server.run('download', 'watch');
+}
+
+for (const [what, film, event] of [
+	['checked', { verifying: FILM.id }, 'transfer.download:error'],
+	['moved', { moving: [FILM.id] }, 'lishs:finalize:error'],
+] as const) {
+	for (const archiveEndsFirst of [false, true]) {
+		it(`download watch fails when whole data that began to be ${what} meanwhile fail ${archiveEndsFirst ? 'after' : 'before'} the others end`, async () => {
+			const { code, out } = await filmFails(film, event, archiveEndsFirst);
+			expect(out).toContain('Archive (bbbb2222): complete');
+			expect(out).toContain('IO_NOT_FOUND');
+			expect(out.match(/IO_NOT_FOUND/g)).toHaveLength(1);
+			expect(code).toBe(1);
+		});
+	}
+}
+
+for (const event of ['transfer.download:error', 'lishs:finalize:error']) {
+	it(`download watch counts a failure that came before the first answer about the state (${event})`, async () => {
+		server.answer({
+			'lishs.list': { ...LIST, items: [FILM] },
+			'transfer.getActiveTransfers': () => {
+				if (server.sent('transfer.getActiveTransfers').length === 1) server.emit(event, { lishID: FILM.id, error: 'IO_NOT_FOUND' });
+				return [];
+			},
+		});
+		const { code, out } = await server.run('download', 'watch');
+		expect(out).toContain('IO_NOT_FOUND');
+		expect(out).not.toContain('Nothing is downloading.');
+		expect(code).toBe(1);
+	});
+}
