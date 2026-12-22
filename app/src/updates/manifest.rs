@@ -516,6 +516,27 @@ mod tests {
 	}
 
 	#[test]
+	fn a_cancelled_download_returns_the_offer_under_a_new_id() {
+		use crate::updates::{Inner, Offer};
+		use std::time::Instant;
+
+		let issued = Instant::now();
+		let mut inner = Inner::default();
+		inner.status.mode = "install";
+		inner.status.offer_id = Some("old".into());
+		inner.offer = Some(Offer { update: signed_offer("1.10.0"), filename: FILENAME.into(), issued });
+		inner.consume("old", issued).unwrap();
+		inner.cancelled();
+		assert_eq!(inner.status.state, "ok");
+		let id = inner.status.offer_id.clone().unwrap();
+		// The abandoned download may still report progress under the old ID.
+		assert_ne!(id, "old");
+		assert!(inner.consume("old", issued).is_err());
+		let offer = inner.consume(&id, issued).unwrap();
+		verify(offer.update, &offer.filename, BYTES.to_vec()).unwrap();
+	}
+
+	#[test]
 	fn a_repeated_manual_check_is_limited_without_being_refused() {
 		use crate::updates::Inner;
 		use std::time::Instant;

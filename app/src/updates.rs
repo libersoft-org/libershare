@@ -76,6 +76,7 @@ impl Policy {
 	}
 }
 
+#[derive(Clone)]
 struct Offer {
 	update: Update,
 	filename: String,
@@ -91,6 +92,8 @@ struct Inner {
 	download: Option<AbortHandle>,
 	attempt: Option<Instant>,
 	offer: Option<Offer>,
+	/// The offer being downloaded, to be offered again when the user cancels.
+	claimed: Option<Offer>,
 }
 
 pub struct Updates {
@@ -135,9 +138,21 @@ impl Inner {
 		self.status.checked_at = Some(stamp);
 		self.status.notes = candidate.notes;
 		self.offer = candidate.package.map(|(update, filename)| Offer { update, filename, issued: Instant::now() });
-		self.status.offer_id = self.offer.as_ref().map(|_| format!("{}-{stamp}-{}", std::process::id(), self.status.revision));
+		self.status.offer_id = self.offer.as_ref().map(|_| self.next_offer_id());
 		let _ = recovery::save_cache(dir, &candidate.version, stamp);
 		self.status.latest_version = Some(candidate.version);
+	}
+
+	fn next_offer_id(&self) -> String {
+		format!("{}-{}-{}", std::process::id(), now_ms(), self.status.revision)
+	}
+
+	fn cancelled(&mut self) {
+		self.offer = self.claimed.take();
+		self.status.offer_id = self.offer.as_ref().map(|_| self.next_offer_id());
+		self.status.state = "ok";
+		self.status.received = 0;
+		self.status.total = None;
 	}
 
 	// Work in progress or an unconfirmed update leaves no room for another check.
@@ -176,6 +191,7 @@ impl Inner {
 			self.status.offer_id = None;
 			return Err("UPDATE_EXPIRED".into());
 		}
+		self.claimed = Some(offer.clone());
 		Ok(offer)
 	}
 }
@@ -293,10 +309,7 @@ pub fn app_update_cancel(app: AppHandle, window: WebviewWindow, offer_id: String
 		return Err("UPDATE_EXPIRED".into());
 	}
 	inner.download.take().ok_or("UPDATE_BUSY")?.abort();
-	inner.status.state = "ok";
-	inner.status.offer_id = None;
-	inner.status.received = 0;
-	inner.status.total = None;
+	inner.cancelled();
 	Ok(Updates::publish(&app, &mut inner))
 }
 
@@ -371,6 +384,7 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 			return Ok(inner.status.clone());
 		}
 		inner.download = None;
+		inner.claimed = None;
 		inner.status.offer_id = None;
 		let result = result.map_err(|_| "UPDATE_CANCELLED")?;
 		let prepared = result.and_then(|data| {
