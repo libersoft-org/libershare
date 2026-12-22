@@ -7,7 +7,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { setActiveDownloadersRef } from '../../../src/api/transfer.ts';
+import { setActiveDownloadersRef, setEnableDownloadFn } from '../../../src/api/transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
 import { clearBusy, getBusyReason, setBusy } from '../../../src/api/busy.ts';
@@ -31,6 +31,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 	const events: string[] = [];
 
 	beforeAll(async () => {
+		// Another test file of the process may have left its handlers here, which would start the imported download.
+		setEnableDownloadFn(async () => ({ success: false }));
 		dataDir = await mkdtemp(join(tmpdir(), 'lish-import-move-data-'));
 		db = openDatabase(dataDir);
 		dataServer = new DataServer(db);
