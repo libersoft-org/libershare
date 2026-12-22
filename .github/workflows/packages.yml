@@ -167,8 +167,8 @@ jobs:
         run: |
           $product = Get-Content shared/src/product.json -Raw | ConvertFrom-Json
           $setup = Get-Item 'app/build/release/bundle/*_setup.exe'
-          # The desktop updater starts the installer with these switches.
-          $run = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE', '/NS' -PassThru
+          # The desktop updater starts the installer with these switches, and /R opens the app again.
+          $run = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE', '/R', '/ARGS' -PassThru
           # PowerShell reads the exit code later only through a handle opened while the process runs.
           $null = $run.Handle
           if (-not $run.WaitForExit(300000)) {
@@ -176,7 +176,9 @@ jobs:
             throw 'The installer waits for input in update mode'
           }
           if ($run.ExitCode) { throw "The installer ended with $($run.ExitCode)" }
-          $installed = (Get-Item "$env:ProgramFiles\$($product.name)\$($product.name).exe").VersionInfo.ProductVersion
+          $folder = "$env:ProgramFiles\$($product.name)"
+          foreach ($opened in Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$folder\*" }) { Stop-Process -Id $opened.ProcessId -Force -ErrorAction SilentlyContinue }
+          $installed = (Get-Item "$folder\$($product.name).exe").VersionInfo.ProductVersion
           if ($installed -ne $product.version) { throw "Installed $installed instead of $($product.version)" }
       - name: Install macOS package tools
         if: runner.os == 'macOS'
