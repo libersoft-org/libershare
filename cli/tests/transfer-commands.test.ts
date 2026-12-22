@@ -659,6 +659,18 @@ it('download start --watch hears of the failure of every LISH from an address th
 	expect(code).toBe(1);
 });
 
+it('download resume during a verification says whether the download goes on after it', async () => {
+	const refused = { 'transfer.enableDownload': { success: false } };
+	for (const busy of [{ verifying: ARCHIVE.id }, { pendingVerification: [ARCHIVE.id] }]) {
+		server.answer({ ...refused, 'lishs.list': { ...LIST, ...busy } });
+		const on = await server.run('download', 'resume', ARCHIVE.id);
+		expect(on.out.trim()).toBe(`The download is on and goes on once the data are verified: ${ARCHIVE.id}`);
+		expect(on.code).toBe(0);
+		server.answer({ ...refused, 'lishs.list': { ...LIST, ...busy, downloadEnabled: [] } });
+		expect((await server.run('download', 'resume', ARCHIVE.id)).code).toBe(1);
+	}
+});
+
 it('download resume moves whole data that wait in the temporary directory', async () => {
 	server.answer({ 'lishs.list': LIST, 'lishs.get': { ...FILM, directory: '/data/temp/Film' }, 'transfer.enableDownload': { success: true } });
 	const { code, out, err } = await server.run('download', 'resume', FILM.id);

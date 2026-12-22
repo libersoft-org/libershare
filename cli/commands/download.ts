@@ -367,6 +367,12 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
 			if (name === 'resume') {
+				if (response?.success !== true) {
+					// The backend refuses while it verifies the data, and downloads by itself afterwards when the download is on.
+					const now = await api.lishs.list();
+					const verified = now.verifying === lish.id || now.pendingVerification.includes(lish.id);
+					if (verified && now.downloadEnabled.includes(lish.id)) return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
+				}
 				if (response?.success !== true && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
 				if (!waits && isComplete(lish) && response?.success === true && isComplete((await findLISH(api, lish.id)).lish)) throw new Error(nothing);
