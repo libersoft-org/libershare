@@ -44,10 +44,8 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; An update keeps the shortcuts as the user left them. Like the installer template, create them
-  ; anyway when replacing an MSI installation, because its uninstaller has just removed them.
+  ; An update keeps the shortcuts as the user left them, like the installer template does.
   ${If} $UpdateMode <> 1
-  ${OrIf} $WixMode = 1
     ; Create uninstall shortcut in Start Menu
     CreateShortCut "$SMPROGRAMS\${STARTMENUFOLDER}\Uninstall ${PRODUCTNAME}.lnk" "$INSTDIR\uninstall.exe" "" "$INSTDIR\uninstall.exe" 0
     ; Create debug mode shortcut in Start Menu
