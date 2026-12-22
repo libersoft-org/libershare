@@ -50,9 +50,7 @@ impl Target {
 			let path = tauri::process::current_binary(&app.env()).ok()?;
 			if target.kind == "app" {
 				let bundle = path.parent()?.parent()?.parent()?;
-				if bundle.extension()? != "app" || bundle.starts_with("/Volumes")
-					|| bundle.components().any(|part| part.as_os_str() == "AppTranslocation")
-				{
+				if !replaceable(bundle, Path::new("/Volumes")) {
 					return None;
 				}
 			}
@@ -89,6 +87,15 @@ impl Target {
 			_ => unreachable!(),
 		}
 	}
+}
+
+// Disk images and other disks are both mounted under /Volumes. The updater unpacks the new app next
+// to the old one there, which a disk image refuses.
+fn replaceable(bundle: &Path, volumes: &Path) -> bool {
+	bundle.extension().is_some_and(|ext| ext == "app")
+		&& !bundle.components().any(|part| part.as_os_str() == "AppTranslocation")
+		&& (!bundle.starts_with(volumes)
+			|| bundle.parent().is_some_and(|dir| tempfile::NamedTempFile::new_in(dir).is_ok()))
 }
 
 pub fn stable(value: &str) -> Option<Version> {
@@ -277,6 +284,19 @@ mod tests {
 				assert!(target.filename("1.10.0").ends_with(ext));
 			}
 		}
+	}
+
+	#[test]
+	fn a_mac_app_on_another_disk_can_be_replaced_but_not_on_a_disk_image() {
+		let volumes = tempfile::tempdir().unwrap();
+		let volumes = volumes.path();
+		let disk = volumes.join("Data");
+		std::fs::create_dir(&disk).unwrap();
+		assert!(replaceable(&disk.join("Demo.app"), volumes));
+		assert!(!replaceable(&volumes.join("Missing/Demo.app"), volumes));
+		assert!(!replaceable(&disk.join("Demo"), volumes));
+		assert!(replaceable(Path::new("/Applications/Demo.app"), volumes));
+		assert!(!replaceable(Path::new("/private/var/AppTranslocation/x/Demo.app"), volumes));
 	}
 
 	#[test]
