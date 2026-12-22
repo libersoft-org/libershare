@@ -361,8 +361,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		run: async invocation => {
 			const { api } = await invocation.connect();
 			const { lish } = await findLISH(api, invocation.args[0]!);
-			const nothing = `${lish.id} is complete; there is no download to ${name}`;
-			if (name === 'pause' && isComplete(lish)) throw new Error(nothing);
+			if (name === 'pause' && isComplete(lish)) throw new Error(`${lish.id} is complete; there is no download to pause`);
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
@@ -375,7 +374,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				}
 				if (response?.success !== true && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
-				if (!waits && isComplete(lish) && response?.success === true && isComplete((await findLISH(api, lish.id)).lish)) throw new Error(nothing);
+				if (!waits && isComplete(lish) && response?.success === true && isComplete((await findLISH(api, lish.id)).lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
 			}
 			mustSucceed(response, `${name} the download of ${lish.id}`);
 			invocation.show({ ...response, lishID: lish.id }, () => `Download ${done}: ${lish.id}`);

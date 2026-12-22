@@ -141,13 +141,14 @@ it('download pause and resume ask the backend for the LISH the name stands for',
 	expect([paused.code, resumed.code]).toEqual([0, 0]);
 });
 
-it('download pause and resume refuse a LISH that is all here', async () => {
+it('download pause refuses a LISH that is all here, and resume says there is nothing to download', async () => {
 	server.answer({ 'lishs.list': LIST, 'transfer.disableDownload': { success: true }, 'transfer.enableDownload': { success: true } });
-	for (const action of ['pause', 'resume']) {
-		const { code, err } = await server.run('download', action, FILM.id);
-		expect(err.trim()).toBe(`Error: ${FILM.id} is complete; there is no download to ${action}`);
-		expect(code).toBe(1);
-	}
+	const paused = await server.run('download', 'pause', FILM.id);
+	expect(paused.err.trim()).toBe(`Error: ${FILM.id} is complete; there is no download to pause`);
+	expect(paused.code).toBe(1);
+	const resumed = await server.run('download', 'resume', FILM.id);
+	expect(resumed.out.trim()).toBe(`Nothing to download, the LISH is complete: ${FILM.id}`);
+	expect(resumed.code).toBe(0);
 	// Only the backend sees whether the files of a complete LISH are still there, so a resume is asked for.
 	expect(server.requests.filter(request => request.method.startsWith('transfer.')).map(request => request.method)).toEqual(['transfer.enableDownload']);
 });
