@@ -10,6 +10,7 @@ import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { setActiveDownloadersRef } from '../../../src/api/transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
+import { clearBusy, getBusyReason, setBusy } from '../../../src/api/busy.ts';
 import type { ILISH } from '@shared';
 
 /**
@@ -27,6 +28,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 	let dataServer: DataServer;
 	let settings: Settings;
 	let handlers: ReturnType<typeof initLISHsHandlers>;
+	const events: string[] = [];
 
 	beforeAll(async () => {
 		dataDir = await mkdtemp(join(tmpdir(), 'lish-import-move-data-'));
@@ -36,7 +38,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 		handlers = initLISHsHandlers(
 			dataServer,
 			() => {},
-			() => {},
+			(event, data) => void events.push(`${event} ${data?.directory ?? ''}`),
 			settings
 		);
 	});
@@ -242,5 +244,132 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(existsSync(finalDir)).toBe(false);
 		expect(dataServer.listSummaries().find(item => item.id === 'moving')?.errorCode).toBeUndefined();
 		expect(await readFile(join(tempDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
+
+	/** Store the finished item, start a move of it and keep the move waiting after its commit, while it removes the old copy. */
+	async function heldAfterCommit(start: () => Promise<{ success: boolean }>): Promise<{ moving: Promise<{ success: boolean }>; release: () => void }> {
+		const tempDir = join(temp, 'moving');
+		await mkdir(tempDir);
+		await writeFile(join(tempDir, 'payload.bin'), PAYLOAD);
+		dataServer.add({ ...manifest, directory: tempDir, finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+		const held = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		let committed = false;
+		const originalRelocate = dataServer.relocateDataset.bind(dataServer);
+		const relocate = spyOn(dataServer, 'relocateDataset').mockImplementationOnce((...args) => {
+			originalRelocate(...args);
+			committed = true;
+		});
+		const originalClose = SafeDataset.prototype.close;
+		const close = spyOn(SafeDataset.prototype, 'close').mockImplementation(async function (this: SafeDataset) {
+			if (committed) {
+				committed = false;
+				held.resolve();
+				await gate.promise;
+			}
+			return originalClose.call(this);
+		});
+		const moving = start();
+		await held.promise;
+		return {
+			moving,
+			release: () => {
+				gate.resolve();
+				relocate.mockRestore();
+				close.mockRestore();
+			},
+		};
+	}
+
+	const again = { enableSharing: false, enableDownloading: true, acceptUnverified: true };
+
+	for (const kind of ['final', 'requested'] as const) {
+		it(`leaves an item added again at the end of a ${kind} move of the deleted one alone`, async () => {
+			const { moving, release } = await heldAfterCommit(() => (kind === 'final' ? handlers.finalizeDownloadAdmitted('moving') : handlers.move({ lishID: 'moving', newDirectory: join(base, 'asked'), moveData: true })));
+			try {
+				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+				const { directory } = await handlers.importManifest(manifest, join(base, 'other'), again);
+				for (let waited = 0; dataServer.isVerifyPending('moving' as never) && waited < 300; waited++) await Bun.sleep(10);
+				setBusy('moving', 'verifying');
+				events.length = 0;
+				release();
+				await moving;
+				expect(events.filter(event => event.startsWith('lishs:move') || event.startsWith('lishs:finalize'))).toEqual([]);
+				expect(getBusyReason('moving')).toBe('verifying');
+				expect(dataServer.get('moving' as never)?.directory).toBe(directory);
+			} finally {
+				release();
+				clearBusy('moving');
+				await moving.catch(() => {});
+			}
+		});
+	}
+
+	it('moves an item added again once the move of the deleted one is over', async () => {
+		const { moving, release } = await heldAfterCommit(() => handlers.finalizeDownloadAdmitted('moving'));
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			const { directory } = await handlers.importManifest(manifest, join(base, 'other'), again);
+			await writeFile(join(directory, 'payload.bin'), PAYLOAD);
+			const second = handlers.finalizeDownloadAdmitted('moving');
+			await Bun.sleep(50);
+			release();
+			await moving;
+			expect(await second).toEqual({ success: true });
+			expect(dataServer.get('moving' as never)?.directory).toBe(join(base, 'other', 'moving'));
+			expect(await readFile(join(base, 'other', 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
+	describe('as one of several in a request', () => {
+		const first: ILISH = { ...manifest, id: 'first', name: 'first' };
+		const batch = (): Promise<unknown> => handlers.importFromJSON({ json: JSON.stringify([first, manifest]), downloadPath: join(base, 'other'), overwrite: true, ...again });
+
+		it('is refused before any other of them is stored', async () => {
+			const { moving, release } = await heldAfterCommit(() => handlers.finalizeDownloadAdmitted('moving'));
+			try {
+				expect(
+					await batch().then(
+						() => 'imported',
+						error => error.detail
+					)
+				).toBe('A dataset move is already running: moving');
+				expect(dataServer.get('first' as never)).toBeNull();
+			} finally {
+				release();
+				await moving.catch(() => {});
+			}
+		});
+
+		it('is stored although its download ends while an earlier one is being stored', async () => {
+			await mkdir(join(temp, 'moving'));
+			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+			dataServer.add({ ...first, directory: join(temp, 'first'), finalDirectory: join(base, 'first') });
+			const held = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const destroy = async (): Promise<void> => {
+				held.resolve();
+				await gate.promise;
+			};
+			setActiveDownloadersRef(new Map([['first', { destroy }]]));
+			try {
+				const importing = batch();
+				await held.promise;
+				const moving = handlers.finalizeDownloadAdmitted('moving');
+				await Bun.sleep(50);
+				gate.resolve();
+				await importing;
+				expect(await moving).toEqual({ success: false });
+			} finally {
+				gate.resolve();
+				setActiveDownloadersRef(new Map());
+			}
+			for (const id of ['first', 'moving']) expect(dataServer.get(id as never)?.finalDirectory).toBe(join(base, 'other', id));
+			expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
 	});
 });
