@@ -258,9 +258,10 @@ let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
 }
-export function restartDownloadIfEnabled(lishID: string): void {
+/** @returns once the download has started, or could not. */
+export async function restartDownloadIfEnabled(lishID: string): Promise<void> {
 	if (downloadEnabledLishs.has(lishID) && _enableDownloadFn) {
-		_enableDownloadFn({ lishID }).catch((err: any) => {
+		await _enableDownloadFn({ lishID }).catch((err: any) => {
 			console.error(`[Transfer] restartDownloadIfEnabled(${lishID.slice(0, 8)}) failed:`, err?.message ?? err);
 		});
 	}
@@ -348,7 +349,17 @@ export function handleLeftDownloader(deps: LeftDownloaderDeps, networkID: string
 	return cleanup;
 }
 
-export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, isUnproven?: (lishID: string) => boolean): TransferHandlers {
+/** Data an overwrite import kept in the destination, which may be the user's own. */
+export interface KeptData {
+	/** Whether a download must not write among the data of a LISH. */
+	readonly isUnproven: (lishID: string) => boolean;
+	/** Whether a verification has just found all of the content, so that the start decides. */
+	readonly isVerified: (lishID: string) => boolean;
+	/** The data are the expected ones and nothing is missing: they need no protection any more. */
+	readonly release: (lishID: string) => void;
+}
+
+export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, keptData?: KeptData): TransferHandlers {
 	const activeDownloaders = new Map<string, Downloader>();
 	const transferAdmission = new TransferAdmissionGate();
 	const pendingDownloaderCleanups = new Set<Promise<void>>();
@@ -798,7 +809,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// `true`, so an unchecked start writes the older request over the newer one.
 		if (lastManualIntent.get(p.lishID) === false) return { success: false };
 		if (isBusy(p.lishID)) return { success: false };
-		if (isUnproven?.(p.lishID)) {
+		const kept = keptData?.isUnproven(p.lishID) === true;
+		if (kept && !keptData?.isVerified(p.lishID)) {
 			// What lies there may be the user's own: the verification decides where to download.
 			dataServer.clearError(p.lishID);
 			markDownloadEnabled(p.lishID);
@@ -874,6 +886,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				// DB says complete — but verify files and folders actually exist on disk
 				if (lish.directory) {
 					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
+					if (kept) {
+						if (!diskOk || !(await storedDatasetStructurePresent(dataServer, lish))) {
+							// The user changed the data after the verification ended. Another one finds out what is there.
+							triggerVerification?.(p.lishID);
+							return { success: true };
+						}
+						keptData?.release(p.lishID);
+					}
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, resetting for re-download`);
@@ -1200,7 +1220,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 	/** A verification running now, or one that failed or was stopped and is still owed: the download waits for it either way. */
 	function verificationOwed(lishID: string): boolean {
-		return getBusyReason(lishID) === 'verifying' || dataServer.isVerifyPending(lishID) || isUnproven?.(lishID) === true;
+		return getBusyReason(lishID) === 'verifying' || dataServer.isVerifyPending(lishID) || keptData?.isUnproven(lishID) === true;
 	}
 
 	/** Restore a batch without rewriting saved intent; retain bindings from its snapshot. */

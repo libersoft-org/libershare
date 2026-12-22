@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,7 +50,7 @@ describe('overwrite import that downloads', () => {
 			settings,
 			handlers.startVerification,
 			handlers.finalizeDownloadAdmitted,
-			handlers.isUnproven
+			handlers.keptData
 		);
 	};
 
@@ -444,6 +444,89 @@ describe('overwrite import that downloads', () => {
 		expect(await transfer.enableDownload({ lishID: 'untouched' })).toEqual({ success: true });
 		await until(() => !handlers.isUnproven('untouched'));
 		expect(dataServer.get('untouched' as never)?.directory).toBe(join(base, 'untouched'));
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	const three = (id: string): ILISH => ({ ...manifest(id), files: ['a.bin', 'b.bin', 'c.bin'].map(path => ({ path, size: 1024, checksums: [sha256(PAYLOAD)] })) });
+
+	for (const [how, mine] of [
+		['another size', Buffer.alloc(2048, 1)],
+		['the same size', Buffer.alloc(1024, 1)],
+	] as const) {
+		it(`leaves a file the user changed to ${how} while the files after it were still checked`, async () => {
+			const lish = three('changed-behind');
+			const file = join(base, lish.id, 'a.bin');
+			await handlers.importManifest(lish, base, share);
+			await until(() => !isBusy(lish.id));
+			for (const { path } of lish.files!) await writeFile(join(base, lish.id, path), PAYLOAD);
+			const openFile = SafeDataset.prototype.openFile;
+			let opened = 0;
+			const open = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+				if (args[0] === 'c.bin' && opened++ === 0) await writeFile(file, mine);
+				return openFile.apply(this, args);
+			});
+			try {
+				await handlers.importManifest(lish, base, { ...download, overwrite: true });
+				await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+			} finally {
+				open.mockRestore();
+			}
+			expect(opened).toBeGreaterThan(0);
+			expect(await readFile(file)).toEqual(mine);
+		});
+	}
+
+	for (const [what, changed] of [
+		['a file changed', 'a.bin'],
+		['an empty file filled', 'empty.txt'],
+	] as const) {
+		it(`leaves ${what} between the last look of the verification and the start of the download`, async () => {
+			const lish = three('changed-late');
+			lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+			const dir = join(base, lish.id);
+			await handlers.importManifest(lish, base, share);
+			await until(() => !isBusy(lish.id));
+			for (const { path } of lish.files!) await writeFile(join(dir, path), path === 'empty.txt' ? '' : PAYLOAD);
+			const { isVerified } = handlers.keptData;
+			let asked = 0;
+			// Asked by the start of the download, once the verification has decided.
+			const start = spyOn(handlers.keptData, 'isVerified').mockImplementation(id => {
+				const verified = isVerified(id);
+				if (verified && asked++ === 0) writeFileSync(join(dir, changed), 'user edit');
+				return verified;
+			});
+			try {
+				await handlers.importManifest(lish, base, { ...download, overwrite: true });
+				await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+			} finally {
+				start.mockRestore();
+			}
+			expect(asked).toBe(1);
+			expect(await readFile(join(dir, changed), 'utf8')).toBe('user edit');
+		});
+	}
+
+	it('checks a file again that was only written anew with the same content, and goes on in place', async () => {
+		const lish = three('rewritten');
+		const file = join(base, lish.id, 'a.bin');
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		for (const { path } of lish.files!) await writeFile(join(base, lish.id, path), PAYLOAD);
+		const openFile = SafeDataset.prototype.openFile;
+		let opened = 0;
+		const open = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			if (args[0] === 'c.bin' && opened++ === 0) await writeFile(file, PAYLOAD);
+			return openFile.apply(this, args);
+		});
+		try {
+			await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			await until(() => !handlers.isUnproven(lish.id));
+		} finally {
+			open.mockRestore();
+		}
+		expect(opened).toBe(2);
+		expect(dataServer.get(lish.id as never)?.directory).toBe(join(base, lish.id));
+		expect(handlers.list().pendingVerification).toEqual([]);
 		expect(readdirSync(temp)).toEqual([]);
 	});
 

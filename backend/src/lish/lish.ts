@@ -6,7 +6,7 @@ import { calculateChecksum } from './checksum.ts';
 import { Utils } from '../utils.ts';
 import { type DataServer } from './data-server.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
-import type { DatasetFileHandle } from './safe-dataset-types.ts';
+import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 // Embed worker source as a file asset. Bun bundler copies the file into the
 // compiled binary's bunfs and returns the runtime path (works in dev too,
 // where it returns the absolute source path). Worker must be self-contained
@@ -546,8 +546,10 @@ export function resetVerification(dataServer: DataServer, lishID: string): void 
  * Run verification of all chunks (call after resetVerification).
  * Unsafe paths abort verification; callers must preserve that error.
  * Pass an AbortSignal to allow cancellation.
+ *
+ * @param seen gets the state each file was in before its first byte was read, by path: a file in another state afterwards may hold something else than what was verified.
  */
-export async function runVerification(dataServer: DataServer, lishID: string, onProgress: (progress: VerifyFileProgress) => void, signal?: AbortSignal): Promise<void> {
+export async function runVerification(dataServer: DataServer, lishID: string, onProgress: (progress: VerifyFileProgress) => void, signal?: AbortSignal, seen?: Map<string, DatasetEntryInfo>): Promise<void> {
 	const meta = dataServer.get(lishID);
 	if (!meta?.directory || signal?.aborted) return;
 	const files = dataServer.getFilesForVerification(lishID);
@@ -589,7 +591,9 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 				continue;
 			}
 			try {
-				const size = (await file.stat()).size;
+				const info = await file.stat();
+				seen?.set(fileEntry.path, info);
+				const size = info.size;
 				let fileVerified = 0;
 				for (let index = 0; index < fileEntry.checksums.length; index++) {
 					if (signal?.aborted) return;

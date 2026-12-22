@@ -1,6 +1,7 @@
 import type { IStoredLISH } from '@shared';
 import type { DataServer } from './data-server.ts';
 import { openDataset, type SafeDataset } from './safe-dataset-files.ts';
+import type { DatasetEntryInfo } from './safe-dataset-types.ts';
 import { conservativeDatasetRoot } from './dataset-root.ts';
 
 /** Open the stored dataset and ask `present` about it; a dataset that is not there holds nothing. */
@@ -30,6 +31,19 @@ export function storedDatasetFilesPresent(dataServer: DataServer, lish: IStoredL
 			if ((info?.size ?? 0) !== file.size) return false;
 		}
 		return true;
+	});
+}
+
+/** Whether a file with content is no longer the one `seen` describes: replaced, or written to since. */
+export function storedDatasetFilesChanged(dataServer: DataServer, lish: IStoredLISH, seen: ReadonlyMap<string, DatasetEntryInfo>): Promise<boolean> {
+	return checkStoredDataset(dataServer, lish, async dataset => {
+		for (const file of lish.files ?? []) {
+			if (file.size === 0) continue;
+			const before = seen.get(file.path);
+			const now = await dataset.statFile(file.path);
+			if (!before || !now || now.identity !== before.identity || now.size !== before.size || now.modified !== before.modified || now.changed !== before.changed) return true;
+		}
+		return false;
 	});
 }
 

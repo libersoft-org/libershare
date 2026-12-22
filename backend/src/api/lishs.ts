@@ -7,15 +7,16 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload, type KeptData } from './transfer.ts';
 import { readdir, stat, access, rmdir } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
+import type { DatasetEntryInfo } from '../lish/safe-dataset-types.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
-import { storedDatasetFilesPresent, storedDatasetStructurePresent } from '../lish/stored-dataset.ts';
+import { storedDatasetFilesChanged, storedDatasetFilesPresent, storedDatasetStructurePresent } from '../lish/stored-dataset.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -114,6 +115,8 @@ interface LISHsHandlers {
 	startVerification: (lishID: string) => void;
 	/** Whether a download must not write where the data of a LISH lie, as they may be the user's own. */
 	isUnproven: (lishID: string) => boolean;
+	/** The same data as the start of a download sees them. */
+	keptData: KeptData;
 	/** Re-queue the verifications a stop or crash interrupted; called once at startup. */
 	resumePendingVerifications: () => void;
 	finalizeDownload: (lishID: string) => Promise<SuccessResponse>; // Move from temp to final directory after download completes
@@ -748,8 +751,22 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const movingLISHs = new Set<string>();
 	const moveRecoveryTokens = new Map<string, object>();
 
-	/** Verified items whose files are looked for on the disk, each with a token of its verification. Whatever asks for another verification takes the item out. */
-	const settling = new Map<string, object>();
+	/**
+	 * Verified items whose files are looked for on the disk, until their download has started or turned
+	 * out to be needless; `whole` once all of the content was found. Whatever asks for another
+	 * verification takes the item out.
+	 */
+	const settling = new Map<string, { whole: boolean }>();
+	const keptData: KeptData = {
+		isUnproven,
+		isVerified: lishID => settling.get(lishID)?.whole === true,
+		release: lishID => {
+			settling.delete(lishID);
+			dataServer.clearUnproven(lishID);
+			// A list read meanwhile showed the item as waiting for its verification.
+			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
+		},
+	};
 
 	function enqueueVerification(lishID: string): void {
 		settling.delete(lishID);
@@ -772,8 +789,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, started: true });
 		let unsafe = false;
 		let failed = false;
+		const seen = new Map<string, DatasetEntryInfo>();
 		// What the sink holds leaves when the run ends, before the "done" an interrupted run is closed with below.
-		run.promise = withProgress(verifyProgress(), progress => runVerification(dataServer, lishID, progress, ac.signal))
+		run.promise = withProgress(verifyProgress(), progress => runVerification(dataServer, lishID, progress, ac.signal, seen))
 			.catch(async error => {
 				if (currentVerification !== run || ac.signal.aborted) return;
 				console.error(`[Verify] ${lishID.slice(0, 8)} failed:`, error);
@@ -806,44 +824,53 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				}
 				if (isOwner && !unsafe && !ac.signal.aborted && !mutationAdmission.isClosed) {
 					if (failed) downloadAside(lishID);
-					else void settleVerified(lishID);
+					else void settleVerified(lishID, seen);
 				}
 				if (!mutationAdmission.isClosed) processVerificationQueue();
 			});
 		activeVerificationRuns.add(run);
 	}
 
-	/** Go on with the download of a LISH whose verification reached its end. */
-	async function settleVerified(lishID: string): Promise<void> {
-		if (isUnproven(lishID)) {
-			// The user can change the data for as long as the download is off. They stay held, and turning it on asks for another verification.
-			if (!getDownloadEnabledLishs().has(lishID)) return;
-			const verification = {};
-			settling.set(lishID, verification);
-			// Reading the disk takes a while. What this verification found holds only while no later one was asked for, even one that has ended since.
-			const isLast = (): boolean => settling.get(lishID) === verification;
-			let whole = await isWhole(lishID);
-			let failure: { error: unknown } | undefined;
-			if (whole && isLast()) {
-				try {
-					await createStructure(lishID, isLast);
-					whole = await isWhole(lishID);
-				} catch (error) {
-					failure = { error };
-				}
-			}
-			if (!isLast()) return;
-			settling.delete(lishID);
-			// A list read meanwhile showed the item as waiting for its verification.
-			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
-			// While changes are paused nothing is decided: resumeMutations() has the item verified again.
-			if (mutationAdmission.isClosed || getBusyReason(lishID) || !goesAside(lishID)) return;
-			if (failure) return failDownload(lishID, failure.error);
-			if (!whole) return downloadAside(lishID);
-			dataServer.clearUnproven(lishID);
-		}
+	/** Go on with the download of a LISH whose verification reached its end; `seen` are its files as that verification found them. */
+	async function settleVerified(lishID: string, seen: ReadonlyMap<string, DatasetEntryInfo>): Promise<void> {
 		// Resume download if enabled — no-op if download not enabled or LISH deleted.
-		restartDownloadIfEnabled(lishID);
+		if (!isUnproven(lishID)) return void restartDownloadIfEnabled(lishID);
+		// The user can change the data for as long as the download is off. They stay held, and turning it on asks for another verification.
+		if (!getDownloadEnabledLishs().has(lishID)) return;
+		const verification = { whole: false };
+		settling.set(lishID, verification);
+		// Reading the disk takes a while. What this verification found holds only while no later one was asked for, even one that has ended since.
+		const isLast = (): boolean => settling.get(lishID) === verification;
+		let whole = await isWhole(lishID);
+		let changed = false;
+		let failure: { error: unknown } | undefined;
+		if (whole && isLast()) {
+			try {
+				await createStructure(lishID, isLast);
+				whole = await isWhole(lishID);
+				const lish = dataServer.get(lishID);
+				changed = whole && lish !== null && (await storedDatasetFilesChanged(dataServer, lish, seen));
+			} catch (error) {
+				failure = { error };
+			}
+		}
+		if (!isLast()) return;
+		// While changes are paused nothing is decided: resumeMutations() has the item verified again.
+		const decides = !mutationAdmission.isClosed && !getBusyReason(lishID) && goesAside(lishID);
+		// A file written to while the others were being read: only its content tells whether it is still the expected one.
+		if (decides && !failure && changed) return enqueueVerification(lishID);
+		if (decides && !failure && whole) {
+			// The start looks at the files once more and releases the data only when it has nothing to write among them.
+			verification.whole = true;
+			await restartDownloadIfEnabled(lishID);
+			if (!isLast()) return;
+		}
+		settling.delete(lishID);
+		// A list read meanwhile showed the item as waiting for its verification.
+		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
+		if (!decides) return;
+		if (failure) return failDownload(lishID, failure.error);
+		if (!whole) downloadAside(lishID);
 	}
 
 	/**
@@ -1241,5 +1268,5 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
-	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, isUnproven, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
+	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, keptData, isUnproven, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
 }
