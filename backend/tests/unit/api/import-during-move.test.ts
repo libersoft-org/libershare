@@ -11,7 +11,7 @@ import { setActiveDownloadersRef, setEnableDownloadFn } from '../../../src/api/t
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
 import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy.ts';
-import type { ILISH } from '@shared';
+import { CodedError, ErrorCodes, type ILISH } from '@shared';
 
 /**
  * The move that ends a download runs outside the lock an import takes, and unlike a requested move
@@ -244,6 +244,124 @@ describe('overwrite import of a download that is being moved to its place', () =
 			await moving.catch(() => {});
 		}
 		expect(existsSync(join(base, 'moving'))).toBe(true);
+	});
+
+	/** Run `act` once, inside the first look a move takes at the directories of the stored items. */
+	function duringLook(act: () => Promise<unknown>): { mockRestore: () => void } {
+		const look = dataServer.getDatasetDirectories.bind(dataServer);
+		return spyOn(dataServer, 'getDatasetDirectories').mockImplementationOnce(() => {
+			const seen = look();
+			// The items as they were; the new one comes before the move acts on them.
+			void act();
+			return seen;
+		});
+	}
+
+	const whole = async (id: string, directory: string): Promise<void> => {
+		for (let waited = 0; (isBusy(id) || dataServer.isVerifyPending(id as never)) && waited < 300; waited++) await Bun.sleep(10);
+		expect(dataServer.get(id as never)?.directory).toBe(directory);
+		expect(dataServer.getMissingChunks(id as never)).toEqual([]);
+		expect(await readFile(join(directory, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	};
+
+	it('leaves the copy to an item added again while the old move looks at who uses it', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		let adding: Promise<unknown> | undefined;
+		const other = await mkdir(join(temp, 'beside'), { recursive: true });
+		dataServer.add({ ...manifest, id: 'beside', name: 'beside', directory: other! });
+		const look = duringLook(() => (adding = handlers.importManifest(manifest, base, share)));
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			release();
+			expect(await moving).toEqual({ success: false });
+			await adding;
+		} finally {
+			release();
+			look.mockRestore();
+			await moving.catch(() => {});
+		}
+		await whole('moving', join(base, 'moving'));
+	});
+
+	for (const kind of ['final', 'requested'] as const) {
+		const start = (): Promise<{ success: boolean }> => (kind === 'final' ? handlers.finalizeDownloadAdmitted('moving') : handlers.move({ lishID: 'moving', newDirectory: join(base, 'asked'), moveData: true }));
+		const store = async (): Promise<void> => {
+			await mkdir(join(temp, 'moving'));
+			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+		};
+
+		it(`leaves the old directory of a ${kind} move to an item added there before it is removed`, async () => {
+			await store();
+			let adding: Promise<unknown> | undefined;
+			const look = duringLook(async () => {
+				adding = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false }).then(() => handlers.importManifest(manifest, temp, share));
+			});
+			try {
+				await start();
+				await adding;
+			} finally {
+				look.mockRestore();
+			}
+			await whole('moving', join(temp, 'moving'));
+		});
+
+		it(`removes the old files of a ${kind} move beside those of another item in the same directory`, async () => {
+			await store();
+			await writeFile(join(temp, 'moving', 'other.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, id: 'beside', name: 'beside', files: [{ ...manifest.files![0]!, path: 'other.bin' }], directory: join(temp, 'moving') });
+			expect(await start()).toEqual({ success: true });
+			expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
+			expect(await readFile(join(temp, 'moving', 'other.bin'), 'utf8')).toBe(PAYLOAD);
+		});
+
+		it(`leaves the old files of a ${kind} move that another item has too, also from a directory above`, async () => {
+			await store();
+			dataServer.add({ ...manifest, id: 'above', name: 'above', files: [{ ...manifest.files![0]!, path: 'moving/payload.bin' }], directory: temp });
+			expect(await start()).toEqual({ success: true });
+			expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
+	}
+
+	it('leaves the copy to an item that was pointed to it', async () => {
+		// A copy that is a second name of the old file is refused as a place for an item.
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async () => {
+			throw new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED);
+		});
+		const { moving, release } = await heldBeforeCommit();
+		const finalDir = join(base, 'moving');
+		dataServer.add({ ...manifest, id: 'pointed', name: 'pointed', directory: join(temp, 'elsewhere') });
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			const pointing = handlers.move({ lishID: 'pointed', newDirectory: finalDir, createSubdirectory: false, moveData: false });
+			release();
+			expect(await moving).toEqual({ success: false });
+			await pointing;
+		} finally {
+			release();
+			linking.mockRestore();
+			await moving.catch(() => {});
+		}
+		expect(dataServer.get('pointed' as never)?.directory).toBe(finalDir);
+		expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
+
+	it('reads no manifest of the items stored elsewhere', async () => {
+		for (let i = 0; i < 20; i++) dataServer.add({ ...manifest, id: `far-${i}`, name: `far-${i}`, directory: join(base, `far-${i}`) });
+		await mkdir(join(temp, 'moving'));
+		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+		dataServer.add({ ...manifest, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+		const read = spyOn(dataServer, 'get');
+		const readAll = spyOn(dataServer, 'getDatasets');
+		try {
+			expect(await handlers.finalizeDownloadAdmitted('moving')).toEqual({ success: true });
+			expect(read).toHaveBeenCalledTimes(1);
+			expect(readAll).not.toHaveBeenCalled();
+		} finally {
+			read.mockRestore();
+			readAll.mockRestore();
+		}
+		expect(existsSync(join(temp, 'moving'))).toBe(false);
 	});
 
 	it('started first, keeps its item free of the old move even when both name the same directories', async () => {
