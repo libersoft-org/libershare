@@ -251,22 +251,34 @@ echo === Docker Desktop is ready ===
 rem ─── Build Docker image ──────────────────────────────────────────────────
 
 set "DOCKER_IMAGE=libershare-builder"
+rem The image is labelled with its Dockerfile's hash, so an edited Dockerfile (e.g. a new Bun pin)
+rem is never silently served by an image built from an older one.
+set "_dockerfile_sum="
+set "_image_sum="
+if "!_NEEDS_DOCKER!"=="1" (
+    for /f "skip=1 delims=" %%h in ('certutil -hashfile "!SCRIPT_DIR!Dockerfile" SHA256') do if not defined _dockerfile_sum set "_dockerfile_sum=%%h"
+    if not defined _dockerfile_sum (
+        echo Error: Cannot hash the Dockerfile.
+        exit /b 1
+    )
+    for /f "delims=" %%h in ('docker image inspect -f "{{index .Config.Labels `org.libershare.dockerfile-sha256`}}" "!DOCKER_IMAGE!" 2^>nul') do set "_image_sum=%%h"
+)
 if "!_NEEDS_DOCKER!"=="1" (
     if "!DOCKER_REBUILD!"=="1" (
         echo === Rebuilding Docker image ^(--docker-rebuild^) ===
         docker rmi "!DOCKER_IMAGE!" 2>nul
-        docker build --network=host --no-cache -t "!DOCKER_IMAGE!" "!SCRIPT_DIR!."
+        docker build --network=host --no-cache --label "org.libershare.dockerfile-sha256=!_dockerfile_sum!" -t "!DOCKER_IMAGE!" "!SCRIPT_DIR!."
         if errorlevel 1 (
             echo Error: Docker image build failed. Cannot continue with Linux builds.
             set "_NEEDS_DOCKER=0"
         )
     ) else (
-        docker image inspect "!DOCKER_IMAGE!" >nul 2>&1 && (
+        if "!_image_sum!"=="!_dockerfile_sum!" (
             echo === Docker image !DOCKER_IMAGE! already exists ^(cached^) ===
-        ) || (
-            echo === Building Docker image ===
+        ) else (
+            echo === Building Docker image ^(missing or its Dockerfile changed^) ===
             echo     ^(first build may take a long time^)
-            docker build --network=host -t "!DOCKER_IMAGE!" "!SCRIPT_DIR!."
+            docker build --network=host --label "org.libershare.dockerfile-sha256=!_dockerfile_sum!" -t "!DOCKER_IMAGE!" "!SCRIPT_DIR!."
             if errorlevel 1 (
                 echo Error: Docker image build failed. Cannot continue with Linux builds.
                 set "_NEEDS_DOCKER=0"
