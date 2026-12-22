@@ -434,8 +434,10 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		notes: [LISH_NOTE],
 		run: async invocation => {
 			const { api, client } = await invocation.connect();
-			const { lish } = await findLISH(api, invocation.args[0]!);
-			if (name === 'pause' && isComplete(lish)) throw new Error(`${lish.id} is complete; there is no download to pause`);
+			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
+			const { lish, list } = await findLISH(api, invocation.args[0]!);
+			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.
+			if (name === 'pause' && isComplete(lish) && !isWorkedOn(lish.id, { ...stateFrom(before, list), sets: { ...setsOf(list), moving: new Set() } })) throw new Error(`${lish.id} is complete; there is no download to pause`);
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });

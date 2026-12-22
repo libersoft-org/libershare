@@ -149,7 +149,7 @@ it('download pause refuses a LISH that is all here, and resume says there is not
 	expect(resumed.out.trim()).toBe(`Nothing to download, the LISH is complete: ${FILM.id}`);
 	expect(resumed.code).toBe(0);
 	// Only the backend sees whether the files of a complete LISH are still there, so a resume is asked for.
-	expect(server.requests.filter(request => request.method.startsWith('transfer.')).map(request => request.method)).toEqual(['transfer.enableDownload', 'transfer.getActiveTransfers']);
+	expect(server.requests.filter(request => request.method.startsWith('transfer.')).map(request => request.method)).toEqual(['transfer.getActiveTransfers', 'transfer.enableDownload', 'transfer.getActiveTransfers']);
 });
 
 it('download resume fails when the backend did not resume', async () => {
@@ -868,6 +868,19 @@ it('download resume of a LISH with all its data says when something is still che
 	server.answer({ ...resumed, 'lishs.list': { ...LIST, items: [WHOLE] } });
 	expect((await server.run('download', 'resume', ARCHIVE.id)).out.trim()).toBe(`Nothing to download, the LISH is complete: ${ARCHIVE.id}`);
 });
+
+for (const [what, state, code] of [
+	['is still checked for its download', { pendingVerification: [ARCHIVE.id], downloadEnabled: [ARCHIVE.id] }, 0],
+	['is checked without a download', { verifying: ARCHIVE.id, downloadEnabled: [] }, 1],
+	['is only moved to its place', { moving: [ARCHIVE.id], downloadEnabled: [ARCHIVE.id] }, 1],
+] as const) {
+	it(`download pause ${code === 0 ? 'pauses' : 'refuses'} a LISH with all its data that ${what}`, async () => {
+		server.answer({ 'transfer.disableDownload': { success: true }, 'lishs.list': { ...LIST, items: [WHOLE], ...state } });
+		const paused = await server.run('download', 'pause', ARCHIVE.id);
+		expect(server.sent('transfer.disableDownload')).toHaveLength(code === 0 ? 1 : 0);
+		expect(paused.code).toBe(code);
+	});
+}
 
 it('download watch without a LISH follows one that lacks only an empty file', async () => {
 	createsEmptyFile('transfer.download:error', { lishID: ARCHIVE.id, error: 'DIRECTORY_ACCESS_DENIED' });
