@@ -1,5 +1,7 @@
 _stage_linux_package() {
 	cp -a "$PKG_STAGING/." "$1/"
+	# The copy also takes over the private mode of the mktemp directory, which would lock out normal users.
+	chmod 0755 "$1"
 	bun "$SCRIPT_DIR/scripts/package-type.ts" linux "$BUILD_ARCH" "$PKG_STAGING/usr/bin/$PRODUCT_NAME_LOWER" "$2" "$1/usr/bin/$PRODUCT_NAME_LOWER"
 }
 
