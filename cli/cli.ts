@@ -184,6 +184,10 @@ async function main(): Promise<void> {
 		terminal: true,
 	});
 
+	// While it reads the terminal, readline takes the key itself and no signal is raised; without
+	// this it would close the input and wait for every import still in line.
+	rl.on('SIGINT', () => void leaveNow());
+
 	console.log('Type "help" for commands\n');
 
 	/** Commands that have not ended yet. Whoever ends the session waits for them, so that commands from a pipe get their answers. */
