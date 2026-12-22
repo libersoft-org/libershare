@@ -661,7 +661,9 @@ it('has the server stop a creation that timed out before the next one is sent', 
 	const order: string[] = [];
 	onRequest = (ws, request) => {
 		order.push(request.method);
-		if (request.method !== 'lishs.create') answer(ws, request, true);
+		if (request.method === 'lishs.create') return;
+		answer(ws, request, true);
+		if (request.method === 'lishs.stopCreate') ws.send(JSON.stringify({ id: sent('lishs.create').at(-1)!.id, error: 'LISH_CREATE_CANCELLED' }));
 	};
 	const cli = start(CLI, ['--url', url, '--timeout-ms', '300']);
 	cli.send(`datasets.import ${input}\ndatasets.import ${input}`);
@@ -736,13 +738,20 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 	expect(sent('lishs.create').length).toBe(1);
 }, 30_000);
 
-it('does not count the progress of a creation given up on as progress of the next one', async () => {
+it('sends no creation while one given up on may still be reporting, and sends the next once the server ends it', async () => {
 	const client = new APIClient(url, { requestTimeoutMs: 300 });
 	let reporting: ReturnType<typeof setInterval> | undefined;
+	let socket!: TestSocket;
 	onRequest = (ws, request) => {
-		if (request.method !== 'lishs.create') return answer(ws, request, true);
-		// The first creation falls silent, is given up on, and then goes on reporting without an end.
-		if (sent('lishs.create').length === 2) reporting = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [] })), 50);
+		socket = ws;
+		if (request.method === 'lishs.stopCreate') return answer(ws, request, true);
+		if (request.method !== 'lishs.create') return;
+		if (sent('lishs.create').length > 1) return answer(ws, request, 'created');
+		// Silent past its limit, then its late list of files and progress without an end.
+		setTimeout(() => {
+			ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'file-list', files: [] } }));
+			reporting = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [] })), 50);
+		}, 400);
 	};
 	await client.connect();
 	try {

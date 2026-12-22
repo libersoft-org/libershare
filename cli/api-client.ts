@@ -173,11 +173,6 @@ function readMessage(data: unknown): ServerResponse | ServerEvent | null {
 	return typeof event === 'string' && event !== '' ? (message as ServerEvent) : null;
 }
 
-/** Whether progress carries the list of files, which every creation reports once, before anything else. */
-function startsCreation(data: unknown): boolean {
-	return (Array.isArray(data) ? data : [data]).some(item => item?.type === 'file-list');
-}
-
 /** An answer carries the id of its request; an event may carry an empty one or none. */
 function isResponse(message: ServerResponse | ServerEvent): message is ServerResponse {
 	return typeof (message as ServerResponse).id === 'string';
@@ -210,7 +205,7 @@ export class APIClient {
 	private eventHandlers = new Map<string, ((data: any) => void)[]>();
 	/** Ends when the last creation made has ended; `undefined` when none runs. */
 	private creationTurn: Promise<void> | undefined;
-	/** Creations given up on that the server has not answered yet: until it does, progress may be theirs. */
+	/** Creations given up on that the server has not answered yet: until it does, they may be reporting progress. */
 	private readonly abandoned = new Set<string>();
 	/** Called when the last of {@link abandoned} has been answered. */
 	private onNoneAbandoned: (() => void) | undefined;
@@ -355,14 +350,8 @@ export class APIClient {
 			return;
 		}
 		// Progress restarts the limit of the creation that runs, and of no other request. The event
-		// does not say which creation it reports on, which is why one runs at a time (see call()), and
-		// why it counts for nothing while one that was given up on may still be reporting. The server
-		// may never say that one has ended; the list of files then tells that the next one reports.
-		for (const [id, request] of this.pending) {
-			if (request.progressEvent !== msg.event) continue;
-			if (startsCreation(msg.data)) this.abandoned.clear();
-			if (this.abandoned.size === 0) this.arm(id, request);
-		}
+		// does not say which creation it reports on, which is why one runs at a time (see call()).
+		for (const [id, request] of this.pending) if (request.progressEvent === msg.event) this.arm(id, request);
 		for (const handler of [...(this.eventHandlers.get(msg.event) || [])]) {
 			try {
 				handler(msg.data);
@@ -379,21 +368,21 @@ export class APIClient {
 	 * @param timeoutMs limit for this request; otherwise the one of the client, otherwise the default
 	 * for the method. A creation counts it from its last progress message, which arrives only when
 	 * the caller subscribed to it. A creation made while another runs is sent when that one ends,
-	 * and its limit starts then.
+	 * and its limit starts then. After one that was given up on, the server has to confirm its end
+	 * within the limit of an ordinary request; otherwise the next one fails without being sent.
 	 */
 	call<T = any>(method: string, params?: Record<string, any>, timeoutMs?: number): Promise<T> {
 		if (!PROGRESS_EVENTS.has(method)) return this.send<T>(method, params, timeoutMs);
 		const generation = this.generation;
 		const run = async (): Promise<T> => {
+			if (this.generation === generation) await this.noneAbandoned(usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? REQUEST_TIMEOUT_MS);
 			if (this.generation !== generation) throw new Error('Connection closed');
+			// Its progress would extend the limit of this creation.
+			if (this.abandoned.size > 0) throw new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${method} was not sent: the server has not confirmed the end of the creation before it`);
 			try {
 				return await this.send<T>(method, params, timeoutMs);
 			} catch (error) {
-				// Left running, it would report progress that the limit of the next creation takes for its own.
-				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) {
-					await this.stopCreation(timeoutMs).catch(() => {});
-					await this.noneAbandoned(this.stopLimit(timeoutMs));
-				}
+				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) await this.stopCreation(timeoutMs).catch(() => {});
 				throw error;
 			}
 		};
