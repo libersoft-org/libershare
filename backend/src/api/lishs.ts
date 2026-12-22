@@ -792,6 +792,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		isUnproven,
 		isVerified: lishID => settling.get(lishID)?.stamp !== undefined,
 		isKept: lishID => dataServer.isKept(lishID),
+		createStructure,
 		areFoundWhole: (lishID, stamp) => stamp === (settling.get(lishID)?.stamp ?? dataServer.getKeptStamp(lishID)),
 		hold: lishID => {
 			dataServer.setDataProtection(lishID, 'unproven');
@@ -959,7 +960,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (!lish || !isLast() || (await storedDatasetStructurePresent(dataServer, lish))) return;
 				const dataset = await openDataset(storedRoot(lish));
 				try {
-					await dataset.prepare(lish, { reserve: true });
+					await dataset.prepare(lish, { reserve: 'missing', writable: false });
 				} finally {
 					await dataset.close();
 				}

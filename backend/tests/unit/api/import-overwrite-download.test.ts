@@ -947,7 +947,7 @@ describe('overwrite import that downloads', () => {
 		let asked = false;
 		const prepare = SafeDataset.prototype.prepare;
 		const reserve = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
-			if (args[1]?.reserve !== true) return prepare.apply(this, args);
+			if (!args[1]?.reserve) return prepare.apply(this, args);
 			asked = true;
 			await held.promise;
 			throw Object.assign(new Error('permission denied'), { code: 'EACCES' });

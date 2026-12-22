@@ -377,6 +377,8 @@ export interface KeptData {
 	readonly settle: (lishID: string) => boolean;
 }
 
+	/** Create the folders and the empty files that whole data lack, as long as `isWanted` says so. */
+	readonly createStructure: (lishID: string, isWanted: () => boolean) => Promise<void>;
 export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, keptData?: KeptData): TransferHandlers {
 	const activeDownloaders = new Map<string, Downloader>();
 	const transferAdmission = new TransferAdmissionGate();
