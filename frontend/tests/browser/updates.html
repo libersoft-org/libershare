@@ -85,6 +85,7 @@
 			const { default: SettingsSystem } = await import('/src/pages/Settings/SettingsSystem.svelte');
 			const { default: UpdateDialog } = await import('/src/components/Dialog/UpdateDialog.svelte');
 			const { activeArea, activateArea, emit, useArea } = await import('/src/scripts/areas.ts');
+			const { getKeyboardManager } = await import('/src/scripts/input/keyboard.ts');
 			const { notifications } = await import('/src/scripts/notifications.ts');
 			const { default: NotificationContainer } = await import('/src/components/Notification/NotificationContainer.svelte');
 			const notices = mount(NotificationContainer, { target });
@@ -172,11 +173,27 @@
 				button('updates.check').click();
 				await settle();
 				assert(get(updates.updateDialog) === 'offer', 'manual check returns offer');
+				const keyboard = getKeyboardManager();
+				keyboard.start();
+				keyboard.on('confirmDown', () => emit('confirmDown'));
+				keyboard.on('confirmUp', () => emit('confirmUp'));
+				const press = key => {
+					for (const type of ['keydown', 'keyup']) document.activeElement.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true, cancelable: true }));
+				};
+				const field = target.appendChild(document.createElement('input'));
+				field.focus();
 				const modal = mount(UpdateDialog, { target });
 				await tick();
 				assert(target.textContent.includes(offer.notes), 'release notes are plain text');
-				emit('confirmDown');
-				emit('confirmUp');
+				assert(document.activeElement !== field, 'the dialog takes the keys from a text field');
+				press(' ');
+				press('Enter');
+				await settle();
+				assert(get(updates.updateDialog) === 'offer', 'text being typed does not answer the dialog');
+				await new Promise(resolve => setTimeout(resolve, 1200));
+				press('Enter');
+				keyboard.stop();
+				field.remove();
 				await settle();
 				assert(!get(updates.updateDialog) && !calls.includes('app_update_install'), 'default action postpones the offer');
 				button('updates.review').click();
