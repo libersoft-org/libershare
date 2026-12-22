@@ -534,6 +534,21 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
+	'makelish: says that an interrupted creation may go on when its confirmed stop is followed by an answer that cannot be read',
+	async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'lishs.create') return;
+			answer(ws, request, true);
+			if (request.method === 'lishs.stopCreate') ws.send('not JSON');
+		};
+		const { code, output } = await interruptedMakelish();
+		expect(output).toContain(UNCONFIRMED);
+		expect(code).toBe(130);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
 	'makelish: reports an interrupted creation that failed for another reason as failed',
 	async () => {
 		let creation: { ws: TestSocket; request: TestRequest } | undefined;
@@ -756,12 +771,13 @@ it('cli: says what was imported when Ctrl+C comes too late to stop it', async ()
 	expect(cli.output()).not.toContain('may still import');
 }, 30_000);
 
-for (const how of ['the limit', 'a second Ctrl+C', 'the connection is lost'] as const) {
+for (const how of ['the limit', 'a second Ctrl+C', 'the connection is lost', 'an answer that cannot be read'] as const) {
 	it(`cli: says that an import may go on when it does not end before ${how}`, async () => {
 		onRequest = (ws, request) => {
 			if (request.method === 'lishs.create') return;
 			if (request.method === 'lishs.stopCreate' && how === 'the connection is lost') return (ws as unknown as { close(): void }).close();
 			answer(ws, request, true);
+			if (request.method === 'lishs.stopCreate' && how === 'an answer that cannot be read') ws.send('not JSON');
 		};
 		const cli = start(CLI, ['--url', url, ...(how === 'the limit' ? ['--timeout-ms', '1000'] : [])]);
 		cli.send(`datasets.import ${input}`);
