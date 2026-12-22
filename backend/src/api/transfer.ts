@@ -164,6 +164,18 @@ export async function forceDisableDownload(lishID: string): Promise<void> {
 	await destroyActiveDownloader(lishID);
 }
 
+/** Turn a download off because its directory is gone, and have it go on once the directory is back. */
+export async function suspendUntilDirectoryReturns(lishID: string): Promise<void> {
+	downloadEnabledLishs.delete(lishID);
+	_networkSuspended?.delete(lishID);
+	revokeScheduledStarts(lishID);
+	persistDownloadEnabled?.(lishID, false);
+	await destroyActiveDownloader(lishID);
+	_startRecoveryFn?.(lishID, ErrorCodes.IO_NOT_FOUND);
+}
+
+let _startRecoveryFn: ((lishID: string, errorCode: string) => void) | null = null;
+
 /** Destroy and remove active downloader WITHOUT changing DB flags. */
 export async function destroyActiveDownloader(lishID: string): Promise<void> {
 	const dl = _activeDownloaders?.get(lishID);
@@ -481,6 +493,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		checkAccess: async (path): Promise<void> => {
 			await access(path, constants.R_OK | constants.W_OK);
 		},
+		isProtected: lishID => isProtected(lishID),
 	});
 
 	function startRecoveryIfEnabled(lishID: string, errorCode: string, prev: { downloadEnabled: boolean; uploadEnabled: boolean }): void {
@@ -579,6 +592,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	/** Whether the data of a LISH are the user's own, so that no download may write among them. */
 	function isProtected(lishID: string): boolean {
 		return keptData !== undefined && (keptData.isUnproven(lishID) || keptData.isKept(lishID));
+	}
+
+	/** Leave it to a verification where to download. The download is on meanwhile, and whoever asked for it is told so. */
+	function verifyFirst(lishID: string): { success: boolean } {
+		keptData!.hold(lishID);
+		broadcast?.('transfer.download:enabled', { lishID });
+		return { success: true };
 	}
 
 	/** Whether protected data are still what a verification found whole, with every folder and empty file there. */
@@ -910,12 +930,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						// Paused or added again meanwhile: the later request decides, and a success would be taken for one of its own.
 						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt) return { success: false };
 						// The user changed the data after the verification ended. Another one finds out what is there.
-						if (!untouched) {
-							keptData.hold(p.lishID);
-							return { success: true };
-						}
-						// Being verified again, which then starts the download.
-						if (unproven && !keptData.settle(p.lishID)) return { success: downloadEnabledLishs.has(p.lishID) };
+						if (!untouched) return verifyFirst(p.lishID);
+						// What the verification found no longer decides, as after a pause and a resume in between.
+						if (unproven && !keptData.settle(p.lishID)) return downloadEnabledLishs.has(p.lishID) ? verifyFirst(p.lishID) : { success: false };
 					}
 					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
 					if (!diskOk) {
@@ -949,11 +966,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					return { success: true };
 				}
 			}
-			if (keptData && isProtected(p.lishID)) {
-				// A verification found other content there, or did not get to the end.
-				keptData.hold(p.lishID);
-				return { success: true };
-			}
+			// A verification found other content there, or did not get to the end.
+			if (isProtected(p.lishID)) return verifyFirst(p.lishID);
 			let joinedNetworks = getJoinedEnabledNetworkIDs(networks);
 			let originalNetworkIDs = joinedNetworks;
 			const suspendedNetworkIDs = networkSuspended.get(p.lishID);
@@ -1047,6 +1061,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	// Register enableDownload for module-level restartDownloadIfEnabled
 	setEnableDownloadFn(enableDownload);
 	setStopRecoveryFn(lishID => recovery.stop(lishID));
+	_startRecoveryFn = (lishID, errorCode) => startRecoveryIfEnabled(lishID, errorCode, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
 	// Hook upload I/O errors into download recovery
 	setUploadRecoveryHooks(
 		(lishID, errorCode, prev) => startRecoveryIfEnabled(lishID, errorCode, prev),

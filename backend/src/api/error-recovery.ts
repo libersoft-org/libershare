@@ -26,6 +26,8 @@ interface RecoveryDeps {
 	broadcast: (event: string, data: any) => void;
 	getLISH: (lishID: string) => RecoveryLISHRef | null;
 	checkAccess: (path: string) => Promise<void>;
+	/** Whether the directory holds data of the user, on a disk that may be away: an empty one made in its place would pass for it. */
+	isProtected?: (lishID: string) => boolean;
 }
 
 /** Only these error codes trigger auto-recovery (IO-related, may self-resolve). */
@@ -198,7 +200,7 @@ export class ErrorRecovery {
 		}
 
 		// For IO_NOT_FOUND: try to recreate directory before checking
-		if (entry.errorCode === ErrorCodes.IO_NOT_FOUND) {
+		if (entry.errorCode === ErrorCodes.IO_NOT_FOUND && !this.deps.isProtected?.(lishID)) {
 			try {
 				await mkdir(lish.directory, { recursive: true });
 			} catch {

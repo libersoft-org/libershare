@@ -1,4 +1,5 @@
 import { CodedError, ErrorCodes, sanitizeFilename, type ILISH } from '@shared';
+import { realpath } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { DatasetRoot } from './safe-dataset-files.ts';
 
@@ -11,6 +12,17 @@ export function conservativeDatasetRoot(directory: string): DatasetRoot {
 
 export function datasetRootPath(root: DatasetRoot): string {
 	return root.kind === 'explicit' ? resolve(root.path) : resolve(join(root.base, root.component));
+}
+
+/** Whether two paths lead to one directory: a disk may ignore the case of names, and a link is another name of its target. */
+export async function isSameDirectory(first: string, second: string): Promise<boolean> {
+	if (resolve(first) === resolve(second)) return true;
+	try {
+		const [one, other] = await Promise.all([realpath(first), realpath(second)]);
+		return one === other;
+	} catch {
+		return false;
+	}
 }
 
 export function datasetRootName(lish: Pick<ILISH, 'name' | 'id'>): string {

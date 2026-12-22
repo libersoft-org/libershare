@@ -1,6 +1,6 @@
-import type { IStoredLISH } from '@shared';
+import type { ILISH, IStoredLISH } from '@shared';
 import type { DataServer } from './data-server.ts';
-import { openDataset, type SafeDataset } from './safe-dataset-files.ts';
+import { openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
 import type { DatasetEntryInfo } from './safe-dataset-types.ts';
 import { conservativeDatasetRoot } from './dataset-root.ts';
 
@@ -10,7 +10,7 @@ async function askStoredDataset<T>(dataServer: DataServer, lish: IStoredLISH, no
 	let dataset;
 	try {
 		dataset = await openDataset(dataServer.getDatasetRoot(lish.id) ?? conservativeDatasetRoot(lish.directory));
-		await dataset.prepare(lish, { reserve: false, writable: true });
+		await dataset.prepare(lish, { reserve: false, writable: false });
 		return await ask(dataset);
 	} catch (error: any) {
 		if (error.code === 'ENOENT') return nothing;
@@ -34,9 +34,28 @@ export function storedDatasetFilesPresent(dataServer: DataServer, lish: IStoredL
 	});
 }
 
+/** Whether a directory holds a file that a download of the LISH would write over. One that cannot be read may. */
+export async function holdsDatasetFiles(root: DatasetRoot, lish: Pick<ILISH, 'files'>): Promise<boolean> {
+	try {
+		const dataset = await openDataset(root);
+		try {
+			for (const file of lish.files ?? []) {
+				const info = await dataset.statFile(file.path);
+				if (info && (info.size > 0 || file.size > 0)) return true;
+			}
+			return false;
+		} finally {
+			await dataset.close();
+		}
+	} catch (error: any) {
+		return error.code !== 'ENOENT';
+	}
+}
+
 /**
  * A short text that is another one once a file with content was replaced or written to, even with
  * the same size. `seen` describes the files by path; undefined when one of them is missing there.
+ * The identity of a file is left out: some disks number their files anew each time they are looked up.
  */
 export function datasetStamp(lish: IStoredLISH, seen: ReadonlyMap<string, DatasetEntryInfo>): string | undefined {
 	const hasher = new Bun.CryptoHasher('sha256');
@@ -44,7 +63,7 @@ export function datasetStamp(lish: IStoredLISH, seen: ReadonlyMap<string, Datase
 		if (file.size === 0) continue;
 		const info = seen.get(file.path);
 		if (!info) return undefined;
-		hasher.update(JSON.stringify([file.path, info.identity, info.size, info.modified, info.changed]));
+		hasher.update(JSON.stringify([file.path, info.size, info.modified, info.changed]));
 	}
 	return hasher.digest('hex');
 }

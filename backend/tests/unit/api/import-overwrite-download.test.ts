@@ -1,12 +1,14 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
-import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
+import { signManifestAs } from '../../../src/lish/manifest-signature.ts';
+import { generateKeyPair } from '@libp2p/crypto/keys';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { clearBusy, isBusy } from '../../../src/api/busy.ts';
@@ -639,6 +641,241 @@ describe('overwrite import that downloads', () => {
 		await Bun.sleep(100);
 		expect(dataServer.getDownloadEnabledLishs().has(lish.id as never)).toBe(true);
 		expect(await readFile(join(base, lish.id, 'c.bin'))).toEqual(mine);
+	});
+
+	it('refuses a download from a manifest file into kept data', async () => {
+		const lish = await signManifestAs(await generateKeyPair('Ed25519'), three('from-file'));
+		const downloads = join(dataDir, 'downloads');
+		const { directory: dir } = await handlers.importManifest(lish, downloads, share);
+		await until(() => !isBusy(lish.id));
+		for (const { path } of lish.files!) await writeFile(join(dir, path), PAYLOAD);
+		await handlers.importManifest(lish, downloads, { ...download, overwrite: true });
+		await until(() => dataServer.isKept(lish.id as never) && events[events.length - 1] === 'transfer.download:enabled');
+		await writeFile(join(dir, 'b.bin'), 'user edit');
+		const file = join(base, 'from-file.lish');
+		await writeFile(file, JSON.stringify(lish));
+		await expect(transfer.download({ networkID: 'network-a', lishPath: file }, null)).rejects.toMatchObject({ code: 'DOWNLOAD_ERROR' });
+		expect(await readFile(join(dir, 'b.bin'), 'utf8')).toBe('user edit');
+	});
+
+	it('protects the data left in the destination when the LISH is added there again without a download', async () => {
+		const lish = three('came-back');
+		const dir = await keptWhole(lish);
+		await writeFile(join(dir, 'b.bin'), 'user edit');
+		await transfer.enableDownload({ lishID: lish.id });
+		await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id) && !isBusy(lish.id));
+		await handlers.importManifest(lish, base, { ...share, overwrite: true });
+		await until(() => !isBusy(lish.id));
+		expect(dataServer.isUnproven(lish.id as never)).toBe(true);
+		await transfer.enableDownload({ lishID: lish.id });
+		await until(() => dataServer.get(lish.id as never)?.directory !== dir);
+		expect(await readFile(join(dir, 'b.bin'), 'utf8')).toBe('user edit');
+	});
+
+	it('protects the data when their directory is named in another case', async () => {
+		const other = base.replace('lish-overwrite-dl-base-', 'LISH-overwrite-dl-base-');
+		if (!existsSync(other)) return;
+		const lish = three('other-case');
+		const dir = await keptWhole(lish);
+		await handlers.importManifest(lish, other, { ...share, overwrite: true });
+		await until(() => !isBusy(lish.id));
+		expect(dataServer.isUnproven(lish.id as never)).toBe(true);
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		await until(() => dataServer.isKept(lish.id as never));
+		expect(dataServer.get(lish.id as never)?.finalDirectory).toBeUndefined();
+		expect(existsSync(join(again.directory, 'a.bin'))).toBe(true);
+		expect(await readFile(join(dir, 'a.bin'))).toEqual(PAYLOAD);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('waits for kept data whose disk is away instead of downloading them anew', async () => {
+		const lish = three('unplugged');
+		const dir = await keptWhole(lish);
+		await rename(dir, `${dir}-away`);
+		start();
+		await transfer.enableDownload({ lishID: lish.id });
+		await until(() => dataServer.listSummaries().find(item => item.id === lish.id)?.errorCode === 'IO_NOT_FOUND');
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(dataServer.isUnproven(lish.id as never)).toBe(true);
+		expect(readdirSync(temp)).toEqual([]);
+		await rename(`${dir}-away`, dir);
+		await transfer.enableDownload({ lishID: lish.id });
+		await until(() => dataServer.isKept(lish.id as never));
+		expect(dataServer.get(lish.id as never)?.finalDirectory).toBeUndefined();
+	});
+
+	it('downloads straight into an empty directory that kept data are pointed to', async () => {
+		const lish = three('pointed');
+		const dir = await keptWhole(lish);
+		const other = join(base, 'other');
+		await mkdir(other);
+		await handlers.move({ lishID: lish.id, newDirectory: other, moveData: false });
+		await until(() => !isBusy(lish.id));
+		await Bun.sleep(100);
+		expect(dataServer.get(lish.id as never)?.directory).toBe(join(other, lish.id));
+		expect(dataServer.get(lish.id as never)?.finalDirectory).toBeUndefined();
+		expect(await readFile(join(dir, 'a.bin'))).toEqual(PAYLOAD);
+		await handlers.verify({ lishID: lish.id });
+		await until(() => !isBusy(lish.id));
+		expect(dataServer.isUnproven(lish.id as never)).toBe(false);
+	});
+
+	it('keeps whole data in place when one of their files has a second name', async () => {
+		const lish = three('two-names');
+		const dir = await keptWhole(lish);
+		await link(join(dir, 'b.bin'), join(base, 'second-name.bin'));
+		await handlers.verify({ lishID: lish.id });
+		await until(() => !isBusy(lish.id) && dataServer.isKept(lish.id as never));
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('leaves the data where they are, with an error, when a file cannot be read for a while', async () => {
+		const lish = three('locked');
+		const dir = await keptWhole(lish);
+		const openFile = SafeDataset.prototype.openFile;
+		const open = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			if (args[0] === 'b.bin') throw Object.assign(new Error('locked'), { code: 'EACCES' });
+			return openFile.apply(this, args);
+		});
+		try {
+			await handlers.verify({ lishID: lish.id });
+			await until(() => dataServer.listSummaries().find(item => item.id === lish.id)?.errorCode === 'DIRECTORY_ACCESS_DENIED');
+		} finally {
+			open.mockRestore();
+		}
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(readdirSync(temp)).toEqual([]);
+		await transfer.enableDownload({ lishID: lish.id });
+		await until(() => dataServer.isKept(lish.id as never) && !isBusy(lish.id));
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+	});
+
+	it('leaves a finished download where the user moved it', async () => {
+		const lish = manifest('taken-over');
+		await mkdir(join(temp, lish.id));
+		await writeFile(join(temp, lish.id, 'a.bin'), PAYLOAD);
+		await mkdir(join(base, lish.id));
+		await writeFile(join(base, lish.id, 'theirs.txt'), 'in the way');
+		waiting(lish);
+		await handlers.verify({ lishID: lish.id });
+		await until(() => !isBusy(lish.id));
+		await transfer.enableDownload({ lishID: lish.id });
+		await until(() => !isBusy(lish.id));
+		await rm(join(base, lish.id), { recursive: true });
+		const other = join(base, 'other');
+		await mkdir(other);
+		await handlers.move({ lishID: lish.id, newDirectory: other, moveData: true });
+		await until(() => !isBusy(lish.id));
+		await Bun.sleep(100);
+		await until(() => !isBusy(lish.id));
+		expect(dataServer.get(lish.id as never)?.directory).toBe(join(other, lish.id));
+		expect(dataServer.get(lish.id as never)?.finalDirectory).toBeUndefined();
+	});
+
+	it('finds the data whole when a verification is asked for while the LISH is being added again', async () => {
+		const lish = three('verified-meanwhile');
+		const dir = await keptWhole(lish);
+		const { addDataset } = dataServer;
+		const add = spyOn(dataServer, 'addDataset').mockImplementation(function (this: DataServer, ...args: Parameters<DataServer['addDataset']>) {
+			void handlers.verify({ lishID: lish.id });
+			return addDataset.apply(dataServer, args);
+		});
+		try {
+			await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		} finally {
+			add.mockRestore();
+		}
+		await until(() => dataServer.isKept(lish.id as never) && !isBusy(lish.id));
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('goes by the later check when repaired data are added again as the earlier check ends', async () => {
+		const lish = three('repaired');
+		const dir = join(base, lish.id);
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		for (const { path } of lish.files!) await writeFile(join(dir, path), path === 'b.bin' ? Buffer.alloc(1024, 1) : PAYLOAD);
+		const { setVerifyPending } = dataServer;
+		let again: Promise<unknown> | undefined;
+		const pending = spyOn(dataServer, 'setVerifyPending').mockImplementation((id, on) => {
+			setVerifyPending.call(dataServer, id, on);
+			if (on || again) return;
+			writeFileSync(join(dir, 'b.bin'), PAYLOAD);
+			again = handlers.importManifest(lish, base, { ...download, overwrite: true });
+		});
+		try {
+			await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			await until(() => again !== undefined);
+			await again;
+		} finally {
+			pending.mockRestore();
+		}
+		await until(() => dataServer.isKept(lish.id as never) && !isBusy(lish.id));
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	for (const [what, change, kept] of [
+		['numbers its files anew each time', (info: object, n: number) => ({ ...info, identity: `1:${n}` }), true],
+		['tells another time of its files each time', (info: object, n: number) => ({ ...info, modified: String(n) }), false],
+	] as const) {
+		it(`does not verify over and over on a disk that ${what}`, async () => {
+			const lish = three('restless');
+			const statFile = SafeDataset.prototype.statFile;
+			let asked = 0;
+			const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path: string) {
+				const info = await statFile.call(this, path);
+				return info && (change(info, ++asked) as typeof info);
+			});
+			const failed = (): boolean => dataServer.listSummaries().find(item => item.id === lish.id)?.errorCode === 'DOWNLOAD_ERROR';
+			try {
+				await handlers.importManifest(lish, base, share);
+				await until(() => !isBusy(lish.id));
+				for (const { path } of lish.files!) await writeFile(join(base, lish.id, path), PAYLOAD);
+				await handlers.importManifest(lish, base, { ...download, overwrite: true });
+				await until(() => (kept ? dataServer.isKept(lish.id as never) : failed()));
+			} finally {
+				look.mockRestore();
+			}
+			expect(dataServer.get(lish.id as never)?.directory).toBe(join(base, lish.id));
+			expect(readdirSync(temp)).toEqual([]);
+		});
+	}
+
+	it('goes on when the download is paused and resumed in the last look at the data', async () => {
+		const lish = three('toggled');
+		let resumed: Promise<unknown> | undefined;
+		await duringLastLook(lish, async () => {
+			transfer.disableDownload({ lishID: lish.id });
+			resumed = transfer.enableDownload({ lishID: lish.id });
+		});
+		expect(await resumed).toEqual({ success: true });
+		await until(() => dataServer.isKept(lish.id as never));
+		expect(dataServer.getDownloadEnabledLishs().has(lish.id as never)).toBe(true);
+		expect(events.lastIndexOf('transfer.download:enabled')).toBeGreaterThan(events.lastIndexOf('transfer.download:disabled'));
+	});
+
+	it('says that the download is on, and the sharing too, when kept data were changed', async () => {
+		const lish = three('told');
+		const dir = join(base, lish.id);
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		for (const { path } of lish.files!) await writeFile(join(dir, path), PAYLOAD);
+		await handlers.importManifest(lish, base, { ...download, enableSharing: true, overwrite: true });
+		await until(() => dataServer.isKept(lish.id as never) && events[events.length - 1] === 'transfer.download:enabled');
+		await Bun.sleep(0);
+		transfer.disableDownload({ lishID: lish.id });
+		await writeFile(join(dir, 'b.bin'), 'user edit');
+		events.length = 0;
+		await transfer.enableDownload({ lishID: lish.id });
+		expect(events).toContain('transfer.download:enabled');
+		await until(() => events.includes('lishs:add'));
+		await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+		const after = events.slice(events.indexOf('lishs:add'));
+		expect(after).toContain('transfer.download:enabled');
+		expect(after).toContain('transfer.upload:enabled');
 	});
 
 	it('verifies nothing again when kept data are paused and resumed untouched', async () => {
