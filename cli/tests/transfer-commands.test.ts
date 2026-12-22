@@ -659,6 +659,14 @@ it('download start --watch hears of the failure of every LISH from an address th
 	expect(code).toBe(1);
 });
 
+it('download resume moves whole data that wait in the temporary directory', async () => {
+	server.answer({ 'lishs.list': LIST, 'lishs.get': { ...FILM, directory: '/data/temp/Film' }, 'transfer.enableDownload': { success: true } });
+	const { code, out, err } = await server.run('download', 'resume', FILM.id);
+	expect(err).toBe('');
+	expect(out.trim()).toBe(`Download resumed: ${FILM.id}`);
+	expect(code).toBe(0);
+});
+
 it('download watch and start --watch fail for a complete LISH that is deleted while they ask where its data is', async () => {
 	for (const args of [
 		['watch', FILM.id],
