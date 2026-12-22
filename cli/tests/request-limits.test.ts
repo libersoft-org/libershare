@@ -677,12 +677,15 @@ it.skipIf(process.platform === 'win32')(
 	async () => {
 		onRequest = (ws, request) => {
 			if (request.method !== 'lishs.create') answer(ws, request, true);
+			if (request.method === 'lishs.stopCreate') ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
 		};
 		const cli = start(CLI, ['--url', url]);
 		cli.send(`datasets.import ${input}\ndatasets.import ${join(fixture, 'second')}`);
 		for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
 		cli.interrupt();
 		expect(await cli.exit()).toBe(130);
+		expect(cli.output()).toContain('LISH_CREATE_CANCELLED');
+		expect(cli.output()).not.toContain('may still import');
 		expect(sent('lishs.stopCreate').length).toBe(1);
 		expect(sent('lishs.create').length).toBe(1);
 	},
@@ -737,6 +740,39 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 	expect(sent('lishs.stopCreate').length).toBe(1);
 	expect(sent('lishs.create').length).toBe(1);
 }, 30_000);
+
+it('cli: says what was imported when Ctrl+C comes too late to stop it', async () => {
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.create') answer(ws, request, true);
+		// The server confirms every stop, also one of an import it is just storing.
+		if (request.method === 'lishs.stopCreate') setTimeout(() => answer(ws, sent('lishs.create')[0]!, { lishID: 'stored-item' }), 200);
+	};
+	const cli = start(CLI, ['--url', url]);
+	cli.send(`datasets.import ${input}`);
+	for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+	cli.press('\x03');
+	await cli.waitFor('Import complete. LISH ID: stored-item');
+	expect(await cli.exit()).toBe(130);
+	expect(cli.output()).not.toContain('may still import');
+}, 30_000);
+
+for (const how of ['the limit', 'a second Ctrl+C', 'the connection is lost'] as const) {
+	it(`cli: says that an import may go on when it does not end before ${how}`, async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'lishs.create') return;
+			if (request.method === 'lishs.stopCreate' && how === 'the connection is lost') return (ws as unknown as { close(): void }).close();
+			answer(ws, request, true);
+		};
+		const cli = start(CLI, ['--url', url, ...(how === 'the limit' ? ['--timeout-ms', '1000'] : [])]);
+		cli.send(`datasets.import ${input}`);
+		for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+		cli.press('\x03');
+		for (let waited = 0; sent('lishs.stopCreate').length === 0 && waited < 300; waited++) await Bun.sleep(10);
+		if (how === 'a second Ctrl+C') cli.press('\x03');
+		await cli.waitFor('may still import and share the data');
+		expect(await cli.exit()).toBe(130);
+	}, 30_000);
+}
 
 it('cli: sends no import that waited for the end of a timed-out one when Ctrl+C is typed', async () => {
 	onRequest = (ws, request) => {
