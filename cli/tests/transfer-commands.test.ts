@@ -743,6 +743,25 @@ it('download watch fails for a LISH that is deleted right after its download is 
 	}
 });
 
+for (const json of [false, true]) {
+	it(`download watch fails when what downloads is deleted before the tool has the list${json ? ' (--json)' : ''}`, async () => {
+		let deleted = false;
+		server.answer({
+			'lishs.list': () => ({ ...LIST, items: [FILM], downloadEnabled: [] }),
+			'transfer.getActiveTransfers': () => (deleted ? [] : TRANSFERS),
+		});
+		server.afterRequest(request => {
+			if (request.method !== 'transfer.getActiveTransfers' || deleted) return;
+			deleted = true;
+			server.emit('lishs:remove', { lishID: ARCHIVE.id });
+		});
+		const { code, out } = await server.run('download', 'watch', ...(json ? ['--json'] : []));
+		if (json) expect(JSON.parse(out)).toEqual({ event: 'stopped', data: { lishID: ARCHIVE.id, reason: 'deleted' } });
+		else expect(out.trim()).toBe('bbbb2222: deleted');
+		expect(code).toBe(1);
+	});
+}
+
 it('download watch keeps the token out of the name of a complete LISH', async () => {
 	const token = 'secret-token-5f3a91';
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...FILM, name: `copy of ${token}` }] } });

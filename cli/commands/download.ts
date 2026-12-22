@@ -244,7 +244,21 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	};
 	/** Take in everything the backend works on. One that ended complete can be worked on again, as when it is checked once more; one that stopped short is told of already. */
 	const takeAll = (now: ILISHState): void => {
+		const listed = new Set(now.items.map(lish => lish.id));
+		// It ran when the tool asked for the downloads, and was gone when it asked for the list.
+		for (const lishID of now.running) if (!listed.has(lishID) && !ended.has(lishID)) stop(lishID, 'deleted');
 		for (const lish of now.items) if (ended.has(lish.id) ? ended.get(lish.id) && isWorkedOn(lish.id, now) : goesOn(lish, now)) take(lish.id, now, lish);
+	};
+	const end = (lishID: string, complete: boolean): void => {
+		following.delete(lishID);
+		placing.delete(lishID);
+		ended.set(lishID, complete);
+	};
+	/** End a download that stopped short without a report of the backend. */
+	const stop = (lishID: string, reason: string): void => {
+		if (asJSON) printLine(json({ event: 'stopped', data: { lishID, reason } }, undefined, redact));
+		else tell(lishID, 'stopped', reason);
+		end(lishID, false);
 	};
 	/** Whether a report waits to be read that can still change the outcome. */
 	const newsWait = (): boolean => reports.about().some(lishID => typeof lishID === 'string' && ended.get(lishID) !== false);
@@ -252,11 +266,6 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		const byID = new Map(state.items.map(lish => [lish.id, lish]));
 		for (const lishID of only) take(lishID, state, byID.get(lishID));
 	} else takeAll(state);
-	const end = (lishID: string, complete: boolean): void => {
-		following.delete(lishID);
-		placing.delete(lishID);
-		ended.set(lishID, complete);
-	};
 	/** Those the last check found idle. Twice in a row means that no report about them is going to come. */
 	let idle = new Set<string>();
 	const checkState = async (): Promise<void> => {
@@ -283,10 +292,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 				}
 				continue;
 			}
-			const reason = !lish || where === 'gone' ? 'deleted' : where === 'temp' ? 'complete, but still in the temporary directory' : await whyIdle(connection, lish);
-			if (asJSON) printLine(json({ event: 'stopped', data: { lishID, reason } }, undefined, redact));
-			else tell(lishID, 'stopped', reason);
-			end(lishID, false);
+			stop(lishID, !lish || where === 'gone' ? 'deleted' : where === 'temp' ? 'complete, but still in the temporary directory' : await whyIdle(connection, lish));
 		}
 	};
 	let checkedAt = Date.now();
@@ -338,9 +344,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			if (!lish) {
 				// Complete, and deleted right after. Its report may still be on the way, or have come before the run subscribed.
 				if (reports.has(lishID, [REMOVE_EVENT])) continue;
-				if (asJSON) printLine(json({ event: 'stopped', data: { lishID, reason: 'deleted' } }, undefined, redact));
-				else tell(lishID, 'stopped', 'deleted');
-				end(lishID, false);
+				stop(lishID, 'deleted');
 				continue;
 			}
 			// Enabled with every chunk here: the backend checked data it already had and downloads
