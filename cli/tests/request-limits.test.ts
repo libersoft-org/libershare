@@ -643,10 +643,10 @@ it('cli: sends a path as typed to a server with another disk, and the reason of 
 		if (request.method === 'lishs.create') return void ws.send(JSON.stringify({ id: request.id, error: 'INTERNAL_ERROR', errorDetail: 'ENOENT: no such file' }));
 		answer(ws, request, true);
 	};
-	const cli = start(CLI, ['--url', url]);
+	const cli = start(CLI, ['--url', url], { cwd: fixture });
 	cli.send('datasets.import /srv/data\ndatasets.import data/set');
 	expect(await cli.exit()).toBe(0);
-	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(['/srv/data', 'data/set']);
+	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(['/srv/data', join(fixture, 'data', 'set')]);
 	expect(cli.output()).toContain('Error: INTERNAL_ERROR: ENOENT: no such file');
 }, 30_000);
 
