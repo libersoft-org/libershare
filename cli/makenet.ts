@@ -1,4 +1,5 @@
-import { formatBytes, type ILISHNetwork } from '@shared';
+import { brotliCompressSync } from 'node:zlib';
+import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
 
 /**
@@ -14,6 +15,19 @@ interface IArgs {
 	output?: string;
 }
 
+const COMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => Uint8Array> = {
+	gzip: data => Bun.gzipSync(data),
+	brotli: data => brotliCompressSync(data),
+	zstd: data => Bun.zstdCompressSync(data),
+};
+
+/** The content of a network file. An import tells a compressed file by the ending of its name only, so a name with such an ending gets one. */
+function contentFor(file: string, network: ILISHNetwork): string | Uint8Array {
+	const text = JSON.stringify(network, null, '\t');
+	const algorithm = detectCompression(file);
+	return algorithm ? COMPRESS[algorithm](new TextEncoder().encode(text)) : text;
+}
+
 function showHelp(program: string): void {
 	console.log('Usage: ' + program + ' --name <network-name> --bootstrap <multiaddr> [options]');
 	console.log('');
@@ -26,6 +40,7 @@ function showHelp(program: string): void {
 	console.log('                           [UUID] will be replaced with network UUID');
 	console.log('                           [NAME] will be replaced with network name,');
 	console.log('                           with _ for each character a file name cannot hold');
+	console.log('                           A name that ends with .gz, .br or .zst gets a compressed file.');
 	console.log('  -h, --help               Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
@@ -142,7 +157,7 @@ export async function runMakenet(argv: string[], program = './makenet.sh'): Prom
 		}
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
-		await Bun.write(outputFile, JSON.stringify(network, null, '\t'));
+		await Bun.write(outputFile, contentFor(outputFile, network));
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
 		const networkFile = Bun.file(outputFile);
