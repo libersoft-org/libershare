@@ -801,3 +801,25 @@ it('counts progress for the next creation once it lists its files, although the 
 		client.close();
 	}
 }, 30_000);
+
+it.skipIf(process.platform === 'win32')(
+	'cli: ends as interrupted when Ctrl+C comes while quit waits for an import',
+	async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'lishs.create') return;
+			if (request.method !== 'lishs.stopCreate') return answer(ws, request, true);
+			// The creation ends first, and with it the last command quit waits for.
+			ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+			setTimeout(() => answer(ws, request, true), 300);
+		};
+		const cli = start(CLI, ['--url', url]);
+		cli.send(`datasets.import ${input}`);
+		for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+		cli.send('quit');
+		await cli.waitFor('Waiting for 1 running command');
+		cli.interrupt();
+		expect(await cli.exit()).toBe(130);
+		expect(cli.output()).not.toContain('Bye!');
+	},
+	30_000
+);

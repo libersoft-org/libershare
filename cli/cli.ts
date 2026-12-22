@@ -541,6 +541,8 @@ async function main(): Promise<void> {
 		const notice = setTimeout(() => console.error(`Waiting for ${running.size} running command${running.size === 1 ? '' : 's'}; press Ctrl+C to ${importsRunning > 0 ? 'stop the import and ' : ''}leave now.`), 1_000);
 		await Promise.allSettled([...running]);
 		clearTimeout(notice);
+		// Interrupted meanwhile: leaveNow() ends the program, with the exit code of an interrupt.
+		if (leaving) return;
 		if (saidQuit) console.log('Bye!');
 		client.close();
 		process.exit(0);
