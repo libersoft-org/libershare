@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
+import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings } from '../../../src/settings.ts';
 import type { ChunkID } from '@shared';
 import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv } from './downloader-test-helpers.ts';
 
@@ -83,6 +84,71 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		await settle(50);
 		expect(peerManager(dl).has('peer-reconnecting')).toBe(true);
 		expect(peerManager(dl).has('peer-announced')).toBe(true);
+	});
+
+	describe('with every place taken', () => {
+		const network = (maxDownloadPeersPerLISH: number): never => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as never;
+		const remove = (dl: Downloader, peerID: string): void => (priv(dl)['peerManager'] as { remove(id: string, reason: string): void }).remove(peerID, 'drop');
+		const have = (dl: Downloader, peerID: string): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID, multiaddrs: [RELAYED], chunks: 'all' });
+		afterEach(() => useNetworkSettings(null));
+
+		for (const limit of [1, 30]) {
+			it(`dials the peer a resume found no place for once a faster one is dropped, with a limit of ${limit}`, async () => {
+				useNetworkSettings(() => network(limit));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				const fast = Array.from({ length: limit }, (_, i) => `peer-fast-${i}`);
+				(dl as any).transitionTo('downloading', 'test', true);
+				dl.disable();
+				(priv(dl)['pausedPeers'] as Set<string>).add('peer-full');
+				for (const peerID of fast) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
+				const dial = s.net.dialProtocolByPeerId.bind(s.net);
+				s.net.dialProtocolByPeerId = async (peerID: string): Promise<never> => {
+					if (peerID === 'peer-full') await settle(30);
+					return dial(peerID);
+				};
+				await dl.enable();
+				await settle(80);
+				expect(fast.every(peerID => peerManager(dl!).has(peerID))).toBe(true);
+				expect(peerManager(dl).has('peer-full')).toBe(false);
+				remove(dl, fast[0]!);
+				await settle(60);
+				expect(peerManager(dl).has('peer-full')).toBe(true);
+			});
+		}
+
+		it('offers the free place to the next peer when the dial of the first one fails', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup();
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			joined(dl, 'peer-partial');
+			await have(dl, 'peer-gone');
+			await have(dl, 'peer-full');
+			expect(s.net.dials).toEqual([]);
+			const dial = s.net.dialProtocol.bind(s.net);
+			let dials = 0;
+			s.net.dialProtocol = async (multiaddrs: unknown[]): Promise<never> => {
+				if (dials++ === 0) throw new Error('dial failed');
+				return dial(multiaddrs);
+			};
+			remove(dl, 'peer-partial');
+			await settle(50);
+			expect(peerManager(dl).has('peer-full')).toBe(true);
+		});
+
+		it('dials nobody for a place that a pause made free, and owes the peer to the resume', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			joined(dl, 'peer-partial');
+			await have(dl, 'peer-full');
+			dl.disable();
+			await settle(20);
+			expect(s.net.dials).toEqual([]);
+			expect((priv(dl)['pausedPeers'] as Set<string>).has('peer-full')).toBe(true);
+		});
 	});
 
 	it('still owes a peer whose dial after a resume failed when the next pause comes', async () => {

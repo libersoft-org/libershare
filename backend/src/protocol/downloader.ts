@@ -15,6 +15,7 @@ import { Mutex } from 'async-mutex';
 import { withLISHClient } from './lish-client-session.ts';
 import { DataServer, type MissingChunk } from '../lish/data-server.ts';
 import { trace } from '../logger.ts';
+import type { ConnectionType } from './peer-tracker.ts';
 import { PeerManager } from './peer-manager.ts';
 import { FileAllocator, type AllocationProgress } from './file-allocator.ts';
 import { conservativeDatasetRoot, datasetRootPath } from '../lish/dataset-root.ts';
@@ -85,7 +86,7 @@ export class Downloader {
 	private state: State = 'added';
 	private workMutex = new Mutex();
 	private missingChunks: MissingChunk[] = [];
-	private readonly peerManager = new PeerManager();
+	private readonly peerManager = new PeerManager(() => this.offerFreePlace());
 	// File allocation (zero-fill + directory layout). Stateless — only config is downloadDir;
 	// it's assigned in the constructor once downloadDir is known.
 	private fileAllocator: FileAllocator;
@@ -150,6 +151,8 @@ export class Downloader {
 	private readonly reconnecting = new Map<NodeID, number>();
 	/** Peers a pause cut off, connected or about to be, that no resume has brought back yet. */
 	private readonly pausedPeers = new Set<NodeID>();
+	/** Peers that found every place of this download taken. The next one to come free is offered to them. */
+	private readonly turnedAway = new Set<NodeID>();
 	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
 	private pauses = 0;
 	/** The last run threw. Read by a resume that waits for the run to end: a failed download is not started again. */
@@ -384,7 +387,8 @@ export class Downloader {
 	disable(): void {
 		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
 		for (const [peerID] of this.peerManager.snapshot()) this.pausedPeers.add(peerID);
-		for (const peerID of [...this.reconnectTimers.values(), ...this.reconnecting.keys()]) this.pausedPeers.add(peerID);
+		for (const peerID of [...this.reconnectTimers.values(), ...this.reconnecting.keys(), ...this.turnedAway]) this.pausedPeers.add(peerID);
+		this.turnedAway.clear();
 		this.pauses++;
 		this.disabled = true;
 		this.clearRetryTimer();
@@ -1063,7 +1067,7 @@ export class Downloader {
 				// Atomic add — if onHaveAnnouncement concurrently added this peer during our dial,
 				// tryAdd returns false and we close the duplicate stream. No check-then-act race.
 				const dlClient = new LISHClient(dlStream);
-				if (!this.peerManager.tryAdd(peerID, dlClient, connectionType)) {
+				if (!this.addPeer(peerID, dlClient, connectionType)) {
 					dlClient.abort(new Error('duplicate peer stream'));
 					trace(`[DL] probe ${peerID.slice(0, 12)}: already connected, closing duplicate`);
 					continue;
@@ -1148,6 +1152,32 @@ export class Downloader {
 		this.reconnectAttempts.delete(peerID);
 	}
 
+	/** Give the peer a place in this download. One refused only because all are taken is remembered for {@link offerFreePlace}. */
+	private addPeer(peerID: NodeID, client: LISHClient, connectionType: ConnectionType, havePercent?: number): boolean {
+		if (this.peerManager.tryAdd(peerID, client, connectionType, havePercent)) return true;
+		if (!this.peerManager.has(peerID)) this.turnedAway.add(peerID);
+		return false;
+	}
+
+	/**
+	 * Dial one of the peers turned away, now that a place is free. A peer without any missing chunk
+	 * can take the last place first; once it is dropped, the next HAVE of a full seeder is up to a
+	 * minute away. A dial that brings nobody passes the place on to the next one.
+	 */
+	private offerFreePlace(): void {
+		if (this.wantsNoPeers() || !this.peerManager.hasCapacity()) return;
+		for (const peerID of this.turnedAway) {
+			this.turnedAway.delete(peerID);
+			if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) continue;
+			this.reconnectPeer(peerID)
+				.catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`))
+				.finally(() => {
+					if (!this.peerManager.has(peerID)) this.offerFreePlace();
+				});
+			return;
+		}
+	}
+
 	private reconnectPeer(peerID: NodeID): Promise<void> {
 		// A peer coming back can still supply the manifest, so a refusal waits for it as for any other attempt.
 		return this.trackManifestDiscovery(() => this.reconnectPeerInternal(peerID));
@@ -1165,7 +1195,7 @@ export class Downloader {
 				const { stream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, this.abortController.signal);
 				const client = new LISHClient(stream);
 				// Re-checked after the dial: the download or the peer may have been ruled out while it ran.
-				if (this.wantsNoPeers() || this.isPeerRuledOut(peerID) || !this.peerManager.tryAdd(peerID, client, connectionType)) {
+				if (this.wantsNoPeers() || this.isPeerRuledOut(peerID) || !this.addPeer(peerID, client, connectionType)) {
 					client.abort(new Error('reconnect not needed'));
 					void this.network.hangUpIfLeft(peerID);
 					return;
@@ -1289,7 +1319,8 @@ export class Downloader {
 			return;
 		}
 		if (!this.peerManager.hasCapacity()) {
-			trace(`[DL] HAVE from ${peerIDShort} ignored: per-LISH peer cap reached`);
+			trace(`[DL] HAVE from ${peerIDShort} put off: per-LISH peer cap reached`);
+			this.turnedAway.add(ann.peerID);
 			return;
 		}
 		try {
@@ -1322,7 +1353,7 @@ export class Downloader {
 		// Atomic add — if probeTopicPeers concurrently added the same peer during our dial,
 		// tryAdd returns false; close the duplicate stream to avoid a leak.
 		const client = new LISHClient(stream);
-		if (!this.peerManager.tryAdd(peerID, client, connectionType, havePercent)) {
+		if (!this.addPeer(peerID, client, connectionType, havePercent)) {
 			client.abort(new Error('duplicate peer stream'));
 			trace(`[DL] connectToPeer ${peerID.slice(0, 12)}: already connected, closing duplicate`);
 			return;
