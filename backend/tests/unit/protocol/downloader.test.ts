@@ -816,7 +816,7 @@ describe('Downloader – oversized manifest across peers', () => {
 		peers.set('peer-oversized-1', oversizedClient());
 		// An honest peer lost its connection a moment ago; its reconnect is scheduled.
 		const reconnect = setTimeout(() => {}, 60_000);
-		(priv(dl)['reconnectTimers'] as Set<unknown>).add(reconnect);
+		(priv(dl)['reconnectTimers'] as Map<unknown, string>).set(reconnect, 'peer-back');
 		try {
 			await dl.doWork();
 			await settled(dl);
