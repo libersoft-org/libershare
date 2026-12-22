@@ -7,7 +7,7 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload, suspendUntilDirectoryReturns, type KeptData } from './transfer.ts';
+import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, requestDownload, stopRecoveryForLISH, forceDisableDownload, suspendUntilDirectoryReturns, type KeptData } from './transfer.ts';
 import { readdir, stat, access, rmdir } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -459,7 +459,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Set enabled flags BEFORE verification — verify sets busy which blocks triggerEnableDownload.
 		// After verify completes, restartDownloadIfEnabled picks up the enabled flag automatically.
 		if (opts.enableSharing) enableUpload(lish.id);
-		if (opts.enableDownloading) markDownloadEnabled(lish.id);
+		if (opts.enableDownloading) requestDownload(lish.id);
 		// One started while the item was being replaced works with what was stored before.
 		if (currentVerification?.lishID === lish.id) currentVerification.ac.abort();
 		enqueueVerification(lish.id);

@@ -118,6 +118,12 @@ export function markDownloadEnabled(lishID: string): void {
 	downloadEnabledLishs.add(lishID);
 	persistDownloadEnabled?.(lishID, true);
 }
+
+/** Turn a download on as the last word of the user, whom a start that began earlier must not overrule. */
+export function requestDownload(lishID: string): void {
+	_lastManualIntent?.set(lishID, true);
+	markDownloadEnabled(lishID);
+}
 let _activeDownloaders: Map<string, any> | null = null;
 // Same indirection for the suspended-by-leave map: it lives in the handler closure,
 // but LISH deletion happens outside it and must be able to forget the LISH.
@@ -371,14 +377,14 @@ export interface KeptData {
 	readonly isKept: (lishID: string) => boolean;
 	/** Whether `stamp` is that of the data as they were found whole, so that no file was written to since. */
 	readonly areFoundWhole: (lishID: string, stamp: string) => boolean;
+	/** Create the folders and the empty files that whole data lack, as long as `isWanted` says so. */
+	readonly createStructure: (lishID: string, isWanted: () => boolean) => Promise<void>;
 	/** Have the data verified, to find out whether to download aside. */
 	readonly hold: (lishID: string) => void;
 	/** The verified data are whole and on the disk. Returns false when they are to be verified again, as after a pause. */
 	readonly settle: (lishID: string) => boolean;
 }
 
-	/** Create the folders and the empty files that whole data lack, as long as `isWanted` says so. */
-	readonly createStructure: (lishID: string, isWanted: () => boolean) => Promise<void>;
 export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, keptData?: KeptData): TransferHandlers {
 	const activeDownloaders = new Map<string, Downloader>();
 	const transferAdmission = new TransferAdmissionGate();
@@ -851,6 +857,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// `true`, so an unchecked start writes the older request over the newer one.
 		if (lastManualIntent.get(p.lishID) === false) return { success: false };
 		if (isBusy(p.lishID)) return { success: false };
+		// Paused, added again or deleted meanwhile: the later request decides, and what this start came to says nothing about it.
+		const isSuperseded = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
 		const unproven = keptData?.isUnproven(p.lishID) === true;
 		if (unproven && !keptData?.isVerified(p.lishID)) {
 			// What lies there may be the user's own: the verification decides where to download.
@@ -884,6 +892,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			} else {
 				await dl.enable();
 				if (dl.getError()) {
+					if (isSuperseded()) return { success: false };
 					const err = dl.getError()!;
 					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
 					dataServer.setError(p.lishID, err.code, err.detail);
@@ -927,22 +936,34 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (missing.length === 0 && (dataServer.getAllChunkCount(p.lishID) > 0 || !isMetadataOnly(lish))) {
 				// DB says complete — but verify files and folders actually exist on disk
 				if (lish.directory) {
+					let diskOk = true;
+					let structureOk = true;
+					let created = false;
 					if (keptData && isProtected(p.lishID)) {
 						const untouched = await isUntouched(lish);
-						// Paused or added again meanwhile: the later request decides, and a success would be taken for one of its own.
-						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt) return { success: false };
+						if (isSuperseded()) return { success: false };
 						// The user changed the data after the verification ended. Another one finds out what is there.
 						if (!untouched) return verifyFirst(p.lishID);
 						// What the verification found no longer decides, as after a pause and a resume in between.
 						if (unproven && !keptData.settle(p.lishID)) return downloadEnabledLishs.has(p.lishID) ? verifyFirst(p.lishID) : { success: false };
+						// Said to be whole from here on, so nothing on the disk is asked for any more.
+					} else {
+						diskOk = await storedDatasetFilesPresent(dataServer, lish);
+						structureOk = diskOk && (await storedDatasetStructurePresent(dataServer, lish));
+						if (diskOk && !structureOk && keptData) {
+							// Only a folder or an empty file is gone, which takes no download and no write access to the other files.
+							await keptData.createStructure(p.lishID, () => !isSuperseded());
+							created = structureOk = await storedDatasetStructurePresent(dataServer, lish);
+						}
+						// Whole data need nothing more, and the last word of the user is then told from the success.
+						if (isSuperseded() && !structureOk) return { success: false };
 					}
-					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, resetting for re-download`);
 						dataServer.resetVerification(p.lishID);
 						// Fall through to start download — verify in ENOENT recovery will set accurate per-file state
-					} else if (!(await storedDatasetStructurePresent(dataServer, lish))) {
+					} else if (!structureOk) {
 						// Only a folder or an empty file is gone: fall through, the download creates it again and the other files keep their state.
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but a folder or an empty file is missing on disk, creating it again`);
 					} else {
@@ -951,8 +972,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						networkSuspended.delete(p.lishID);
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, but still where they were downloaded: only the end of the download is missing.
-						if (lish.finalDirectory && finalizeDownloadAdmitted) {
-							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
+						// One added again meanwhile is moved once its own verification is over.
+						const finalizes = lish.finalDirectory && finalizeDownloadAdmitted && !(isSuperseded() && dataServer.isVerifyPending(p.lishID));
+						if (created || finalizes) send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
+						if (finalizes) {
 							trackDownloadLifecycle(
 								finalizeDownloadAdmitted(p.lishID).then(
 									() => {},
@@ -1011,6 +1034,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				try {
 					await access(checkPath, constants.R_OK | constants.W_OK);
 				} catch (err: any) {
+					if (isSuperseded()) return { success: false };
 					const code = err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.IO_NOT_FOUND;
 					console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: download dir inaccessible (${code}): ${downloadDir}`);
 					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
@@ -1047,7 +1071,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				console.log(`[Transfer] ${err.message}`);
 				return { success: false };
 			}
-			const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
+			if (isSuperseded()) return { success: false };
+			const code = err instanceof CodedError ? err.code : err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.DOWNLOAD_ERROR;
 			const detail = err instanceof CodedError ? err.detail : err.message;
 			console.error(`[Transfer] ${p.lishID.slice(0, 8)}: enableDownload failed (${code}): ${detail}`);
 			dataServer.setError(p.lishID, code, detail);

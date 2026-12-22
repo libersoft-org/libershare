@@ -1167,7 +1167,10 @@ describe('overwrite import that downloads', () => {
 					else {
 						await handlers.verify({ lishID: lish.id });
 						await until(() => !isBusy(lish.id));
+						events.length = 0;
 						expect(await transfer.enableDownload({ lishID: lish.id })).toEqual({ success: true });
+						// Something was missing, so this is the end of a download.
+						expect(events).toContain('transfer.download:complete');
 					}
 					await until(() => existsSync(join(dir, 'empty.txt')) && existsSync(join(dir, 'folder')) && dataServer.isKept(lish.id as never) === kept);
 					await until(() => !isBusy(lish.id) && handlers.list().pendingVerification.length === 0);
