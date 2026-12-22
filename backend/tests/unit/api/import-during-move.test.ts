@@ -157,9 +157,13 @@ describe('overwrite import of a download that is being moved to its place', () =
 			const importing = handlers.importManifest(manifest, base, { enableSharing: false, enableDownloading: true, acceptUnverified: true, overwrite: true });
 			await importWaits;
 			const moving = handlers.finalizeDownloadAdmitted('moving');
+			expect(handlers.list().moving).toEqual(['moving']);
+			events.length = 0;
 			releaseImport();
 			await importing;
 			expect(await moving).toEqual({ success: false });
+			expect(handlers.list().moving).toEqual([]);
+			expect(events.filter(event => event.startsWith('lishs:move:status'))).toHaveLength(1);
 		} finally {
 			releaseImport();
 			setActiveDownloadersRef(new Map());
