@@ -37,6 +37,8 @@
 			const offer = { ...initial, state: 'ok', latestVersion, checkedAt: Date.now(), revision: 2, offerId: 'approved', notes: '<strong>Release notes</strong>' };
 			let receive;
 			let saved;
+			let late = false;
+			let lost = 0;
 			if (desktop) {
 				window.__BACKEND_IPC__ = true;
 				window.__TAURI__ = {
@@ -61,7 +63,8 @@
 								assert(args.offerId === offer.offerId, 'install uses the native offer ID');
 								return { ...offer, state: 'downloading', received: 123, total: 1024, revision: 3 };
 							}
-							if (cmd === 'app_update_cancel') return { ...offer, revision: 4, offerId: null };
+							if (cmd === 'app_update_cancel') return { ...offer, revision: 4, offerId: 'approved-again' };
+							if (cmd === 'app_update_confirm' && late) return { ...initial, revision: 11, recovery: 'success' };
 							if (cmd === 'app_update_confirm') {
 								assert(args.serverVersion === productVersion, 'confirmation requires the actual backend version');
 								return { ...initial, revision: 7, recovery: 'success' };
@@ -78,7 +81,7 @@
 			const { default: About } = await import('/src/pages/About/About.svelte');
 			const { default: SettingsSystem } = await import('/src/pages/Settings/SettingsSystem.svelte');
 			const { default: UpdateDialog } = await import('/src/components/Dialog/UpdateDialog.svelte');
-			const { emit } = await import('/src/scripts/areas.ts');
+			const { activeArea, activateArea, emit, useArea } = await import('/src/scripts/areas.ts');
 			const { notifications } = await import('/src/scripts/notifications.ts');
 			const { default: NotificationContainer } = await import('/src/components/Notification/NotificationContainer.svelte');
 			const notices = mount(NotificationContainer, { target });
@@ -93,6 +96,7 @@
 				calls.push(method);
 				if (method === 'settings.set' && params.path === 'system.updateCheck') return new Promise(resolve => (saved = resolve));
 				if (method === 'settings.get' && params.path === 'system.updateCheck') return false;
+				if (method === 'system.updateStatus' && lost && lost--) throw new Error('Request timed out');
 				if (method === 'system.updateStatus') return desktop ? { serverVersion: productVersion } : web;
 				if (method === 'system.updateCheck') return { ...web, revision: 2 };
 				return true;
@@ -176,6 +180,10 @@
 				button('common.cancel').click();
 				await settle();
 				assert(calls.includes('app_update_cancel') && !get(updates.updateDialog), 'cancellation does not reopen the offer');
+				connected.set(true);
+				await settle();
+				assert(button('updates.review'), 'a cancelled offer can be reviewed again without another check');
+				connected.set(false);
 				receive({ payload: { ...offer, revision: 5, mode: 'notify', offerId: null } });
 				await settle();
 				assert(!get(updates.updateDialog) && !button('updates.review'), 'notification-only packages cannot install');
@@ -189,9 +197,45 @@
 				assert(button('updates.retry') && button('exit.quitApplication.title') && !button('updates.continue'), 'repair available without IPC');
 				connected.set(true);
 				await settle();
+				let confirmed = 0;
+				const leave = useArea('late-page', { confirmUp: () => confirmed++ }, { x: 0, y: 9 });
+				activateArea('late-page');
+				assert(get(activeArea) === 'update-dialog', 'a page mounted under the dialog does not take its input');
 				button('updates.continue').click();
 				assert(!get(updates.updateDialog), 'can continue with a matching backend after an unsuccessful upgrade');
 				await unmount(modal);
+				await settle();
+				assert(get(activeArea) === 'late-page' && !confirmed, 'the page gets the input after the dialog');
+				leave();
+				connected.set(false);
+				late = true;
+				lost = 1;
+				receive({ payload: { ...initial, revision: 9, recovery: 'pending' } });
+				connected.set(true);
+				await settle();
+				receive({ payload: { ...initial, revision: 10, recovery: 'failed', error: 'backend' } });
+				await waitFor(() => get(updates.desktopUpdate).recovery === 'success', 'a lost version request is repeated and confirms a slow start');
+				const expired = { ...offer, revision: 12, offerId: 'expired' };
+				receive({ payload: expired });
+				const invoke = window.__TAURI__.core.invoke;
+				window.__TAURI__.core.invoke = async (cmd, args) => {
+					calls.push(cmd);
+					if (cmd === 'app_update_install' && args.offerId === 'expired') {
+						receive({ payload: { ...expired, revision: 13, offerId: null } });
+						throw 'UPDATE_EXPIRED';
+					}
+					if (cmd === 'app_update_check') return { ...offer, revision: 14, offerId: 'fresh' };
+					if (cmd === 'app_update_install') return { ...offer, revision: 15, state: 'error', error: 'network', offerId: null };
+					return invoke(cmd, args);
+				};
+				await updates.installUpdate('expired');
+				assert(get(updates.updateDialog) === 'offer' && get(updates.desktopUpdate).offerId === 'fresh', 'an expired offer is replaced and confirmed again');
+				await updates.installUpdate('fresh');
+				await tick();
+				assert(get(updates.updateDialog) === 'error', 'a failed download is reported');
+				updates.dismissUpdate();
+				await tick();
+				assert(target.innerText.includes(get(t)('updates.installError')) && !target.innerText.includes(get(t)('updates.checkFailed')), 'About does not blame the check for a failed installation');
 			} else {
 				assert(calls.indexOf('events.subscribe') < calls.indexOf('system.updateStatus'), 'web subscribes before the first read');
 				assert(target.textContent.includes(web.serverVersion) && target.textContent.includes(latestVersion), 'separate web and server versions');
