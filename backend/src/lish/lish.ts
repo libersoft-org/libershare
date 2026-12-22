@@ -544,7 +544,8 @@ export function resetVerification(dataServer: DataServer, lishID: string): void 
 
 /**
  * Run verification of all chunks (call after resetVerification).
- * Unsafe paths abort verification; callers must preserve that error.
+ * Unsafe paths abort verification; callers must preserve that error. So does a read error in data
+ * that may be the user's: they are not to be taken for other ones. Elsewhere the chunk is downloaded again.
  * Pass an AbortSignal to allow cancellation.
  *
  * @param seen gets the state each file was in before its first byte was read, by path: a file in another state afterwards may hold something else than what was verified.
@@ -605,7 +606,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 							const bytes = await readDatasetRange(file, offset, Math.min(meta.chunkSize, size - offset));
 							matches = new Bun.CryptoHasher(meta.checksumAlgo as any).update(bytes).digest('hex') === fileEntry.checksums[index];
 						} catch (error: any) {
-							if (error.code === ErrorCodes.LISH_UNSAFE_PATH) throw error;
+							if (error.code === ErrorCodes.LISH_UNSAFE_PATH || dataServer.isUnproven(lishID) || dataServer.isKept(lishID)) throw error;
 						}
 					}
 					if (signal?.aborted) return;

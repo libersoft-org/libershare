@@ -578,7 +578,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * content. A download writes over every file its manifest names, so a destination is kept only
 	 * while every file named is there, except for empty ones, which are created again as folders are.
 	 * Until its content is verified nothing is downloaded into it (see {@link isUnproven}). Any doubt
-	 * means a new temporary directory.
+	 * means a new temporary directory. Only a destination that cannot be read now refuses the import:
+	 * it may hold all of the data, and nothing could be moved there afterwards.
 	 */
 	async function keptDataset(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
@@ -596,9 +597,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} finally {
 				await dataset.close();
 			}
-		} catch {
-			// Gone, out of reach, or a temporary one not to be written to: the import goes on without it.
-			return undefined;
+		} catch (error) {
+			const { code: cause, message } = error as NodeJS.ErrnoException;
+			// Gone, not a safe place, or a temporary one not to be written to: the import goes on without it.
+			if (!inPlace || error instanceof CodedError || cause === 'ENOENT' || cause === 'ENOTDIR') return undefined;
+			throw new CodedError(cause === 'EACCES' || cause === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.DOWNLOAD_ERROR, message);
 		}
 		return root;
 	}
