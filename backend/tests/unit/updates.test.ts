@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, jest, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,7 +39,7 @@ test('one manual check when opted out, rate limiting, restart and retry after an
 	let now = Date.now();
 	const versions: number[] = [];
 	const dir = directory();
-	const options = { available: true, now: () => now, request: async () => (++requests === 1 ? Response.json(manifest) : new Response(null, { status: 503 })) };
+	const options = { available: true, now: () => now, elapsed: () => now, request: async () => (++requests === 1 ? Response.json(manifest) : new Response(null, { status: 503 })) };
 	const checks = new UpdateChecks(dir, false, s => versions.push(s.revision), options);
 	const one = checks.check();
 	expect(checks.check()).toBe(one);
@@ -63,6 +63,32 @@ test('one manual check when opted out, rate limiting, restart and retry after an
 		expect(requests).toBe(3);
 	} finally {
 		next.stop();
+	}
+});
+
+test('a clock moved back after a failed check neither blocks the next one nor drops the timer', async () => {
+	jest.useFakeTimers();
+	let requests = 0;
+	let now = Date.now();
+	let elapsed = 0;
+	const request = async () => (++requests === 1 ? new Response(null, { status: 503 }) : Response.json(manifest));
+	const checks = new UpdateChecks(directory(), false, () => {}, { available: true, now: () => now, elapsed: () => elapsed, request });
+	try {
+		checks.configure(true);
+		expect(await checks.check()).toMatchObject({ state: 'error' });
+		now -= 3_600_000;
+		// The timer fires a moment before the limit ends, so this check is refused.
+		elapsed += 59_999;
+		jest.advanceTimersByTime(60_000);
+		expect(checks.get().state).toBe('error');
+		elapsed += 1;
+		jest.advanceTimersByTime(1);
+		expect(checks.get().state).toBe('checking');
+		expect(await checks.check()).toMatchObject({ state: 'ok', latestVersion: '1.10.0' });
+		expect(requests).toBe(2);
+	} finally {
+		checks.stop();
+		jest.useRealTimers();
 	}
 });
 

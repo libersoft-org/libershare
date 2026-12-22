@@ -35,16 +35,20 @@ export async function fetchVersion(signal: AbortSignal, request: FetchMetadata =
 interface Options {
 	available?: boolean;
 	now?: () => number;
+	/** Milliseconds from a clock that a time correction cannot move. */
+	elapsed?: () => number;
 	request?: FetchMetadata;
 }
 
 export class UpdateChecks {
 	private readonly file: string;
 	private readonly now: () => number;
+	private readonly elapsed: () => number;
 	private readonly send: (status: UpdateStatus) => void;
 	private readonly request: FetchMetadata | undefined;
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private active: { controller: AbortController; result: Promise<UpdateStatus> } | null = null;
+	// Both limits use the elapsed clock, so correcting the system time cannot extend them.
 	private retryAt = 0;
 	private manualAt = 0;
 	private failures = 0;
@@ -56,6 +60,7 @@ export class UpdateChecks {
 		this.file = join(dataDir, 'update-check.json');
 		this.send = send;
 		this.now = options.now ?? Date.now;
+		this.elapsed = options.elapsed ?? (() => performance.now());
 		this.request = options.request;
 		const available = !ipc && (options.available ?? Boolean(productRelease));
 		this.status = { serverVersion: productVersion, latestVersion: null, checkedAt: null, revision: 0, state: 'disabled', enabled: false, available };
@@ -112,19 +117,26 @@ export class UpdateChecks {
 		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
 		if (this.stopped || this.active || !this.status.enabled || !this.status.available) return;
-		const due = this.status.checkedAt ? Date.parse(this.status.checkedAt) + day : 0;
-		const delay = Math.max(this.retryAt, due) - this.now();
-		this.timer = setTimeout(() => void this.check(), Math.min(day, Math.max(0, delay)));
+		const due = this.status.checkedAt ? Date.parse(this.status.checkedAt) + day - this.now() : 0;
+		const delay = Math.max(this.retryAt - this.elapsed(), due);
+		this.timer = setTimeout(
+			() => {
+				void this.check();
+				// A timer can fire just before the limit ends. A refused check must not be the last one.
+				if (!this.active) this.schedule();
+			},
+			Math.min(day, Math.max(0, delay))
+		);
 		this.timer.unref();
 	}
 
 	check(): Promise<UpdateStatus> {
 		if (this.active) return this.active.result;
-		if (this.stopped || !this.status.available || this.now() < this.manualAt) return Promise.resolve(this.get());
+		if (this.stopped || !this.status.available || this.elapsed() < this.manualAt) return Promise.resolve(this.get());
 		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
 		const controller = new AbortController();
-		this.manualAt = this.now() + 60_000;
+		this.manualAt = this.elapsed() + 60_000;
 		this.retryAt = this.manualAt;
 		const result = Promise.resolve().then(() => this.run(controller));
 		this.active = { controller, result };
@@ -147,7 +159,7 @@ export class UpdateChecks {
 			this.persist();
 		} catch {
 			if (this.active?.controller === controller) {
-				this.retryAt = this.now() + Math.min(day, 60_000 * 2 ** this.failures++);
+				this.retryAt = this.elapsed() + Math.min(day, 60_000 * 2 ** this.failures++);
 				this.publish({ state: 'error' });
 			}
 		} finally {
