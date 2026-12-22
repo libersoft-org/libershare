@@ -230,7 +230,7 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 
 /** Returns detailed view of a LISH including file-level verification progress, or null. */
 export function getLISHDetail(db: Database, lishID: LISHid): ILISHDetail | null {
-	const row = db.query<{ id: number; lish_id: string; name: string | null; description: string | null; created: string | null; chunk_size: number; checksum_algo: string; directory: string | null; total_uploaded_bytes: number; total_downloaded_bytes: number; publisher: string | null; signature_checks: number | null }, [string]>('SELECT id, lish_id, name, description, created, chunk_size, checksum_algo, directory, total_uploaded_bytes, total_downloaded_bytes, publisher, signature_checks FROM lishs WHERE lish_id = ?').get(lishID);
+	const row = db.query<{ id: number; lish_id: string; name: string | null; description: string | null; created: string | null; chunk_size: number; checksum_algo: string; directory: string | null; final_directory: string | null; total_uploaded_bytes: number; total_downloaded_bytes: number; publisher: string | null; signature_checks: number | null }, [string]>('SELECT id, lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, total_uploaded_bytes, total_downloaded_bytes, publisher, signature_checks FROM lishs WHERE lish_id = ?').get(lishID);
 	if (!row) return null;
 
 	const files = getFiles(db, row.id);
@@ -250,6 +250,7 @@ export function getLISHDetail(db: Database, lishID: LISHid): ILISHDetail | null 
 		fileCount: files.length,
 		directoryCount: directories.length,
 		directory: row.directory ?? undefined,
+		finalDirectory: row.final_directory ?? undefined,
 		files: files.map(f => {
 			const fvp = fileVPMap.get(f.path);
 			return { path: f.path, size: f.size, permissions: f.permissions ?? undefined, modified: f.modified ?? undefined, created: f.created ?? undefined, verifiedChunks: fvp?.verifiedChunks ?? 0, totalChunks: fvp?.totalChunks ?? 0 };

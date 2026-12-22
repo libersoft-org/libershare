@@ -62,7 +62,6 @@ export interface RunOptions {
 const QUIET: Record<string, Answer> = {
 	'events.subscribe': true,
 	'lishs.get': (params: Record<string, unknown>) => ({ id: params['lishID'], directory: `/data/finished/${params['lishID']}` }),
-	'settings.get': '/data/temp',
 	'transfer.getActiveTransfers': [],
 	'lishnets.infoAll': [{ networkID: 'joined', name: 'Joined', enabled: true, bootstrapPeers: [] }],
 	'lishnets.parseFromFile': [],

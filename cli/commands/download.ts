@@ -1,4 +1,4 @@
-import { productName, type ILISHListResult, type ILISHSummary } from '@shared';
+import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
 import { ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
@@ -102,33 +102,11 @@ function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'e
 	return true;
 }
 
-/** A directory in one spelling, so that two can be compared: the backend may run on another system. */
-function samePlace(directory: string): string {
-	const parts: string[] = [];
-	for (const part of directory.replace(/\\/g, '/').split('/')) {
-		if (part === '..' && parts.length > 0) parts.pop();
-		else if (part !== '' && part !== '.' && part !== '..') parts.push(part);
-	}
-	const plain = `${/^[\\/]/.test(directory) ? '/' : ''}${parts.join('/')}`;
-	return /^[A-Za-z]:/.test(plain) ? plain.toLowerCase() : plain;
-}
-
-/**
- * Where the data of a LISH is: right in the temporary directory of the backend, from where a finished
- * download is moved, or in its place. `gone` when the LISH was deleted since it was listed.
- */
+/** Where the data of a LISH is: where it was downloaded to and still has to be moved from, or in its place. `gone` when the LISH was deleted since it was listed. */
 async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promise<'temp' | 'place' | 'gone'> {
-	const [detail, temp] = await Promise.all([api.lishs.get(lishID), api.settings.get<unknown>('storage.tempPath')]);
+	const detail = await api.lishs.get(lishID);
 	if (!detail) return 'gone';
-	if (!detail.directory) return 'place';
-	const set = typeof temp === 'string' ? temp : `~/${productName}/temp/`;
-	const base = samePlace(set.startsWith('~') ? `${(await api.fs.info()).home}${set.slice(1)}` : set);
-	const directory = samePlace(detail.directory);
-	// Every download lies right in the temporary directory; what is deeper in it was put there to stay.
-	const parent = directory.slice(0, directory.lastIndexOf('/'));
-	if (/^(\/|[A-Za-z]:)/.test(base)) return parent === base ? 'temp' : 'place';
-	// A relative one starts in the working directory of the backend, which the backend does not tell, so the end of the path has to do.
-	return base !== '' && `/${parent}`.endsWith(`/${base}`) ? 'temp' : 'place';
+	return detail.finalDirectory ? 'temp' : 'place';
 }
 
 /** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. */
@@ -302,11 +280,21 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 				// The backend starts the move before it reads another request. So once it has answered,
 				// a move either shows in its list or has reported its end, which then waits to be read.
 				if (now.moving.includes(lishID) || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
-				else complete = true;
+				else {
+					// A move that has to wait shows in neither, only the data are not in their place yet.
+					const where = await whereIs(connection, lishID);
+					if (where === 'temp' || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
+					else if (where === 'place') complete = true;
+				}
 			}
 		} else if (kind === 'error' || kind === 'disabled' || kind === 'finalize:error' || kind === 'remove') complete = false;
 		// A move that is over without a report of its own was not the move of a download: the data was complete before it.
-		else if (kind === 'finalize' || (kind === 'move:status' && report.data['moving'] === false)) complete = true;
+		else if (kind === 'finalize') complete = true;
+		else if (kind === 'move:status' && report.data['moving'] === false) {
+			if ((await whereIs(connection, lishID)) === 'place') complete = true;
+			// Another import replaced the LISH before the move: what it downloads is followed instead.
+			else placing.delete(lishID);
+		}
 		if (complete !== undefined) end(lishID, complete);
 	}
 	// A download that was paused, resumed and then finished did not stop short.

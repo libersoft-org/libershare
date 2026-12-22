@@ -276,6 +276,8 @@ export interface ILISHDetail {
 	fileCount: number;
 	directoryCount: number;
 	directory?: string | undefined;
+	/** Where the data are moved once downloaded; not set when they are in their place. */
+	finalDirectory?: string | undefined;
 	files: ILISHDetailFile[];
 	directories: IDirectoryEntry[];
 	verifiedChunks: number;

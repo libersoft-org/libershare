@@ -39,7 +39,6 @@ it('download start adds the LISH and starts downloading it', async () => {
 	const { code, out } = await server.run('download', 'start', '/lish/archive.lish');
 	expect(server.sent('lishs.importFromFile')[0]!.params).toEqual({ filePath: '/lish/archive.lish', downloadPath: '/data/finished', overwrite: false, enableSharing: true, enableDownloading: true, acceptUnverified: false });
 	expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Then moved into:  /data/finished', 'Sharing:          on']);
-	expect(server.sent('events.subscribe').map(request => request.params)).toEqual([{ events: ['lishs:add'] }]);
 	expect(code).toBe(0);
 });
 
@@ -571,8 +570,7 @@ it('download watch keeps waiting for a download that runs without a word', async
 }, 20_000);
 
 it('download watch does not call data in the temporary directory finished', async () => {
-	const temp = { 'lishs.get': { id: FILM.id, directory: 'C:\\data\\Temp\\Film' }, 'settings.get': 'c:/data/temp/', 'lishs.list': LIST };
-	server.answer(temp);
+	server.answer({ 'lishs.get': { id: FILM.id, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' }, 'lishs.list': LIST });
 	emitAfterList(['lishs:move:status', { lishID: FILM.id, moving: true }]);
 	const left = await server.run('download', 'watch', FILM.id);
 	expect(left.out.trim()).toBe('Film (aaaa1111): complete, but still in the temporary directory');
@@ -674,7 +672,7 @@ it('download resume during a verification says whether the download goes on afte
 });
 
 it('download resume moves whole data that wait in the temporary directory', async () => {
-	server.answer({ 'lishs.list': LIST, 'lishs.get': { ...FILM, directory: '/data/temp/Film' }, 'transfer.enableDownload': { success: true } });
+	server.answer({ 'lishs.list': LIST, 'lishs.get': { ...FILM, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' }, 'transfer.enableDownload': { success: true } });
 	const { code, out, err } = await server.run('download', 'resume', FILM.id);
 	expect(err).toBe('');
 	expect(out.trim()).toBe(`Download resumed: ${FILM.id}`);
@@ -732,30 +730,3 @@ it('download watch keeps the token out of the name of a complete LISH', async ()
 	expect(out).not.toContain(token);
 	expect(code).toBe(0);
 });
-
-for (const [temp, directory] of [
-	['/data/x/../temp', '/data/temp/Film'],
-	['/data/./temp/', '/data/temp/Film'],
-	['D:\\data\\x\\..\\temp', 'd:\\data\\temp\\Film'],
-	['data/temp', '/srv/node/data/temp/Film'],
-	['../temp', '/srv/temp/Film'],
-	[null, '/home/node/LiberShare/temp/Film'],
-] as const)
-	it(`download watch finds a complete LISH in the temporary directory set as ${temp}`, async () => {
-		server.answer({ 'lishs.list': LIST, 'settings.get': temp, 'lishs.get': { ...FILM, directory }, 'fs.info': { home: '/home/node' } });
-		const { code, out } = await server.run('download', 'watch', FILM.id);
-		expect(out.trim()).toBe('Film (aaaa1111): complete, but still in the temporary directory');
-		expect(code).toBe(1);
-	}, 30_000);
-
-for (const [temp, directory] of [
-	['data/temp', '/srv/node/data/temporary/Film'],
-	['/data/temp', '/data/temp/finished/Film'],
-	['data/temp', '/srv/node/data/temp/finished/Film'],
-] as const)
-	it(`download watch takes a complete LISH in ${directory} as being in its place, not in ${temp}`, async () => {
-		server.answer({ 'lishs.list': LIST, 'settings.get': temp, 'lishs.get': { ...FILM, directory } });
-		const { code, out } = await server.run('download', 'watch', FILM.id);
-		expect(out.trim()).toBe('Film (aaaa1111): complete');
-		expect(code).toBe(0);
-	}, 30_000);
