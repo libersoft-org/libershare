@@ -1,8 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>
+    <!-- An update recreates only the shortcuts that the user has kept, like the main desktop shortcut. -->
+    <Property Id="DEBUGSHORTCUTEXISTS" Secure="yes">
+      <DirectorySearch Id="DebugShortcutSearch" Path="[ProgramMenuFolder]{{product_name}}" Depth="0">
+        <FileSearch Id="DebugShortcutFile" Name="{{product_name}} - debug.lnk" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="DEBUGDESKTOPSHORTCUTEXISTS" Secure="yes">
+      <DirectorySearch Id="DebugDesktopShortcutSearch" Path="[DesktopFolder]" Depth="0">
+        <FileSearch Id="DebugDesktopShortcutFile" Name="{{product_name}} - debug.lnk" />
+      </DirectorySearch>
+    </Property>
     <DirectoryRef Id="ApplicationProgramsFolder">
       <Component Id="DebugShortcutComponent" Guid="*" Win64="yes">
+        <Condition>NOT WIX_UPGRADE_DETECTED OR DEBUGSHORTCUTEXISTS</Condition>
         <Shortcut Id="DebugModeShortcut"
                   Name="{{product_name}} - debug"
                   Description="Launch {{product_name}} in debug mode"
@@ -19,6 +31,7 @@
     </DirectoryRef>
     <DirectoryRef Id="DesktopFolder">
       <Component Id="DebugDesktopShortcutComponent" Guid="*" Win64="yes">
+        <Condition>NOT WIX_UPGRADE_DETECTED OR DEBUGDESKTOPSHORTCUTEXISTS</Condition>
         <Shortcut Id="DebugDesktopShortcut"
                   Name="{{product_name}} - debug"
                   Description="Launch {{product_name}} in debug mode"
