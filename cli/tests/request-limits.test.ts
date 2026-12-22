@@ -778,3 +778,26 @@ it('counts progress for the next creation once the server has answered the one g
 		client.close();
 	}
 }, 30_000);
+
+it('counts progress for the next creation once it lists its files, although the one given up on never ends', async () => {
+	const client = new APIClient(url, { requestTimeoutMs: 300 });
+	let reporting: ReturnType<typeof setInterval> | undefined;
+	onRequest = (ws, request) => {
+		if (request.method === 'lishs.stopCreate') return answer(ws, request, true);
+		if (request.method !== 'lishs.create' || sent('lishs.create').length < 2) return;
+		const report = (data: unknown): unknown => ws.send(JSON.stringify({ event: 'lishs.create:progress', data }));
+		report({ type: 'file-list', files: [] });
+		reporting = setInterval(() => report([{ type: 'chunk', path: 'payload.txt', current: 1, total: 12 }]), 50);
+		setTimeout(() => answer(ws, request, 'created'), 900);
+	};
+	await client.connect();
+	try {
+		const first = client.call('lishs.create', {}).catch(error => String(error.message));
+		const second = client.call('lishs.create', {});
+		expect(await first).toContain('got neither an answer nor progress for 300 ms');
+		expect(await second).toBe('created');
+	} finally {
+		clearInterval(reporting);
+		client.close();
+	}
+}, 30_000);
