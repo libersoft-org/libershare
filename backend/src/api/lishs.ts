@@ -8,7 +8,7 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, stat, access } from 'fs/promises';
+import { readdir, stat, access, realpath } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
@@ -174,6 +174,8 @@ interface DatasetMove {
 	version: object | undefined;
 	/** Settles once the move no longer touches the disk. */
 	ended: Promise<void>;
+	/** It failed and is removing the copy it made. */
+	takingBack?: boolean;
 }
 
 /**
@@ -501,6 +503,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
+		// The copy being removed may lie in the very directory this item is to have its data in.
+		for (let leaving; (leaving = [...movingLISHs.values()].find(move => move.takingBack));) await leaving.ended;
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		if (existing) refuseDuringFinalMove(lish.id);
@@ -756,13 +760,28 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
-		movingLISHs.set(lishID, { kind, version, ended: promise });
+		const move: DatasetMove = { kind, version, ended: promise };
+		movingLISHs.set(lishID, move);
 		return {
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
+			// Asked by a move that failed. An item added meanwhile may have found its data in the copy;
+			// when none did, imports wait from here on until the copy is gone.
+			isCopyUsed: async directory => {
+				const copy = await realpath(directory).catch(() => directory);
+				for (;;) {
+					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
+					const others = dataServer.getDatasets().map(lish => lish.directory!);
+					const used = (await Promise.all(others.map(other => realpath(other).catch(() => other)))).includes(copy);
+					if (used) return true;
+					if (importsRunning.size > 0) continue;
+					move.takingBack = true;
+					return false;
+				}
+			},
 			end: () => {
 				movingLISHs.delete(lishID);
 				ended();
@@ -1103,7 +1122,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						'manifest',
 						() => {
 							if (!isDownloaded()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
-						}
+						},
+						() => currentMove.isCopyUsed(finalDir)
 					)
 				)
 			);

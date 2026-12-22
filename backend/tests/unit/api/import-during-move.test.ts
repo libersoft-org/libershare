@@ -10,7 +10,7 @@ import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { setActiveDownloadersRef, setEnableDownloadFn } from '../../../src/api/transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
-import { clearBusy, getBusyReason, setBusy } from '../../../src/api/busy.ts';
+import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy.ts';
 import type { ILISH } from '@shared';
 
 /**
@@ -139,6 +139,111 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 		expect(existsSync(finalDir)).toBe(false);
 		expect(await readFile(join(tempDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
+
+	/** Store the finished item, start its final move and keep the move waiting once the data are copied, right before its commit. */
+	async function heldBeforeCommit(): Promise<{ moving: Promise<{ success: boolean }>; release: () => void }> {
+		const tempDir = join(temp, 'moving');
+		const finalDir = join(base, 'moving');
+		await mkdir(tempDir);
+		await writeFile(join(tempDir, 'payload.bin'), PAYLOAD);
+		dataServer.add({ ...manifest, directory: tempDir, finalDirectory: finalDir, chunks: manifest.files![0]!.checksums });
+		const copied = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		let holds = true;
+		const originalBinding = SafeDataset.prototype.assertPathBinding;
+		const binding = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
+			const selection = (this as unknown as { selection?: DatasetRoot }).selection;
+			if (holds && selection && datasetRootPath(selection) === finalDir && existsSync(join(finalDir, 'payload.bin'))) {
+				holds = false;
+				copied.resolve();
+				await gate.promise;
+			}
+			return originalBinding.call(this);
+		});
+		const moving = handlers.finalizeDownloadAdmitted('moving');
+		await copied.promise;
+		return {
+			moving,
+			release: () => {
+				gate.resolve();
+				binding.mockRestore();
+			},
+		};
+	}
+
+	const share = { enableSharing: true, enableDownloading: false, acceptUnverified: true };
+
+	for (const when of ['before', 'while'] as const) {
+		it(`leaves the copy to an item added again without a download ${when} the old move is turned away`, async () => {
+			const { moving, release } = await heldBeforeCommit();
+			const finalDir = join(base, 'moving');
+			const adding = Promise.withResolvers<void>();
+			const added = Promise.withResolvers<void>();
+			let prepared: { mockRestore: () => void } | undefined;
+			try {
+				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+				if (when === 'while') {
+					// Its directory is chosen, its item not yet stored.
+					const prepare = SafeDataset.prototype.prepare;
+					prepared = spyOn(SafeDataset.prototype, 'prepare').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+						adding.resolve();
+						await added.promise;
+						return prepare.apply(this, args);
+					});
+				}
+				const importing = handlers.importManifest(manifest, base, share);
+				if (when === 'while') {
+					await adding.promise;
+					release();
+					await Bun.sleep(100);
+					added.resolve();
+				}
+				await importing;
+				for (let waited = 0; (isBusy('moving') || dataServer.isVerifyPending('moving' as never)) && waited < 300; waited++) await Bun.sleep(10);
+				release();
+				expect(await moving).toEqual({ success: false });
+			} finally {
+				added.resolve();
+				release();
+				prepared?.mockRestore();
+				await moving.catch(() => {});
+			}
+			expect(dataServer.get('moving' as never)?.directory).toBe(finalDir);
+			expect(dataServer.getMissingChunks('moving' as never)).toEqual([]);
+			expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
+	}
+
+	it('waits for the copy of the old move to be gone before it takes the same directory', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const removing = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const removeFile = SafeDataset.prototype.removeFile;
+		const removal = spyOn(SafeDataset.prototype, 'removeFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['removeFile']>) {
+			removing.resolve();
+			await gate.promise;
+			return removeFile.apply(this, args);
+		});
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			release();
+			await removing.promise;
+			let imported = false;
+			const importing = handlers.importManifest(manifest, base, share).then(() => (imported = true));
+			await Bun.sleep(100);
+			expect(imported).toBe(false);
+			gate.resolve();
+			await importing;
+			expect(await moving).toEqual({ success: false });
+		} finally {
+			gate.resolve();
+			release();
+			removal.mockRestore();
+			await moving.catch(() => {});
+		}
+		expect(existsSync(join(base, 'moving'))).toBe(true);
 	});
 
 	it('started first, keeps its item free of the old move even when both name the same directories', async () => {
