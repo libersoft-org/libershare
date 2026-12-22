@@ -119,9 +119,10 @@ export function markDownloadEnabled(lishID: string): void {
 	persistDownloadEnabled?.(lishID, true);
 }
 
-/** Turn a download on as the last word of the user, whom a start that began earlier must not overrule. */
+/** Turn a download on as the last word of the user, whom a start that began earlier must neither overrule nor answer. */
 export function requestDownload(lishID: string): void {
 	_lastManualIntent?.set(lishID, true);
+	revokeScheduledStarts(lishID);
 	markDownloadEnabled(lishID);
 }
 let _activeDownloaders: Map<string, any> | null = null;
@@ -566,7 +567,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 * so it drops the suspension claim — and if the attempt it did not wait for then
 	 * fails, nothing is left to resume the download from.
 	 */
-	const pendingDownloads = new Map<string, Promise<{ success: boolean }>>();
+	const pendingDownloads = new Map<string, { attempt: Promise<{ success: boolean }>; scheduledAt: number }>();
 	/**
 	 * The last state the USER asked for, kept apart from whatever attempt is in flight.
 	 *
@@ -732,7 +733,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		assert(p, ['lishID']);
 		const inFlight = pendingDownloads.get(p.lishID);
 		if (inFlight) {
-			const shared = await inFlight;
+			const outcome = await inFlight.attempt;
+			// Paused, added again or deleted since that attempt was scheduled: even its success is about
+			// what was stored then, and says nothing about the download asked for now.
+			const isOutdated = (requestEpoch.get(p.lishID) ?? 0) !== inFlight.scheduledAt;
+			const shared = isOutdated ? { success: false } : outcome;
 			// A shared FAILURE is only an answer about the state that attempt saw. The
 			// commonest way to land here is a rejoin arriving while the previous attempt is
 			// tearing itself down for the very lishnet that just came back: taking its
@@ -744,7 +749,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// flag: the suspending branch drops the flag on purpose and leaves the claim as
 			// the record that the user wants this download as soon as a bound lishnet is back.
 			if (shared.success) return settleManualIntent(p.lishID, shared);
-			if (pendingDownloads.has(p.lishID)) return shared;
+			if (pendingDownloads.has(p.lishID)) return isOutdated ? enableDownloadAdmitted(p, client, recoveryAttempt) : shared;
 			const bound = networkSuspended.get(p.lishID);
 			// A manual "off" is the last word and ends it here, whatever else still says on.
 			if (lastManualIntent.get(p.lishID) === false) return shared;
@@ -771,7 +776,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// it belongs to a request nobody is waiting for any more.
 		const scheduledAt = requestEpoch.get(p.lishID) ?? 0;
 		const attempt = Promise.resolve().then(() => ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt ? { success: false } : startEnableDownload(p, client, scheduledAt, recoveryAttempt)));
-		pendingDownloads.set(p.lishID, attempt);
+		pendingDownloads.set(p.lishID, { attempt, scheduledAt });
 		try {
 			return settleManualIntent(p.lishID, await attempt);
 		} finally {
@@ -917,8 +922,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					return { success: false };
 				}
 				const send = broadcast ?? (() => {});
-				networkSuspended.delete(p.lishID);
-				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
+				if (!isSuperseded()) {
+					networkSuspended.delete(p.lishID);
+					if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
+				}
 				send('transfer.download:enabled', { lishID: p.lishID });
 				return { success: true };
 			}

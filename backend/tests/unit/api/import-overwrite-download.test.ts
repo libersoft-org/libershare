@@ -12,6 +12,7 @@ import { generateKeyPair } from '@libp2p/crypto/keys';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { clearBusy, isBusy } from '../../../src/api/busy.ts';
+import { Downloader } from '../../../src/protocol/downloader.ts';
 import type { ILISH } from '@shared';
 
 /**
@@ -1089,6 +1090,48 @@ describe('overwrite import that downloads', () => {
 			await Bun.sleep(50);
 			expect(dataServer.getDownloadEnabledLishs().has(lish.id as never)).toBe(true);
 			expect(dataServer.listSummaries().find(item => item.id === lish.id)?.errorCode).toBeUndefined();
+		});
+	}
+
+	for (const before of ['an unfinished download', 'whole data'] as const) {
+		it(`downloads a LISH added again while a resume of ${before} was under way`, async () => {
+			const lish = three('resumed-and-added');
+			const downloads = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === lish.id && (type === 'downloading' || type === 'allocating'));
+			/** Add the LISH again and let its verification end, with the resume still under way. */
+			const addAgain = async (to: string): Promise<void> => {
+				await handlers.importManifest(lish, to, { ...download, overwrite: true });
+				await until(() => !isBusy(lish.id) && handlers.list().pendingVerification.length === 0);
+				await Bun.sleep(50);
+			};
+			let resuming: { mockRestore: () => void };
+			if (before === 'whole data') {
+				await handlers.importManifest(lish, base, share);
+				for (const { path } of lish.files!) await writeFile(join(base, lish.id, path), PAYLOAD);
+				await handlers.verify({ lishID: lish.id });
+				await until(() => !isBusy(lish.id));
+				resuming = atNextLook(
+					() => true,
+					() => addAgain(join(base, 'elsewhere'))
+				);
+			} else {
+				await handlers.importManifest(lish, base, download);
+				await until(downloads);
+				const enable = Downloader.prototype.enable;
+				resuming = spyOn(Downloader.prototype, 'enable').mockImplementationOnce(async function (this: Downloader) {
+					await enable.call(this);
+					await addAgain(base);
+				});
+			}
+			try {
+				await transfer.enableDownload({ lishID: lish.id });
+			} finally {
+				resuming.mockRestore();
+			}
+			expect(dataServer.getMissingChunks(lish.id as never).length).toBeGreaterThan(0);
+			expect(dataServer.getDownloadEnabledLishs().has(lish.id as never)).toBe(true);
+			// Not until(): seconds later the resume of downloads after a start of the backend would hide a stuck one.
+			for (let waited = 0; !downloads() && waited < 100; waited++) await Bun.sleep(10);
+			expect(downloads()).toBe(true);
 		});
 	}
 
