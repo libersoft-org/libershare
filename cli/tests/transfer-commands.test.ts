@@ -828,3 +828,90 @@ it('download resume of a LISH with all its data says when something is still che
 	server.answer({ ...resumed, 'lishs.list': { ...LIST, items: [WHOLE] } });
 	expect((await server.run('download', 'resume', ARCHIVE.id)).out.trim()).toBe(`Nothing to download, the LISH is complete: ${ARCHIVE.id}`);
 });
+
+it('download watch without a LISH follows one that lacks only an empty file', async () => {
+	createsEmptyFile('transfer.download:error', { lishID: ARCHIVE.id, error: 'DIRECTORY_ACCESS_DENIED' });
+	const { code, out } = await server.run('download', 'watch');
+	expect(out).not.toContain('Nothing is downloading.');
+	expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): error DIRECTORY_ACCESS_DENIED');
+	expect(code).toBe(1);
+});
+
+it('download watch without a LISH follows whole data that are checked for a download', async () => {
+	let checking = true;
+	server.answer({ 'lishs.list': () => ({ ...LIST, items: [WHOLE], ...(checking ? { verifying: ARCHIVE.id } : {}) }) });
+	let first = true;
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || !first) return;
+		first = false;
+		setTimeout(() => {
+			checking = false;
+			server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' });
+		}, 300);
+	});
+	const { code, out } = await server.run('download', 'watch');
+	expect(out.trim()).toBe('Archive (bbbb2222): error DOWNLOAD_ERROR');
+	expect(code).toBe(1);
+});
+
+for (const [when, first] of [
+	['turned on', 'transfer.download:enabled'],
+	['complete', 'transfer.download:complete'],
+	['moved', 'lishs:move:status'],
+] as const) {
+	it(`download watch reads a failure that came while it asked about a download just ${when}`, async () => {
+		const moves = first === 'lishs:move:status';
+		let failing = false;
+		server.answer({
+			'lishs.list': () => ({ ...LIST, items: [moves || failing ? WHOLE : ARCHIVE], downloadEnabled: [ARCHIVE.id], ...(moves && !failing ? { moving: [ARCHIVE.id] } : {}) }),
+			// Sent before the answer, so the tool has it when it learns where the data is.
+			'lishs.get': (params: Record<string, unknown>) => {
+				if (failing) server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' });
+				return { id: params['lishID'], directory: '/data/finished/Archive', fileCount: 1, directoryCount: 0, verifiedChunks: 1, totalChunks: 1 };
+			},
+		});
+		server.afterRequest(request => {
+			if (request.method !== 'lishs.list' || failing) return;
+			failing = true;
+			server.emit(first, { lishID: ARCHIVE.id, ...(moves ? { moving: false } : {}) });
+		});
+		const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+		expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): error DOWNLOAD_ERROR');
+		expect(code).toBe(1);
+	});
+}
+
+for (const args of [
+	['watch', ARCHIVE.id],
+	['start', 'archive.lish', '--watch'],
+]) {
+	it(`download ${args[0]} of whole data reads a failure that came while it asked where they are`, async () => {
+		server.answer({
+			'settings.list': SETTINGS,
+			'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/finished/Archive' },
+			'lishs.list': { ...LIST, items: [WHOLE] },
+			'lishs.get': (params: Record<string, unknown>) => {
+				server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' });
+				return { id: params['lishID'], directory: '/data/finished/Archive', fileCount: 1, directoryCount: 0, verifiedChunks: 1, totalChunks: 1 };
+			},
+		});
+		const { code, out } = await server.run('download', ...args);
+		expect(out).not.toContain(': complete');
+		expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): error DOWNLOAD_ERROR');
+		expect(code).toBe(1);
+	});
+}
+
+it('download watch reads a failure that came while the check of the state asked where the data is', async () => {
+	let asked = 0;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [asked++ === 0 ? ARCHIVE : WHOLE], downloadEnabled: [ARCHIVE.id] }),
+		'lishs.get': (params: Record<string, unknown>) => {
+			server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' });
+			return { id: params['lishID'], directory: '/data/finished/Archive', fileCount: 1, directoryCount: 0, verifiedChunks: 1, totalChunks: 1 };
+		},
+	});
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trim()).toBe('Archive (bbbb2222): error DOWNLOAD_ERROR');
+	expect(code).toBe(1);
+}, 20_000);
