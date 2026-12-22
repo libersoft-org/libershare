@@ -77,6 +77,15 @@ impl Policy {
 	}
 }
 
+/// What the last check left behind. Only a kept result lets the next automatic check wait a day.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Outcome {
+	#[default]
+	Kept,
+	Failed,
+	Discarded,
+}
+
 #[derive(Clone)]
 struct Offer {
 	update: Update,
@@ -92,6 +101,7 @@ struct Inner {
 	check: Option<AbortHandle>,
 	download: Option<AbortHandle>,
 	attempt: Option<Instant>,
+	outcome: Outcome,
 	offer: Option<Offer>,
 	/// The offer being downloaded, to be offered again when the user cancels.
 	claimed: Option<Offer>,
@@ -137,6 +147,7 @@ impl Updates {
 impl Inner {
 	fn checked(&mut self, candidate: manifest::Candidate, dir: &Path) {
 		let stamp = now_ms();
+		self.outcome = Outcome::Kept;
 		self.status.state = "ok";
 		self.status.checked_at = Some(stamp);
 		self.status.notes = candidate.notes;
@@ -166,17 +177,32 @@ impl Inner {
 			|| (self.status.recovery == Some("failed") && !(manual && self.status.error == Some(Failure::Install)))
 	}
 
-	fn checking_allowed(&self, manual: bool) -> bool {
+	fn discard(&mut self) {
+		self.outcome = Outcome::Discarded;
+		self.offer = None;
+		self.claimed = None;
+		self.status.offer_id = None;
+	}
+
+	fn leave_recovery(&mut self) {
+		self.status.recovery = None;
+		self.status.expected_version = None;
+		self.status.error = None;
+	}
+
+	fn checking_allowed(&self, manual: bool, now: Instant) -> bool {
 		if self.occupied(manual) {
 			return false;
 		}
 		if manual {
-			return self.attempt.is_none_or(|t| t.elapsed() >= MANUAL_LIMIT);
+			// Without a result to show again, a refused check would look like a dead button.
+			return self.outcome == Outcome::Discarded
+				|| self.attempt.is_none_or(|t| now.duration_since(t) >= MANUAL_LIMIT);
 		}
-		if self.timer.is_none() || self.attempt.is_some_and(|t| t.elapsed() < RETRY) {
+		if self.timer.is_none() || self.attempt.is_some_and(|t| now.duration_since(t) < RETRY) {
 			return false;
 		}
-		self.status.checked_at.is_none_or(|checked| {
+		self.outcome != Outcome::Kept || self.status.checked_at.is_none_or(|checked| {
 			let now = now_ms();
 			now < checked || now - checked >= DAY.as_millis() as u64
 		})
@@ -221,8 +247,9 @@ pub fn app_update_configure(app: AppHandle, window: WebviewWindow, enabled: bool
 			check.abort();
 		}
 		if inner.download.is_none() && !matches!(inner.status.state, "stopping" | "installing") {
-			inner.offer = None;
-			inner.status.offer_id = None;
+			if inner.attempt.is_some() {
+				inner.discard();
+			}
 			inner.status.state = "disabled";
 		}
 	} else if inner.timer.is_none() {
@@ -252,7 +279,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 	let (handle, reg) = AbortHandle::new_pair();
 	{
 		let mut inner = updates.inner.lock().unwrap();
-		if !inner.checking_allowed(manual) {
+		if !inner.checking_allowed(manual, Instant::now()) {
 			// A manual check repeated within the limit keeps the last result, as on the server.
 			if !manual || inner.check.is_some() || !inner.occupied(manual) {
 				return Ok(inner.status.clone());
@@ -262,8 +289,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 		inner.attempt = Some(Instant::now());
 		inner.check = Some(handle.clone());
 		if inner.status.recovery == Some("failed") {
-			inner.status.recovery = None;
-			inner.status.expected_version = None;
+			inner.leave_recovery();
 		}
 		inner.offer = None;
 		inner.status.state = "checking";
@@ -280,6 +306,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 	match result.map_err(|_| "UPDATE_CANCELLED")? {
 		Ok(candidate) => inner.checked(candidate, &updates.dir),
 		Err(error) => {
+			inner.outcome = Outcome::Failed;
 			inner.status.state = "error";
 			inner.status.error = Some(error);
 		}
@@ -394,8 +421,7 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 			return Ok(inner.status.clone());
 		}
 		inner.download = None;
-		inner.claimed = None;
-		inner.status.offer_id = None;
+		inner.discard();
 		let result = result.map_err(|_| "UPDATE_CANCELLED")?;
 		let prepared = result.and_then(|data| {
 			recovery::prepare(&updates.dir, data.version(), || {
@@ -500,4 +526,57 @@ pub fn app_update_retry(app: AppHandle, window: WebviewWindow) -> Result<(), Str
 pub fn app_update_confirm(app: AppHandle, window: WebviewWindow, server_version: String) -> Result<Status, String> {
 	require_main(&window)?;
 	app.state::<Updates>().confirm(&app, &server_version)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn checked_inner(now: Instant) -> Inner {
+		let mut inner = Inner::default();
+		inner.timer = Some(tauri::async_runtime::spawn(async {}));
+		inner.status.state = "ok";
+		inner.status.checked_at = Some(now_ms());
+		inner.attempt = Some(now);
+		inner
+	}
+
+	#[test]
+	fn only_a_kept_result_waits_a_day_for_the_next_automatic_check() {
+		let now = Instant::now();
+		let mut inner = checked_inner(now);
+		assert!(!inner.checking_allowed(false, now + RETRY));
+		for outcome in [Outcome::Failed, Outcome::Discarded] {
+			inner.outcome = outcome;
+			assert!(!inner.checking_allowed(false, now + RETRY - Duration::from_secs(1)));
+			assert!(inner.checking_allowed(false, now + RETRY));
+		}
+	}
+
+	#[test]
+	fn a_manual_check_repeats_at_once_when_the_last_result_is_gone() {
+		let now = Instant::now();
+		let mut inner = checked_inner(now);
+		assert!(!inner.checking_allowed(true, now));
+		inner.outcome = Outcome::Failed;
+		assert!(!inner.checking_allowed(true, now));
+		assert!(inner.checking_allowed(true, now + MANUAL_LIMIT));
+		inner.status.offer_id = Some("1".into());
+		inner.discard();
+		assert!(inner.status.offer_id.is_none());
+		assert!(inner.checking_allowed(true, now));
+	}
+
+	#[test]
+	fn automatic_checks_go_on_after_the_user_leaves_a_failed_update_behind() {
+		let now = Instant::now();
+		let mut inner = checked_inner(now);
+		inner.outcome = Outcome::Failed;
+		inner.status.recovery = Some("failed");
+		inner.status.expected_version = Some("1.10.0".into());
+		inner.status.error = Some(Failure::Install);
+		assert!(!inner.checking_allowed(false, now + RETRY));
+		inner.leave_recovery();
+		assert!(inner.checking_allowed(false, now + RETRY));
+	}
 }

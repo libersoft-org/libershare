@@ -542,9 +542,9 @@ mod tests {
 		use std::time::Instant;
 
 		let mut inner = Inner::default();
-		assert!(inner.checking_allowed(true));
+		assert!(inner.checking_allowed(true, Instant::now()));
 		inner.attempt = Some(Instant::now());
-		assert!(!inner.checking_allowed(true) && !inner.occupied(true));
+		assert!(!inner.checking_allowed(true, Instant::now()) && !inner.occupied(true));
 		inner.status.recovery = Some("pending");
 		assert!(inner.occupied(true));
 		inner.status.recovery = Some("failed");
