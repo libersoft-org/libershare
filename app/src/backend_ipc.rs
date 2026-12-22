@@ -587,6 +587,11 @@ impl<R: tauri::Runtime> BackendBridge<R> {
 		Ok((state.ready, state.session.as_ref().is_some_and(|s| s.opened)))
 	}
 
+	/// The user is leaving, so a stopped backend is no failure.
+	pub fn closing(&self) -> bool {
+		self.0.state.lock().unwrap().shutdown.is_some()
+	}
+
 	pub fn shutdown_exit_code(&self) -> Option<i32> {
 		let state = self.0.state.lock().unwrap();
 		(state.shutdown.is_some() && state.exited).then_some(state.exit_code)

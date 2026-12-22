@@ -107,7 +107,9 @@ fn missing_backend_failed_process_and_unready_sessions_do_not_confirm_startup() 
 	let crashed = spawn("crash");
 	wait(&crashed, |s| s.exited);
 	assert_eq!(crashed.update_readiness(), Err(()));
+	assert!(!crashed.closing());
 	assert_ne!(crashed.finish_shutdown(), 0);
+	assert!(crashed.closing());
 
 	let silent = spawn("silent");
 	assert_eq!(silent.open().unwrap_err(), "BACKEND_STARTING");

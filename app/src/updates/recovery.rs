@@ -118,7 +118,12 @@ impl Updates {
 
 	fn observe(app: &AppHandle, inner: &mut Inner) -> bool {
 		let Some(startup) = inner.startup.as_mut() else { return false };
-		let waiting = startup.waiting(Instant::now(), app.state::<BackendBridge>().update_readiness());
+		let bridge = app.state::<BackendBridge>();
+		// Closing the app is not a failed start. The next one confirms the update.
+		if bridge.closing() {
+			return false;
+		}
+		let waiting = startup.waiting(Instant::now(), bridge.update_readiness());
 		if !waiting {
 			Self::fail_startup(app, inner);
 		}
