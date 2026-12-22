@@ -1,5 +1,5 @@
 import { formatBytes, type ILISHNetwork } from '@shared';
-import { refuse, valueOf } from './arguments';
+import { refuseUnknown, valueOf } from './arguments';
 
 /**
  * Characters a file name cannot hold on at least one of the systems a network file travels
@@ -43,18 +43,19 @@ function parseArgs(args: string[]): IArgs {
 	const parsed: IArgs = {
 		bootstrap: [],
 	};
-	const argMap: Record<string, keyof IArgs> = {
-		'--name': 'name',
-		'--description': 'description',
-		'--output': 'output',
-	};
-	const options = new Set([...Object.keys(argMap), '--bootstrap', '--help', '-h']);
+	// A map: "constructor" is a name every plain object answers to.
+	const argMap = new Map<string, keyof IArgs>([
+		['--name', 'name'],
+		['--description', 'description'],
+		['--output', 'output'],
+	]);
+	const options = new Set([...argMap.keys(), '--bootstrap', '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
-		const key = argMap[arg];
+		const key = argMap.get(arg);
 		if (key) (parsed as any)[key] = valueOf(args, i++, options);
 		else if (arg === '--bootstrap') parsed.bootstrap!.push(valueOf(args, i++, options));
-		else if (arg !== '--help' && arg !== '-h') refuse('Unknown option ' + arg);
+		else if (arg !== '--help' && arg !== '-h') refuseUnknown(arg);
 	}
 	return parsed;
 }

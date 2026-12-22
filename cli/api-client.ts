@@ -88,6 +88,8 @@ export const CONNECT_HINT = 'Check that the backend runs at this address and tha
 export const REQUEST_TIMEOUT_MS = 60_000;
 /** How long a LISH creation may stay silent: it scans and hashes all of its data before it answers. */
 export const CREATE_TIMEOUT_MS = 3_600_000;
+/** How long stopping a creation may take: the server only marks it as cancelled. */
+export const STOP_TIMEOUT_MS = 5_000;
 /** The longest delay a timer takes; a longer one fires at once. */
 export const MAX_TIMEOUT_MS = 2_147_483_647;
 
@@ -104,6 +106,13 @@ export function parseTimeoutMs(value: string | undefined): number {
 	const timeoutMs = value !== undefined && /^[1-9][0-9]*$/.test(value) ? Number(value) : NaN;
 	if (!(timeoutMs <= MAX_TIMEOUT_MS)) throw new Error(INVALID_TIMEOUT);
 	return timeoutMs;
+}
+
+/** What a failed request says: its message, with the detail the server gave unless the message holds it already. */
+export function failureText(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error);
+	const detail = (error as { detail?: unknown } | null)?.detail;
+	return typeof detail === 'string' && detail !== '' && !message.includes(detail) ? `${message}: ${detail}` : message;
 }
 
 /** Requests that report progress while they run, and the event that carries it. */
@@ -178,7 +187,8 @@ function usableTimeout(timeoutMs: number | undefined): number | undefined {
  * WebSocket client of the backend API for the command-line tools.
  *
  * Nothing waits without a limit: connecting and every request end in an error when the server
- * stays silent. A timed-out request is only given up on locally — the server is not told to stop.
+ * stays silent. A timed-out request is only given up on locally, except for a creation, which the
+ * server is asked to stop.
  */
 export class APIClient {
 	private readonly url: string;
@@ -317,7 +327,8 @@ export class APIClient {
 			this.pending.delete(id);
 			// A creation that reported for an hour and then fell silent did not go "without an answer" for its limit.
 			const missed = request.progressEvent ? 'neither an answer nor progress' : 'no answer';
-			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got ${missed} for ${request.timeoutMs} ms; the server may still be working on it (--timeout-ms sets the limit)`));
+			const after = request.progressEvent ? 'the server was asked to stop it' : 'the server may still be working on it';
+			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got ${missed} for ${request.timeoutMs} ms; ${after} (--timeout-ms sets the limit)`));
 		}, request.timeoutMs);
 	}
 
@@ -363,7 +374,16 @@ export class APIClient {
 	call<T = any>(method: string, params?: Record<string, any>, timeoutMs?: number): Promise<T> {
 		if (!PROGRESS_EVENTS.has(method)) return this.send<T>(method, params, timeoutMs);
 		const generation = this.generation;
-		const run = (): Promise<T> => (this.generation === generation ? this.send<T>(method, params, timeoutMs) : Promise.reject(new Error('Connection closed')));
+		const run = async (): Promise<T> => {
+			if (this.generation !== generation) throw new Error('Connection closed');
+			try {
+				return await this.send<T>(method, params, timeoutMs);
+			} catch (error) {
+				// Left running, it would report progress that the limit of the next creation takes for its own.
+				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) await this.stopCreation(timeoutMs).catch(() => {});
+				throw error;
+			}
+		};
 		const turn = this.creationTurn ? this.creationTurn.then(run) : run();
 		const ended: Promise<void> = turn.then(
 			() => {},
@@ -374,6 +394,11 @@ export class APIClient {
 			if (this.creationTurn === ended) this.creationTurn = undefined;
 		});
 		return turn;
+	}
+
+	/** Ask the server to stop the creation of this client; waits no longer than the creation itself was allowed to be silent. */
+	stopCreation(timeoutMs?: number): Promise<unknown> {
+		return this.send('lishs.stopCreate', undefined, Math.min(STOP_TIMEOUT_MS, usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? STOP_TIMEOUT_MS));
 	}
 
 	private async send<T>(method: string, params: Record<string, any> | undefined, timeoutMs: number | undefined): Promise<T> {

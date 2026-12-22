@@ -1,6 +1,6 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
-import { APIClient, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
-import { refuse, valueOf } from './arguments.ts';
+import { APIClient, failureText, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
+import { refuse, refuseUnknown, valueOf } from './arguments.ts';
 import { clean } from './output.ts';
 
 /** How long an interrupted run waits for the backend to confirm that it stopped the creation. */
@@ -42,7 +42,7 @@ function showHelp(program: string): void {
 	console.log('  --threads <number>      Number of worker threads (optional, default: 0 = auto detect by CPU cores)');
 	console.log('  --url <url>             Backend WebSocket URL (default: ' + DEFAULT_API_URL + '); reads LISH_TOKEN');
 	console.log('  --timeout-ms <ms>       Give up when the backend has sent neither progress nor the result for this long');
-	console.log('                          (default: ' + CREATE_TIMEOUT_MS + '). The backend is not told to stop and may still finish.');
+	console.log('                          (default: ' + CREATE_TIMEOUT_MS + '). The backend is then asked to stop.');
 	console.log('  --add-to-sharing        Have the backend keep the LISH and share it (default: false)');
 	console.log('  --sign                  Sign the manifest with the backend node identity (default: false)');
 	console.log('                          The signature publicly links the LISH to the node Peer ID');
@@ -71,17 +71,18 @@ function showHelp(program: string): void {
 
 function parseArgs(args: string[]): IArgs {
 	const parsed: IArgs = {};
-	const argMap: Record<string, keyof IArgs> = {
-		'--input': 'input',
-		'--output': 'output',
-		'--name': 'name',
-		'--chunk': 'chunk',
-		'--algo': 'algo',
-		'--description': 'description',
-		'--threads': 'threads',
-		'--url': 'url',
-	};
-	const options = new Set([...Object.keys(argMap), '--add-to-sharing', '--sign', '--minify-json', '--compress', '--compress-gzip', '--compression', '--timeout-ms', '--help', '-h']);
+	// A map: "constructor" is a name every plain object answers to.
+	const argMap = new Map<string, keyof IArgs>([
+		['--input', 'input'],
+		['--output', 'output'],
+		['--name', 'name'],
+		['--chunk', 'chunk'],
+		['--algo', 'algo'],
+		['--description', 'description'],
+		['--threads', 'threads'],
+		['--url', 'url'],
+	]);
+	const options = new Set([...argMap.keys(), '--add-to-sharing', '--sign', '--minify-json', '--compress', '--compress-gzip', '--compression', '--timeout-ms', '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		if (arg === '--help' || arg === '-h') continue;
@@ -120,8 +121,8 @@ function parseArgs(args: string[]): IArgs {
 			parsed.compressionAlgorithm = value as CompressionAlgorithm;
 			continue;
 		}
-		const key = argMap[arg];
-		if (!key) refuse('Unknown option ' + arg);
+		const key = argMap.get(arg);
+		if (!key) refuseUnknown(arg);
 		const value = valueOf(args, i++, options);
 		if (key === 'chunk') parsed.chunk = chunkBytes(value);
 		else if (key === 'threads') parsed.threads = threadCount(value);
@@ -272,17 +273,22 @@ async function makeLISH(args: IArgs): Promise<void> {
 
 	// Ctrl+C: leaving alone would not stop the creation, the backend goes on hashing for a client
 	// that is gone. It is asked to stop, and the creation then ends with an error of its own.
+	/** Progress is written over one line; what comes next starts on its own. */
+	const endProgressLine = (): void => {
+		if (lastProgress) process.stdout.write('\n');
+		lastProgress = '';
+	};
 	let interrupted = false;
 	let ended = false;
 	let stopDeadline: ReturnType<typeof setTimeout> | undefined;
 	const onInterrupt = (): void => {
 		interrupted = true;
-		if (lastProgress) process.stdout.write('\n');
-		lastProgress = '';
+		endProgressLine();
 		console.error('Interrupted; asking the backend to stop the creation. Ctrl+C again leaves at once.');
 		const unconfirmed = (): void => {
 			// Closing the connection after the creation ended fails the stop call too.
 			if (ended) return;
+			endProgressLine();
 			console.error(STOP_UNCONFIRMED);
 			process.exit(INTERRUPTED_EXIT_CODE);
 		};
@@ -315,13 +321,12 @@ async function makeLISH(args: IArgs): Promise<void> {
 		console.log('\x1b[32mLISH created successfully!\x1b[0m');
 	} catch (error: any) {
 		// Only this answer of the backend says that the stop worked; any other end is the failure it says it is.
+		endProgressLine();
 		if (interrupted && error?.code === ErrorCodes.LISH_CREATE_CANCELLED) {
 			console.error('LISH creation cancelled.');
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
-		if (lastProgress) process.stdout.write('\n');
-		const about = typeof error?.detail === 'string' && error.detail !== '' ? ': ' + error.detail : '';
-		console.error('\x1b[31mError creating LISH:\x1b[0m ' + clean((error.message || error) + about));
+		console.error('\x1b[31mError creating LISH:\x1b[0m ' + clean(failureText(error)));
 		process.exit(1);
 	} finally {
 		ended = true;

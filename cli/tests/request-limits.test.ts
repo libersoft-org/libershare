@@ -331,8 +331,8 @@ it('cli: keeps the progress of an import while another one ends', async () => {
 	await cli.waitFor('Connected!');
 	cli.send(`datasets.import ${input}`);
 	cli.send(`datasets.import ${join(fixture, 'short.txt')}`);
-	await cli.waitFor('Import complete. LISH ID: item-short.txt');
 	await cli.waitFor('Import complete. LISH ID: item-payload.txt');
+	await cli.waitFor('Import complete. LISH ID: item-short.txt');
 	cli.send('quit');
 	expect(await cli.exit()).toBe(0);
 	expect(cli.output()).not.toContain('REQUEST_TIMEOUT');
@@ -392,7 +392,7 @@ it('makelish: gives up on a creation the server never answers, without calling i
 	expect(code).toBe(1);
 	expect(output).toContain('REQUEST_TIMEOUT');
 	expect(output).toContain('lishs.create got neither an answer nor progress for 500 ms');
-	expect(output).toContain('may still be working on it');
+	expect(output).toContain('the server was asked to stop it');
 	expect(output).toContain('--timeout-ms');
 	expect(output).not.toContain('LISH created successfully');
 	expect(sent('lishs.create').length).toBe(1);
@@ -624,3 +624,89 @@ it('makelish: fails with a plain message on a message it cannot read', async () 
 	expect(output).not.toContain('SyntaxError');
 	expect(output).not.toContain('LISH created successfully');
 }, 30_000);
+
+it('cli: runs imports in the order they were typed and says which path an ID belongs to', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'events.subscribe') return void setTimeout(() => answer(ws, request, true), 100);
+		if (request.method === 'lishs.create') answer(ws, request, { lishID: `id-of-${basename(String(request.params['dataPath']))}` });
+	};
+	const cli = start(CLI, ['--url', url]);
+	cli.send(['one', 'two', 'three'].map(name => `datasets.import ${join(fixture, name)}`).join('\n'));
+	expect(await cli.exit()).toBe(0);
+	expect(sent('lishs.create').map(request => basename(String(request.params['dataPath'])))).toEqual(['one', 'two', 'three']);
+	expect(cli.output()).toContain(`LISH ID: id-of-two (${join(fixture, 'two')})`);
+}, 30_000);
+
+it('cli: sends a path as typed to a server with another disk, and the reason of a failure is shown', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'fs.info') return answer(ws, request, { ...FS_INFO, localFilesystem: false });
+		if (request.method === 'lishs.create') return void ws.send(JSON.stringify({ id: request.id, error: 'INTERNAL_ERROR', errorDetail: 'ENOENT: no such file' }));
+		answer(ws, request, true);
+	};
+	const cli = start(CLI, ['--url', url]);
+	cli.send('datasets.import /srv/data\ndatasets.import data/set');
+	expect(await cli.exit()).toBe(0);
+	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(['/srv/data', 'data/set']);
+	expect(cli.output()).toContain('Error: INTERNAL_ERROR: ENOENT: no such file');
+}, 30_000);
+
+it('has the server stop a creation that timed out before the next one is sent', async () => {
+	const order: string[] = [];
+	onRequest = (ws, request) => {
+		order.push(request.method);
+		if (request.method !== 'lishs.create') answer(ws, request, true);
+	};
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '300']);
+	cli.send(`datasets.import ${input}\ndatasets.import ${input}`);
+	expect(await cli.exit()).toBe(0);
+	expect(order.filter(method => method.startsWith('lishs.'))).toEqual(['lishs.create', 'lishs.stopCreate', 'lishs.create', 'lishs.stopCreate']);
+	expect(cli.output()).toContain('the server was asked to stop it');
+}, 30_000);
+
+it.skipIf(process.platform === 'win32')(
+	'cli: has the server stop the import it is left in',
+	async () => {
+		onRequest = (ws, request) => {
+			if (request.method !== 'lishs.create') answer(ws, request, true);
+		};
+		const cli = start(CLI, ['--url', url]);
+		cli.send(`datasets.import ${input}\ndatasets.import ${join(fixture, 'second')}`);
+		for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+		cli.interrupt();
+		expect(await cli.exit()).toBe(130);
+		expect(sent('lishs.stopCreate').length).toBe(1);
+		expect(sent('lishs.create').length).toBe(1);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
+	'makelish: ends the line of progress before it says that the creation was cancelled',
+	async () => {
+		let creation: { ws: TestSocket; request: TestRequest } | undefined;
+		const progress = (ws: TestSocket): unknown =>
+			ws.send(
+				JSON.stringify({
+					event: 'lishs.create:progress',
+					data: [
+						{ type: 'file-start', path: 'payload.txt', size: 12, chunks: 12 },
+						{ type: 'chunk', path: 'payload.txt', current: 1, total: 12 },
+					],
+				})
+			);
+		onRequest = (ws, request) => {
+			if (request.method === 'lishs.create') {
+				creation = { ws, request };
+				return void progress(ws);
+			}
+			answer(ws, request, true);
+			if (request.method !== 'lishs.stopCreate' || !creation) return;
+			progress(ws);
+			ws.send(JSON.stringify({ id: creation.request.id, error: 'LISH_CREATE_CANCELLED' }));
+		};
+		const { code, output } = await interruptedMakelish();
+		expect(output).toContain('\nLISH creation cancelled.');
+		expect(code).toBe(130);
+	},
+	30_000
+);

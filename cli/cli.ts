@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { APIClient, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
-import { refuse, valueOf } from './arguments';
+import { APIClient, failureText, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS } from './api-client';
+import { refuseUnknown, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError } from '@shared';
 import { describeEnabled, describeMutation, unverifiedReason } from './describe';
@@ -9,6 +9,8 @@ import { clean, json } from './output';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
 const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
+/** What a shell reports for a program ended by Ctrl+C. */
+const INTERRUPTED_EXIT_CODE = 130;
 
 /** Print one line of what a command gave. The names, paths and messages in it were written by others: what would steer the terminal is written out. */
 function say(text: string): void {
@@ -88,12 +90,12 @@ Options:
   -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
       --timeout-ms <ms>  Give up on a command the server has not answered for this long
                          (default: ${REQUEST_TIMEOUT_MS}; for datasets.import ${CREATE_TIMEOUT_MS} since its last
-                         progress). The server is not told to stop, so check what it did before
-                         repeating the command.
+                         progress). The server is asked to stop an import and nothing else, so
+                         check what it did before repeating another command.
   -h, --help             Show this help message
 ${HELP}`);
 			process.exit(0);
-		} else refuse('Unknown option ' + args[i]);
+		} else refuseUnknown(args[i]!);
 	}
 }
 
@@ -129,6 +131,10 @@ async function main(): Promise<void> {
 
 	/** Imports that have not ended yet. Commands overlap, so the progress subscription is shared between them. */
 	let importsRunning = 0;
+	let progressSubscribed: Promise<unknown> | undefined;
+	/** Ends when the import typed last has ended: they run in the order they were typed. */
+	let importTail: Promise<unknown> = Promise.resolve();
+	let leaving = false;
 
 	/**
 	 * Create a LISH from a path and have the server keep and share it; without that the server
@@ -136,14 +142,30 @@ async function main(): Promise<void> {
 	 * counts from the server's last sign of life, as it does in makelish; none of it is shown.
 	 */
 	async function importDataset(dataPath: string): Promise<string> {
-		try {
-			if (importsRunning++ === 0) await api.subscribe(CREATE_PROGRESS_EVENT);
-			return (await api.lishs.create(dataPath, undefined, true)).lishID;
-		} finally {
-			// Not awaited: the import has ended either way, and a silent server would hold the command for one more limit.
-			if (--importsRunning === 0) void api.unsubscribe(CREATE_PROGRESS_EVENT).catch(() => {});
-		}
+		await (progressSubscribed ??= api.subscribe(CREATE_PROGRESS_EVENT));
+		if (leaving) throw new Error('Not imported: the console is being left');
+		return (await api.lishs.create(dataPath, undefined, true)).lishID;
 	}
+
+	/**
+	 * The path to import as the server is to read it. One that this machine would complete, with its
+	 * drive, its home or its working directory, goes as typed to a server that has another disk.
+	 */
+	async function serverPath(typed: string): Promise<string> {
+		const resolved = resolvePath(typed);
+		if (resolved === typed) return typed;
+		const info = await api.fs.info().catch(() => undefined);
+		return info?.localFilesystem === false ? typed : resolved;
+	}
+
+	/** Leave at once. An import still running would be finished and shared for somebody who has just left it, so the server is asked to stop it. */
+	async function leaveNow(): Promise<void> {
+		if (leaving) process.exit(INTERRUPTED_EXIT_CODE);
+		leaving = true;
+		if (importsRunning > 0) await client.stopCreation().catch(() => console.error('The server did not confirm the stop and may still import and share the data.'));
+		process.exit(INTERRUPTED_EXIT_CODE);
+	}
+	process.on('SIGINT', () => void leaveNow());
 
 	const rl = readline.createInterface({
 		input: process.stdin,
@@ -372,9 +394,22 @@ async function main(): Promise<void> {
 						say('Usage: datasets.import <path>');
 						break;
 					}
-					const resolvedArg = resolvePath(arg);
-					say(`Importing: ${resolvedArg}`);
-					say(`✓ Import complete. LISH ID: ${await importDataset(resolvedArg)}`);
+					importsRunning++;
+					const turn = importTail.then(async () => {
+						const path = await serverPath(arg);
+						say(`Importing: ${path}`);
+						say(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
+					});
+					importTail = turn.catch(() => {});
+					try {
+						await turn;
+					} finally {
+						if (--importsRunning === 0) {
+							progressSubscribed = undefined;
+							// Not awaited: the import has ended either way, and a silent server would hold the command for one more limit.
+							void api.unsubscribe(CREATE_PROGRESS_EVENT).catch(() => {});
+						}
+					}
 					break;
 				}
 
@@ -476,7 +511,7 @@ async function main(): Promise<void> {
 					say(`Unknown command: ${command}. Type "help" for commands.`);
 			}
 		} catch (error: any) {
-			say(`✗ Error: ${error.message}`);
+			say(`✗ Error: ${failureText(error)}`);
 		}
 	}
 
@@ -488,7 +523,7 @@ async function main(): Promise<void> {
 
 	rl.on('close', async () => {
 		// Every command has a limit, so this wait ends. A quick answer needs no notice.
-		const notice = setTimeout(() => console.error(`Waiting for ${running.size} running command${running.size === 1 ? '' : 's'}; press Ctrl+C to leave now.`), 1_000);
+		const notice = setTimeout(() => console.error(`Waiting for ${running.size} running command${running.size === 1 ? '' : 's'}; press Ctrl+C to ${importsRunning > 0 ? 'stop the import and ' : ''}leave now.`), 1_000);
 		await Promise.allSettled([...running]);
 		clearTimeout(notice);
 		if (saidQuit) console.log('Bye!');
