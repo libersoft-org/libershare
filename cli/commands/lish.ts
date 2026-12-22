@@ -51,10 +51,15 @@ export function setsOf(list: ILISHListResult): ListSets {
 	return { verifying: list.verifying, pendingVerification: new Set(list.pendingVerification), moving: new Set(list.moving), uploadEnabled: new Set(list.uploadEnabled), downloadEnabled: new Set(list.downloadEnabled) };
 }
 
-/** The LISHs a download runs for. It also runs for one with all its data here, to create a folder or an empty file that is missing. */
+/** Whether a transfer is a download that runs or is about to. */
+export function isRunningDownload({ type }: Pick<ActiveTransfer, 'type'>): boolean {
+	return type === 'downloading' || type === 'allocating' || type === 'starting';
+}
+
+/** The LISHs a download runs for. It also runs for one with all its data here, while the backend looks whether its files are still there and creates a folder or an empty file that is missing. */
 export async function runningDownloads(api: API): Promise<Set<string>> {
 	const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
-	return new Set(transfers.filter(transfer => transfer.type === 'downloading' || transfer.type === 'allocating').map(transfer => transfer.lishID));
+	return new Set(transfers.filter(isRunningDownload).map(transfer => transfer.lishID));
 }
 
 /** Why the backend starts nothing for a LISH at the moment, or nothing when it is free. */

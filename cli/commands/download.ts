@@ -1,12 +1,12 @@
 import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
-import { busyWith, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, mustSucceed, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
 	lishID: string;
-	type: 'downloading' | 'allocating' | 'uploading' | 'upload-disabled' | 'upload-enabled' | 'download-enabled';
+	type: 'downloading' | 'allocating' | 'starting' | 'uploading' | 'upload-disabled' | 'upload-enabled' | 'download-enabled';
 	peers: number;
 	bytesPerSecond: number;
 }
@@ -454,8 +454,9 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				if (response?.success !== true) {
 					const busy = busyWith(lish.id, sets);
 					if (busy) throw new Error(busy);
-					if (reason) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
 				}
+				// It clears an old error when it starts, so one that is there comes from this start.
+				if (reason && !running) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
 				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
 				if (response?.success !== true && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
@@ -470,7 +471,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 /** What the backend is doing about the download of a LISH, or about its data once they are all here. */
 function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTransfer | undefined): string {
 	const finishing = !isComplete(lish) ? undefined : sets.moving.has(lish.id) ? 'moving' : sets.verifying === lish.id ? 'verifying' : isChecked(lish.id, sets) ? 'waiting to verify' : undefined;
-	const activity = finishing ?? (transfer?.type === 'allocating' || transfer?.type === 'downloading' ? transfer.type : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
+	const activity = finishing ?? (transfer ? transfer.type : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
 	return lish.errorCode ? `error ${lish.errorCode}, ${activity}` : activity;
 }
 
@@ -478,12 +479,12 @@ const listDownloads: Command = {
 	name: 'list',
 	summary: 'List the downloads that have not ended, and what each is doing',
 	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
-	notes: ['"downloading" is a download that runs, also while no peer has the data. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
+	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
 		const list = await api.lishs.list();
-		const running = new Map(transfers.filter(transfer => transfer.type === 'allocating' || transfer.type === 'downloading').map(transfer => [transfer.lishID, transfer]));
+		const running = new Map(transfers.filter(isRunningDownload).map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
 		const state = { running: new Set(running.keys()), items: list.items, sets };
 		const rows = list.items.filter(lish => !isComplete(lish) || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));

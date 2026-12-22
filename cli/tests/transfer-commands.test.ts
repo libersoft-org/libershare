@@ -130,7 +130,16 @@ it('download start --watch --json reports kept data that were found whole as com
 });
 
 it('download pause and resume ask the backend for the LISH the name stands for', async () => {
-	server.answer({ 'lishs.list': LIST, 'transfer.disableDownload': { success: true }, 'transfer.enableDownload': { success: true } });
+	let items: object[] = LIST.items;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items }),
+		'transfer.disableDownload': { success: true },
+		// A start clears the error of the one before it.
+		'transfer.enableDownload': () => {
+			items = LIST.items.map(lish => ({ ...lish, errorCode: undefined, errorDetail: undefined }));
+			return { success: true };
+		},
+	});
 	const paused = await server.run('download', 'pause', 'bbbb2');
 	const resumed = await server.run('download', 'resume', BROKEN.id);
 	expect(server.sent('transfer.disableDownload')[0]!.params).toEqual({ lishID: ARCHIVE.id });
@@ -1089,6 +1098,7 @@ for (const [state, list, transfers] of [
 	['verifying', { verifying: FILM.id }, []],
 	['waiting to verify', { pendingVerification: [FILM.id] }, []],
 	['allocating', {}, [{ lishID: FILM.id, type: 'allocating', peers: 0, bytesPerSecond: 0 }]],
+	['starting', {}, [{ lishID: FILM.id, type: 'starting', peers: 0, bytesPerSecond: 0 }]],
 ] as const) {
 	it(`download list shows a LISH with all its data whose download has not ended (${state})`, async () => {
 		server.answer({ 'lishs.list': { ...LIST, items: [FILM], downloadEnabled: [FILM.id], ...list }, 'transfer.getActiveTransfers': transfers as never });
@@ -1115,6 +1125,37 @@ it('a download that runs without being on, as one started in the console, is lis
 		expect(out.trim()).toBe('Archive (bbbb2222): complete');
 		expect(code).toBe(0);
 	}
+});
+
+it('download watch waits for a resume that is still looking for the files of a complete LISH', async () => {
+	let failed = false;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [failed ? { ...FILM, verifiedChunks: 0, errorCode: 'IO_NOT_FOUND' } : FILM], downloadEnabled: failed ? [] : [FILM.id] }),
+		'transfer.getActiveTransfers': () => (failed ? [] : [{ lishID: FILM.id, type: 'starting', peers: 0, bytesPerSecond: 0 }]),
+	});
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || failed) return;
+		setTimeout(() => {
+			failed = true;
+			server.emit('transfer.download:error', { lishID: FILM.id, error: 'IO_NOT_FOUND' });
+		}, 300);
+	});
+	const { code, out } = await server.run('download', 'watch', FILM.id);
+	expect(out.trim()).toBe('Film (aaaa1111): error IO_NOT_FOUND');
+	expect(code).toBe(1);
+});
+
+it('download resume fails when the download it started has already ended with an error', async () => {
+	let resumed = false;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [resumed ? { ...FILM, errorCode: 'DIRECTORY_ACCESS_DENIED' } : FILM] }),
+		'transfer.enableDownload': () => ({ success: (resumed = true) }),
+	});
+	const { code, out, err } = await server.run('download', 'resume', FILM.id);
+	expect(err).toContain('did not resume the download');
+	expect(err).toContain('DIRECTORY_ACCESS_DENIED');
+	expect(out).toBe('');
+	expect(code).toBe(1);
 });
 
 it('download watch tells the check after a file was gone from the progress of the download', async () => {
