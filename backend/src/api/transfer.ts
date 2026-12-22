@@ -800,6 +800,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (isBusy(p.lishID)) return { success: false };
 		if (isUnproven?.(p.lishID)) {
 			// What lies there may be the user's own: the verification decides where to download.
+			dataServer.clearError(p.lishID);
 			markDownloadEnabled(p.lishID);
 			triggerVerification?.(p.lishID);
 			broadcast?.('transfer.download:enabled', { lishID: p.lishID });

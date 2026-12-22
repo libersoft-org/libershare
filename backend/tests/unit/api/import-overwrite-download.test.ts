@@ -399,6 +399,91 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	/** Import whole data again to download, pause during the check and let the check end. */
+	const pausedDuringCheck = async (lish: ILISH): Promise<string> => {
+		const file = join(base, lish.id, 'a.bin');
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		await writeFile(file, PAYLOAD);
+		await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(transfer.disableDownload({ lishID: lish.id })).toEqual({ success: true });
+		await until(() => !isBusy(lish.id));
+		await Bun.sleep(50);
+		expect(dataServer.getMissingChunks(lish.id as never)).toEqual([]);
+		return file;
+	};
+
+	for (const [how, mine] of [
+		['another size', Buffer.alloc(2048, 1)],
+		['the same size', Buffer.alloc(1024, 1)],
+	] as const) {
+		it(`leaves a file the user changed to ${how} during a pause that began while it was checked`, async () => {
+			const id = 'changed-paused';
+			const file = await pausedDuringCheck(manifest(id));
+			await writeFile(file, mine);
+			expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+			await until(() => dataServer.get(id as never)?.directory === join(temp, id));
+			expect(await readFile(file)).toEqual(mine);
+		});
+	}
+
+	it('leaves a file the user made during such a pause in the place of a missing empty one', async () => {
+		const lish = manifest('filled');
+		lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+		await pausedDuringCheck(lish);
+		const file = join(base, 'filled', 'empty.txt');
+		await writeFile(file, 'mine');
+		expect(await transfer.enableDownload({ lishID: 'filled' })).toEqual({ success: true });
+		await until(() => dataServer.get('filled' as never)?.directory === join(temp, 'filled'));
+		expect(await readFile(file, 'utf8')).toBe('mine');
+	});
+
+	it('goes on in place after such a pause when nothing was changed', async () => {
+		await pausedDuringCheck(manifest('untouched'));
+		expect(handlers.isUnproven('untouched')).toBe(true);
+		expect(await transfer.enableDownload({ lishID: 'untouched' })).toEqual({ success: true });
+		await until(() => !handlers.isUnproven('untouched'));
+		expect(dataServer.get('untouched' as never)?.directory).toBe(join(base, 'untouched'));
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('lists the item as unverified until the empty file it lacks is there, and ends with an error when it cannot be created', async () => {
+		const lish = manifest('refused');
+		lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy('refused'));
+		await writeFile(join(base, 'refused', 'a.bin'), PAYLOAD);
+		const held = Promise.withResolvers<void>();
+		let asked = false;
+		const prepare = SafeDataset.prototype.prepare;
+		const reserve = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+			if (args[1]?.reserve !== true) return prepare.apply(this, args);
+			asked = true;
+			await held.promise;
+			throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+		});
+		events.length = 0;
+		try {
+			await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			await until(() => asked);
+			expect(handlers.list().pendingVerification).toEqual(['refused']);
+			expect(events).not.toContain('transfer.download:enabled');
+			held.resolve();
+			await until(() => events.includes('transfer.download:error'));
+		} finally {
+			held.resolve();
+			reserve.mockRestore();
+		}
+		expect(events).not.toContain('transfer.download:enabled');
+		expect(handlers.list().pendingVerification).toEqual([]);
+		expect(dataServer.listSummaries().find(item => item.id === 'refused')?.errorCode).toBe('DIRECTORY_ACCESS_DENIED');
+		// Allowed again, the user turns the download on.
+		expect(await transfer.enableDownload({ lishID: 'refused' })).toEqual({ success: true });
+		await until(() => existsSync(join(base, 'refused', 'empty.txt')) && !handlers.isUnproven('refused'));
+		expect(dataServer.listSummaries().find(item => item.id === 'refused')?.errorCode).toBeUndefined();
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
 	it('moves whole data after a network restart interrupted their check', async () => {
 		await mkdir(join(temp, 'restarted'));
 		await writeFile(join(temp, 'restarted', 'a.bin'), PAYLOAD);

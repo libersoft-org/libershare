@@ -15,7 +15,7 @@ import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
-import { storedDatasetFilesPresent } from '../lish/stored-dataset.ts';
+import { storedDatasetFilesPresent, storedDatasetStructurePresent } from '../lish/stored-dataset.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -233,7 +233,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return {
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
-			pendingVerification: [...verificationQueue],
+			// One whose data are still being looked at on the disk has not ended for whoever waits for it.
+			pendingVerification: [...new Set([...verificationQueue, ...settling.keys()])],
 			moving: [...movingLISHs],
 			uploadEnabled: [...getEnabledUploads()],
 			downloadEnabled: [...getDownloadEnabledLishs()],
@@ -815,13 +816,29 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Go on with the download of a LISH whose verification reached its end. */
 	async function settleVerified(lishID: string): Promise<void> {
 		if (isUnproven(lishID)) {
+			// The user can change the data for as long as the download is off. They stay held, and turning it on asks for another verification.
+			if (!getDownloadEnabledLishs().has(lishID)) return;
 			const verification = {};
 			settling.set(lishID, verification);
-			const whole = await isWhole(lishID);
-			// Reading the disk took a while. What this verification found holds only while no later one was asked for, even one that has ended since.
-			if (settling.get(lishID) !== verification) return;
+			// Reading the disk takes a while. What this verification found holds only while no later one was asked for, even one that has ended since.
+			const isLast = (): boolean => settling.get(lishID) === verification;
+			let whole = await isWhole(lishID);
+			let failure: { error: unknown } | undefined;
+			if (whole && isLast()) {
+				try {
+					await createStructure(lishID, isLast);
+					whole = await isWhole(lishID);
+				} catch (error) {
+					failure = { error };
+				}
+			}
+			if (!isLast()) return;
 			settling.delete(lishID);
-			if (getBusyReason(lishID) || !isUnproven(lishID)) return;
+			// A list read meanwhile showed the item as waiting for its verification.
+			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
+			// While changes are paused nothing is decided: resumeMutations() has the item verified again.
+			if (mutationAdmission.isClosed || getBusyReason(lishID) || !goesAside(lishID)) return;
+			if (failure) return failDownload(lishID, failure.error);
 			if (!whole) return downloadAside(lishID);
 			dataServer.clearUnproven(lishID);
 		}
@@ -829,7 +846,36 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		restartDownloadIfEnabled(lishID);
 	}
 
-	/** Whether the content of every file is on the disk. A download writes over none of them then: it only creates the folders and the empty files that are missing. */
+	/**
+	 * Create the folders and the empty files that whole data lack, without touching what is there. Done
+	 * before the data are released, so that no download has a reason to write among them afterwards.
+	 */
+	async function createStructure(lishID: string, isLast: () => boolean): Promise<void> {
+		await runMutation(() =>
+			withLISHOwnership(lishID, async () => {
+				const lish = dataServer.get(lishID);
+				if (!lish || !isLast() || (await storedDatasetStructurePresent(dataServer, lish))) return;
+				const dataset = await openDataset(storedRoot(lish));
+				try {
+					await dataset.prepare(lish, { reserve: true });
+				} finally {
+					await dataset.close();
+				}
+			})
+		);
+	}
+
+	/** Turn the download of a LISH off with the reason it cannot go on. */
+	async function failDownload(lishID: string, error: unknown): Promise<void> {
+		const { code: cause, message } = error as NodeJS.ErrnoException;
+		const code = error instanceof CodedError ? error.code : cause === 'EACCES' || cause === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.DOWNLOAD_ERROR;
+		const detail = error instanceof CodedError ? error.detail : message;
+		dataServer.setError(lishID, code, detail);
+		await forceDisableDownload(lishID);
+		broadcast('transfer.download:error', { lishID, error: code, errorDetail: detail });
+	}
+
+	/** Whether the content of every file is on the disk. Folders and missing empty files have none. */
 	async function isWhole(lishID: string): Promise<boolean> {
 		const lish = dataServer.get(lishID);
 		if (!lish || dataServer.getMissingChunks(lishID).length > 0) return false;
@@ -875,11 +921,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					broadcast('lishs:add', dataServer.getDetail(lishID));
 					enqueueVerification(lishID);
 				} catch (error) {
-					const code = error instanceof CodedError ? error.code : ErrorCodes.DOWNLOAD_ERROR;
-					const detail = error instanceof CodedError ? error.detail : (error as Error).message;
-					dataServer.setError(lishID, code, detail);
-					await forceDisableDownload(lishID);
-					broadcast('transfer.download:error', { lishID, error: code, errorDetail: detail });
+					await failDownload(lishID, error);
 				}
 			})
 		).catch(error => console.error(`[Verify] ${lishID.slice(0, 8)}: downloading aside failed`, error));
