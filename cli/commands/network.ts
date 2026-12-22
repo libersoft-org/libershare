@@ -74,13 +74,14 @@ async function addUnknown(api: API, path: string, join: boolean): Promise<{ resp
 		const added = await api.lishnets.addDetailed(config);
 		if (!added.value) {
 			taken.push(network);
+			items.push({ networkID: network.networkID, stored: false, applied: false, transitioned: false, value: null });
 			continue;
 		}
 		value.push(config);
 		if ('legacy' in added) legacy = true;
 		else items.push({ networkID: network.networkID, stored: true, applied: added.applied, transitioned: added.transitioned, value: null });
 	}
-	return { response: legacy ? { legacy, value } : { stored: true, applied: items.every(item => item.applied), transitioned: items.some(item => item.transitioned), value, items }, taken };
+	return { response: legacy ? { legacy, value } : { stored: items.every(item => item.stored), applied: items.every(item => item.applied), transitioned: items.some(item => item.transitioned), value, items }, taken };
 }
 
 const named = (network: { name: string; networkID: string }): string => `${network.name} (${network.networkID})`;

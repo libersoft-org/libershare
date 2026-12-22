@@ -213,6 +213,10 @@ it('network import leaves alone a network that another client adds at the same m
 	expect(err).toContain(`Not imported, as the node has just been told of it by someone else: Lab (${networkID})`);
 	expect(err).toContain('--overwrite');
 	expect(code).toBe(1);
+	server.answer({ 'lishnets.infoAll': [], 'lishnets.parseFromFile': [OFFERED], 'lishnets.add': { ...ADDED, stored: false, applied: false, value: false } });
+	const none = await server.run('network', 'import', 'lab.lishnet', '--json');
+	expect(JSON.parse(none.out)).toEqual({ stored: false, applied: false, transitioned: false, value: [], items: [{ networkID, stored: false, applied: false, transitioned: false, value: null }] });
+	expect(none.code).toBe(1);
 });
 
 it('network import says which added network the running node did not join', async () => {
