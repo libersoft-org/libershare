@@ -7,14 +7,19 @@ import { productRelease } from '../../shared/src/updates.ts';
 import { packageNames } from '../../app/scripts/package-output.ts';
 import { env, run, sha, stamp, testFeed, version, output } from './version.ts';
 
+/** SHA-256 in hex. */
 export const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
+/** Read a JSON file. */
 export const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+/** Write a JSON file that must not exist yet. */
 export const save = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
+/** One published file and its expected content. */
 export interface Asset {
 	name: string;
 	size: number;
 	sha256: string;
 }
+/** Identity of a build: everything that must be equal in all jobs of one release. */
 export interface Origin {
 	tag: string;
 	sha: string;
@@ -25,11 +30,13 @@ export interface Origin {
 	keyHash: string;
 	base: string;
 }
+/** Every file of a release together with the build it came from. */
 export interface Inventory {
 	origin: Origin;
 	assets: Asset[];
 }
 
+/** File names of a version by build job, updater target and signing. */
 export function matrix(v: string, updater = true) {
 	version('v' + v);
 	const prefix = productName + '_' + v + '_';
@@ -69,6 +76,7 @@ function fileHash(file: string, algorithm: string): Buffer {
 	}
 }
 
+/** Measure exactly the named files. Any other file in the directory is an error. */
 export function assets(dir: string, names: string[]): Asset[] {
 	assert.deepEqual(readdirSync(dir).sort(), [...names].sort(), 'Unexpected or missing files');
 	return [...names].sort().map(name => {
@@ -89,6 +97,7 @@ function positive(value: string): number {
 	return n;
 }
 
+/** Read the identity of this build from the workflow environment. */
 export function origin(): Origin {
 	const mode = env('LISH_UPDATE_MODE');
 	assert(['off', 'test', 'release'].includes(mode));
@@ -110,6 +119,7 @@ export function origin(): Origin {
 	};
 }
 
+/** Copy the packages of one job and store a receipt that binds them to this build. */
 export function record(dir: string, dest: string, job: string, id: Origin): void {
 	const v = version(id.tag);
 	const names = matrix(v, id.mode !== 'off').packages.get(job);
@@ -125,6 +135,7 @@ export function record(dir: string, dest: string, job: string, id: Origin): void
 	});
 }
 
+/** Join the packages of all jobs after checking each receipt against this build. */
 export function assemble(input: string, dest: string, id: Origin): void {
 	assert(id.mode !== 'off');
 	const v = version(id.tag);
@@ -145,8 +156,10 @@ export function assemble(input: string, dest: string, id: Origin): void {
 	assert.equal(seen.size, packages.size, 'Incomplete build');
 }
 
-// Tauri uses Minisign's ED (prehashed Ed25519) signatures. The second signature
-// covers the exact trusted comment, including both file name and app version.
+/**
+ * Tauri uses Minisign's ED (prehashed Ed25519) signatures. The second signature
+ * covers the exact trusted comment, including both file name and app version.
+ */
 export function verifySignature(file: string, signature: string, publicKey: string, name: string, v: string): void {
 	const decode = (s: string) => Buffer.from(s, 'base64');
 	const lines = (s: string) => decode(s).toString('utf8').trimEnd().split(/\r?\n/);
@@ -169,6 +182,7 @@ export function verifySignature(file: string, signature: string, publicKey: stri
 	assert(verify(null, fileHash(file, 'blake2b512'), k, signatureBytes), 'Invalid package signature');
 }
 
+/** Verify all signatures, then write the update manifest and the checksums. */
 export function compose(dir: string, id: Origin, publicKey: string, published: string): Inventory {
 	const v = version(id.tag);
 	const { targets, signed, complete } = matrix(v);

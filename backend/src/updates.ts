@@ -9,6 +9,7 @@ const feed = productGithub + '/releases/latest/download/latest.json';
 
 type FetchMetadata = (url: string, init: RequestInit) => Promise<Response>;
 
+/** Read the version of the newest release from its update manifest. */
 export async function fetchVersion(signal: AbortSignal, request: FetchMetadata = fetch): Promise<string> {
 	const response = await request(feed, { signal, credentials: 'omit', headers: { Accept: 'application/json' } });
 	const reader = response.body?.getReader();
@@ -40,6 +41,7 @@ interface Options {
 	request?: FetchMetadata;
 }
 
+/** Checks once a day for a new release and tells connected clients. The last result survives a restart. */
 export class UpdateChecks {
 	private readonly file: string;
 	private readonly now: () => number;

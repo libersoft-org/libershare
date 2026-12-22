@@ -6,6 +6,7 @@ const params = { events: [event] };
 const statusTimeout = 5000;
 const checkTimeout = 20000; // The server can spend up to 15 seconds fetching the manifest.
 
+/** Check a status that came from another version of the program. Throws when it is malformed. */
 export function readUpdateStatus(value: UpdateStatus): UpdateStatus {
 	if (!value || !isReleaseVersion(value.serverVersion) || (value.latestVersion !== null && !isReleaseVersion(value.latestVersion)) || !Number.isSafeInteger(value.revision) || value.revision < 0 || !['disabled', 'unknown', 'checking', 'ok', 'error'].includes(value.state) || typeof value.available !== 'boolean' || typeof value.enabled !== 'boolean' || (value.checkedAt !== null && (typeof value.checkedAt !== 'string' || !Number.isFinite(Date.parse(value.checkedAt))))) throw new Error('Invalid update status');
 	return value;
@@ -20,6 +21,7 @@ export function updateTargets(status: UpdateStatus, clientVersion: string | null
 	return targets;
 }
 
+/** Ask the server to check now, regardless of its automatic checks. */
 export async function checkForUpdates(api: Pick<IRpcClient, 'call'>, timeoutMs?: number): Promise<UpdateStatus> {
 	return readUpdateStatus(await api.call<UpdateStatus>('system.updateCheck', {}, Math.min(timeoutMs ?? checkTimeout, checkTimeout)));
 }

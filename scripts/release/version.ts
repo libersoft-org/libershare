@@ -4,23 +4,28 @@ import { join } from 'node:path';
 import { isNewerVersion, isReleaseVersion } from '../../shared/src/updates.ts';
 import { productGithub } from '../../shared/src/product.ts';
 
+/** Repository that publishes the releases, as owner/name. */
 export const repo = productGithub.replace('https://github.com/', '');
+/** Read a required environment variable. */
 export function env(name: string): string {
 	const value = process.env[name];
 	assert(value, 'Missing ' + name);
 	return value;
 }
 
+/** Version of a release tag, without its leading v. */
 export function version(tag: string): string {
 	assert(tag.startsWith('v') && isReleaseVersion(tag.slice(1)), 'Expected vX.Y.Z in the installer range');
 	return tag.slice(1);
 }
 
+/** Require a full Git object ID. */
 export function sha(value: string): string {
 	assert(/^[a-f0-9]{40}$/.test(value) && !/^0+$/.test(value), 'Expected a full object ID');
 	return value;
 }
 
+/** Run a command and return its trimmed output. Throws when it fails. */
 export function run(cmd: string[], cwd = process.cwd()): string {
 	const proc = Bun.spawnSync(cmd, { cwd, stdout: 'pipe', stderr: 'pipe' });
 	assert.equal(proc.exitCode, 0, cmd.slice(0, 2).join(' ') + ' failed: ' + proc.stderr.toString().slice(0, 400));
@@ -28,6 +33,7 @@ export function run(cmd: string[], cwd = process.cwd()): string {
 }
 
 type Package = { name: string; version: string; source?: string };
+/** Write the version and commit of a release into a clean checkout. */
 export function stamp(root: string, tag: string, commit: string): void {
 	const next = version(tag);
 	sha(commit);
@@ -72,6 +78,7 @@ interface Run {
 	run_attempt: number;
 }
 
+/** Require that the latest CI run of a commit on main passed. */
 export function requireCI(runs: Run[], workflow: number, commit: string): Run {
 	const matches = runs.filter(r => r.repository?.full_name === repo && r.head_repository?.full_name === repo && r.workflow_id === workflow && r.path === '.github/workflows/ci.yml' && r.event === 'push' && r.head_branch === 'main' && r.head_sha === commit);
 	const latest = matches.sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
@@ -79,14 +86,17 @@ export function requireCI(runs: Run[], workflow: number, commit: string): Run {
 	return latest;
 }
 
+/** Call the GitHub API of the release repository. */
 export function api(path: string, ...args: string[]): any {
 	return JSON.parse(run(['gh', 'api', 'repos/' + repo + '/' + path, ...args]));
 }
 
+/** Read all pages of a GitHub API list. */
 export function pages(path: string): any[] {
 	return api(path + (path.includes('?') ? '&' : '?') + 'per_page=100', '--paginate', '--slurp').flat();
 }
 
+/** Require a commit that is on main and passed its CI. */
 export function checkMain(commit: string): void {
 	sha(commit);
 	run(['git', 'merge-base', '--is-ancestor', commit, 'origin/main']);
@@ -99,6 +109,7 @@ export function checkMain(commit: string): void {
 	console.log(message);
 }
 
+/** Require a tag that still points at the commit, here and on GitHub. Returns the tag object ID. */
 export function checkTag(tag: string, commit: string, original?: string, cwd?: string): string {
 	version(tag);
 	const ref = 'refs/tags/' + tag;
@@ -111,6 +122,7 @@ export function checkTag(tag: string, commit: string, original?: string, cwd?: s
 	return oid;
 }
 
+/** The fields of a GitHub release that identify it. */
 export type Release = {
 	id: number;
 	tag_name: string;
@@ -119,6 +131,7 @@ export type Release = {
 	prerelease: boolean;
 };
 
+/** Refuse a version that is not newer than every stable release. */
 export function checkOrder(tag: string, releases: Release[], existing?: number): void {
 	const next = version(tag);
 	if (!releases.some(r => !r.draft && !r.prerelease)) {
@@ -133,6 +146,7 @@ export function checkOrder(tag: string, releases: Release[], existing?: number):
 	}
 }
 
+/** All checks that must hold before each step that changes the release. */
 export function preflight(existing?: number): {
 	oid: string;
 	releases: Release[];
@@ -153,11 +167,13 @@ export function preflight(existing?: number): {
 	return { oid, releases };
 }
 
+/** Set an output of the workflow step. */
 export function output(name: string, value: string): void {
 	assert(!/[\r\n]/.test(value));
 	appendFileSync(env('GITHUB_OUTPUT'), name + '=' + value + '\n');
 }
 
+/** Refuse a test key that equals the production key. */
 export function separateKeys(test: string, production: string | undefined): void {
 	const keyBytes = (value: string) => {
 		const key = Buffer.from(Buffer.from(value, 'base64').toString('utf8').trim().split(/\r?\n/)[1] ?? '', 'base64');
@@ -168,6 +184,7 @@ export function separateKeys(test: string, production: string | undefined): void
 	if (production) assert(!a.equals(keyBytes(production)), 'Use a separate test key');
 }
 
+/** Address of the test update manifest, which must not be the public one. */
 export function testFeed(): string {
 	const url = new URL(env('TEST_FEED'));
 	assert(url.protocol === 'https:' && url.pathname.endsWith('/latest.json') && !url.search && !url.hash && !url.username && !url.password && url.hostname !== 'github.com', 'Expected a separate HTTPS test feed');

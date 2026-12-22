@@ -10,13 +10,14 @@ function markerPosition(data: Buffer): number {
 	return at + unknown.length - 3;
 }
 
-// Patch an independent copy. The unmodified input also feeds pacman and portable ZIPs.
+/** Mark a copy of the binary with its package format. The unmodified input also feeds pacman and portable ZIPs. */
 export function label(data: Buffer, format: Format): Buffer {
 	const copy = Buffer.from(data);
 	copy.write(markers[format], markerPosition(data), 'ascii');
 	return copy;
 }
 
+/** Check that a packaged binary carries the mark of its format, so the updater downloads the same kind. */
 export function verifyType(original: Buffer, packaged: Buffer, format: Format | 'portable'): void {
 	// Rust can also embed all five string constants in bundle_type(). Check the original slot.
 	const pos = markerPosition(original);
@@ -24,6 +25,7 @@ export function verifyType(original: Buffer, packaged: Buffer, format: Format | 
 	if (packaged.toString('ascii', pos, pos + 3) !== expected) throw Error(`Expected ${expected} in packaged binary`);
 }
 
+/** Check the CPU type in the ELF or PE header. */
 export function checkArch(data: Buffer, os: string, arch: string): void {
 	if (!['x86_64', 'aarch64'].includes(arch)) throw Error(`Unexpected CPU: ${arch}`);
 	if (os === 'linux') {

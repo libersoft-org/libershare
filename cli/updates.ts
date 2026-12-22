@@ -13,6 +13,7 @@ function notices(status: UpdateStatus): string[] {
 	});
 }
 
+/** Report new versions on stderr during an interactive session, each one once. Scripts and pipes get nothing. */
 export function startUpdateNotices(api: IRpcClient, requestTimeoutMs?: number): () => void {
 	if (process.stdin.isTTY !== true || process.stdout.isTTY !== true || process.stderr.isTTY !== true) return () => {};
 	const seen = new Set<string>();
@@ -33,6 +34,7 @@ export function startUpdateNotices(api: IRpcClient, requestTimeoutMs?: number): 
 	return () => stop(false);
 }
 
+/** Print the installed versions and the result of a fresh check. */
 export async function printUpdateStatus(api: IRpcClient, requestTimeoutMs?: number): Promise<void> {
 	console.log('CLI version:', productVersion);
 	try {

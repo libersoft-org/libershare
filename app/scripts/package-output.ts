@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 type Product = { name: string; version: string };
 const app = resolve(import.meta.dir, '..');
 
+/** Refuse to build with mismatched versions, a changed update mode or a release without its signing identity. */
 export function checkInputs(os: string, version: string, manifest: string, lock: string, env: NodeJS.ProcessEnv): void {
 	const mode = env['LISH_UPDATE_MODE'] || '';
 	if (!['', 'off', 'notify', 'test', 'release'].includes(mode)) throw Error('Invalid LISH_UPDATE_MODE');
@@ -18,6 +19,7 @@ export function checkInputs(os: string, version: string, manifest: string, lock:
 	}
 }
 
+/** Published file names of one target by package format. */
 export function packageNames({ name, version }: Product, os: string, arch: string): Record<string, string> {
 	const base = `${name}_${version}_${os}_${arch}`;
 	const zip = base + '.zip';
@@ -40,6 +42,7 @@ function checkFile(path: string): void {
 	if (!stat.isFile() || !stat.size) throw Error('Missing or empty package: ' + path);
 }
 
+/** Move a package made by the Tauri bundler to the staging directory under its published name. */
 export function collectNative(dir: string, stage: string, product: Product, os: string, arch: string, format: string): void {
 	const cpu = arch === 'x86_64' ? 'x64' : os === 'windows' ? 'arm64' : arch;
 	const base = `${product.name}_${product.version}_${cpu}`;
@@ -53,7 +56,7 @@ export function collectNative(dir: string, stage: string, product: Product, os: 
 	renameSync(join(source, files[0]), join(stage, name));
 }
 
-// Each target builds in its own empty directory. Publish it to the shared output only once all formats pass.
+/** Each target builds in its own empty directory. Publish it to the shared output only once all formats pass. */
 export function finish(stage: string, output: string, names: Record<string, string>, formats: string[], results: string): void {
 	const lines = results.trim().split(/\r?\n/);
 	if (!formats.length || new Set(formats).size !== formats.length || lines.shift() !== 'EXPECTED ' + formats.join(' ')) throw Error('Unexpected format list');

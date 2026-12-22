@@ -5,6 +5,7 @@ import { api, env, output, pages, preflight, repo, sha, version, type Release } 
 import { assets, hash, json, matrix, origin, type Asset, type Inventory } from './assets.ts';
 
 type Remote = { id: number; name: string; size: number; state: string };
+/** Names still to upload. Throws when the draft holds anything unexpected. */
 export function remaining(want: Asset[], remote: Remote[]): string[] {
 	const missing = new Map(want.map(a => [a.name, a]));
 	for (const item of remote) {
@@ -15,6 +16,7 @@ export function remaining(want: Asset[], remote: Remote[]): string[] {
 	return [...missing.keys()];
 }
 
+/** Find the release of this build and make sure nobody replaced it. */
 export function matchRelease(releases: Release[], id: number, inventory: Inventory): Release {
 	const matches = releases.filter(r => r.tag_name === inventory.origin.tag);
 	assert.equal(matches.length, 1);
@@ -56,6 +58,7 @@ function local(): Inventory {
 	return inventory;
 }
 
+/** Check that a public download has the expected size and content. */
 export async function verifyDownload(response: Response, expected: Asset): Promise<void> {
 	assert(response.status === 200 && response.body, 'Public download failed for ' + expected.name);
 	const stream = response.body.getReader();
@@ -78,6 +81,7 @@ export async function verifyDownload(response: Response, expected: Asset): Promi
 
 type Approval = { state: string; comment?: string; environments: { name: string }[] };
 
+/** Require a review comment that names exactly the verified draft and digest. */
 export function requireApproval(reviews: Approval[], expected: string): void {
 	assert(
 		reviews.some(r => r.state === 'approved' && r.comment?.trim() === expected && r.environments.some(e => e.name === 'release-approval')),
