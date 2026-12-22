@@ -14,7 +14,7 @@ import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot 
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
-import { withLISHOwnership, withLISHsOwnership } from '../lish/lish-ownership.ts';
+import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -555,7 +555,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Several are owned together: another import could otherwise store a later one after the check below.
 		const importAll = (each: ImportManifestOptions): Promise<ImportLISHResponse> =>
 			lishs.length > 1
-				? withLISHsOwnership(
+				? withLISHOwnership(
 						lishs.map(({ id }) => id),
 						() => importInTurn(each)
 					)
