@@ -369,7 +369,14 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 		if updates.policy.as_ref().and_then(|p| p.target.as_ref()).is_none() {
 			return Err("UPDATE_UNAVAILABLE".into());
 		}
-		let offer = inner.consume(&offer_id, Instant::now())?;
+		let offer = match inner.consume(&offer_id, Instant::now()) {
+			Ok(offer) => offer,
+			Err(error) => {
+				// An expired offer is gone now, so the window must stop showing it.
+				Updates::publish(&app, &mut inner);
+				return Err(error);
+			}
+		};
 		inner.download = Some(abort.clone());
 		inner.status.state = "downloading";
 		inner.status.received = 0;
