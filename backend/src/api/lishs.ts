@@ -749,7 +749,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const movingLISHs = new Set<string>();
 	const moveRecoveryTokens = new Map<string, object>();
 
+	/** Verified items whose files are looked for on the disk, each with a token of its verification. Whatever asks for another verification takes the item out. */
+	const settling = new Map<string, object>();
+
 	function enqueueVerification(lishID: string): void {
+		settling.delete(lishID);
 		if (currentVerification?.lishID === lishID) return;
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
@@ -813,8 +817,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Go on with the download of a LISH whose verification reached its end. */
 	async function settleVerified(lishID: string): Promise<void> {
 		if (isUnproven(lishID)) {
+			const verification = {};
+			settling.set(lishID, verification);
 			const whole = await isWhole(lishID);
-			// Reading the disk took a while: another verification settles the item, or another item is there.
+			// Reading the disk took a while. What this verification found holds only while no later one was asked for, even one that has ended since.
+			if (settling.get(lishID) !== verification) return;
+			settling.delete(lishID);
 			if (getBusyReason(lishID) || !isUnproven(lishID)) return;
 			if (!whole) return downloadAside(lishID);
 			dataServer.clearUnproven(lishID);
@@ -890,7 +898,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	function resumePendingVerifications(): void {
-		for (const lishID of dataServer.getVerifyPendingLishs()) {
+		// One that ended may have been cut off before it settled where to download.
+		for (const lishID of new Set([...dataServer.getVerifyPendingLishs(), ...dataServer.getUnprovenDownloads()])) {
 			console.log(`[Verify] ${lishID.slice(0, 8)}: resuming verification interrupted before restart`);
 			startVerification(lishID);
 		}
@@ -1013,6 +1022,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {
+		settling.delete(lishID);
 		const runs = [...activeVerificationRuns].filter(run => run.lishID === lishID);
 		for (const run of runs) run.ac.abort();
 		const index = verificationQueue.indexOf(lishID);

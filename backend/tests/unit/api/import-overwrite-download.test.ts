@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { clearBusy, isBusy } from '../../../src/api/busy.ts';
@@ -186,6 +187,16 @@ describe('overwrite import that downloads', () => {
 		await until(() => dataServer.get('just-checked' as never)?.directory === join(temp, 'just-checked'));
 	});
 
+	it('goes on aside after a restart that came as the check ended', async () => {
+		await changedByUser('cut-off');
+		await handlers.stopVerifyAll();
+		dataServer.setVerifyPending('cut-off' as never, false);
+		clearBusy('cut-off');
+		start();
+		handlers.resumePendingVerifications();
+		await until(() => dataServer.get('cut-off' as never)?.directory === join(temp, 'cut-off'));
+	});
+
 	it('stays paused, with the data where they are, when the pause comes while the directory aside is made', async () => {
 		const mine = await changedByUser('paused-aside');
 		const get = settings.get.bind(settings);
@@ -334,6 +345,47 @@ describe('overwrite import that downloads', () => {
 		await Bun.sleep(100);
 		expect(events.filter(event => event === 'transfer.download:complete' || event.startsWith('lishs:finalize'))).toEqual([]);
 	});
+
+	for (const [how, again] of [
+		['adding it again', (id: string) => handlers.importManifest(manifest(id), base, { ...download, overwrite: true })],
+		['a verification the user asked for', (id: string) => handlers.verify({ lishID: id })],
+	] as const) {
+		it(`holds a file the user changed when an earlier verification settles after ${how}`, async () => {
+			const id = 'overtaken';
+			await handlers.importManifest(manifest(id), base, share);
+			await until(() => !isBusy(id));
+			await writeFile(join(base, id, 'a.bin'), PAYLOAD);
+			await handlers.importManifest(manifest(id), base, { ...download, overwrite: true });
+			let release!: () => void;
+			const held = new Promise<void>(resolve => (release = resolve));
+			const statFile = SafeDataset.prototype.statFile;
+			let looks = 0;
+			// The first look at the files after the verification waits, as on a slow disk.
+			const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path: string) {
+				const info = await statFile.call(this, path);
+				if (looks++ === 0) await held;
+				return info;
+			});
+			try {
+				await until(() => looks === 1);
+				transfer.disableDownload({ lishID: id });
+				const mine = Buffer.alloc(1024, 1);
+				await writeFile(join(base, id, 'a.bin'), mine);
+				await again(id);
+				transfer.disableDownload({ lishID: id });
+				await until(() => !isBusy(id));
+				release();
+				await Bun.sleep(50);
+				expect(handlers.isUnproven(id)).toBe(true);
+				expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+				await until(() => dataServer.get(id as never)?.directory === join(temp, id));
+				expect(await readFile(join(base, id, 'a.bin'))).toEqual(mine);
+			} finally {
+				release();
+				look.mockRestore();
+			}
+		});
+	}
 
 	it('moves whole data after a network restart interrupted their check', async () => {
 		await mkdir(join(temp, 'restarted'));
