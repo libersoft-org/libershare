@@ -307,8 +307,9 @@ describe('overwrite import that downloads', () => {
 		await handlers.importManifest(manifest('linked'), base, share);
 		await writeFile(join(base, 'linked', 'a.bin'), Buffer.alloc(1024));
 		await link(join(base, 'linked', 'a.bin'), join(base, 'second-name.bin'));
-		const again = await handlers.importManifest(manifest('linked'), base, { ...download, overwrite: true });
-		expect(again.directory).toBe(join(temp, 'linked'));
+		await handlers.importManifest(manifest('linked'), base, { ...download, overwrite: true });
+		await until(() => dataServer.get('linked' as never)?.directory === join(temp, 'linked'));
+		expect(await readFile(join(base, 'second-name.bin'))).toEqual(Buffer.alloc(1024));
 	});
 
 	it('starts again in the temporary directory the settings name now', async () => {
@@ -727,6 +728,18 @@ describe('overwrite import that downloads', () => {
 		await handlers.verify({ lishID: lish.id });
 		await until(() => !isBusy(lish.id) && dataServer.isKept(lish.id as never));
 		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('keeps data with a second name in place when their LISH is added again to be downloaded', async () => {
+		const lish = three('two-names-again');
+		const dir = await keptWhole(lish);
+		await link(join(dir, 'b.bin'), join(base, 'another-name.bin'));
+		await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		await until(() => !isBusy(lish.id) && dataServer.isKept(lish.id as never));
+		const { directory, finalDirectory } = dataServer.get(lish.id as never)!;
+		expect([directory, finalDirectory]).toEqual([dir, undefined]);
+		expect(dataServer.listSummaries().find(item => item.id === lish.id)?.errorCode).toBeUndefined();
 		expect(readdirSync(temp)).toEqual([]);
 	});
 

@@ -442,7 +442,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
 		try {
-			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading });
+			// Data of the user are only read until their check ends; what differs from them is then downloaded aside.
+			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading && !opts.unproven });
 		} finally {
 			await dataset.close();
 		}
@@ -589,13 +590,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		try {
 			const dataset = await openDataset(root);
 			try {
-				await dataset.prepare(lish, { reserve: false, writable: true });
+				await dataset.prepare(lish, { reserve: false, writable: !inPlace });
 				if (inPlace) for (const file of lish.files ?? []) if (((await dataset.statFile(file.path))?.size ?? 0) !== file.size) return undefined;
 			} finally {
 				await dataset.close();
 			}
 		} catch {
-			// Gone, out of reach, or not to be written to: the import goes on without it.
+			// Gone, out of reach, or a temporary one not to be written to: the import goes on without it.
 			return undefined;
 		}
 		return root;
