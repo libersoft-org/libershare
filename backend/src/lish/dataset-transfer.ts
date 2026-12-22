@@ -348,7 +348,16 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			if (!current || current.size !== version.size || current.modified !== version.modified || current.changed !== version.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 		}
 		await target.assertPathBinding();
-		assertCurrent?.();
+		try {
+			assertCurrent?.();
+		} catch (error) {
+			// Nothing failed: each linked file that still has its name in the source can lose the new one.
+			for (const path of linkedPaths) {
+				const identity = (await source.statFile(path))?.identity;
+				if (identity && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity) linkedPaths.delete(path);
+			}
+			throw error;
+		}
 		commitStarted = true;
 		commit();
 		committed = true;
