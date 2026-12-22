@@ -9,6 +9,16 @@ export function refuse(message: string): never {
 }
 
 /**
+ * Refuse a word that is no option of the program. What follows `=`, or a word that is not written as
+ * an option, may be an address with its token or the token itself, so neither is repeated.
+ */
+export function refuseUnknown(word: string): never {
+	if (!word.startsWith('-')) refuse('An argument that belongs to no option');
+	const [name] = word.split('=', 1);
+	refuse('Unknown option ' + name + (name === word ? '' : '; an option and its value are written as two words'));
+}
+
+/**
  * The value of the option at `index`: the argument after it. An option of the program standing
  * there means that the value was left out, so it is not taken for one.
  */

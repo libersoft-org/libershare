@@ -120,3 +120,25 @@ it.each([
 	expect(err).not.toContain('Nothing would be kept');
 	expect(out).toContain('Connecting to');
 });
+
+it.each([
+	['cli, --url=', CLI, ['--url=ws://127.0.0.1:1/?token=SECRET']],
+	['cli, the address alone', CLI, ['ws://127.0.0.1:1/?token=SECRET']],
+	['cli, --token=', CLI, ['--token=SECRET']],
+	['makelish, --url=', MAKELISH, ['--input', 'data', '--add-to-sharing', '--url=ws://127.0.0.1:1/?token=SECRET']],
+])('%s: refuses it without repeating the token', async (_case, entry, args) => {
+	const { code, out, err } = await run(entry, ...args);
+	expect(err).toContain('Error: ');
+	expect(out + err).not.toContain('SECRET');
+	expect(code).toBe(1);
+});
+
+it.each([
+	['makelish', MAKELISH, ['--input', 'data', '--add-to-sharing', 'constructor', 'x']],
+	['makenet', MAKENET, ['--name', 'My', 'constructor', 'kit', '--bootstrap', PEER]],
+])('%s: takes no inherited name for an option', async (_program, entry, args) => {
+	const { code, out, err } = await run(entry, ...args);
+	expect(err).toContain('An argument that belongs to no option');
+	expect(out).not.toContain('created successfully');
+	expect(code).toBe(1);
+});
