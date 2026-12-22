@@ -87,7 +87,7 @@ function startDesktop(): () => void {
 	let closed = false;
 	let unlisten: (() => void) | undefined;
 	let unsubscribe: (() => void) | undefined;
-	let confirming = false;
+	let confirmation = 0;
 
 	// Listen before requesting the initial snapshot, even when the new backend cannot start.
 	async function start(): Promise<void> {
@@ -106,22 +106,31 @@ function startDesktop(): () => void {
 
 	const recovery = derived([desktopUpdate, connected], ([status, online]) => (online ? status?.recovery : null));
 	const unsubscribeRecovery = recovery.subscribe(state => {
-		if (state !== 'pending' && state !== 'failed') return;
-		const session = connection;
-		void api
-			.call<{ serverVersion: string }>('system.updateStatus', {}, 5000)
-			.then(async ({ serverVersion }) => {
-				if (closed || session !== connection || !isReleaseVersion(serverVersion)) return;
-				matchedBackend.set(serverVersion === productVersion);
-				if (get(desktopUpdate)?.recovery === 'pending' && !confirming) {
-					confirming = true;
-					await invoke('app_update_confirm', { serverVersion }).finally(() => (confirming = false));
-				}
-			})
-			.catch(() => checkingError.set(true));
+		const current = ++confirmation;
+		if (state === 'pending' || state === 'failed') void confirm(() => current === confirmation);
 	});
+
+	// A server busy with its first start can miss one request, so ask until it answers.
+	async function confirm(wanted: () => boolean): Promise<void> {
+		while (wanted()) {
+			try {
+				const { serverVersion } = await api.call<{ serverVersion: string }>('system.updateStatus', {}, 5000);
+				if (!wanted()) return;
+				if (!isReleaseVersion(serverVersion)) throw new Error('Invalid server version');
+				matchedBackend.set(serverVersion === productVersion);
+				// The app decides whether the answer still counts, also after its deadline.
+				await invoke('app_update_confirm', { serverVersion });
+				return;
+			} catch {
+				if (!wanted()) return;
+				checkingError.set(true);
+				await new Promise(resolve => setTimeout(resolve, 2000));
+			}
+		}
+	}
 	return () => {
 		closed = true;
+		confirmation++;
 		unlisten?.();
 		unsubscribe?.();
 		unsubscribeRecovery();
@@ -199,8 +208,10 @@ export async function installUpdate(offerId: string): Promise<void> {
 	installing.set(true);
 	try {
 		await invoke('app_update_install', { offerId });
-	} catch {
-		installError.set(true);
+	} catch (error) {
+		// An offer lasts one day. Get a fresh one for the user to confirm instead of reporting a failure.
+		if (error === 'UPDATE_EXPIRED') await checkNow();
+		if (error !== 'UPDATE_EXPIRED' || get(checkingError) || get(desktopUpdate)?.state === 'error') installError.set(true);
 	} finally {
 		installing.set(false);
 	}

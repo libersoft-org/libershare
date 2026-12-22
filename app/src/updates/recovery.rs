@@ -104,14 +104,13 @@ impl Updates {
 		Self::publish(app, inner);
 	}
 
-	fn observe(app: &AppHandle, inner: &mut Inner) -> Option<bool> {
-		let startup = inner.startup.as_mut()?;
-		let state = app.state::<BackendBridge>().update_readiness();
-		if !startup.waiting(Instant::now(), state) {
+	fn observe(app: &AppHandle, inner: &mut Inner) -> bool {
+		let Some(startup) = inner.startup.as_mut() else { return false };
+		let waiting = startup.waiting(Instant::now(), app.state::<BackendBridge>().update_readiness());
+		if !waiting {
 			Self::fail_startup(app, inner);
-			return None;
 		}
-		Some(state == Ok((true, true)))
+		waiting
 	}
 
 	pub fn monitor(&self, app: &AppHandle, started: Instant) {
@@ -123,7 +122,7 @@ impl Updates {
 		tauri::async_runtime::spawn(async move {
 			let updates = app.state::<Updates>();
 			loop {
-				if Self::observe(&app, &mut updates.inner.lock().unwrap()).is_none() {
+				if !Self::observe(&app, &mut updates.inner.lock().unwrap()) {
 					break;
 				}
 				tokio::time::sleep(Duration::from_millis(100)).await;
@@ -133,18 +132,32 @@ impl Updates {
 
 	pub fn confirm(&self, app: &AppHandle, server: &str) -> Result<Status, String> {
 		let mut inner = self.inner.lock().unwrap();
-		if inner.status.recovery != Some("pending") {
+		if !inner.unconfirmed() {
 			return Ok(inner.status.clone());
 		}
-		if Self::observe(app, &mut inner) != Some(true) {
+		if !app.try_state::<BackendBridge>().is_some_and(|b| b.update_readiness() == Ok((true, true))) {
 			return Err("UPDATE_UNAVAILABLE".into());
 		}
-		inner.startup = None;
-		let current = app.package_info().version.to_string();
-		let result = complete(&self.dir, &current, server, inner.status.expected_version.as_deref());
-		inner.status.recovery = Some(if result.is_ok() { "success" } else { "failed" });
-		inner.status.error = result.err();
+		inner.confirm(&self.dir, &app.package_info().version.to_string(), server);
 		Ok(Self::publish(app, &mut inner))
+	}
+}
+
+impl Inner {
+	// A deadline only decides when to offer help. A slow start may still end well and confirm the update.
+	fn unconfirmed(&self) -> bool {
+		self.status.expected_version.is_some() && match self.status.recovery {
+			Some("pending") => true,
+			Some("failed") => self.status.error == Some(Failure::Backend),
+			_ => false,
+		}
+	}
+
+	fn confirm(&mut self, dir: &Path, current: &str, server: &str) {
+		self.startup = None;
+		let result = complete(dir, current, server, self.status.expected_version.as_deref());
+		self.status.recovery = Some(if result.is_ok() { "success" } else { "failed" });
+		self.status.error = result.err();
 	}
 }
 
@@ -194,6 +207,31 @@ mod tests {
 		record(dir, "1.10.0").unwrap();
 		assert_eq!(complete(dir, "1.9.9", "1.9.9", expected), Err(Failure::Install));
 		assert!(!dir.join(ATTEMPT).exists());
+	}
+
+	#[test]
+	fn a_start_slower_than_its_deadline_can_still_confirm_the_update() {
+		let tmp = tempfile::tempdir().unwrap();
+		let dir = tmp.path();
+		record(dir, "1.10.0").unwrap();
+		let mut inner = Inner::default();
+		inner.status.mode = "install";
+		read(dir, &mut inner.status);
+		inner.status.recovery = Some("failed");
+		inner.status.error = Some(Failure::Backend);
+		assert!(inner.occupied(true));
+		inner.confirm(dir, "1.10.0", "1.9.9");
+		assert_eq!(inner.status.recovery, Some("failed"));
+		assert!(inner.unconfirmed());
+		inner.confirm(dir, "1.10.0", "1.10.0");
+		assert_eq!(inner.status.recovery, Some("success"));
+		assert_eq!(inner.status.error, None);
+		assert!(!inner.occupied(true) && !inner.unconfirmed());
+		assert!(!dir.join(ATTEMPT).exists());
+		// A refused installer has already been reported and must not be judged again.
+		inner.status.recovery = Some("failed");
+		inner.status.error = Some(Failure::Install);
+		assert!(!inner.unconfirmed());
 	}
 
 	#[test]
