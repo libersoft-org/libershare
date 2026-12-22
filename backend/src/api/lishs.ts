@@ -541,12 +541,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/**
 	 * Whether a LISH added again without a download finds data of the user in its directory: those
-	 * protected so far, or those that its download has kept away from, as it moves nothing over them.
+	 * protected so far, or any in a directory the item did not have until now. Nothing is known about
+	 * the latter, even when they once were its own, as the user may have changed them since.
 	 */
 	async function isOfUser(existing: IStoredLISH, lish: ILISH, root: DatasetRoot): Promise<boolean> {
 		const directory = datasetRootPath(root);
 		if (existing.directory && (await isSameDirectory(existing.directory, directory))) return dataServer.isUnproven(lish.id) || dataServer.isKept(lish.id);
-		return existing.finalDirectory !== undefined && (await isSameDirectory(existing.finalDirectory, directory)) && (await holdsDatasetFiles(root, lish));
+		return holdsDatasetFiles(root, lish);
 	}
 
 	/** Where downloads are kept until they are whole. */
@@ -1214,10 +1215,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			assertOwner();
 			setBusy(p.lishID, 'moving');
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: true });
-			const commit = (): void => {
+			const commit = (found = false): void => {
 				assertOwner();
-				// Whole data are where the user wants them now, and no longer on the way to where their download would have put them.
-				dataServer.relocateDataset(p.lishID, root, p.moveData === true && !isMetadataOnly(lish) && dataServer.getMissingChunks(p.lishID).length === 0);
+				// Whole data, and those found there, are where the user wants them now, and no longer on the way to where their download would have put them.
+				dataServer.relocateDataset(p.lishID, root, found || (p.moveData === true && !isMetadataOnly(lish) && dataServer.getMissingChunks(p.lishID).length === 0));
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
@@ -1230,10 +1231,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				} finally {
 					await target.close();
 				}
-				const empty = !(await holdsDatasetFiles(root, lish));
-				commit();
-				// The data of the user stay where they were.
-				if (empty) dataServer.setDataProtection(p.lishID, 'none');
+				const elsewhere = !lish.directory || !(await isSameDirectory(lish.directory, newDir));
+				const holdsFiles = await holdsDatasetFiles(root, lish);
+				commit(elsewhere && holdsFiles);
+				// The protected data stay where they were. Those found in the new directory may be the user's as well.
+				if (!holdsFiles) dataServer.setDataProtection(p.lishID, 'none');
+				else if (elsewhere) dataServer.setDataProtection(p.lishID, 'unproven');
 			}
 			broadcast('lishs:move', { lishID: p.lishID, directory: newDir });
 		} catch (error) {
