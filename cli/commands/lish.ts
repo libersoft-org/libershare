@@ -168,11 +168,19 @@ export interface Added extends ImportLISHResponse {
 	sharing: boolean;
 }
 
-/** The LISHs of a source among those added meanwhile: another client may have been adding its own. */
-async function ofSource(api: API, source: string, isURL: boolean, lishIDs: readonly string[]): Promise<string[]> {
-	if (lishIDs.length <= 1) return [...lishIDs];
+/**
+ * The LISHs of a source among those added meanwhile: another client may have been adding its own.
+ * When the source does not say so any more, as an address that answers once, all of them: one too
+ * many is better than one whose failure nobody hears of.
+ *
+ * @param last the one the backend named, which the source held for certain.
+ */
+async function ofSource(api: API, source: string, isURL: boolean, lishIDs: readonly string[], last: string): Promise<string[]> {
+	const added = [...new Set([...lishIDs, last])];
+	if (added.length === 1) return added;
 	const offered = await (isURL ? api.lishs.parseFromURL(source) : api.lishs.parseFromFile(source)).catch(() => []);
-	return lishIDs.filter(lishID => offered.some(({ id }) => id === lishID));
+	const own = added.filter(lishID => offered.some(({ id }) => id === lishID));
+	return own.includes(last) ? own : added;
 }
 
 /**
@@ -207,8 +215,7 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 		const isURL = /^https?:\/\//i.test(source);
 		const added = isURL ? await api.lishs.importFromURL(source, ...rest) : await api.lishs.importFromFile(source, ...rest);
 		if (!added) throw new Error(`Nothing was added: ${source} holds no LISH`);
-		const own = await ofSource(api, source, isURL, lishIDs);
-		return { ...added, lishIDs: own.includes(added.lishID) ? own : [added.lishID], downloadPath: directory, sharing };
+		return { ...added, lishIDs: await ofSource(api, source, isURL, lishIDs, added.lishID), downloadPath: directory, sharing };
 	} catch (error) {
 		const unverified = unverifiedLISHFromError(error);
 		if (!unverified) throw error;

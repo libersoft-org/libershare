@@ -638,8 +638,25 @@ it('download start follows only the LISHs of its own source when another client 
 			return { lishID: ARCHIVE.id, directory: '/data/temp/Archive' };
 		},
 	});
+	// Nothing tells whose each of them is.
 	const unreadable = await server.run('download', 'start', 'one.lish', '--json');
-	expect(JSON.parse(unreadable.out).lishIDs).toEqual([ARCHIVE.id]);
+	expect(JSON.parse(unreadable.out).lishIDs).toEqual([ARCHIVE.id, FILM.id]);
+});
+
+it('download start --watch hears of the failure of every LISH from an address that answers only once', async () => {
+	server.answer({
+		'settings.list': SETTINGS,
+		'lishs.list': { ...LIST, downloadEnabled: [ARCHIVE.id, BROKEN.id] },
+		'lishs.parseFromURL': new Failure('URL_DOWNLOAD_FAILED', 'HTTP 410'),
+		'lishs.importFromURL': () => {
+			for (const id of [BROKEN.id, ARCHIVE.id]) server.emit('lishs:add', { id });
+			return { lishID: ARCHIVE.id, directory: '/data/temp/Archive' };
+		},
+	});
+	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }], ['transfer.download:error', { lishID: BROKEN.id, error: 'IO_NOT_FOUND' }]);
+	const { code, out } = await server.run('download', 'start', 'https://example.com/once', '--watch');
+	expect(out).toContain('bbbb3333: error IO_NOT_FOUND');
+	expect(code).toBe(1);
 });
 
 it('download watch fails for a LISH that is deleted right after its download is complete', async () => {
