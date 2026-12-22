@@ -1,3 +1,4 @@
+import type { API } from '@shared';
 import { failureText } from '../api-client.ts';
 import type { Command, Group } from '../command.ts';
 
@@ -20,6 +21,16 @@ const list: Command = {
 	},
 };
 
+/** The value of a setting. A setting can hold null; one that is not there comes back as nothing at all. */
+async function read(api: API, path: string): Promise<unknown> {
+	const value = await api.settings.get<unknown>(path);
+	const dot = path.lastIndexOf('.');
+	// The backend also answers for what a list has besides its items, and setting its length would cut it.
+	const inList = value !== undefined && dot > 0 && !/^\d+$/.test(path.slice(dot + 1)) && Array.isArray(await api.settings.get<unknown>(path.slice(0, dot)));
+	if (value === undefined || inList) throw new Error(`No setting ${path}`);
+	return value;
+}
+
 const get: Command = {
 	name: 'get',
 	summary: 'Print one setting, or one group of settings',
@@ -28,10 +39,7 @@ const get: Command = {
 	run: async invocation => {
 		const path = invocation.args[0]!;
 		const { api } = await invocation.connect();
-		const value = await api.settings.get<unknown>(path);
-		// A setting can hold null; one that is not there comes back as nothing at all.
-		if (value === undefined) throw new Error(`No setting ${path}`);
-		invocation.show(value, value => (typeof value === 'string' ? value : JSON.stringify(value, null, 2).split('\n')));
+		invocation.show(await read(api, path), value => (typeof value === 'string' ? value : JSON.stringify(value, null, 2).split('\n')));
 	},
 };
 
@@ -61,8 +69,7 @@ const set: Command = {
 		const value = readValue(invocation.args[1]!);
 		const { api } = await invocation.connect();
 		// The backend stores whatever it is given, under any name.
-		const before = await api.settings.get<unknown>(path);
-		if (before === undefined) throw new Error(`No setting ${path}`);
+		const before = await read(api, path);
 		const kind = kindOf(before);
 		if (kind === 'a group of settings') throw new Error(`${path} is a group of settings; change one of them, such as ${path}.${Object.keys(before as object)[0]}`);
 		if (before !== null && kind !== kindOf(value)) throw new Error(`${path} takes ${kind}, not ${kindOf(value)}`);

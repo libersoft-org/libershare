@@ -80,6 +80,20 @@ it('settings set refuses a name, a kind of value or a group the backend would ta
 	expect(server.sent('settings.set')).toEqual([]);
 });
 
+it('settings take the items of a list, not its length', async () => {
+	keepSettings({ 'network.peers': ['a', 'b'], 'network.peers.0': 'a', 'network.peers.length': 2 });
+	for (const args of [
+		['set', 'network.peers.length', '1'],
+		['get', 'network.peers.length'],
+	]) {
+		const { code, err } = await server.run('settings', ...args);
+		expect(err.trim()).toBe('Error: No setting network.peers.length');
+		expect(code).toBe(1);
+	}
+	expect(server.sent('settings.set')).toEqual([]);
+	expect((await server.run('settings', 'set', 'network.peers.0', 'c')).out.trim()).toBe('network.peers.0 = "c"');
+});
+
 it('settings set prints what the backend stored, also when it could not apply it', async () => {
 	keepSettings({ 'network.maxMessageSize': 5 }, () => 1000);
 	expect((await server.run('settings', 'set', 'network.maxMessageSize', '10')).out.trim()).toBe('network.maxMessageSize = 1000');
@@ -123,7 +137,7 @@ it('settings set reads the value as JSON, and as text when it is not JSON', asyn
 });
 
 it('settings set fails when the backend did not save the value', async () => {
-	server.answer({ 'settings.set': false });
+	server.answer({ 'settings.get': '/data', 'settings.set': false });
 	const { code, err } = await server.run('settings', 'set', 'storage.downloadPath', '/data');
 	expect(err.trim()).toBe('Error: The backend did not save storage.downloadPath');
 	expect(code).toBe(1);
