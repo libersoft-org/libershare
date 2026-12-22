@@ -575,10 +575,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
 			return lastResponse;
 		};
+		const refuseMoving = (): void => {
+			if (opts.overwrite) for (const { id } of lishs) if (dataServer.getDirectory(id) !== undefined) refuseDuringFinalMove(id);
+		};
 		const importBatch = (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
 			// Refused before the first is stored, and registered before the first await: a move that ends
 			// the download of a later one would otherwise start meanwhile and cut the batch in half.
-			if (each.overwrite) for (const { id } of lishs) if (dataServer.getDirectory(id) !== undefined) refuseDuringFinalMove(id);
+			refuseMoving();
 			const run = importAll(each);
 			for (const { id } of lishs) void trackImport(id, run);
 			return run;
@@ -589,6 +592,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// hold something else by the time the answer comes.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		for (const lish of lishs) validateLISHStructure(lish, maxChunkSize);
+		// Here as well, so nobody is asked about a batch that cannot be added anyway.
+		refuseMoving();
 		return admission.admitAll(lishs, opts.acceptUnverified === true, () => importBatch({ ...opts, acceptUnverified: true }));
 	}
 

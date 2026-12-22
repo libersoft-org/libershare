@@ -343,7 +343,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 
 	describe('as one of several in a request', () => {
 		const first: ILISH = { ...manifest, id: 'first', name: 'first' };
-		const batch = (): Promise<unknown> => handlers.importFromJSON({ json: JSON.stringify([first, manifest]), downloadPath: join(base, 'other'), overwrite: true, ...again });
+		const batch = (options: object = again): Promise<unknown> => handlers.importFromJSON({ json: JSON.stringify([first, manifest]), downloadPath: join(base, 'other'), overwrite: true, ...options });
 
 		it('is refused before any other of them is stored', async () => {
 			const { moving, release } = await heldAfterCommit(() => handlers.finalizeDownloadAdmitted('moving'));
@@ -355,6 +355,13 @@ describe('overwrite import of a download that is being moved to its place', () =
 					)
 				).toBe('A dataset move is already running: moving');
 				expect(dataServer.get('first' as never)).toBeNull();
+				// The manifests are not signed; nobody is asked about them for nothing.
+				expect(
+					await batch({ ...again, acceptUnverified: false }).then(
+						() => 'imported',
+						error => error.detail
+					)
+				).toBe('A dataset move is already running: moving');
 			} finally {
 				release();
 				await moving.catch(() => {});
