@@ -153,16 +153,16 @@ it('counts the limit of a creation from its last progress message', async () => 
 		if (request.method !== 'lishs.create') return;
 		let sent = 0;
 		const timer = setInterval(() => {
-			if (++sent < 16) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'chunk' } }));
+			if (++sent < 30) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'chunk' } }));
 			clearInterval(timer);
 			ws.send(JSON.stringify({ id: request.id, result: { lishID: 'test-item' } }));
 		}, 50);
 	};
-	const client = await connected({ requestTimeoutMs: 400 });
+	const client = await connected({ requestTimeoutMs: 1_000 });
 	const started = performance.now();
 	expect(await client.call('lishs.create', { dataPath: 'demo' })).toEqual({ lishID: 'test-item' });
 	// Longer than the limit, so the request lived only because progress kept arriving.
-	expect(performance.now() - started).toBeGreaterThan(600);
+	expect(performance.now() - started).toBeGreaterThan(1_200);
 }, 5_000);
 
 it('sends a creation made while another runs only when that one has ended, and counts its limit from then', async () => {
@@ -175,19 +175,19 @@ it('sends a creation made while another runs only when that one has ended, and c
 		if (name !== 'first') return;
 		let sent = 0;
 		const timer = setInterval(() => {
-			if (++sent < 6) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'chunk' } }));
+			if (++sent < 24) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'chunk' } }));
 			clearInterval(timer);
 			order.push('end first');
 			ws.send(JSON.stringify({ id: request.id, result: { lishID: 'first' } }));
 		}, 50);
 	};
-	const client = await connected({ requestTimeoutMs: 120 });
+	const client = await connected({ requestTimeoutMs: 600 });
 	const first = client.call('lishs.create', { name: 'first' });
 	const second = client.call('lishs.create', { name: 'second' }).catch(error => error);
 	expect(await first).toEqual({ lishID: 'first' });
 	const firstEnded = performance.now();
 	expect((await second).code).toBe('REQUEST_TIMEOUT');
-	expect(performance.now() - firstEnded).toBeLessThan(1_000);
+	expect(performance.now() - firstEnded).toBeLessThan(2_000);
 	expect(order).toEqual(['start first', 'end first', 'start second']);
 }, 5_000);
 
