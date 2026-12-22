@@ -324,10 +324,15 @@ async function makeLISH(args: IArgs): Promise<void> {
 		console.log('');
 		console.log('\x1b[32mLISH created successfully!\x1b[0m');
 	} catch (error: any) {
-		// Only this answer of the backend says that the stop worked; any other end is the failure it says it is.
+		// Only this answer of the backend says that the stop worked; any other answer is the failure it says it is.
 		endProgressLine();
 		if (interrupted && error?.code === ErrorCodes.LISH_CREATE_CANCELLED) {
 			console.error('LISH creation cancelled.');
+			process.exit(INTERRUPTED_EXIT_CODE);
+		}
+		// Without an answer nobody knows whether the stop came in time.
+		if (interrupted && (client.connectionLost || error?.code === ErrorCodes.REQUEST_TIMEOUT)) {
+			console.error(STOP_UNCONFIRMED);
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
 		console.error('\x1b[31mError creating LISH:\x1b[0m ' + shown(failureText(error)));

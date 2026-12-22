@@ -275,6 +275,11 @@ export class APIClient {
 		return this.connecting;
 	}
 
+	/** Whether the connection was lost. What the server made of a request it had not answered by then is not known. */
+	get connectionLost(): boolean {
+		return this.lost !== null;
+	}
+
 	private error(message: string): Error {
 		return new Error(this.redact(message));
 	}

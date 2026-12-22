@@ -428,8 +428,7 @@ async function main(): Promise<void> {
 							say(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
 						} catch (error) {
 							say(`✗ Error: ${failureText(error)}`);
-							const { code, message } = error as { code?: unknown; message?: string };
-							endUnknown ||= leaving && (code === ErrorCodes.REQUEST_TIMEOUT || message === 'Connection closed');
+							endUnknown ||= leaving && (client.connectionLost || (error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT);
 						}
 						if (--importsRunning === 0) {
 							progressSubscribed = undefined;
