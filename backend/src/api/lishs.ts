@@ -545,8 +545,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const { downloadPath } = p;
 		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
 			let lastResponse!: ImportLISHResponse;
-			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
-			return lastResponse && { ...lastResponse, lishIDs: [...new Set(lishs.map(({ id }) => id))] };
+			const lishIDs = new Set<string>();
+			for (const lish of lishs) {
+				lastResponse = await importCommon(lish, downloadPath, each);
+				lishIDs.add(lish.id);
+			}
+			return lastResponse && { ...lastResponse, lishIDs: [...lishIDs] };
 		};
 		if (lishs.length <= 1) return importAll(opts);
 		// With several in a request nothing is added before the user answers, and one question stands
