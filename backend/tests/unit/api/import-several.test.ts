@@ -48,6 +48,24 @@ describe('LISH files', () => {
 		expect(stored()).toEqual(['two']);
 	});
 
+	it('adds all of the manifests or none when others are added at the same time', async () => {
+		const before = stored();
+		const batch = ['race-a', 'race-b', 'race-c'];
+		const [several, single] = await Promise.allSettled([add(batch.map(manifest)), add([manifest('race-c')])]);
+		expect([several.status, single.status].sort()).toEqual(['fulfilled', 'rejected']);
+		expect(stored().filter(id => !before.includes(id))).toEqual(several.status === 'fulfilled' ? batch : ['race-c']);
+		if (several.status === 'rejected') expect(several.reason).toMatchObject({ code: 'LISH_ALREADY_EXISTS', detail: 'race-c' });
+		for (const id of stored()) if (!before.includes(id)) await handlers.delete({ lishID: id, deleteLISH: true, deleteData: false });
+	});
+
+	it('ends two imports of the same manifests in opposite orders', async () => {
+		const before = stored();
+		const outcomes = await Promise.allSettled([add([manifest('turn-a'), manifest('turn-b')]), add([manifest('turn-b'), manifest('turn-a')])]);
+		expect(outcomes.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+		expect(stored().filter(id => !before.includes(id))).toEqual(['turn-a', 'turn-b']);
+		for (const id of ['turn-a', 'turn-b']) await handlers.delete({ lishID: id, deleteLISH: true, deleteData: false });
+	});
+
 	it('names the manifests added before the one that failed', async () => {
 		const addDataset = dataServer.addDataset.bind(dataServer);
 		const store = spyOn(dataServer, 'addDataset').mockImplementation((lish, ...rest) => {

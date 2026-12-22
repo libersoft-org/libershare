@@ -35,6 +35,16 @@ export async function withLISHOwnership<T>(lishID: string, action: () => Promise
 	}
 }
 
+/**
+ * {@link withLISHOwnership} for several IDs at once. Everybody takes them in the same order, so two
+ * calls that share some of them never wait for each other.
+ */
+export function withLISHsOwnership<T>(lishIDs: readonly string[], action: () => Promise<T> | T): Promise<T> {
+	const ordered = [...new Set(lishIDs)].sort();
+	const take = (index: number): Promise<T> => withLISHOwnership(ordered[index]!, () => (index + 1 < ordered.length ? take(index + 1) : action()));
+	return take(0);
+}
+
 function acquire(mutex: Mutex, signal: AbortSignal | undefined): Promise<() => void> {
 	if (!signal) return mutex.acquire();
 	signal.throwIfAborted();

@@ -14,7 +14,7 @@ import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot 
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
-import { withLISHOwnership } from '../lish/lish-ownership.ts';
+import { withLISHOwnership, withLISHsOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -461,7 +461,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		enqueueVerification(lish.id);
 	}
 
-	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
+	/** @param owned whether the caller owns the ID already, see {@link withLISHOwnership}. */
+	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}, owned = false): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
@@ -477,7 +478,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		};
 		// Owning the ID from there on: the stored state is re-read and a conflicting publisher refused
 		// before any existing work is stopped or any directory prepared.
-		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading)), refuseStored);
+		const store = (checks: LISHChecks): Promise<ImportLISHResponse> => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading);
+		return admission.admit(lish, opts.acceptUnverified === true, checks => (owned ? store(checks) : withLISHOwnership(lish.id, () => store(checks))), refuseStored);
 	}
 
 	/**
@@ -550,7 +552,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Taken out of the request here: what waits for the answer must not keep `p`, which for an
 		// import from JSON carries the whole text next to the manifests parsed from it.
 		const { downloadPath } = p;
-		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+		// Several are owned together: another import could otherwise store a later one after the check below.
+		const importAll = (each: ImportManifestOptions): Promise<ImportLISHResponse> =>
+			lishs.length > 1
+				? withLISHsOwnership(
+						lishs.map(({ id }) => id),
+						() => importInTurn(each)
+					)
+				: importInTurn(each);
+		const importInTurn = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
 			// One of several that would be refused later is found now, before the others are added.
 			if (lishs.length > 1 && !each.overwrite) {
 				const taken = lishs.find((lish, index) => dataServer.getNamedPublisher(lish.id) !== undefined || lishs.findIndex(other => other.id === lish.id) !== index);
@@ -560,7 +570,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const lishIDs = new Set<string>();
 			for (const lish of lishs) {
 				try {
-					lastResponse = await importCommon(lish, downloadPath, each);
+					lastResponse = await importCommon(lish, downloadPath, each, lishs.length > 1);
 				} catch (error) {
 					// The ones before it stay added, and nobody else says so.
 					if (lishIDs.size === 0) throw error;
