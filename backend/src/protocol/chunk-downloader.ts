@@ -477,7 +477,8 @@ export class ChunkDownloader {
 			// Read at every decision, so a settings change applies to running downloads.
 			const depth = (): number => pipelineDepth(lish.chunkSize);
 			// Ends every wait of this run: the download stopping (disable, error, destroy, a refused chunk) or this peer being stopped.
-			const waitSignal = AbortSignal.any([this.deps.abortSignal, pauseController.stopSignal(), peerAbort.signal, refused.signal]);
+			const pauseSignal = pauseController.stopSignal();
+			const waitSignal = AbortSignal.any([this.deps.abortSignal, pauseSignal, peerAbort.signal, refused.signal]);
 			// Nothing more is to be asked of this peer in this run. One test for the workers and for
 			// whoever starts them: a worker that leaves at once must never be started again, or
 			// topping up the pipeline would spin without ever yielding.
@@ -626,12 +627,18 @@ export class ChunkDownloader {
 						// probes (an unbounded number for a partial seeder) don't accumulate phantom
 						// debt on the shared limiter and starve real transfers.
 						if (typeof result === 'string') downloadLimiter.refund(limiterReservation);
+						// A pause closes the streams itself, and the resume dials the peers again. A request that
+						// fails by it says nothing about the peer, also when the download already runs again:
+						// the peer may be connected anew by then, and is not this loop's to stop.
+						if ((result === 'peer-lost' || result === 'drop-peer') && pauseSignal.aborted) {
+							await requeueChunk(chunk, claim);
+							break;
+						}
 						if (result === 'peer-lost') {
 							// The connection died, not the peer's willingness to serve: no quarantine, the
 							// Downloader reconnects. Every pipelined request fails at once; one reports it.
 							await requeueChunk(chunk, claim);
-							// A pause closes the streams itself: nothing was lost, and the resume dials the peers again.
-							if ((await stopPeer('disconnect')) && !this.deps.isDisabled()) {
+							if (await stopPeer('disconnect')) {
 								console.log(`[DL] Peer ${peerID.slice(0, 12)} connection lost, reconnecting`);
 								this.deps.onPeerConnectionLost?.(peerID);
 							}
