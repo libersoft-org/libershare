@@ -348,7 +348,7 @@ export function handleLeftDownloader(deps: LeftDownloaderDeps, networkID: string
 	return cleanup;
 }
 
-export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>): TransferHandlers {
+export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, isUnproven?: (lishID: string) => boolean): TransferHandlers {
 	const activeDownloaders = new Map<string, Downloader>();
 	const transferAdmission = new TransferAdmissionGate();
 	const pendingDownloaderCleanups = new Set<Promise<void>>();
@@ -798,6 +798,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// `true`, so an unchecked start writes the older request over the newer one.
 		if (lastManualIntent.get(p.lishID) === false) return { success: false };
 		if (isBusy(p.lishID)) return { success: false };
+		if (isUnproven?.(p.lishID)) {
+			// What lies there may be the user's own: the verification decides where to download.
+			downloadEnabledLishs.add(p.lishID);
+			triggerVerification?.(p.lishID);
+			return { success: false };
+		}
 		dataServer.clearError(p.lishID);
 		downloadEnabledLishs.add(p.lishID);
 		persistDownloadEnabled?.(p.lishID, true);
@@ -877,6 +883,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					} else {
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
+						// Whole, but still where they were downloaded: only the end of the download is missing.
+						if (lish.finalDirectory && finalizeDownloadAdmitted) {
+							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
+							trackDownloadLifecycle(
+								finalizeDownloadAdmitted(p.lishID).then(
+									() => {},
+									err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err)
+								)
+							);
+						}
 						return { success: true };
 					}
 				} else {
