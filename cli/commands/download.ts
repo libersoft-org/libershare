@@ -113,24 +113,28 @@ function samePlace(directory: string): string {
 	return /^[A-Za-z]:/.test(plain) ? plain.toLowerCase() : plain;
 }
 
-/** Whether the data of a LISH is still in the temporary directory of the backend, from where a finished download is moved. */
-async function isInTemp({ api }: Connection, lishID: string): Promise<boolean> {
+/**
+ * Where the data of a LISH is: right in the temporary directory of the backend, from where a finished
+ * download is moved, or in its place. `gone` when the LISH was deleted since it was listed.
+ */
+async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promise<'temp' | 'place' | 'gone'> {
 	const [detail, temp] = await Promise.all([api.lishs.get(lishID), api.settings.get<unknown>('storage.tempPath')]);
-	if (!detail?.directory) return false;
+	if (!detail) return 'gone';
+	if (!detail.directory) return 'place';
 	const set = typeof temp === 'string' ? temp : `~/${productName}/temp/`;
 	const base = samePlace(set.startsWith('~') ? `${(await api.fs.info()).home}${set.slice(1)}` : set);
 	const directory = samePlace(detail.directory);
-	if (/^(\/|[A-Za-z]:)/.test(base)) return directory.startsWith(`${base}/`);
+	if (/^(\/|[A-Za-z]:)/.test(base)) return directory.startsWith(`${base}/`) ? 'temp' : 'place';
 	// A relative one starts in the working directory of the backend, which the backend does not tell.
 	// Every download lies right in the temporary directory, so the end of the path has to do.
-	return base !== '' && `/${directory.slice(0, directory.lastIndexOf('/'))}`.endsWith(`/${base}`);
+	return base !== '' && `/${directory.slice(0, directory.lastIndexOf('/'))}`.endsWith(`/${base}`) ? 'temp' : 'place';
 }
 
 /** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. */
 async function isSettled(connection: Connection, lish: ILISHSummary, list: ILISHListResult): Promise<boolean> {
 	const sets = setsOf(list);
 	if (!isComplete(lish) || sets.moving.has(lish.id) || sets.verifying === lish.id || sets.pendingVerification.has(lish.id)) return false;
-	return !(await isInTemp(connection, lish.id));
+	return (await whereIs(connection, lish.id)) === 'place';
 }
 
 /** Why the backend does not download a LISH that is not complete. */
@@ -235,7 +239,9 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 				continue;
 			}
 			const lish = now.items.find(item => item.id === lishID);
-			if (lish && isComplete(lish) && !(await isInTemp(connection, lishID))) {
+			const where = lish && isComplete(lish) ? await whereIs(connection, lishID) : undefined;
+			if (where === 'gone' && reports.has(lishID)) continue;
+			if (lish && where === 'place') {
 				if (tellKeptError(lish, asJSON, connection)) end(lishID, false);
 				else {
 					tellComplete(lish, asJSON, connection);
@@ -243,7 +249,7 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 				}
 				continue;
 			}
-			const reason = !lish ? 'deleted' : isComplete(lish) ? 'complete, but still in the temporary directory' : await whyIdle(connection, lish);
+			const reason = !lish || where === 'gone' ? 'deleted' : where === 'temp' ? 'complete, but still in the temporary directory' : await whyIdle(connection, lish);
 			if (asJSON) printLine(json({ event: 'stopped', data: { lishID, reason } }, undefined, redact));
 			else tell(lishID, 'stopped', reason);
 			end(lishID, false);
@@ -288,8 +294,8 @@ async function follow(connection: Connection, reports: Reports, list: ILISHListR
 			// Enabled with every chunk here: the backend checked data it already had and downloads
 			// nothing, so it never reports this download as complete.
 			const whole = kind === 'enabled' ? now.items.find(lish => lish.id === lishID && isComplete(lish)) : undefined;
-			// Whole but in the temporary directory, it is about to be moved, or stays there: the check of the state tells.
-			if (whole && !now.moving.includes(lishID) && !reports.has(lishID, MOVE_EVENTS) && (await isInTemp(connection, lishID))) continue;
+			// Whole but in the temporary directory, it is about to be moved, or stays there: the check of the state tells. So it does of one deleted since.
+			if (whole && !now.moving.includes(lishID) && !reports.has(lishID, MOVE_EVENTS) && (await whereIs(connection, lishID)) !== 'place') continue;
 			if (whole) tellComplete(whole, asJSON, connection);
 			if (kind === 'complete' || whole) {
 				// The backend starts the move before it reads another request. So once it has answered,

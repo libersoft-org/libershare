@@ -659,6 +659,36 @@ it('download start --watch hears of the failure of every LISH from an address th
 	expect(code).toBe(1);
 });
 
+it('download watch and start --watch fail for a complete LISH that is deleted while they ask where its data is', async () => {
+	for (const args of [
+		['watch', FILM.id],
+		['start', 'film.lish', '--watch'],
+	]) {
+		server.answer({
+			'settings.list': SETTINGS,
+			'lishs.importFromFile': { lishID: FILM.id, directory: '/data/finished/Film' },
+			'lishs.list': LIST,
+			'lishs.get': () => {
+				server.emit('lishs:remove', { lishID: FILM.id });
+				return null;
+			},
+		});
+		const { code, out } = await server.run('download', ...args);
+		expect(out.trimEnd().split('\n').at(-1)).toBe('Film (aaaa1111): deleted');
+		expect(out).not.toContain('complete');
+		expect(code).toBe(1);
+	}
+});
+
+it('download watch fails for a followed LISH whose deletion is found by the check of the state', async () => {
+	const whole = { ...ARCHIVE, verifiedChunks: ARCHIVE.totalChunks };
+	let lists = 0;
+	server.answer({ 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, items: [whole] }), 'lishs.get': null });
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trim()).toBe('Archive (bbbb2222): deleted');
+	expect(code).toBe(1);
+}, 20_000);
+
 it('download watch fails for a LISH that is deleted right after its download is complete', async () => {
 	for (const extra of [[], ['--json']]) {
 		let lists = 0;
