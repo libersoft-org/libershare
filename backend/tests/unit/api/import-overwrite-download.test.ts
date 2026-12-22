@@ -588,6 +588,59 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	/** What a change of the network settings does to the downloads. */
+	const resetNetwork = async (): Promise<void> => {
+		const enabled = new Set<string>(dataServer.getDownloadEnabledLishs());
+		const snapshot = await transfer.clearAll();
+		await transfer.restoreAll(enabled, snapshot);
+		transfer.resumeAll();
+	};
+
+	it('leaves a file the user changed between two network resets, the first of which had an empty file created again', async () => {
+		const lish = three('reset-twice');
+		lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+		const dir = await keptWhole(lish);
+		await rm(join(dir, 'empty.txt'));
+		await resetNetwork();
+		await until(() => existsSync(join(dir, 'empty.txt')) && dataServer.isKept(lish.id as never));
+		await until(() => handlers.list().pendingVerification.length === 0 && !isBusy(lish.id));
+		await writeFile(join(dir, 'b.bin'), 'user edit');
+		await resetNetwork();
+		await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+		expect(await readFile(join(dir, 'b.bin'), 'utf8')).toBe('user edit');
+		expect(await readFile(join(dir, 'a.bin'))).toEqual(PAYLOAD);
+	});
+
+	for (const [how, act] of [
+		['a resume', (id: string) => transfer.enableDownload({ lishID: id })],
+		['a restart and a resume', async (id: string) => (start(), await transfer.enableDownload({ lishID: id }))],
+		['a network reset', resetNetwork],
+	] as const) {
+		it(`notices a file of kept data changed without changing its size, at ${how}`, async () => {
+			const lish = three('same-size');
+			const dir = await keptWhole(lish);
+			const mine = Buffer.alloc(1024, 1);
+			await writeFile(join(dir, 'b.bin'), mine);
+			await act(lish.id);
+			await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+			expect(await readFile(join(dir, 'b.bin'))).toEqual(mine);
+		});
+	}
+
+	it('keeps the download on when the LISH is added again in the last look at the data', async () => {
+		const lish = three('added-twice');
+		const mine = Buffer.alloc(1024, 1);
+		await duringLastLook(lish, async () => {
+			await writeFile(join(base, lish.id, 'c.bin'), mine);
+			await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		});
+		await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id));
+		await until(() => !isBusy(lish.id));
+		await Bun.sleep(100);
+		expect(dataServer.getDownloadEnabledLishs().has(lish.id as never)).toBe(true);
+		expect(await readFile(join(base, lish.id, 'c.bin'))).toEqual(mine);
+	});
+
 	it('verifies nothing again when kept data are paused and resumed untouched', async () => {
 		const lish = three('at-rest');
 		await keptWhole(lish);

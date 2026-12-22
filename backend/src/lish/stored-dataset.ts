@@ -4,16 +4,16 @@ import { openDataset, type SafeDataset } from './safe-dataset-files.ts';
 import type { DatasetEntryInfo } from './safe-dataset-types.ts';
 import { conservativeDatasetRoot } from './dataset-root.ts';
 
-/** Open the stored dataset and ask `present` about it; a dataset that is not there holds nothing. */
-async function checkStoredDataset(dataServer: DataServer, lish: IStoredLISH, present: (dataset: SafeDataset) => Promise<boolean>): Promise<boolean> {
-	if (!lish.directory) return false;
+/** Open the stored dataset and ask about it; for a dataset that is not there the answer is `nothing`. */
+async function askStoredDataset<T>(dataServer: DataServer, lish: IStoredLISH, nothing: T, ask: (dataset: SafeDataset) => Promise<T>): Promise<T> {
+	if (!lish.directory) return nothing;
 	let dataset;
 	try {
 		dataset = await openDataset(dataServer.getDatasetRoot(lish.id) ?? conservativeDatasetRoot(lish.directory));
 		await dataset.prepare(lish, { reserve: false, writable: true });
-		return await present(dataset);
+		return await ask(dataset);
 	} catch (error: any) {
-		if (error.code === 'ENOENT') return false;
+		if (error.code === 'ENOENT') return nothing;
 		throw error;
 	} finally {
 		await dataset?.close();
@@ -25,7 +25,7 @@ async function checkStoredDataset(dataServer: DataServer, lish: IStoredLISH, pre
  * {@link storedDatasetStructurePresent}. Completion in the DB does not authorize following links on disk.
  */
 export function storedDatasetFilesPresent(dataServer: DataServer, lish: IStoredLISH): Promise<boolean> {
-	return checkStoredDataset(dataServer, lish, async dataset => {
+	return askStoredDataset(dataServer, lish, false, async dataset => {
 		for (const file of lish.files ?? []) {
 			const info = await dataset.statFile(file.path);
 			if ((info?.size ?? 0) !== file.size) return false;
@@ -34,16 +34,30 @@ export function storedDatasetFilesPresent(dataServer: DataServer, lish: IStoredL
 	});
 }
 
-/** Whether a file with content is no longer the one `seen` describes: replaced, or written to since. */
-export function storedDatasetFilesChanged(dataServer: DataServer, lish: IStoredLISH, seen: ReadonlyMap<string, DatasetEntryInfo>): Promise<boolean> {
-	return checkStoredDataset(dataServer, lish, async dataset => {
+/**
+ * A short text that is another one once a file with content was replaced or written to, even with
+ * the same size. `seen` describes the files by path; undefined when one of them is missing there.
+ */
+export function datasetStamp(lish: IStoredLISH, seen: ReadonlyMap<string, DatasetEntryInfo>): string | undefined {
+	const hasher = new Bun.CryptoHasher('sha256');
+	for (const file of lish.files ?? []) {
+		if (file.size === 0) continue;
+		const info = seen.get(file.path);
+		if (!info) return undefined;
+		hasher.update(JSON.stringify([file.path, info.identity, info.size, info.modified, info.changed]));
+	}
+	return hasher.digest('hex');
+}
+
+/** The {@link datasetStamp} of the files on disk now. */
+export function storedDatasetStamp(dataServer: DataServer, lish: IStoredLISH): Promise<string | undefined> {
+	return askStoredDataset<string | undefined>(dataServer, lish, undefined, async dataset => {
+		const seen = new Map<string, DatasetEntryInfo>();
 		for (const file of lish.files ?? []) {
-			if (file.size === 0) continue;
-			const before = seen.get(file.path);
-			const now = await dataset.statFile(file.path);
-			if (!before || !now || now.identity !== before.identity || now.size !== before.size || now.modified !== before.modified || now.changed !== before.changed) return true;
+			const info = file.size > 0 ? await dataset.statFile(file.path) : null;
+			if (info) seen.set(file.path, info);
 		}
-		return false;
+		return datasetStamp(lish, seen);
 	});
 }
 
@@ -52,7 +66,7 @@ export function storedDatasetFilesChanged(dataServer: DataServer, lish: IStoredL
  * content: these are simply created again, while a file without its content has to be checked anew.
  */
 export function storedDatasetStructurePresent(dataServer: DataServer, lish: IStoredLISH): Promise<boolean> {
-	return checkStoredDataset(dataServer, lish, async dataset => {
+	return askStoredDataset(dataServer, lish, false, async dataset => {
 		for (const directory of lish.directories ?? []) if (!(await dataset.statDirectory(directory.path))) return false;
 		for (const file of lish.files ?? []) if (file.size === 0 && !(await dataset.statFile(file.path))) return false;
 		return true;

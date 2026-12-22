@@ -65,17 +65,18 @@ export function getVerifyPendingLishs(db: Database): string[] {
 /**
  * What is known of data an import found in the destination. No download writes into `unproven` nor
  * `kept` ones: the first still have to be verified, the second were found whole and belong to the user.
+ * `kept` holds the stamp of the files as they were then, so that a later change is noticed.
  */
-export type DataProtection = 'none' | 'unproven' | 'kept';
+export type DataProtection = 'none' | 'unproven' | { readonly kept: string };
 
 /** Persists the protection of the data of a LISH. */
 export function setDataProtection(db: Database, lishID: LISHid, protection: DataProtection): void {
-	db.run('UPDATE lishs SET unproven = ?, kept = ? WHERE lish_id = ?', [Number(protection === 'unproven'), Number(protection === 'kept'), lishID]);
+	db.run('UPDATE lishs SET unproven = ?, kept_stamp = ? WHERE lish_id = ?', [Number(protection === 'unproven'), typeof protection === 'object' ? protection.kept : null, lishID]);
 }
 
-/** Whether the data of a LISH were found whole in the destination and stay the user's. */
-export function isKept(db: Database, lishID: LISHid): boolean {
-	return db.query<{ kept: number }, [string]>('SELECT kept FROM lishs WHERE lish_id = ?').get(lishID)?.kept === 1;
+/** The stamp of the data of a LISH that were found whole in the destination and stay the user's; null for any other data. */
+export function getKeptStamp(db: Database, lishID: LISHid): string | null {
+	return db.query<{ kept_stamp: string | null }, [string]>('SELECT kept_stamp FROM lishs WHERE lish_id = ?').get(lishID)?.kept_stamp ?? null;
 }
 
 /** Whether the data of a LISH still have to be proven the expected ones before a download may write there. */

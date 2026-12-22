@@ -16,7 +16,7 @@ import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
-import { storedDatasetFilesChanged, storedDatasetFilesPresent, storedDatasetStructurePresent } from '../lish/stored-dataset.ts';
+import { datasetStamp, storedDatasetStamp, storedDatasetFilesPresent, storedDatasetStructurePresent } from '../lish/stored-dataset.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -459,6 +459,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// After verify completes, restartDownloadIfEnabled picks up the enabled flag automatically.
 		if (opts.enableSharing) enableUpload(lish.id);
 		if (opts.enableDownloading) markDownloadEnabled(lish.id);
+		// One started while the item was being replaced works with what was stored before.
+		if (currentVerification?.lishID === lish.id) currentVerification.ac.abort();
 		enqueueVerification(lish.id);
 	}
 
@@ -753,23 +755,25 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/**
 	 * Verified items whose files are looked for on the disk, until their download has started or turned
-	 * out to be needless; `whole` once all of the content was found. Whatever asks for another
-	 * verification takes the item out.
+	 * out to be needless; with the `stamp` of the files once all of the content was found. Whatever
+	 * asks for another verification takes the item out.
 	 */
-	const settling = new Map<string, { whole: boolean }>();
+	const settling = new Map<string, { stamp?: string }>();
 	const keptData: KeptData = {
 		isUnproven,
-		isVerified: lishID => settling.get(lishID)?.whole === true,
+		isVerified: lishID => settling.get(lishID)?.stamp !== undefined,
 		isKept: lishID => dataServer.isKept(lishID),
+		areFoundWhole: (lishID, stamp) => stamp === (settling.get(lishID)?.stamp ?? dataServer.getKeptStamp(lishID)),
 		hold: lishID => {
 			dataServer.setDataProtection(lishID, 'unproven');
 			startVerification(lishID);
 		},
 		settle: lishID => {
 			// Another verification asked for since, or a pause: what this one found no longer decides.
-			if (!settling.get(lishID)?.whole || !getDownloadEnabledLishs().has(lishID)) return false;
+			const stamp = settling.get(lishID)?.stamp;
+			if (stamp === undefined || !getDownloadEnabledLishs().has(lishID)) return false;
 			settling.delete(lishID);
-			dataServer.setDataProtection(lishID, 'kept');
+			dataServer.setDataProtection(lishID, { kept: stamp });
 			// A list read meanwhile showed the item as waiting for its verification.
 			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
 			return true;
@@ -848,19 +852,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!isUnproven(lishID)) return void restartDownloadIfEnabled(lishID);
 		// The user can change the data for as long as the download is off. They stay held, and turning it on asks for another verification.
 		if (!getDownloadEnabledLishs().has(lishID)) return;
-		const verification = { whole: false };
+		const verification: { stamp?: string } = {};
 		settling.set(lishID, verification);
 		// Reading the disk takes a while. What this verification found holds only while no later one was asked for, even one that has ended since.
 		const isLast = (): boolean => settling.get(lishID) === verification;
 		let whole = await isWhole(lishID);
-		let changed = false;
+		let stamp: string | undefined;
 		let failure: { error: unknown } | undefined;
 		if (whole && isLast()) {
 			try {
 				await createStructure(lishID, isLast);
 				whole = await isWhole(lishID);
 				const lish = dataServer.get(lishID);
-				changed = whole && lish !== null && (await storedDatasetFilesChanged(dataServer, lish, seen));
+				// A file written to while the others were being read: only its content tells whether it is still the expected one.
+				if (whole && lish) stamp = datasetStamp(lish, seen);
+				if (whole && lish && (await storedDatasetStamp(dataServer, lish)) !== stamp) stamp = undefined;
 			} catch (error) {
 				failure = { error };
 			}
@@ -868,11 +874,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!isLast()) return;
 		// While changes are paused nothing is decided: resumeMutations() has the item verified again.
 		const decides = !mutationAdmission.isClosed && !getBusyReason(lishID) && goesAside(lishID);
-		// A file written to while the others were being read: only its content tells whether it is still the expected one.
-		if (decides && !failure && changed) return enqueueVerification(lishID);
 		if (decides && !failure && whole) {
+			if (stamp === undefined) return enqueueVerification(lishID);
 			// The start looks at the files once more: it either has nothing to write among them, or asks for another verification.
-			verification.whole = true;
+			verification.stamp = stamp;
 			await restartDownloadIfEnabled(lishID);
 			if (!isLast()) return;
 		}
