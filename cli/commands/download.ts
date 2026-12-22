@@ -252,14 +252,10 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	};
 	/** Whether a report waits to be read that can still change the outcome. */
 	const newsWait = (): boolean => reports.about().some(lishID => typeof lishID === 'string' && ended.get(lishID) !== false);
-	if (only)
-		for (const lishID of only)
-			take(
-				lishID,
-				state,
-				state.items.find(lish => lish.id === lishID)
-			);
-	else takeAll(state);
+	if (only) {
+		const byID = new Map(state.items.map(lish => [lish.id, lish]));
+		for (const lishID of only) take(lishID, state, byID.get(lishID));
+	} else takeAll(state);
 	const end = (lishID: string, complete: boolean): void => {
 		following.delete(lishID);
 		placing.delete(lishID);
@@ -463,7 +459,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 /** What the backend is doing about the download of a LISH, or about its data once they are all here. */
 function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTransfer | undefined): string {
 	const finishing = !isComplete(lish) ? undefined : sets.moving.has(lish.id) ? 'moving' : sets.verifying === lish.id ? 'verifying' : isChecked(lish.id, sets) ? 'waiting to verify' : undefined;
-	const activity = finishing ? finishing : transfer?.type === 'allocating' || transfer?.type === 'downloading' ? transfer.type : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused';
+	const activity = finishing ?? (transfer?.type === 'allocating' || transfer?.type === 'downloading' ? transfer.type : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
 	return lish.errorCode ? `error ${lish.errorCode}, ${activity}` : activity;
 }
 
