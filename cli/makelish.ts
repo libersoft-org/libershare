@@ -1,5 +1,5 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, detectCompression, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
-import { APIClient, failureText, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
+import { redactAnswer, APIClient, failureText, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
 import { refuse, refuseUnknown, valueOf } from './arguments.ts';
 import { clean } from './output.ts';
 
@@ -203,6 +203,8 @@ async function makeLISH(args: IArgs): Promise<void> {
 	const threads = args.threads !== undefined ? args.threads : 0;
 	const serverURL = args.url || DEFAULT_API_URL;
 	const client = new APIClient(serverURL, { requestTimeoutMs: args.timeoutMs });
+	/** Text fit for the terminal: the paths and names in it may come from somebody else, and the backend can give the token back within them. */
+	const shown = (text: string): string => redactAnswer(clean(text), serverURL, process.env['LISH_TOKEN']);
 	const addToSharing = args.addToSharing || false;
 	const minifyJSON = args.minifyJSON || false;
 	const sign = args.sign || false;
@@ -214,10 +216,10 @@ async function makeLISH(args: IArgs): Promise<void> {
 	const startTime = Date.now();
 	console.log('\x1b[33mStart time:\x1b[0m           ' + new Date().toLocaleString());
 	console.log('');
-	if (name) console.log('\x1b[33mName:\x1b[0m                 ' + name);
-	if (description) console.log('\x1b[33mDescription:\x1b[0m          ' + description);
-	console.log('\x1b[33mData path:\x1b[0m            ' + inputPath);
-	if (lishFile) console.log('\x1b[33mOutput file:\x1b[0m          ' + lishFile);
+	if (name) console.log('\x1b[33mName:\x1b[0m                 ' + shown(name));
+	if (description) console.log('\x1b[33mDescription:\x1b[0m          ' + shown(description));
+	console.log('\x1b[33mData path:\x1b[0m            ' + shown(inputPath));
+	if (lishFile) console.log('\x1b[33mOutput file:\x1b[0m          ' + shown(lishFile));
 	console.log('\x1b[33mChunk size:\x1b[0m           ' + formatBytes(chunkSize));
 	console.log('\x1b[33mChecksum algorithm:\x1b[0m   ' + algo);
 	console.log('\x1b[33mThreads:\x1b[0m              ' + threads + (threads === 0 ? ' (auto detect)' : ''));
@@ -252,12 +254,12 @@ async function makeLISH(args: IArgs): Promise<void> {
 				lastProgress = '';
 			}
 			processedFiles.set(info.path, { size: info.size, chunks: info.chunks });
-			lastProgress = '\x1b[33mCreating checksums:\x1b[0m   ' + clean(info.path) + ' (' + formatBytes(info.size) + ')';
+			lastProgress = '\x1b[33mCreating checksums:\x1b[0m   ' + shown(info.path) + ' (' + formatBytes(info.size) + ')';
 			process.stdout.write(lastProgress);
 		} else if (info.type === 'chunk' && info.path && info.current && info.total) {
 			const fileInfo = processedFiles.get(info.path);
 			if (fileInfo) {
-				const prefix = '\x1b[33mCreating checksums:\x1b[0m   ' + clean(info.path) + ' (' + formatBytes(fileInfo.size) + ')';
+				const prefix = '\x1b[33mCreating checksums:\x1b[0m   ' + shown(info.path) + ' (' + formatBytes(fileInfo.size) + ')';
 				lastProgress = prefix + ' - ' + info.current + '/' + info.total;
 				process.stdout.write('\r' + lastProgress);
 			}
@@ -313,9 +315,9 @@ async function makeLISH(args: IArgs): Promise<void> {
 		const timeStr = hours.toString().padStart(2, '0') + ':' + minutes.toString().padStart(2, '0') + ':' + seconds.toString().padStart(2, '0');
 
 		console.log('');
-		console.log('\x1b[33mLISH ID:\x1b[0m              ' + result.lishID);
-		if (result.lishFile) console.log('\x1b[33mLISH file:\x1b[0m            ' + clean(result.lishFile));
-		if (result.publisher) console.log('\x1b[33mSigned by:\x1b[0m            ' + result.publisher);
+		console.log('\x1b[33mLISH ID:\x1b[0m              ' + shown(result.lishID));
+		if (result.lishFile) console.log('\x1b[33mLISH file:\x1b[0m            ' + shown(result.lishFile));
+		if (result.publisher) console.log('\x1b[33mSigned by:\x1b[0m            ' + shown(result.publisher));
 		console.log('');
 		console.log('\x1b[33mEnd time:\x1b[0m             ' + new Date().toLocaleString());
 		console.log('\x1b[33mElapsed time:\x1b[0m         ' + timeStr);
@@ -328,7 +330,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 			console.error('LISH creation cancelled.');
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
-		console.error('\x1b[31mError creating LISH:\x1b[0m ' + clean(failureText(error)));
+		console.error('\x1b[31mError creating LISH:\x1b[0m ' + shown(failureText(error)));
 		process.exit(1);
 	} finally {
 		ended = true;

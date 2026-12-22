@@ -373,6 +373,34 @@ it('console prints the content of a file with its lines, and answers without a r
 	expect(out).not.toContain('Error');
 });
 
+for (const [how, args, env] of [
+	['LISH_TOKEN', [], { LISH_TOKEN: 'secret-token-0123456789' }],
+	['--url', ['--url', `${server.url}/?token=secret-token-0123456789`], {}],
+] as const) {
+	it(`console and lish create leave out a token from ${how} that the backend gives back within its data`, async () => {
+		const token = 'secret-token-0123456789';
+		const named = `/data/${token}/film`;
+		server.answer({
+			'lishs.get': { id: 'x', name: named },
+			'lishnets.list': [{ networkID: 'n', name: named, enabled: true }],
+			'lishnets.get': { networkID: 'n', name: named },
+			'fs.list': { path: named, entries: [{ name: token, type: 'file' }] },
+			'fs.readText': { content: `first\n${named}\n` },
+			'datasets.getDatasets': [{ lishID: 'x', directory: named, complete: true }],
+			'datasets.getDataset': { lishID: 'x', directory: named },
+			'lishs.create': { lishID: 'x', lishFile: named },
+		});
+		const url = args.length > 0 ? args : ['--url', server.url];
+		const input = ['lishs.get x', 'datasets.list', 'datasets.get x', 'lishnets.list', 'lishnets.get n', 'fs.list /', 'fs.read /f', 'exit', ''].join('\n');
+		const inConsole = await server.bare([...url, 'console'], { env, input });
+		expect(inConsole.out.match(/\/data\/\*\*\*\/film/g)?.length).toBe(7);
+		expect(inConsole.out).toContain('first\n/data/***/film\n');
+		const created = await server.bare([...url, 'lish', 'create', '--input', 'data', '--output', named], { env });
+		expect(created.out).toContain('/data/***/film');
+		for (const { out, err } of [inConsole, created]) expect(out + err).not.toContain(token);
+	});
+}
+
 it('does not repeat what follows the name of an unknown option', async () => {
 	for (const args of [
 		['lish', 'list', '--address=wss://user:secret-password@example.org'],

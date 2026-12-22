@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { API, DEFAULT_API_URL, productVersion } from '@shared';
-import { APIClient, CONNECT_HINT, displayURL, redactTokens } from './api-client.ts';
+import { APIClient, CONNECT_HINT, displayURL, redactAnswer, redactTokens } from './api-client.ts';
 import { Advised, commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions, unknownOption } from './command.ts';
 import { ENTRIES } from './commands.ts';
 import { clean, json } from './output.ts';
@@ -32,19 +32,12 @@ function address(tool: ToolOptions): { url: string; source: string } {
 	return fromEnv ? { url: fromEnv, source: 'LISH_URL' } : { url: DEFAULT_API_URL, source: '--url' };
 }
 
-/** Everything the tool prints about a failure goes through here: a token never reaches the terminal. */
-/**
- * {@link redact} for the data of an answer. A token of a few characters is left to its `token` field
- * there: the same characters occur in IDs and paths, and a script could not use those any more.
- */
+/** {@link redactAnswer} for the backend the tool talks to. */
 function redactData(text: string, tool: ToolOptions): string {
-	const { url } = address(tool);
-	const long = (token: string | null | undefined): token is string => !!token && token.length >= 8;
-	const fromURL = URL.canParse(url) ? new URL(url).searchParams.get('token') : null;
-	const fromEnv = process.env['LISH_TOKEN'];
-	return redactTokens(text, long(fromURL) ? url : '', long(fromEnv) ? fromEnv : undefined);
+	return redactAnswer(text, address(tool).url, process.env['LISH_TOKEN']);
 }
 
+/** Everything the tool prints about a failure goes through here: a token never reaches the terminal. */
 function redact(text: string, tool: ToolOptions): string {
 	return redactTokens(text, address(tool).url, process.env['LISH_TOKEN']);
 }

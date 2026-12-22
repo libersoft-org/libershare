@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { APIClient, failureText, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
+import { APIClient, failureText, withToken, redactAnswer, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
 import { refuseUnknown, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
 import { API, DEFAULT_API_URL, ErrorCodes, unverifiedLISHFromError } from '@shared';
@@ -14,7 +14,12 @@ const INTERRUPTED_EXIT_CODE = 130;
 
 /** Print one line of what a command gave. The names, paths and messages in it were written by others: what would steer the terminal is written out. */
 function say(text: string): void {
-	console.log(clean(text));
+	console.log(hide(clean(text)));
+}
+
+/** Text of an answer without the token: a server can give it back within a name, a path or a file. */
+function hide(text: string): string {
+	return redactAnswer(text, serverURL, process.env['LISH_TOKEN']);
 }
 
 /**
@@ -229,7 +234,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const network = await api.lishnets.get(arg);
-					console.log(json(network, 2));
+					console.log(json(network, 2, hide));
 					break;
 				}
 
@@ -381,7 +386,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const lish = await api.lishs.get(arg);
-					console.log(json(lish, 2));
+					console.log(json(lish, 2, hide));
 					break;
 				}
 
@@ -405,7 +410,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const dataset = await api.datasets.get(arg);
-					console.log(json(dataset, 2));
+					console.log(json(dataset, 2, hide));
 					break;
 				}
 
@@ -468,7 +473,7 @@ async function main(): Promise<void> {
 						break;
 					}
 					const content = await api.fs.readText(arg);
-					console.log(cleanLines(content));
+					console.log(hide(cleanLines(content)));
 					break;
 				}
 

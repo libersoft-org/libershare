@@ -68,6 +68,16 @@ export function redactTokens(message: string, url: string, envToken: string | un
 	});
 }
 
+/**
+ * {@link redactTokens} for the data of an answer. A token of a few characters is left to its `token`
+ * field there: the same characters occur in IDs and paths, and nobody could use those any more.
+ */
+export function redactAnswer(text: string, url: string, envToken: string | undefined): string {
+	const long = (token: string | null | undefined): boolean => !!token && token.length >= 8;
+	const fromURL = URL.canParse(url) ? new URL(url).searchParams.get('token') : null;
+	return redactTokens(text, long(fromURL) ? url : '', long(envToken) ? envToken : undefined);
+}
+
 /** The URL as shown to the user: no query (it holds the token) and no credentials. */
 export function displayURL(url: string): string {
 	const parsed = new URL(url);
