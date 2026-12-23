@@ -25,8 +25,10 @@
 	function answer(action: () => void): void {
 		if (performance.now() >= answerable) action();
 	}
+	// Everything that decides which buttons are shown. The download counter changes too often to count.
+	let shown = $derived([$updateDialog, $desktopUpdate?.error, $matchedBackend && $connected].join());
 	$effect.pre(() => {
-		void $updateDialog;
+		void shown;
 		answerable = performance.now() + SETTLE_MS;
 	});
 	let field: HTMLInputElement | HTMLTextAreaElement | undefined;

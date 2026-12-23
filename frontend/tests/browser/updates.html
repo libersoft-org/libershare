@@ -328,6 +328,9 @@
 				const leave = useArea('late-page', { confirmUp: () => confirmed++ }, { x: 0, y: 9 });
 				activateArea('late-page');
 				assert(get(activeArea) === 'update-dialog', 'a page mounted under the dialog does not take its input');
+				button('updates.continue').click();
+				await settle();
+				assert(!calls.includes('app_update_continue'), 'a button that has just moved into place does not answer');
 				await pause();
 				button('updates.continue').click();
 				await settle();
