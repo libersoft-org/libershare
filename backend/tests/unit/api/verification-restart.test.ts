@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { IStoredLISH } from '@shared';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { listWithStructureChecked, withStructureChecked } from '../../../src/lish/missing-structure.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { getBusyReason } from '../../../src/api/busy.ts';
@@ -264,8 +265,8 @@ describe('a check of the folders and the empty files', () => {
 				const id = randomUUID();
 				f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: f.directory, ...lists, chunks: lists.files.flatMap(({ checksums }) => checksums) });
 				const lacks = async (): Promise<boolean> => {
-					const listed = (await f.handlers.listChecked()).items.find(item => item.id === id)!.lacksStructure === true;
-					expect((await f.handlers.getChecked({ lishID: id }))!.lacksStructure === true).toBe(listed);
+					const listed = (await listWithStructureChecked(f.data, f.handlers.list())).items.find(item => item.id === id)!.lacksStructure === true;
+					expect((await withStructureChecked(f.data, f.handlers.get({ lishID: id })!)).lacksStructure === true).toBe(listed);
 					// Without being asked to, neither looks at the disk.
 					expect(f.handlers.list().items.find(item => item.id === id)).not.toHaveProperty('lacksStructure');
 					expect(f.handlers.get({ lishID: id })).not.toHaveProperty('lacksStructure');
@@ -291,7 +292,7 @@ describe('a check of the folders and the empty files', () => {
 			f.data.add({ ...lish, id: randomUUID(), directory: f.directory, files: [file], directories: [folder] });
 			f.data.add({ ...lish, id: randomUUID(), files: [empty], directories: [folder] });
 			f.data.add({ ...lish, id: randomUUID(), directory: join(f.directory, 'gone'), files: [file], chunks: file.checksums });
-			for (const item of (await f.handlers.listChecked()).items) expect(item).not.toHaveProperty('lacksStructure');
+			for (const item of (await listWithStructureChecked(f.data, f.handlers.list())).items) expect(item).not.toHaveProperty('lacksStructure');
 		} finally {
 			await f.cleanup();
 		}
@@ -302,7 +303,7 @@ describe('a check of the folders and the empty files', () => {
 		try {
 			const id = randomUUID();
 			f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: join(f.directory, 'before'), directories: [folder] });
-			const checking = f.handlers.getChecked({ lishID: id });
+			const checking = withStructureChecked(f.data, f.handlers.get({ lishID: id })!);
 			f.data.relocateDataset(id, { kind: 'explicit', path: join(f.directory, 'after') });
 			expect(await checking).not.toHaveProperty('lacksStructure');
 		} finally {
