@@ -233,6 +233,17 @@ export function openRelease(): void {
 	}
 }
 
+// The state that ends the wait goes through applyDesktop, which reports an error while installing is set.
+function offerReplaced(offerId: string): Promise<void> {
+	return new Promise(resolve => {
+		const stop = desktopUpdate.subscribe(status => {
+			if (status?.offerId === offerId || status?.state === 'checking') return;
+			resolve();
+			queueMicrotask(() => stop());
+		});
+	});
+}
+
 /** Download and install the offer the user has just confirmed. */
 export async function installUpdate(offerId: string): Promise<void> {
 	const status = get(desktopUpdate);
@@ -241,8 +252,8 @@ export async function installUpdate(offerId: string): Promise<void> {
 	try {
 		await invoke('app_update_install', { offerId });
 	} catch (error) {
-		// A check has just started and will bring its own offer.
-		if (error === 'UPDATE_BUSY') return;
+		// A check has just started and will bring its own offer. If it fails, the installation has failed too.
+		if (error === 'UPDATE_BUSY') return await offerReplaced(offerId);
 		// An offer lasts one day. Get a fresh one for the user to confirm instead of reporting a failure.
 		if (error === 'UPDATE_EXPIRED') await checkNow();
 		if (error !== 'UPDATE_EXPIRED' || get(checkingError) || get(desktopUpdate)?.state === 'error') installError.set(true);

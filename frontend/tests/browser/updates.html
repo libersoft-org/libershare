@@ -313,7 +313,8 @@
 				const expired = { ...offer, revision: 13, offerId: 'expired' };
 				receive({ payload: expired });
 				const invoke = window.__TAURI__.core.invoke;
-				let checkStarted = false;
+				// The refusal comes first and the events of the check that caused it follow.
+				let check;
 				window.__TAURI__.core.invoke = async (cmd, args) => {
 					calls.push(cmd);
 					if (cmd === 'app_update_install' && args.offerId === 'expired') {
@@ -321,17 +322,28 @@
 						throw 'UPDATE_EXPIRED';
 					}
 					if (cmd === 'app_update_check') return { ...offer, revision: 15, offerId: 'fresh' };
-					if (cmd === 'app_update_install' && checkStarted) throw 'UPDATE_BUSY';
-					if (cmd === 'app_update_install') return { ...offer, revision: 16, state: 'error', error: 'network', offerId: null };
+					if (cmd === 'app_update_install' && check) {
+						const [started, ended] = check;
+						setTimeout(() => receive({ payload: { ...offer, state: 'checking', offerId: null, revision: started } }), 20);
+						setTimeout(() => receive({ payload: { ...offer, ...ended, revision: started + 1 } }), 60);
+						throw 'UPDATE_BUSY';
+					}
+					if (cmd === 'app_update_install') return { ...offer, revision: 30, state: 'error', error: 'network', offerId: null };
 					return invoke(cmd, args);
 				};
 				await updates.installUpdate('expired');
 				assert(get(updates.updateDialog) === 'offer' && get(updates.desktopUpdate).offerId === 'fresh', 'an expired offer is replaced and confirmed again');
-				checkStarted = true;
+				check = [16, { offerId: 'newer' }];
 				await updates.installUpdate('fresh');
-				assert(get(updates.updateDialog) === 'offer', 'a check that has just started is not a failed installation');
-				checkStarted = false;
-				await updates.installUpdate('fresh');
+				assert(get(updates.updateDialog) === 'offer' && get(updates.desktopUpdate).offerId === 'newer', 'a check that has just started is not a failed installation');
+				check = [18, { state: 'error', error: 'network', offerId: null }];
+				await updates.installUpdate('newer');
+				assert(get(updates.updateDialog) === 'error', 'the user learns that the check which replaced the offer has failed');
+				updates.dismissUpdate();
+				updates.dismissedVersion.set(null);
+				check = undefined;
+				receive({ payload: { ...offer, revision: 20, offerId: 'last' } });
+				await updates.installUpdate('last');
 				await tick();
 				assert(get(updates.updateDialog) === 'error', 'a failed download is reported');
 				updates.dismissUpdate();
