@@ -827,18 +827,6 @@ for os in $OS_LIST; do
 		;;
 	esac
 
-	if [ "$os" = windows ]; then
-		case " $(resolve_formats_for_os "$os" "$FORMAT_LIST") " in
-		*" msi "*)
-			for target in $_eff_targets; do
-				_build_count=$((_build_count + 1))
-				_skip_count=$((_skip_count + 1))
-				_build_skip="${_build_skip} ${os}/${target}/msi"
-			done
-			;;
-		esac
-	fi
-
 	# Skip macOS on non-macOS hosts
 	if [ "$os" = "macos" ] && [ "$HOST_OS" != "macos" ]; then
 		for target in $_eff_targets; do
@@ -858,6 +846,16 @@ for os in $OS_LIST; do
 		if [ "$target" = "universal" ] && [ "$os" != "macos" ]; then
 			echo "Skipping: 'universal' target is only valid for macOS"
 			continue
+		fi
+
+		if [ "$os" = windows ]; then
+			case " $(resolve_formats_for_os "$os" "$FORMAT_LIST") " in
+			*" msi "*)
+				_build_count=$((_build_count + 1))
+				_skip_count=$((_skip_count + 1))
+				_build_skip="${_build_skip} ${os}/${target}/msi"
+				;;
+			esac
 		fi
 
 		echo ""
