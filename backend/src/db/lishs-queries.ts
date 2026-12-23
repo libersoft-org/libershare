@@ -169,6 +169,7 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 				error_code: string | null;
 				error_detail: string | null;
 				publisher: string | null;
+				final_directory: string | null;
 			},
 			[]
 		>(
@@ -187,7 +188,8 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 			l.total_downloaded_bytes,
 			l.error_code,
 			l.error_detail,
-			CASE WHEN l.signature_checks IS NULL THEN l.publisher END AS publisher
+			CASE WHEN l.signature_checks IS NULL THEN l.publisher END AS publisher,
+			l.final_directory
 		FROM lishs l
 		LEFT JOIN (
 			SELECT id_lishs, SUM(size) AS total_size, COUNT(*) AS file_count
@@ -225,6 +227,7 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 		errorCode: r.error_code ?? undefined,
 		errorDetail: r.error_detail ?? undefined,
 		...(r.publisher != null ? { publisher: r.publisher } : {}),
+		...(r.final_directory != null ? { finalDirectory: r.final_directory } : {}),
 	}));
 }
 

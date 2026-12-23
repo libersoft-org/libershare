@@ -254,6 +254,8 @@ export interface ILISHSummary {
 	errorDetail?: string | undefined;
 	/** Verified publisher of a signed manifest. */
 	publisher?: string | undefined;
+	/** Where the data are moved to once they are all here. Absent when they are in their place. */
+	finalDirectory?: string | undefined;
 }
 // Detail for the download detail view (files without checksums, no chunks)
 export interface ILISHDetailFile {
