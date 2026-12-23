@@ -215,7 +215,7 @@ describe('overwrite import that downloads', () => {
 		try {
 			await until(() => asked);
 			await until(() => !isBusy('paused-aside'));
-			await Bun.sleep(100);
+			await until(() => readdirSync(temp).length === 0);
 		} finally {
 			read.mockRestore();
 		}
