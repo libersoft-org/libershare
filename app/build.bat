@@ -148,11 +148,11 @@ for %%f in (!FORMAT_LIST!) do (
 
 rem Check 'all' not combined with other values
 call :check_all_combined "os" !OS_LIST!
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 call :check_all_combined "target" !TARGET_LIST!
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 call :check_all_combined "format" !FORMAT_LIST!
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 
 rem ─── Expand 'all' ────────────────────────────────────────────────────────
 
@@ -244,7 +244,7 @@ goto :docker_ready
 :start_docker
 echo === Docker daemon is not running, starting Docker Desktop... ===
 docker desktop start --timeout 120
-if errorlevel 1 (
+if not "!errorlevel!"=="0" (
     echo Error: Failed to start Docker Desktop within 120 seconds.
     exit /b 1
 )
@@ -272,7 +272,7 @@ if "!_NEEDS_DOCKER!"=="1" (
         echo === Rebuilding Docker image ^(--docker-rebuild^) ===
         docker rmi "!DOCKER_IMAGE!" 2>nul
         docker build --network=host --no-cache --label "org.libershare.dockerfile-sha256=!_dockerfile_sum!" -t "!DOCKER_IMAGE!" "!SCRIPT_DIR!."
-        if errorlevel 1 (
+        if not "!errorlevel!"=="0" (
             echo Error: Docker image build failed. Cannot continue with Linux builds.
             set "_NEEDS_DOCKER=0"
         )
@@ -283,7 +283,7 @@ if "!_NEEDS_DOCKER!"=="1" (
             echo === Building Docker image ^(missing or its Dockerfile changed^) ===
             echo     ^(first build may take a long time^)
             docker build --network=host --label "org.libershare.dockerfile-sha256=!_dockerfile_sum!" -t "!DOCKER_IMAGE!" "!SCRIPT_DIR!."
-            if errorlevel 1 (
+            if not "!errorlevel!"=="0" (
                 echo Error: Docker image build failed. Cannot continue with Linux builds.
                 set "_NEEDS_DOCKER=0"
             )
@@ -621,27 +621,27 @@ set "BUILD_RESULTS_FILE=!OUTPUT_DIR!\.build-results-!_os!-!_arch!"
 echo EXPECTED!_all_expected!>"!BUILD_RESULTS_FILE!"
 set "PACKAGES=!SCRIPT_DIR!scripts\package-output.ts"
 call bun "!PACKAGES!" prepare "!_os!" "!_arch!" "!BUILD_OUTPUT_DIR!"
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 call :sync_product_info
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 
 rem ── Build icons ──
 call :build_icons
-if errorlevel 1 (
+if not "!errorlevel!"=="0" (
     for %%f in (!_all_expected!) do echo FAIL %%f>>"!BUILD_RESULTS_FILE!"
     endlocal & exit /b 1
 )
 
 rem ── Build frontend ──
 call :build_frontend
-if errorlevel 1 (
+if not "!errorlevel!"=="0" (
     for %%f in (!_all_expected!) do echo FAIL %%f>>"!BUILD_RESULTS_FILE!"
     endlocal & exit /b 1
 )
 
 rem ── Build backend ──
 call :build_backend "!BUN_TARGET!"
-if errorlevel 1 (
+if not "!errorlevel!"=="0" (
     for %%f in (!_all_expected!) do echo FAIL %%f>>"!BUILD_RESULTS_FILE!"
     endlocal & exit /b 1
 )
@@ -657,7 +657,7 @@ echo === Building Tauri app ^(target: !RUST_TARGET!^) ===
 cd /d "!SCRIPT_DIR!"
 set "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=%NUMBER_OF_PROCESSORS%"
 cargo tauri build --target !RUST_TARGET! --config tauri.windows.conf.json !BUNDLE_ARGS!
-if errorlevel 1 (
+if not "!errorlevel!"=="0" (
     rem Tauri build failed - mark ALL expected formats as FAIL
     for %%f in (!_all_expected!) do echo FAIL %%f>>"!BUILD_RESULTS_FILE!"
     endlocal & exit /b 1
@@ -667,19 +667,19 @@ call :elapsed_since !_tauri_start! _tauri_elapsed
 echo === Tauri done ^(!_tauri_elapsed!^) ===
 
 call bun "!SCRIPT_DIR!scripts\package-type.ts" windows "!_arch!" "!BUILD_RELEASE_DIR!\!PRODUCT_NAME!.exe"
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 if defined TAURI_BUNDLE_TARGETS (
     call bun "!PACKAGES!" collect "!_os!" "!_arch!" "!BUILD_OUTPUT_DIR!" !TAURI_BUNDLE_TARGETS!
-    if errorlevel 1 ( endlocal & exit /b 1 )
+    if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
     call bun "!SCRIPT_DIR!scripts\windows-package.ts" "!_arch!" "!BUILD_RELEASE_DIR!" "!FINAL_DIR!" !TAURI_BUNDLE_TARGETS!
-    if errorlevel 1 ( endlocal & exit /b 1 )
+    if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
     for %%f in (!TAURI_BUNDLE_TARGETS!) do echo OK %%f>>"!BUILD_RESULTS_FILE!"
 )
 
 rem ── Create ZIP ──
 if "!MAKE_ZIP!"=="1" (
     call :build_zip
-    if errorlevel 1 (
+    if not "!errorlevel!"=="0" (
         echo FAIL zip>>"!BUILD_RESULTS_FILE!"
         endlocal & exit /b 1
     )
@@ -687,7 +687,7 @@ if "!MAKE_ZIP!"=="1" (
 )
 
 call bun "!PACKAGES!" finish "!_os!" "!_arch!" !_all_expected!
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 echo === Build complete: OS=!_os! ARCH=!_arch! ===
 echo Output: !OUTPUT_DIR!\
 endlocal
@@ -710,7 +710,7 @@ magick -background none -size 128x128 "!SVG!" "!SCRIPT_DIR!icons\128x128.png"
 magick -background none -size 256x256 "!SVG!" "!SCRIPT_DIR!icons\128x128@2x.png"
 magick -background none -size 256x256 "!SVG!" "!SCRIPT_DIR!icons\icon.png"
 magick -background none -size 256x256 "!SVG!" "!SCRIPT_DIR!icons\icon.ico"
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 set "_icons_elapsed=0"
 call :elapsed_since !_icons_start! _icons_elapsed
 echo === Icons done ^(!_icons_elapsed!^) ===
@@ -728,7 +728,7 @@ call :get_timestamp _fe_start
 echo === Building frontend ===
 cd /d "!ROOT_DIR!\frontend"
 call build.bat
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 set "_fe_elapsed=0"
 call :elapsed_since !_fe_start! _fe_elapsed
 echo === Frontend done ^(!_fe_elapsed!^) ===
@@ -744,36 +744,36 @@ call :get_timestamp _be_start
 echo === Building backend ^(target: !BUN_TGT!^) ===
 cd /d "!ROOT_DIR!\backend"
 call bun scripts\check-native-runtime.ts "!BUN_TGT!"
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 if exist build rmdir /s /q build
 call bun i --frozen-lockfile
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 mkdir build
 call bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-package-json --no-compile-autoload-tsconfig --target !BUN_TGT! src/network-helper.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define LISH_NATIVE_WORKER_ENTRY=\"./native/worker-runtime.ts\" --define LISH_COREWLAN_WORKER_ENTRY=\"./system-network-corewlan-worker.js\" --outfile build\lish-network-helper.exe
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 call bun scripts\set-windows-gui-subsystem.ts build\lish-network-helper.exe
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 if defined WINDOWS_CERTIFICATE_THUMBPRINT (
     "!SIGN_POWERSHELL!" -NoProfile -NonInteractive -File scripts\sign-windows-binary.ps1 -Path build\lish-network-helper.exe -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
-    if errorlevel 1 ( endlocal & exit /b 1 )
+    if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 ) else echo WARNING: network helper is unsigned and will remain read-only
 for /f "tokens=*" %%h in ('bun -e "const fs=require('fs'),c=require('crypto');process.stdout.write(c.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'))" "!ROOT_DIR!\backend\build\lish-network-helper.exe"') do set "HELPER_HASH=%%h"
 if not defined HELPER_HASH ( endlocal & exit /b 1 )
 call bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-package-json --no-compile-autoload-tsconfig --target !BUN_TGT! src/network-helper-windows-launcher.ts --outfile build\lish-network-launcher.exe --define LISH_NETWORK_HELPER_SHA256=\"!HELPER_HASH!\"
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 call bun scripts\set-windows-gui-subsystem.ts build\lish-network-launcher.exe
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 if defined WINDOWS_CERTIFICATE_THUMBPRINT (
     "!SIGN_POWERSHELL!" -NoProfile -NonInteractive -File scripts\sign-windows-binary.ps1 -Path build\lish-network-launcher.exe -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
-    if errorlevel 1 ( endlocal & exit /b 1 )
+    if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 )
 call bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target !BUN_TGT! src/app.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define LISH_NATIVE_WORKER_ENTRY=\"./native/worker-runtime.ts\" --define LISH_COREWLAN_WORKER_ENTRY=\"./system-network-corewlan-worker.js\" --outfile build\lish-backend.exe --define LISH_NETWORK_HELPER_SHA256=\"!HELPER_HASH!\"
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 call bun scripts\set-windows-gui-subsystem.ts build\lish-backend.exe
-if errorlevel 1 ( endlocal & exit /b 1 )
+if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 if defined WINDOWS_CERTIFICATE_THUMBPRINT (
     "!SIGN_POWERSHELL!" -NoProfile -NonInteractive -File scripts\sign-windows-binary.ps1 -Path build\lish-backend.exe -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
-    if errorlevel 1 ( endlocal & exit /b 1 )
+    if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 )
 set "_be_elapsed=0"
 call :elapsed_since !_be_start! _be_elapsed
@@ -792,11 +792,11 @@ echo Product: !PRODUCT_NAME! v!PRODUCT_VERSION! (!PRODUCT_IDENTIFIER!)
 
 rem Generate tauri.conf.json + tauri.linux.conf.json from their *.template files
 call bun "!SCRIPT_DIR!sync-config.ts"
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 
 rem Sync wix-fragment-debug.wxs
 call bun -e "var f=require('fs'),n=process.argv[1],s=f.readFileSync(process.argv[2],'utf8').replace(/\{\{product_name\}\}/g,n);f.writeFileSync(process.argv[2],s)" "!PRODUCT_NAME!" "!SCRIPT_DIR!wix-fragment-debug.wxs"
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 exit /b 0
 
 rem ─── build_zip ────────────────────────────────────────────────────────────
@@ -809,7 +809,7 @@ mkdir "!ZIP_STAGING!" || exit /b 1
 copy /y "!BUILD_RELEASE_DIR!\!PRODUCT_NAME!.exe" "!ZIP_STAGING!\!PRODUCT_NAME!.exe" >nul || exit /b 1
 if defined WINDOWS_CERTIFICATE_THUMBPRINT (
     "!SIGN_POWERSHELL!" -NoProfile -NonInteractive -File "!ROOT_DIR!\backend\scripts\sign-windows-binary.ps1" -Path "!ZIP_STAGING!\!PRODUCT_NAME!.exe" -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
-    if errorlevel 1 exit /b 1
+    if not "!errorlevel!"=="0" exit /b 1
 )
 copy /y "!ROOT_DIR!\backend\build\lish-backend.exe" "!ZIP_STAGING!\lish-backend.exe" >nul || exit /b 1
 rem No network helper here on purpose: it may only elevate from an administrator-
@@ -817,12 +817,12 @@ rem owned directory (Program Files), and a portable ZIP runs from wherever it wa
 rem extracted. Host network settings are read-only in this bundle.
 rem Create Debug.bat from template
 powershell -NoProfile -Command "$ErrorActionPreference='Stop'; (Get-Content '!SCRIPT_DIR!bundle-scripts\Debug.bat' -Raw) -replace '\{\{product_name\}\}','!PRODUCT_NAME!' | Set-Content '!ZIP_STAGING!\Debug.bat' -NoNewline"
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 set "ZIP_ARCHIVE=!FINAL_DIR!\!PRODUCT_NAME!_!PRODUCT_VERSION!_windows_!_arch!.zip"
 powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:ZIP_STAGING, $env:ZIP_ARCHIVE, [System.IO.Compression.CompressionLevel]::!ZIP_PS_LEVEL!, $false)"
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 call bun "!SCRIPT_DIR!scripts\windows-package.ts" "!_arch!" "!BUILD_RELEASE_DIR!" "!FINAL_DIR!" zip
-if errorlevel 1 exit /b 1
+if not "!errorlevel!"=="0" exit /b 1
 rmdir /s /q "!ZIP_STAGING!"
 echo === ZIP done ===
 exit /b 0
