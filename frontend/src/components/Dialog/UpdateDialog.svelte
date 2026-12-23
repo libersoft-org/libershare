@@ -79,10 +79,13 @@
 		z-index: 3000;
 		background-color: rgb(0 0 0 / 65%);
 	}
-	.update {
+	.update,
+	.messages {
 		display: flex;
 		flex-direction: column;
 		gap: 2vh;
+	}
+	.update {
 		width: min(72vh, 85vw);
 		font-size: 2vh;
 		line-height: 1.45;
@@ -105,15 +108,31 @@
 	{@const update = $desktopUpdate}
 	<div class="overlay" role="dialog" aria-modal="true" aria-label={$t('updates.title')}>
 		<Dialog title={$t('updates.title')}>
-			<div class="update" aria-live="polite">
-				{#if $updateDialog === 'recovery'}
-					{#if update.error === 'install'}
-						<div>{$t('updates.notInstalled', { version: update.expectedVersion ?? '', current: productVersion })}</div>
-						{#if update.reason}<div class="notes">{$t('updates.reason', { reason: update.reason })}</div>{/if}
-					{:else}
-						<div>{$t('updates.recovery', { version: update.expectedVersion ?? '' })}</div>
+			<div class="update">
+				<!-- Only the messages. A screen reader would also read out every change of the download counter. -->
+				<div class="messages" aria-live="polite">
+					{#if $updateDialog === 'recovery'}
+						{#if update.error === 'install'}
+							<div>{$t('updates.notInstalled', { version: update.expectedVersion ?? '', current: productVersion })}</div>
+							{#if update.reason}<div class="notes">{$t('updates.reason', { reason: update.reason })}</div>{/if}
+						{:else}
+							<div>{$t('updates.recovery', { version: update.expectedVersion ?? '' })}</div>
+						{/if}
+						{#if $checkingError}<div>{$t('updates.installError')}</div>{/if}
+					{:else if $updateDialog === 'error'}
+						<div>{$t('updates.installError')}</div>
+					{:else if $updateDialog === 'progress'}
+						<div>{$t('updates.' + update.state)}</div>
+						{#if update.state === 'installing'}<div>{$t('updates.permission')}</div>{/if}
+						{#if update.quitting}<strong>{$t('updates.quitting')}</strong>{/if}
+					{:else if update.offerId}
+						<strong>{$t('updates.client', { version: update.latestVersion ?? '' })}</strong>
+						{#if update.notes}<div class="notes">{update.notes}</div>{/if}
+						<div>{$t('updates.restart')}</div>
+						{#if busy}<strong>{$t('updates.transfers')}</strong>{/if}
 					{/if}
-					{#if $checkingError}<div>{$t('updates.installError')}</div>{/if}
+				</div>
+				{#if $updateDialog === 'recovery'}
 					<ButtonBar justify="center">
 						{#if $matchedBackend && $connected}
 							<Button label={$t('updates.continue')} position={[0, 0]} onConfirm={() => answer(dismissUpdate)} />
@@ -125,29 +144,20 @@
 						<Button label={$t('exit.quitApplication.title')} icon="/img/exit.svg" position={[3, 0]} onConfirm={() => answer(() => recoverUpdate('quit'))} />
 					</ButtonBar>
 				{:else if $updateDialog === 'error'}
-					<div>{$t('updates.installError')}</div>
 					<ButtonBar justify="center">
 						<Button label={$t('common.ok')} position={[0, 0]} onConfirm={() => answer(dismissUpdate)} />
 						<Button label={$t('updates.release')} icon="/img/online.svg" position={[1, 0]} onConfirm={() => answer(openRelease)} />
 					</ButtonBar>
 				{:else if $updateDialog === 'progress'}
-					<div>{$t('updates.' + update.state)}</div>
 					{#if update.state === 'downloading'}
 						<progress value={update.total ? update.received : undefined} max={update.total || 1}></progress>
-						<!-- A screen reader would read out every change of the counter. -->
-						<div aria-live="off">{formatSize(update.received)}{update.total ? ' / ' + formatSize(update.total) : ''}</div>
+						<div>{formatSize(update.received)}{update.total ? ' / ' + formatSize(update.total) : ''}</div>
 					{/if}
-					{#if update.state === 'installing'}<div>{$t('updates.permission')}</div>{/if}
-					{#if update.quitting}<strong>{$t('updates.quitting')}</strong>{/if}
 					{#if update.offerId && (update.state === 'downloading' || update.state === 'verifying')}
 						<Button label={$t('common.cancel')} icon="/img/cross.svg" position={[0, 0]} onConfirm={() => answer(dismissUpdate)} />
 					{/if}
 				{:else if update.offerId}
 					{@const id = update.offerId}
-					<strong>{$t('updates.client', { version: update.latestVersion ?? '' })}</strong>
-					{#if update.notes}<div class="notes">{update.notes}</div>{/if}
-					<div>{$t('updates.restart')}</div>
-					{#if busy}<strong>{$t('updates.transfers')}</strong>{/if}
 					<ButtonBar justify="center">
 						<Button label={$t('updates.later')} position={[0, 0]} disabled={$installing} onConfirm={() => answer(dismissUpdate)} />
 						<Button label={$t('updates.install')} icon="/img/download.svg" position={[1, 0]} disabled={$installing} onConfirm={() => answer(() => installUpdate(id))} />

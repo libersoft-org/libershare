@@ -253,6 +253,8 @@
 				connected.set(false);
 				await tick();
 				assert(get(updates.updateDialog) === 'progress' && target.querySelector('progress').value === 123, 'progress remains visible without IPC');
+				const spoken = target.querySelector('progress').closest('[role=dialog]').querySelector('[aria-live=polite]');
+				assert(spoken.innerText.trim() === get(t)('updates.downloading'), 'a screen reader hears the step and not the counter');
 				button('common.cancel').click();
 				await settle();
 				assert(!calls.includes('app_update_cancel'), 'the second half of a double click does not cancel the download');
