@@ -120,6 +120,11 @@ test('a lost first answer does not end a watch that already receives events', as
 	expect(c.calls).toEqual(['events.subscribe', 'events.unsubscribe']);
 });
 
+/** Short sleeps take a whole timer tick on some systems, so wait for the result and not for a time. */
+async function until(done: () => boolean): Promise<void> {
+	for (const end = performance.now() + 3000; !done() && performance.now() < end;) await Bun.sleep(5);
+}
+
 test('a server that answers late is asked again until it answers or the watch ends', async () => {
 	for (const slow of ['events.subscribe', 'system.updateStatus']) {
 		const c = connection();
@@ -136,7 +141,7 @@ test('a server that answers late is asked again until it answers or the watch en
 			value => got.push(value.state),
 			() => got.push('unavailable')
 		);
-		await Bun.sleep(100);
+		await until(() => got.length > 0);
 		expect(got).toEqual(['ok']);
 		expect(c.calls.filter(method => method === slow).length).toBe(3);
 		expect(c.listeners.size).toBe(1);
@@ -153,10 +158,10 @@ test('a server that answers late is asked again until it answers or the watch en
 		() => {},
 		() => {}
 	);
-	await Bun.sleep(20);
+	await until(() => c.calls.length > 1);
 	stop(false);
 	const asked = c.calls.length;
-	await Bun.sleep(20);
+	await Bun.sleep(50);
 	expect(asked).toBeGreaterThan(1);
 	expect(c.calls.length).toBe(asked);
 });
