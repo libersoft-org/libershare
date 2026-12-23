@@ -233,7 +233,7 @@ it('lists a LISH with all its data that lacks a folder on the disk, as a watch o
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*incomplete/);
 	expect((await server.run('download', 'watch', WHOLE.id)).code).toBe(1);
-	for (const { params } of server.sent('lishs.list')) expect(params).toEqual({ checkDisk: true });
+	expect(server.sent('lishs.list').map(({ params }) => params)).toEqual([{ checkDisk: true }, { checkDisk: [WHOLE.id] }]);
 });
 
 it('download watch does not end a LISH as complete when only its detail tells of a missing folder', async () => {
@@ -1261,6 +1261,7 @@ it('refuses a resume over a changed file whose chunks a verification found wrong
 	expect(refused.code).toBe(1);
 	expect(refused.err).toContain('Nothing was resumed');
 	expect(server.sent('transfer.enableDownload')).toEqual([]);
+	for (const { params } of server.sent('lishs.list')) expect(params).toEqual({ checkDisk: [WHOLE.id] });
 }, 20_000);
 
 it('does not take a LISH for complete when its files cannot be looked at', async () => {

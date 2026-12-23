@@ -316,6 +316,20 @@ describe('a check of the files and folders on the disk', () => {
 		}
 	});
 
+	it('looks only at the LISHs it is asked about', async () => {
+		const f = await fixture();
+		try {
+			const lish = { created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256' as const, directory: f.directory, directories: [folder] };
+			for (const id of ['aaaa-1', 'aaaa-2', 'bbbb-1']) f.data.add({ ...lish, id });
+			const look = spyOn(f.data, 'findDiskFault');
+			const { items } = await listWithDiskChecked(f.data, f.handlers.list(), ['bbbb']);
+			expect(look.mock.calls).toEqual([['bbbb-1']]);
+			expect(items.filter(item => item.diskFault).map(item => item.id)).toEqual(['bbbb-1']);
+		} finally {
+			await f.cleanup();
+		}
+	});
+
 	it('says nothing about data that were moved while it looked for them', async () => {
 		const f = await fixture();
 		try {

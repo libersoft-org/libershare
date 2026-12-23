@@ -109,9 +109,10 @@ export function resumeAdvice(lish: Pick<ILISHSummary, 'id' | 'diskFault' | 'fina
  * The list comes back with it, because the state of a LISH is told there and not in its detail.
  *
  * @param whole what the command does that cannot be undone; given, the start of an ID is refused.
+ * @param checkDisk also look up the files and folders of that LISH on the disk.
  */
-export async function findLISH(api: API, typed: string, whole?: string): Promise<{ lish: ILISHSummary; list: ILISHListResult }> {
-	const list = await api.lishs.list(undefined, undefined, true);
+export async function findLISH(api: API, typed: string, { whole, checkDisk }: { whole?: string; checkDisk?: boolean } = {}): Promise<{ lish: ILISHSummary; list: ILISHListResult }> {
+	const list = await api.lishs.list(undefined, undefined, checkDisk && typed !== '' ? [typed] : undefined);
 	return { lish: matchID(list.items, item => item.id, typed, ['LISH', 'LISHs'], whole), list };
 }
 
@@ -300,7 +301,7 @@ const deleteLISH: Command = {
 		const data = invocation.has('--data') || onlyData;
 		if (invocation.has('--data') && onlyData) throw new Refusal('Give --data or --only-data, not both', 'lish delete');
 		const { api } = await invocation.connect();
-		const { lish } = await findLISH(api, invocation.args[0]!, 'delete a LISH');
+		const { lish } = await findLISH(api, invocation.args[0]!, { whole: 'delete a LISH' });
 		const deleted = await api.lishs.delete(lish.id, !onlyData, data);
 		if (deleted !== true) throw new Error(`The backend deleted nothing for ${lish.id}`);
 		const named = lish.name ? `${lish.id} (${lish.name})` : lish.id;

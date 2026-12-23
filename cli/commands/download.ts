@@ -135,9 +135,9 @@ interface ILISHState {
 	readonly sets: ListSets;
 }
 
-/** What the backend has and does, asked in the order that shows a download which ends meanwhile as running, or with the error it ended with. */
-async function stateNow(connection: Pick<Connection, 'api'>): Promise<ILISHState> {
-	return stateFrom(await runningDownloads(connection.api), await connection.api.lishs.list(undefined, undefined, true));
+/** What the backend has and does, asked in the order that shows a download which ends meanwhile as running, or with the error it ended with. With `only`, the disk is looked at for those LISHs alone. */
+async function stateNow(connection: Pick<Connection, 'api'>, only?: readonly string[]): Promise<ILISHState> {
+	return stateFrom(await runningDownloads(connection.api), await connection.api.lishs.list(undefined, undefined, only ?? true));
 }
 
 function stateFrom(running: ReadonlySet<string>, list: ILISHListResult): ILISHState {
@@ -270,7 +270,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	/** Those the last check found idle. Twice in a row means that no report about them is going to come. */
 	let idle = new Set<string>();
 	const checkState = async (): Promise<void> => {
-		const { running, items, sets } = await stateNow(connection);
+		const { running, items, sets } = await stateNow(connection, only);
 		const byID = new Map(items.map(lish => [lish.id, lish]));
 		const idleBefore = idle;
 		idle = new Set();
@@ -344,7 +344,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
 		if (kind === 'complete' || kind === 'enabled') {
-			const { running, items, sets } = await stateNow(connection);
+			const { running, items, sets } = await stateNow(connection, only);
 			const lish = items.find(item => item.id === lishID);
 			if (!lish) {
 				// Complete, and deleted right after. Its report may still be on the way, or have come before the run subscribed.
@@ -418,7 +418,7 @@ const start: Command = {
 			if (!(await connection.api.lishnets.infoAll()).some(network => network.enabled)) console.error(`No network is joined, so nothing is downloaded until one is; see "${TOOL_NAME} network --help".`);
 			return 0;
 		}
-		const state = await stateNow(connection);
+		const state = await stateNow(connection, added.lishIDs);
 		const lish = added.lishIDs.length > 1 ? undefined : state.items.find(item => item.id === added.lishID);
 		// What is already here needs no download: the backend found the data in place.
 		if (lish && (await isSettled(connection, reports, lish.id, state))) {
@@ -441,7 +441,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		run: async invocation => {
 			const { api, client } = await invocation.connect();
 			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
-			const { lish, list } = await findLISH(api, invocation.args[0]!);
+			const { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: true });
 			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.
 			if (name === 'pause' && isComplete(lish) && !isWorkedOn(lish.id, { ...stateFrom(before, list), sets: { ...setsOf(list), moving: new Set() } })) throw new Error(`${lish.id} is complete; there is no download to pause`);
 			if (name === 'resume' && lish.diskFault === 'changed' && !invocation.has('--overwrite') && !(await runningDownloads(api)).has(lish.id)) throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}`);
@@ -450,7 +450,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
 			if (name === 'resume') {
 				const running = (await runningDownloads(api)).has(lish.id);
-				const now = await api.lishs.list(undefined, undefined, true);
+				const now = await api.lishs.list(undefined, undefined, [lish.id]);
 				const sets = setsOf(now);
 				// The backend refuses while it verifies the data, or checks first what it kept, and downloads by itself afterwards when the download is on.
 				if (isChecked(lish.id, sets) && sets.downloadEnabled.has(lish.id)) {
@@ -516,7 +516,7 @@ const watch: Command = {
 		const typed = invocation.args[0];
 		if (typed === undefined) return await follow(connection, reports, await stateNow(connection), undefined, invocation.json);
 		const running = await runningDownloads(connection.api);
-		const { lish, list } = await findLISH(connection.api, typed);
+		const { lish, list } = await findLISH(connection.api, typed, { checkDisk: true });
 		const state = stateFrom(running, list);
 		if (isComplete(lish)) {
 			const settled = await isSettled(connection, reports, lish.id, state);

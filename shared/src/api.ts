@@ -452,12 +452,12 @@ class LISHsAPI {
 		this.client = client;
 	}
 
-	/** @param checkDisk also look at the disk and set `diskFault`, which takes longer. */
-	list(sortBy?: LISHSortField, sortOrder?: SortOrder, checkDisk?: boolean): Promise<ILISHListResult> {
+	/** @param checkDisk also look at the disk and set `diskFault`, which takes longer: of every LISH, or of those whose ID starts with one of the given texts. */
+	list(sortBy?: LISHSortField, sortOrder?: SortOrder, checkDisk?: boolean | readonly string[]): Promise<ILISHListResult> {
 		return this.client.call<ILISHListResult>('lishs.list', { sortBy, sortOrder, checkDisk });
 	}
 
-	/** @param checkDisk as for {@link list}. */
+	/** @param checkDisk also look at the disk and set `diskFault`. */
 	get(lishID: string, checkDisk?: boolean): Promise<ILISHDetail | null> {
 		return this.client.call<ILISHDetail | null>('lishs.get', { lishID, checkDisk });
 	}

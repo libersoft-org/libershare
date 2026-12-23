@@ -33,10 +33,14 @@ export async function withDiskChecked<T extends ILISHSummary | ILISHDetail>(data
 	return diskFault && (diskFault === 'changed' || lish.verifiedChunks >= lish.totalChunks) ? { ...lish, diskFault } : lish;
 }
 
-/** The list with items as {@link withDiskChecked} gives them. */
-export async function listWithDiskChecked(dataServer: DataServer, list: ILISHListResult): Promise<ILISHListResult> {
+/**
+ * The list with items as {@link withDiskChecked} gives them.
+ *
+ * @param starts look only at the LISHs whose ID starts with one of these: a slow disk of another one is then no matter.
+ */
+export async function listWithDiskChecked(dataServer: DataServer, list: ILISHListResult, starts?: readonly string[]): Promise<ILISHListResult> {
 	const items: ILISHSummary[] = [];
-	for (const item of list.items) items.push(await withDiskChecked(dataServer, item));
+	for (const item of list.items) items.push(!starts || starts.some(start => item.id.startsWith(start)) ? await withDiskChecked(dataServer, item) : item);
 	return { ...list, items };
 }
 

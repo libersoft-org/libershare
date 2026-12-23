@@ -494,7 +494,7 @@ export class APIServer {
 			'search.startSearch': _search.startSearch,
 			'search.cancelSearch': _search.cancelSearch,
 			// LISHs
-			'lishs.list': p => (p?.checkDisk === true ? listWithDiskChecked(this.dataServer, _lishs.list(p)) : _lishs.list(p)),
+			'lishs.list': p => (p?.checkDisk === true || Array.isArray(p?.checkDisk) ? listWithDiskChecked(this.dataServer, _lishs.list(p), p.checkDisk === true ? undefined : p.checkDisk) : _lishs.list(p)),
 			'lishs.get': async p => {
 				const detail = _lishs.get(p);
 				return detail && p.checkDisk === true ? withDiskChecked(this.dataServer, detail) : detail;
