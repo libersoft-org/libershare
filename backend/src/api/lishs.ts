@@ -608,9 +608,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return root;
 	}
 
-	/** What a manifest says is on the disk, in a form two manifests can be compared by. */
+	/** What a manifest says is on the disk, in a form two manifests can be compared by. The order in which it lists files and folders says nothing about the disk; the order of the checksums of a file does. */
 	function contentOf(lish: ILISH): string {
-		return JSON.stringify([lish.chunkSize, lish.checksumAlgo, (lish.files ?? []).map(file => [file.path, file.size, file.checksums]), (lish.directories ?? []).map(directory => directory.path)]);
+		const files = new Map((lish.files ?? []).map(file => [file.path, [file.size, file.checksums]]));
+		const directories = (lish.directories ?? []).map(directory => directory.path);
+		return JSON.stringify([lish.chunkSize, lish.checksumAlgo, [...files.keys()].sort().map(path => [path, files.get(path)]), directories.sort()]);
 	}
 
 	/** Import every manifest of one request, in order. */

@@ -266,6 +266,31 @@ describe('overwrite import that downloads', () => {
 		expect(readdirSync(temp)).toEqual([]);
 	});
 
+	for (const what of ['files', 'folders', 'files and folders'] as const) {
+		it(`takes a manifest that lists its ${what} in another order for the same content`, async () => {
+			const other = Buffer.alloc(1024, 8);
+			const lish: ILISH = { ...manifest('order'), files: [...manifest('order').files!, { path: 'b.bin', size: 1024, checksums: [sha256(other)] }], directories: [{ path: 'one' }, { path: 'two' }] };
+			await handlers.importManifest(lish, base, share);
+			await writeFile(join(base, 'order', 'a.bin'), PAYLOAD);
+			await writeFile(join(base, 'order', 'b.bin'), other);
+			for (const { path } of lish.directories!) await mkdir(join(base, 'order', path), { recursive: true });
+			const again: ILISH = { ...lish, files: what === 'folders' ? lish.files! : [...lish.files!].reverse(), directories: what === 'files' ? lish.directories! : [...lish.directories!].reverse() };
+			expect((await handlers.importManifest(again, base, { ...download, overwrite: true })).directory).toBe(join(base, 'order'));
+			await until(() => dataServer.getDownloadEnabledLishs().has('order') && dataServer.getMissingChunks('order' as never).length === 0);
+			expect(dataServer.get('order' as never)?.finalDirectory).toBeUndefined();
+			expect(readdirSync(temp)).toEqual([]);
+		});
+	}
+
+	it('downloads aside a manifest that lists the chunks of a file in another order', async () => {
+		const both = Buffer.concat([PAYLOAD, Buffer.alloc(1024, 8)]);
+		const lish: ILISH = { ...manifest('chunk-order'), files: [{ path: 'a.bin', size: 2048, checksums: [sha256(both.subarray(0, 1024)), sha256(both.subarray(1024))] }] };
+		await handlers.importManifest(lish, base, share);
+		await writeFile(join(base, 'chunk-order', 'a.bin'), both);
+		const again: ILISH = { ...lish, files: [{ ...lish.files![0]!, checksums: [...lish.files![0]!.checksums].reverse() }] };
+		expect((await handlers.importManifest(again, base, { ...download, overwrite: true })).directory).toBe(join(temp, 'chunk-order'));
+	});
+
 	it('goes on in the temporary directory of an unfinished download', async () => {
 		const first = await handlers.importManifest(manifest('unfinished'), base, download);
 		const again = await handlers.importManifest(manifest('unfinished'), base, { ...download, overwrite: true });
