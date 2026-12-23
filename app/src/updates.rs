@@ -438,7 +438,8 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 		let result = result.map_err(|_| "UPDATE_CANCELLED")?;
 		let prepared = result.and_then(|data| {
 			recovery::prepare(&updates.dir, data.version(), || {
-				bridge.update_readiness() == Ok((true, true)) && app.state::<Lifecycle>().begin_update()
+				// Only the backend has to run. The window may be reloading just now and shows the progress later.
+				matches!(bridge.update_readiness(), Ok((true, _))) && app.state::<Lifecycle>().begin_update()
 			})?;
 			Ok(data)
 		});
