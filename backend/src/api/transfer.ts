@@ -374,6 +374,8 @@ export interface KeptData {
 	readonly isUnproven: (lishID: string) => boolean;
 	/** Whether a verification has just found all of the content, so that the start decides. */
 	readonly isVerified: (lishID: string) => boolean;
+	/** Whether a verification has ended and the disk is being looked at, after which the download goes on by itself. */
+	readonly isSettling: (lishID: string) => boolean;
 	/** Whether the data were once found whole. They stay the user's: a download that would write among them asks for a verification instead. */
 	readonly isKept: (lishID: string) => boolean;
 	/** Whether `stamp` is that of the data as they were found whole, so that no file was written to since. */
@@ -1201,7 +1203,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	// Auto-resume downloads that were enabled before restart (skip errored)
 	setTimeout(() => {
 		for (const lishID of downloadEnabledLishs) {
-			if (!activeDownloaders.has(lishID) && !isBusy(lishID)) {
+			if (!activeDownloaders.has(lishID) && !isBusy(lishID) && !keptData?.isSettling(lishID)) {
 				console.log(`[Auto-resume] Resuming download for ${lishID.slice(0, 8)}...`);
 				enableDownload({ lishID }, undefined, false).catch(err => {
 					console.error(`[Auto-resume] Failed for ${lishID.slice(0, 8)}:`, err.message);

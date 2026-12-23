@@ -793,6 +793,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const keptData: KeptData = {
 		isUnproven,
 		isVerified: lishID => settling.get(lishID)?.stamp !== undefined,
+		isSettling: lishID => settling.has(lishID),
 		isKept: lishID => dataServer.isKept(lishID),
 		createStructure,
 		areFoundWhole: (lishID, stamp) => stamp === (settling.get(lishID)?.stamp ?? dataServer.getKeptStamp(lishID)),
