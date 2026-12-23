@@ -69,6 +69,11 @@ impl Target {
 		Some(target)
 	}
 
+	/// The app ends before Windows asks for permission to install an MSI, so nobody opens it after a refusal.
+	pub fn needs_manual_start(&self) -> bool {
+		self.kind == "msi"
+	}
+
 	/// Check free space only where the updater of this format writes: Windows installers go to the temporary
 	/// folder, DEB and RPM packages to the first of two folders that takes them, the rest next to the app.
 	pub fn room(&self, app: &Path, temp: &Path, cache: Option<&Path>, size: u64) -> Result<(), Failure> {
@@ -358,6 +363,7 @@ mod tests {
 				let target = Target::new(os, arch, Some(bundle)).unwrap();
 				assert_eq!(target.key, key.replace("ARCH", arch));
 				assert!(target.filename("1.10.0").ends_with(ext));
+				assert_eq!(target.needs_manual_start(), ext == ".msi");
 			}
 		}
 	}

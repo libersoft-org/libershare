@@ -221,6 +221,7 @@
 				let modal = mount(UpdateDialog, { target });
 				await tick();
 				assert(target.textContent.includes(offer.notes), 'release notes are plain text');
+				assert(!target.innerText.includes(get(t)('updates.manualStart')), 'most packages start the app again by themselves');
 				assert(document.activeElement !== field, 'the dialog takes the keys from a text field');
 				press(' ');
 				press('Enter');
@@ -270,6 +271,14 @@
 				receive({ payload: { ...offer, revision: 5, mode: 'notify', offerId: null } });
 				await settle();
 				assert(!get(updates.updateDialog) && !button('updates.review'), 'notification-only packages cannot install');
+				receive({ payload: { ...offer, revision: 5.1, offerId: 'msi', manualStart: true } });
+				updates.dismissedVersion.set(null);
+				connected.set(true);
+				await settle();
+				assert(get(updates.updateDialog) === 'offer' && target.innerText.includes(get(t)('updates.manualStart')), 'the user knows what follows a refused MSI');
+				updates.dismissedVersion.set(latestVersion);
+				connected.set(false);
+				await settle();
 				receive({ payload: { ...initial, revision: 6, recovery: 'pending' } });
 				connected.set(true);
 				await settle();

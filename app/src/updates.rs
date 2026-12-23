@@ -52,6 +52,8 @@ pub struct Status {
 	reason: Option<String>,
 	/// The app will not start again after the running update.
 	quitting: bool,
+	/// The user has to start the app after refusing the installation.
+	manual_start: bool,
 }
 
 struct Policy {
@@ -147,6 +149,8 @@ impl Updates {
 			Some(p) if p.target.is_some() => "install",
 			Some(_) => "notify",
 		};
+		inner.status.manual_start = policy.as_ref().and_then(|p| p.target.as_ref())
+			.is_some_and(manifest::Target::needs_manual_start);
 		inner.status.state = "disabled";
 		recovery::read(&dir, &mut inner.status);
 		Self { policy, dir, inner: Mutex::new(inner) }

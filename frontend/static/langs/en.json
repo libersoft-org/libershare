@@ -874,6 +874,7 @@
 		"review": "Review update",
 		"install": "Download and install",
 		"restart": "The app will restart after installation.",
+		"manualStart": "If you decline the permission prompt of the system, start the app again yourself.",
 		"transfers": "Active transfers will be interrupted.",
 		"later": "Later",
 		"downloading": "Downloading the update…",

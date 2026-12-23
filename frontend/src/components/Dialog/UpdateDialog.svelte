@@ -129,6 +129,7 @@
 						<strong>{$t('updates.client', { version: update.latestVersion ?? '' })}</strong>
 						{#if update.notes}<div class="notes">{update.notes}</div>{/if}
 						<div>{$t('updates.restart')}</div>
+						{#if update.manualStart}<div>{$t('updates.manualStart')}</div>{/if}
 						{#if busy}<strong>{$t('updates.transfers')}</strong>{/if}
 					{/if}
 				</div>

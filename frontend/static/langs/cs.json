@@ -874,6 +874,7 @@
 		"review": "Zobrazit nabídku",
 		"install": "Stáhnout a nainstalovat",
 		"restart": "Po instalaci se aplikace znovu spustí.",
+		"manualStart": "Pokud instalaci v dotazu systému nepovolíte, spusťte pak aplikaci sami.",
 		"transfers": "Probíhající přenosy se přeruší.",
 		"later": "Později",
 		"downloading": "Stahuji aktualizaci…",
