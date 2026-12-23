@@ -256,6 +256,8 @@ export interface ILISHSummary {
 	publisher?: string | undefined;
 	/** Where the data are moved to once they are all here. Absent when they are in their place. */
 	finalDirectory?: string | undefined;
+	/** Set when a LISH without a single chunk lacks a folder or an empty file on the disk. For one with chunks only its detail tells. */
+	lacksStructure?: true | undefined;
 }
 // Detail for the download detail view (files without checksums, no chunks)
 export interface ILISHDetailFile {
@@ -290,6 +292,8 @@ export interface ILISHDetail {
 	publisher?: string | undefined;
 	/** What checking the manifest's signature found. */
 	checks: LISHChecks;
+	/** Set when every chunk is here, but a folder or an empty file is missing on the disk. */
+	lacksStructure?: true | undefined;
 }
 
 // Result of `lishs.list`: the summaries plus the transient per-LISH activity sets.

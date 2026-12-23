@@ -248,3 +248,19 @@ it('real transfer restoration waits for verification and retains download intent
 		await f.cleanup();
 	}
 });
+
+it('says of a LISH without chunks, in the list and in its detail, that its folder is not on the disk', async () => {
+	const f = await fixture();
+	try {
+		const id = randomUUID();
+		f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: f.directory, directories: [{ path: 'folder' }] });
+		const listed = () => f.handlers.list().items.find(item => item.id === id)!;
+		expect(listed().lacksStructure).toBe(true);
+		expect(f.handlers.get({ lishID: id })!.lacksStructure).toBe(true);
+		await mkdir(join(f.directory, 'folder'));
+		expect(listed()).not.toHaveProperty('lacksStructure');
+		expect(f.handlers.get({ lishID: id })).not.toHaveProperty('lacksStructure');
+	} finally {
+		await f.cleanup();
+	}
+});

@@ -12,6 +12,7 @@ import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
+import { lacksStructure } from '../lish/missing-structure.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
@@ -228,7 +229,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function list(p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }): ILISHListResult {
 		return {
-			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
+			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder).map(item => (item.totalChunks === 0 && get({ lishID: item.id })?.lacksStructure ? { ...item, lacksStructure: true } : item)),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
 			moving: [...movingLISHs],
@@ -239,7 +240,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function get(p: { lishID: string }): ILISHDetail | null {
 		assert(p, ['lishID']);
-		return dataServer.getDetail(p.lishID);
+		const detail = dataServer.getDetail(p.lishID);
+		return detail && lacksStructure(detail) ? { ...detail, lacksStructure: true } : detail;
 	}
 
 	async function exportToFile(p: ExportToFileParams): Promise<SuccessResponse> {
