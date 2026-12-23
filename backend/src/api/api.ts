@@ -493,8 +493,8 @@ export class APIServer {
 			'search.startSearch': _search.startSearch,
 			'search.cancelSearch': _search.cancelSearch,
 			// LISHs
-			'lishs.list': _lishs.list,
-			'lishs.get': _lishs.get,
+			'lishs.list': p => (p?.checkStructure === true ? _lishs.listChecked(p) : _lishs.list(p)),
+			'lishs.get': p => (p?.checkStructure === true ? _lishs.getChecked(p) : _lishs.get(p)),
 			'lishs.exportToFile': _lishs.exportToFile,
 			'lishs.exportAllToFile': _lishs.exportAllToFile,
 			'lishs.backup': _lishs.backup,

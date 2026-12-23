@@ -1,7 +1,7 @@
 import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
-import { busyWith, isRunningDownload, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, isUnplaced, mustSucceed, setsOf, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, isUnplaced, listLISHs, mustSucceed, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -117,7 +117,7 @@ function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'e
  * LISH was deleted since it was listed.
  */
 async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promise<'temp' | 'place' | 'partial' | 'gone'> {
-	const detail = await api.lishs.get(lishID);
+	const detail = await api.lishs.get(lishID, true);
 	if (!detail) return 'gone';
 	if (detail.finalDirectory) return 'temp';
 	return isComplete(detail) ? 'place' : 'partial';
@@ -137,7 +137,7 @@ interface ILISHState {
 
 /** What the backend has and does, asked in the order that shows a download which ends meanwhile as running, or with the error it ended with. */
 async function stateNow(connection: Pick<Connection, 'api'>): Promise<ILISHState> {
-	return stateFrom(await runningDownloads(connection.api), await connection.api.lishs.list());
+	return stateFrom(await runningDownloads(connection.api), await listLISHs(connection.api));
 }
 
 function stateFrom(running: ReadonlySet<string>, list: ILISHListResult): ILISHState {
@@ -447,7 +447,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
 			if (name === 'resume') {
 				const running = (await runningDownloads(api)).has(lish.id);
-				const now = await api.lishs.list();
+				const now = await listLISHs(api);
 				const sets = setsOf(now);
 				// The backend refuses while it verifies the data, or checks first what it kept, and downloads by itself afterwards when the download is on.
 				if (isChecked(lish.id, sets) && sets.downloadEnabled.has(lish.id)) {
@@ -483,11 +483,11 @@ const listDownloads: Command = {
 	name: 'list',
 	summary: 'List the downloads that have not ended, and what each is doing',
 	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
-	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
+	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, 'A LISH with all its data is listed too when one of its folders or empty files is missing on the disk, or such a file has content there.', `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
-		const list = await api.lishs.list();
+		const list = await listLISHs(api);
 		const running = new Map(transfers.filter(isRunningDownload).map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
 		const state = { running: new Set(running.keys()), items: list.items, sets };

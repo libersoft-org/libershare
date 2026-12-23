@@ -229,6 +229,13 @@ it('takes a LISH without chunks as not complete while its folders are not on the
 	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.*paused/);
 });
 
+it('lists a LISH with all its data that lacks a folder on the disk, as a watch of it tells', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, lacksStructure: true }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
+	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*paused/);
+	expect((await server.run('download', 'watch', WHOLE.id)).code).toBe(1);
+	for (const { params } of server.sent('lishs.list')) expect(params).toEqual({ checkStructure: true });
+});
+
 it('download watch does not end a LISH as complete when only its detail tells of a missing folder', async () => {
 	server.answer({
 		'lishs.list': { ...LIST, items: [WHOLE], downloadEnabled: [] },

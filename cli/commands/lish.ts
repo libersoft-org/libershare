@@ -1,4 +1,4 @@
-import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type ILISHSummary, type ImportLISHResponse, type LISHSortField } from '@shared';
+import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type ILISHSummary, type ImportLISHResponse, type LISHSortField, type SortOrder } from '@shared';
 import { Advised, Refusal, TOOL_NAME, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
 import { runMakelish } from '../makelish.ts';
@@ -29,7 +29,7 @@ export function outputFile(invocation: Invocation): { file: string; compress: bo
 }
 
 /**
- * Whether every chunk of the LISH is here and verified, and no folder or empty file is known to be missing.
+ * Whether every chunk of the LISH is here and verified, and its folders and empty files are on the disk as it lists them.
  * Without chunks it is complete when it lists a file or a folder; one that lists nothing is a placeholder
  * whose manifest has not come yet.
  */
@@ -90,6 +90,11 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	return parts.join(', ');
 }
 
+/** What the backend has, each LISH checked for its folders and empty files too. */
+export function listLISHs(api: API, sortBy?: LISHSortField, sortOrder?: SortOrder): Promise<ILISHListResult> {
+	return api.lishs.list(sortBy, sortOrder, true);
+}
+
 /**
  * The LISH a typed name stands for: the one with that ID, or the only one whose ID starts with it.
  * The list comes back with it, because the state of a LISH is told there and not in its detail.
@@ -97,7 +102,7 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
  * @param whole what the command does that cannot be undone; given, the start of an ID is refused.
  */
 export async function findLISH(api: API, typed: string, whole?: string): Promise<{ lish: ILISHSummary; list: ILISHListResult }> {
-	const list = await api.lishs.list();
+	const list = await listLISHs(api);
 	return { lish: matchID(list.items, item => item.id, typed, ['LISH', 'LISHs'], whole), list };
 }
 
@@ -119,7 +124,7 @@ const list: Command = {
 		if (sort !== undefined && !field) throw new Refusal(`Invalid --sort ${sort}; give one of ${[...SORT_FIELDS.keys()].join(', ')}`, 'lish list');
 		const { api } = await invocation.connect();
 		const running = await runningDownloads(api);
-		const result = await api.lishs.list(field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined);
+		const result = await listLISHs(api, field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined);
 		invocation.show(result, result => {
 			if (result.items.length === 0) return 'No LISHs.';
 			const sets = setsOf(result);
@@ -174,7 +179,7 @@ const show: Command = {
 		const { api, client } = await invocation.connect();
 		const running = await runningDownloads(api);
 		const found = await findLISH(api, invocation.args[0]!);
-		const detail = await api.lishs.get(found.lish.id);
+		const detail = await api.lishs.get(found.lish.id, true);
 		if (!detail) throw new Error(`No LISH with the ID ${found.lish.id}`);
 		const { errorCode, errorDetail } = found.lish;
 		const error = errorCode && client.redact([errorCode, errorDetail].filter(Boolean).join(': '));

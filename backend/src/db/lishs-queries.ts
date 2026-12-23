@@ -231,6 +231,22 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 	}));
 }
 
+/** Where the data of a LISH are, and the files and folders it lists. */
+export interface LISHStructure {
+	directory: string;
+	files: { path: string; size: number }[];
+	directories: { path: string }[];
+}
+
+/** The {@link LISHStructure} of a LISH that lists a folder or an empty file and has a directory, or null. */
+export function getLISHStructure(db: Database, lishID: LISHid): LISHStructure | null {
+	const meta = getLISHMeta(db, lishID);
+	if (!meta?.directory) return null;
+	const directories = db.query<{ path: string }, [number]>('SELECT path FROM lishs_directories WHERE id_lishs = ?').all(meta.internalID);
+	if (directories.length === 0 && !db.query('SELECT 1 FROM lishs_files WHERE id_lishs = ? AND size = 0 LIMIT 1').get(meta.internalID)) return null;
+	return { directory: meta.directory, files: db.query<{ path: string; size: number }, [number]>('SELECT path, size FROM lishs_files WHERE id_lishs = ?').all(meta.internalID), directories };
+}
+
 /** Returns detailed view of a LISH including file-level verification progress, or null. */
 export function getLISHDetail(db: Database, lishID: LISHid): ILISHDetail | null {
 	const row = db.query<{ id: number; lish_id: string; name: string | null; description: string | null; created: string | null; chunk_size: number; checksum_algo: string; directory: string | null; final_directory: string | null; total_uploaded_bytes: number; total_downloaded_bytes: number; publisher: string | null; signature_checks: number | null }, [string]>('SELECT id, lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, total_uploaded_bytes, total_downloaded_bytes, publisher, signature_checks FROM lishs WHERE lish_id = ?').get(lishID);

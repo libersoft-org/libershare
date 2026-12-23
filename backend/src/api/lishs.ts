@@ -1,10 +1,9 @@
 import { type DataServer } from '../lish/data-server.ts';
-import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
+import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type ILISHSummary, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
 import { Utils } from '../utils.ts';
-import { lacksStructure } from '../lish/missing-structure.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
@@ -88,6 +87,9 @@ interface MoveParams {
 interface LISHsHandlers {
 	list: (p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }) => ILISHListResult;
 	get: (p: { lishID: string }) => ILISHDetail | null;
+	/** As {@link LISHsHandlers.list} and {@link LISHsHandlers.get}, but looks at the disk too: what lacks a folder or an empty file has `lacksStructure`. */
+	listChecked: (p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }) => Promise<ILISHListResult>;
+	getChecked: (p: { lishID: string }) => Promise<ILISHDetail | null>;
 	exportToFile: (p: ExportToFileParams) => Promise<SuccessResponse>;
 	exportAllToFile: (p: ExportAllToFileParams) => Promise<SuccessResponse>;
 	backup: () => IStoredLISH[];
@@ -229,7 +231,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function list(p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }): ILISHListResult {
 		return {
-			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder).map(item => (item.totalChunks === 0 && get({ lishID: item.id })?.lacksStructure ? { ...item, lacksStructure: true } : item)),
+			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
 			moving: [...movingLISHs],
@@ -240,8 +242,24 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function get(p: { lishID: string }): ILISHDetail | null {
 		assert(p, ['lishID']);
-		const detail = dataServer.getDetail(p.lishID);
-		return detail && lacksStructure(detail) ? { ...detail, lacksStructure: true } : detail;
+		return dataServer.getDetail(p.lishID);
+	}
+
+	/** Add what the disk lacks. Where chunks are missing nothing more is asked: the data are not whole anyway. */
+	async function checked<T extends ILISHSummary | ILISHDetail>(lish: T): Promise<T> {
+		return lish.verifiedChunks >= lish.totalChunks && (await dataServer.lacksStructure(lish.id)) ? { ...lish, lacksStructure: true } : lish;
+	}
+
+	async function listChecked(p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }): Promise<ILISHListResult> {
+		const result = list(p);
+		const items: ILISHSummary[] = [];
+		for (const item of result.items) items.push(await checked(item));
+		return { ...result, items };
+	}
+
+	async function getChecked(p: { lishID: string }): Promise<ILISHDetail | null> {
+		const detail = get(p);
+		return detail && checked(detail);
 	}
 
 	async function exportToFile(p: ExportToFileParams): Promise<SuccessResponse> {
@@ -1098,5 +1116,5 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
-	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
+	return { list, get, listChecked, getChecked, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
 }

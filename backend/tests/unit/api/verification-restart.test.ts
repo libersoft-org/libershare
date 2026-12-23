@@ -1,4 +1,4 @@
-import { expect, it, spyOn } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -249,18 +249,64 @@ it('real transfer restoration waits for verification and retains download intent
 	}
 });
 
-it('says of a LISH without chunks, in the list and in its detail, that its folder is not on the disk', async () => {
-	const f = await fixture();
-	try {
-		const id = randomUUID();
-		f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: f.directory, directories: [{ path: 'folder' }] });
-		const listed = () => f.handlers.list().items.find(item => item.id === id)!;
-		expect(listed().lacksStructure).toBe(true);
-		expect(f.handlers.get({ lishID: id })!.lacksStructure).toBe(true);
-		await mkdir(join(f.directory, 'folder'));
-		expect(listed()).not.toHaveProperty('lacksStructure');
-		expect(f.handlers.get({ lishID: id })).not.toHaveProperty('lacksStructure');
-	} finally {
-		await f.cleanup();
+describe('a check of the folders and the empty files', () => {
+	const content = Buffer.from('a');
+	const file = { path: 'a.bin', size: 1, checksums: [new Bun.CryptoHasher('sha256').update(content).digest('hex')] };
+	const empty = { path: 'empty.txt', size: 0, checksums: [] };
+	const folder = { path: 'folder' };
+	for (const [what, lists] of Object.entries({
+		'nothing but a folder and an empty file': { files: [empty], directories: [folder] },
+		'a folder and an empty file beside a file with content': { files: [file, empty], directories: [folder] },
+	})) {
+		it(`tells of a LISH of ${what} what the disk lacks, in the list and in its detail`, async () => {
+			const f = await fixture();
+			try {
+				const id = randomUUID();
+				f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: f.directory, ...lists, chunks: lists.files.flatMap(({ checksums }) => checksums) });
+				const lacks = async (): Promise<boolean> => {
+					const listed = (await f.handlers.listChecked()).items.find(item => item.id === id)!.lacksStructure === true;
+					expect((await f.handlers.getChecked({ lishID: id }))!.lacksStructure === true).toBe(listed);
+					// Without being asked to, neither looks at the disk.
+					expect(f.handlers.list().items.find(item => item.id === id)).not.toHaveProperty('lacksStructure');
+					expect(f.handlers.get({ lishID: id })).not.toHaveProperty('lacksStructure');
+					return listed;
+				};
+				expect(await lacks()).toBe(true);
+				await mkdir(join(f.directory, 'folder'));
+				expect(await lacks()).toBe(true);
+				await writeFile(join(f.directory, 'empty.txt'), '');
+				expect(await lacks()).toBe(false);
+				await writeFile(join(f.directory, 'empty.txt'), Buffer.alloc(5000));
+				expect(await lacks()).toBe(true);
+			} finally {
+				await f.cleanup();
+			}
+		});
 	}
+
+	it('says nothing about a LISH that lacks chunks, has no directory or lists only files with content', async () => {
+		const f = await fixture();
+		try {
+			const lish = { created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256' as const };
+			f.data.add({ ...lish, id: randomUUID(), directory: f.directory, files: [file], directories: [folder] });
+			f.data.add({ ...lish, id: randomUUID(), files: [empty], directories: [folder] });
+			f.data.add({ ...lish, id: randomUUID(), directory: join(f.directory, 'gone'), files: [file], chunks: file.checksums });
+			for (const item of (await f.handlers.listChecked()).items) expect(item).not.toHaveProperty('lacksStructure');
+		} finally {
+			await f.cleanup();
+		}
+	});
+
+	it('says nothing about data that were moved while it looked for them', async () => {
+		const f = await fixture();
+		try {
+			const id = randomUUID();
+			f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: join(f.directory, 'before'), directories: [folder] });
+			const checking = f.handlers.getChecked({ lishID: id });
+			f.data.relocateDataset(id, { kind: 'explicit', path: join(f.directory, 'after') });
+			expect(await checking).not.toHaveProperty('lacksStructure');
+		} finally {
+			await f.cleanup();
+		}
+	});
 });

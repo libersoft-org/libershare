@@ -10,7 +10,7 @@ it('lish list prints a table with the state of each LISH', async () => {
 	server.answer({ 'lishs.list': LIST });
 	const { code, out } = await server.run('lish', 'list');
 	expect(out.trimEnd().split('\n')).toEqual(['ID                                    NAME     SIZE    FILES  DONE  STATE', 'aaaa1111-0000-4000-8000-000000000001  Film     1.5 GB  3      100%  sharing', 'bbbb2222-0000-4000-8000-000000000002  Archive  20 MB   1      40%   downloading, sharing', 'bbbb3333-0000-4000-8000-000000000003           1 kB    2      0%    error IO_NOT_FOUND, paused']);
-	expect(server.sent('lishs.list')[0]!.params).toEqual({});
+	expect(server.sent('lishs.list')[0]!.params).toEqual({ checkStructure: true });
 	expect(code).toBe(0);
 });
 
@@ -39,7 +39,11 @@ it('lish list passes the order on to the backend', async () => {
 	await server.run('lish', 'list', '--sort', 'size', '--desc');
 	await server.run('lish', 'list', '--sort', 'files');
 	await server.run('lish', 'list', '--desc');
-	expect(server.sent('lishs.list').map(request => request.params)).toEqual([{ sortBy: 'totalSize', sortOrder: 'desc' }, { sortBy: 'fileCount', sortOrder: 'asc' }, { sortOrder: 'desc' }]);
+	expect(server.sent('lishs.list').map(request => request.params)).toEqual([
+		{ sortBy: 'totalSize', sortOrder: 'desc', checkStructure: true },
+		{ sortBy: 'fileCount', sortOrder: 'asc', checkStructure: true },
+		{ sortOrder: 'desc', checkStructure: true },
+	]);
 });
 
 it('lish list refuses an order it does not know, before it connects', async () => {
@@ -73,7 +77,7 @@ it('lish show describes one LISH', async () => {
 	server.answer({ 'lishs.list': LIST, 'lishs.get': ARCHIVE_DETAIL });
 	const { code, out } = await server.run('lish', 'show', ARCHIVE.id);
 	expect(out.trimEnd().split('\n')).toEqual(['ID:          bbbb2222-0000-4000-8000-000000000002', 'Name:        Archive', 'Description: Backups of the lab', 'Created:     2026-04-02T08:30:00.000Z', 'Publisher:   12D3KooWPublisher (verified)', 'Size:        20 MB in 1 file', 'Chunks:      8 of 20 verified (40%), 1 MB each, sha256', 'State:       downloading, sharing', 'Directory:   /data/temp/Archive', 'Downloaded:  8 MB', 'Uploaded:    0 B']);
-	expect(server.sent('lishs.get')[0]!.params).toEqual({ lishID: ARCHIVE.id });
+	expect(server.sent('lishs.get')[0]!.params).toEqual({ lishID: ARCHIVE.id, checkStructure: true });
 	expect(code).toBe(0);
 });
 
@@ -111,7 +115,7 @@ it('lish show --json prints the detail the backend answered', async () => {
 it('takes the start of an ID that only one LISH has', async () => {
 	server.answer({ 'lishs.list': LIST, 'lishs.get': ARCHIVE_DETAIL });
 	const { code } = await server.run('lish', 'show', 'bbbb2');
-	expect(server.sent('lishs.get')[0]!.params).toEqual({ lishID: ARCHIVE.id });
+	expect(server.sent('lishs.get')[0]!.params).toEqual({ lishID: ARCHIVE.id, checkStructure: true });
 	expect(code).toBe(0);
 });
 
@@ -135,7 +139,7 @@ it('prefers the LISH whose whole ID was typed to one that only starts with it', 
 	const short = { ...FILM, id: 'bbbb' };
 	server.answer({ 'lishs.list': { ...LIST, items: [...LIST.items, short] }, 'lishs.get': ARCHIVE_DETAIL });
 	await server.run('lish', 'show', 'bbbb');
-	expect(server.sent('lishs.get')[0]!.params).toEqual({ lishID: 'bbbb' });
+	expect(server.sent('lishs.get')[0]!.params).toEqual({ lishID: 'bbbb', checkStructure: true });
 });
 
 it('lish import adds a LISH without downloading it, where the settings say', async () => {
