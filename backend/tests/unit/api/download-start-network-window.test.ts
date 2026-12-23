@@ -593,10 +593,10 @@ describe('download start — the lishnet window', () => {
 		try {
 			const dataServer = makeDataServer();
 			const HUGE = 2 * defaultChunkInflightBudgetBytes(); // above the default budget, whatever this machine's memory makes it
-			const store = dataServer as unknown as { get: () => unknown; getMissingChunks: () => unknown[]; resetFileChunks: () => number };
+			const store = dataServer as unknown as { get: () => unknown; getMissingChunks: () => unknown[]; resetChunksOfFiles: () => void };
 			store.get = () => ({ id: LISH_ID, name: 'x', directory, chunkSize: HUGE, checksumAlgo: 'sha256', files: [{ path: 'f.bin', size: HUGE, checksums: ['chunk-0'] }] });
 			store.getMissingChunks = () => [{ chunkID: 'chunk-0', fileIndex: 0, chunkIndex: 0 }];
-			store.resetFileChunks = () => 0;
+			store.resetChunksOfFiles = () => {};
 			const handlers = initTransferHandlers(
 				net.networks,
 				dataServer,

@@ -4,7 +4,7 @@ import { conservativeDatasetRoot } from './dataset-root.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { findDiskFault } from './disk-check.ts';
 import type { DiskFault } from '@shared';
-import { getLISHEntries } from '../db/lishs.ts';
+import { getLISHEntries, resetChunksOfFiles as dbResetChunksOfFiles } from '../db/lishs.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
@@ -280,6 +280,11 @@ export class DataServer {
 		const fileInternalID = dbGetFileInternalID(this.db, lishID, fileIndex);
 		if (fileInternalID === null) return 0;
 		return dbResetFileChunks(this.db, fileInternalID);
+	}
+
+	/** Reset have=FALSE for all chunks of many files at once. */
+	resetChunksOfFiles(lishID: LISHid, fileIndexes: readonly number[]): void {
+		dbResetChunksOfFiles(this.db, lishID, fileIndexes);
 	}
 
 	// Chunk I/O

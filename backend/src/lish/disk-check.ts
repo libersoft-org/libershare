@@ -55,7 +55,7 @@ export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLI
 	}
 	if (resized.length === 0) return false;
 	const missing = dataServer.getMissingChunks(lish.id).length;
-	for (const index of resized) dataServer.resetFileChunks(lish.id, index);
+	dataServer.resetChunksOfFiles(lish.id, resized);
 	return dataServer.getMissingChunks(lish.id).length > missing;
 }
 
