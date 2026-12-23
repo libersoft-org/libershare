@@ -14,6 +14,7 @@ import { restoreTransferBatch } from './transfer-restore.ts';
 import { ErrorRecovery } from './error-recovery.ts';
 import type { Settings } from '../settings.ts';
 import { Utils } from '../utils.ts';
+import { forgetResizedFiles } from '../lish/disk-check.ts';
 import { setPeerEmit, startPeerEmitter, subscribePeers, unsubscribePeers, getDebugSnapshot } from '../protocol/peer-tracker.ts';
 import { type ProgressInfo } from '../protocol/progress-reporter.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
@@ -40,7 +41,8 @@ interface ActiveTransfer {
 interface TransferHandlers {
 	download: (p: { networkID: string; lishPath: string; acceptUnverified?: boolean }, client: any) => Promise<DownloadResponse>;
 	disableDownload: (p: { lishID: string }) => { success: boolean };
-	enableDownload: (p: { lishID: string }, client?: any) => Promise<{ success: boolean }>;
+	/** `verify`: check the data on the disk first, so that chunks of files changed since are downloaded again. */
+	enableDownload: (p: { lishID: string; verify?: boolean }, client?: any) => Promise<{ success: boolean }>;
 	disableUpload: (p: { lishID: string }) => { success: boolean };
 	enableUpload: (p: { lishID: string }) => { success: boolean };
 	getActiveTransfers: () => ActiveTransfer[];
@@ -655,7 +657,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 * `recoveryAttempt` is set only by the error recovery restarting this download: its success
 	 * must not stop recovery, which would supersede the very attempt that is running.
 	 */
-	async function enableDownload(p: { lishID: string }, client?: any, manual = true, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
+	async function enableDownload(p: { lishID: string; verify?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
 		// A verification that failed before its end stays owed; only the user may start the download over it.
 		if (!manual && dataServer.isVerifyPending(p.lishID)) return { success: false };
 		const leave = transferAdmission.tryEnter();
@@ -664,10 +666,32 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) lastManualIntent.set(p.lishID, true);
 		try {
+			if (p.verify === true && triggerVerification && !pendingDownloads.has(p.lishID)) {
+				const verified = await enableOnceVerified(p.lishID, triggerVerification);
+				if (verified) return verified;
+			}
 			return await enableDownloadAdmitted(p, client, recoveryAttempt);
 		} finally {
 			leave();
 		}
+	}
+
+	/** Turn a download on and have its data verified; the end of the verification starts it. Undefined when it runs already or there is nothing to verify. */
+	async function enableOnceVerified(lishID: string, verify: (lishID: string) => void): Promise<{ success: boolean } | undefined> {
+		const paused = activeDownloaders.get(lishID);
+		if (!dataServer.get(lishID)?.directory || (paused && paused.isDisabled?.() !== true)) return undefined;
+		const busy = getBusyReason(lishID);
+		if (busy && busy !== 'verifying') return { success: false };
+		// It remembers which chunks it had before the verification.
+		if (paused) {
+			await paused.destroy();
+			if (activeDownloaders.get(lishID) === paused) activeDownloaders.delete(lishID);
+		}
+		if (lastManualIntent.get(lishID) === false || !dataServer.get(lishID)) return { success: false };
+		dataServer.clearError(lishID);
+		markDownloadEnabled(lishID);
+		verify(lishID);
+		return { success: true };
 	}
 
 	async function enableDownloadAdmitted(p: { lishID: string }, client?: any, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
@@ -937,6 +961,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					startRecoveryIfEnabled(p.lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(p.lishID) });
 					return { success: false };
 				}
+				if (hasChunks) await forgetResizedFiles(dataServer, lish);
 			}
 			await startStoredDownloader(p.lishID, joinedNetworks, originalNetworkIDs, false, client, true, scheduledAt);
 			// The start registers the downloader and then keeps awaiting, so a leave landing
