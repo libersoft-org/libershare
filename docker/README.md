@@ -9,7 +9,7 @@ Run commands from this `docker/` directory.
 
 ## Updating
 
-The server checks GitHub for a new version. A notice in the web interface or the CLI does not change the containers. Back up your data and configuration before updating. Use the whole source tree from the release attachment `LiberShare_X.Y.Z_source.tar.gz`, including the shared code and the Compose files. Keep the project name, `.env`, `LISH_TOKEN`, UID/GID and all existing data mounts. With relative paths, `config`, `storage` and `certs` must still point to the same folders.
+A server built from the release attachment `LiberShare_X.Y.Z_source.tar.gz` checks GitHub for a new version. Images built from a Git clone or tag are development builds and never check. A notice in the web interface or the CLI does not change the containers. Back up your data and configuration before updating. Use the whole source tree from the attachment, including the shared code and the Compose files. Keep the project name, `.env`, `LISH_TOKEN`, UID/GID and all existing data mounts. With relative paths, `config`, `storage` and `certs` must still point to the same folders.
 
 For an installation with local directories, run this in the `docker` folder of the existing project:
 
