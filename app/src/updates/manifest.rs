@@ -230,6 +230,7 @@ fn append(data: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), Failure>
 
 pub struct Verified {
 	update: Update,
+	filename: String,
 	bytes: Vec<u8>,
 }
 
@@ -238,9 +239,61 @@ impl Verified {
 		&self.update.version
 	}
 
-	/// On success, Windows ends the app in here and the installer starts the new version.
-	pub fn install(self) -> Result<(), String> {
+	/// On success, Windows ends the app in here and the installer starts the new version. The cache folder
+	/// takes a Linux package when the temporary one cannot.
+	pub fn install(self, #[cfg_attr(not(target_os = "linux"), allow(unused))] cache: Option<&Path>) -> Result<(), String> {
+		#[cfg(target_os = "linux")]
+		if let Some(manager) = PackageManager::of(&self.filename) {
+			let temp = std::env::temp_dir();
+			return manager.install(&self.bytes, Path::new("pkexec"), [Some(temp.as_path()), cache].into_iter().flatten());
+		}
 		self.update.install(self.bytes).map_err(|error| error.to_string())
+	}
+}
+
+/// Installs DEB and RPM packages in place of the updater plugin. After a refused permission the plugin asks
+/// for a password by itself and then runs sudo, and it does not pass on what went wrong.
+#[cfg(target_os = "linux")]
+struct PackageManager {
+	command: [&'static str; 2],
+	filename: &'static str,
+}
+
+#[cfg(target_os = "linux")]
+impl PackageManager {
+	fn of(filename: &str) -> Option<Self> {
+		match Path::new(filename).extension()?.to_str()? {
+			"deb" => Some(Self { command: ["/usr/bin/dpkg", "-i"], filename: "package.deb" }),
+			"rpm" => Some(Self { command: ["/usr/bin/rpm", "-U"], filename: "package.rpm" }),
+			_ => None,
+		}
+	}
+
+	fn install<'a>(&self, bytes: &[u8], pkexec: &Path, dirs: impl Iterator<Item = &'a Path>) -> Result<(), String> {
+		let mut failure = "No folder for the package".to_owned();
+		for dir in dirs {
+			let stored = tempfile::Builder::new().prefix("update-").tempdir_in(dir).and_then(|folder| {
+				let package = folder.path().join(self.filename);
+				std::fs::write(&package, bytes)?;
+				Ok((folder, package))
+			});
+			match stored {
+				Ok((_folder, package)) => return self.run(pkexec, &package),
+				Err(error) => failure = error.to_string(),
+			}
+		}
+		Err(failure)
+	}
+
+	fn run(&self, pkexec: &Path, package: &Path) -> Result<(), String> {
+		// Without its own agent, pkexec cannot wait for a password in a terminal the user does not watch.
+		let output = std::process::Command::new(pkexec).arg("--disable-internal-agent").args(self.command).arg(package)
+			.stdin(std::process::Stdio::null()).output().map_err(|error| format!("pkexec: {error}"))?;
+		if output.status.success() {
+			return Ok(());
+		}
+		let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+		Err(if said.is_empty() { output.status.to_string() } else { said })
 	}
 }
 
@@ -255,7 +308,7 @@ pub fn verify(update: Update, filename: &str, bytes: Vec<u8>) -> Result<Verified
 	{
 		return Err(Failure::Invalid);
 	}
-	Ok(Verified { update, bytes })
+	Ok(Verified { update, filename: filename.to_owned(), bytes })
 }
 
 fn space(path: &Path, required: u64) -> Result<(), Failure> {
@@ -596,6 +649,39 @@ mod tests {
 		assert!(inner.occupied(true));
 		inner.status.error = Some(Failure::Install);
 		assert!(!inner.occupied(true) && inner.occupied(false));
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_linux_package_is_installed_once_and_a_refusal_ends_it() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let tmp = tempfile::tempdir().unwrap();
+		let pkexec = tmp.path().join("pkexec");
+		let log = tmp.path().join("log");
+		assert!(PackageManager::of("LiberShare_1.10.0_linux_x86_64.AppImage").is_none());
+		for (name, command) in [("libershare_1.10.0_amd64.deb", "/usr/bin/dpkg -i"), ("libershare-1.10.0-1.x86_64.rpm", "/usr/bin/rpm -U")] {
+			let manager = PackageManager::of(name).unwrap();
+			for (end, expected) in [
+				("exit 0", Ok(())),
+				("echo progress; echo 'Request dismissed' >&2; exit 126", Err("Request dismissed".to_owned())),
+				("exit 1", Err("exit status: 1".to_owned())),
+			] {
+				let script = format!("#!/bin/sh\necho \"$1 $2 $3 $(cat \"$4\")\" >>'{}'\n{end}\n", log.display());
+				std::fs::write(&pkexec, script).unwrap();
+				std::fs::set_permissions(&pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
+				// The first folder cannot take the package.
+				let missing = tmp.path().join("missing");
+				let result = manager.install(b"bytes", &pkexec, [missing.as_path(), tmp.path()].into_iter());
+				assert_eq!(result, expected);
+				let calls = std::fs::read_to_string(&log).unwrap();
+				assert_eq!(calls, format!("--disable-internal-agent {command} bytes\n"));
+				std::fs::remove_file(&log).unwrap();
+			}
+			assert!(manager.install(b"bytes", &tmp.path().join("none"), [tmp.path()].into_iter()).unwrap_err().starts_with("pkexec: "));
+			assert!(manager.install(b"bytes", &pkexec, [tmp.path().join("missing").as_path()].into_iter()).is_err());
+		}
+		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1, "no package stays behind");
 	}
 
 	#[test]
