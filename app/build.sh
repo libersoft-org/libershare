@@ -493,7 +493,7 @@ docker_inner_build() {
 		rpm) MAKE_RPM=1 ;;
 		pacman) MAKE_PACMAN=1 ;;
 		appimage) MAKE_APPIMAGE=1 ;;
-		msi) echo "MSI requires Windows and is not part of the Docker build" ;;
+		msi) ;; # Only build.bat makes it. The summary of the host lists it as skipped.
 		*) TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $fmt" ;;
 		esac
 	done
@@ -826,6 +826,18 @@ for os in $OS_LIST; do
 		fi
 		;;
 	esac
+
+	if [ "$os" = windows ]; then
+		case " $(resolve_formats_for_os "$os" "$FORMAT_LIST") " in
+		*" msi "*)
+			for target in $_eff_targets; do
+				_build_count=$((_build_count + 1))
+				_skip_count=$((_skip_count + 1))
+				_build_skip="${_build_skip} ${os}/${target}/msi"
+			done
+			;;
+		esac
+	fi
 
 	# Skip macOS on non-macOS hosts
 	if [ "$os" = "macos" ] && [ "$HOST_OS" != "macos" ]; then
