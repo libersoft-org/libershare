@@ -379,7 +379,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (addToSharing || addToDownloading) {
 			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
-			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, unproven: true }));
+			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true }));
 		}
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}
@@ -438,16 +438,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
 	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; unproven?: boolean }): Promise<void> {
+		// A LISH made here comes without checks, and its data are the very files of the user.
+		const unproven = opts.unproven ?? opts.checks === undefined;
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
 		try {
 			// Data of the user are only read until their check ends; what differs from them is then downloaded aside.
-			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading && !opts.unproven });
+			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading && !unproven });
 		} finally {
 			await dataset.close();
 		}
-		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, unproven: opts.unproven ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
+		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, unproven, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
