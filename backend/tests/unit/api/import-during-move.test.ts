@@ -508,6 +508,43 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	}
 
+	it.skipIf(process.platform === 'win32')('can move on an item whose files kept a second name because there was no space to copy them', async () => {
+		await mkdir(join(temp, 'moving'));
+		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+		dataServer.add({ ...manifest, directory: join(temp, 'moving'), chunks: manifest.files![0]!.checksums });
+		const asked = join(base, 'asked');
+		const linkFileTo = SafeDataset.prototype.linkFileTo;
+		let importing: Promise<unknown> | undefined;
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['linkFileTo']>) {
+			await linkFileTo.apply(this, args);
+			// Added to the destination over the item being moved, which is not removed first.
+			importing = handlers.importManifest(manifest, asked, { enableSharing: false, enableDownloading: false, acceptUnverified: true, overwrite: true });
+			await importing;
+		});
+		const openFile = SafeDataset.prototype.openFile;
+		const full = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			if (args[1] === 'create') throw new CodedError(ErrorCodes.DISK_FULL);
+			return openFile.apply(this, args);
+		});
+		try {
+			await handlers.move({ lishID: 'moving', newDirectory: asked, moveData: true }).catch(() => {});
+			await importing;
+		} finally {
+			full.mockRestore();
+			linking.mockRestore();
+		}
+		const place = join(asked, 'moving');
+		expect(dataServer.get('moving' as never)?.directory).toBe(place);
+		expect((await stat(join(place, 'payload.bin'))).nlink).toBe(2);
+		for (let waited = 0; isBusy('moving') && waited < 300; waited++) await Bun.sleep(10);
+		expect(await handlers.move({ lishID: 'moving', newDirectory: join(base, 'further'), moveData: true })).toEqual({ success: true });
+		expect(existsSync(place)).toBe(false);
+		for (const path of [join(base, 'further', 'moving', 'payload.bin'), join(temp, 'moving', 'payload.bin')]) {
+			expect(await readFile(path, 'utf8')).toBe(PAYLOAD);
+			expect((await stat(path)).nlink).toBe(1);
+		}
+	});
+
 	it('lets an item waiting for the old files in when the move fails before its commit', async () => {
 		await mkdir(join(temp, 'moving'));
 		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
