@@ -246,6 +246,11 @@ is one whose data on the disk the backend looks at first.
 is one that is on but does not run yet, as while the LISH is verified.
 .Dq paused
 is one that is off, or waits for a network to be joined.
+.Dq waiting to move
+is one whose data are all here, but still in the temporary directory.
+When it also shows an error, the move failed;
+.Ic download resume
+tries it again.
 .It Ic download watch Op Ar lish
 Report one download, or everything that downloads, until the data is in its
 place.

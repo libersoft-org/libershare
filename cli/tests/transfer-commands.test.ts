@@ -1107,6 +1107,34 @@ for (const [state, list, transfers] of [
 	});
 }
 
+for (const [what, extra, state] of [
+	['waits', {}, 'waiting to move'],
+	['failed', { errorCode: 'LISH_ALREADY_EXISTS' }, 'error LISH_ALREADY_EXISTS, waiting to move'],
+] as const) {
+	it(`download list shows whole data whose move to their place ${what}, also when the download is off`, async () => {
+		const lish = { ...FILM, ...extra, finalDirectory: '/data/finished/Film' };
+		for (const downloadEnabled of [[FILM.id], []]) {
+			server.answer({ 'lishs.list': { ...LIST, items: [lish], downloadEnabled }, 'transfer.getActiveTransfers': [] });
+			const { out } = await server.run('download', 'list', '--json');
+			expect(JSON.parse(out).map((row: { id: string; state: string }) => [row.id, row.state])).toEqual([[FILM.id, state]]);
+		}
+		expect((await server.run('lish', 'list')).out).toContain(state);
+	});
+}
+
+for (const [what, extra, line] of [
+	['did not come', {}, 'complete, but still in the temporary directory'],
+	['failed', { errorCode: 'LISH_ALREADY_EXISTS', errorDetail: 'Film' }, 'error LISH_ALREADY_EXISTS: Film'],
+] as const) {
+	it(`download watch without a LISH does not end well over whole data whose move ${what}`, async () => {
+		const lish = { ...FILM, ...extra, finalDirectory: '/data/finished/Film' };
+		server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [lish], downloadEnabled: [FILM.id] }, 'lishs.get': lish, 'transfer.getActiveTransfers': [] });
+		const { code, out } = await server.run('download', 'watch');
+		expect(out.trim()).toBe(`Film (aaaa1111): ${line}`);
+		expect(code).toBe(1);
+	}, 20_000);
+}
+
 it('a download that runs without being on, as one started in the console, is listed and watched like any other', async () => {
 	const transfer = { lishID: ARCHIVE.id, type: 'downloading', peers: 1, bytesPerSecond: 0 };
 	let done = false;

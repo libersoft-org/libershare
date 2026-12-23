@@ -37,6 +37,11 @@ export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChu
 	return lish.verifiedChunks >= lish.totalChunks;
 }
 
+/** Whether all data of a LISH are here, but still where they were downloaded to: their move waits or has failed. */
+export function isUnplaced(lish: ILISHSummary): boolean {
+	return isComplete(lish) && lish.finalDirectory !== undefined;
+}
+
 /** What the list of the backend says about its LISHs in separate lists of IDs, ready to be asked about each LISH. */
 export interface ListSets {
 	readonly verifying: string | null;
@@ -76,6 +81,7 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	if (sets.verifying === lish.id) parts.push('verifying');
 	else if (sets.pendingVerification.has(lish.id)) parts.push('waiting to verify');
 	if (sets.moving.has(lish.id)) parts.push('moving');
+	else if (isUnplaced(lish)) parts.push('waiting to move');
 	if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) || running.has(lish.id) ? 'downloading' : 'paused');
 	if (sets.uploadEnabled.has(lish.id)) parts.push('sharing');
 	else if (isComplete(lish)) parts.push('not shared');
