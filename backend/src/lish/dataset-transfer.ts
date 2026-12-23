@@ -211,7 +211,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		const identity = (await source.statFile(path))?.identity;
 		return identity !== undefined && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity;
 	};
-	/** Make copies of the linked files that stay for another item: a file with two names can be neither written to nor moved again. */
+	/** Make copies of the linked files that stay for another item: a file with two names cannot be written to, and every later move would copy it whole. */
 	const separate = async (target: SafeDataset, isUsed: DatasetUse): Promise<void> => {
 		const shared = new Set(files.filter(file => isUsed(file.path)).map(file => sourceIdentities.get(file.path)));
 		const copied: typeof files = [];
