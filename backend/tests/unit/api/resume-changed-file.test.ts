@@ -152,3 +152,22 @@ it('stays off when it is paused before the verification ends', async () => {
 	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 	expect(transfer.getActiveTransfers().some(({ type }) => type === 'downloading' || type === 'allocating')).toBe(false);
 });
+
+it('verifies the data when that is asked for while a resume paused again still looks at the disk', async () => {
+	await writeFile(film, Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
+	const first = transfer.enableDownload({ lishID: ID });
+	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	transfer.disableDownload({ lishID: ID });
+	expect(await Promise.all([first, transfer.enableDownload({ lishID: ID, verify: true })])).toEqual([{ success: false }, { success: true }]);
+	await until(() => missing() === 3 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+it('stays off when the pause comes last, also after a verification that waited for its turn', async () => {
+	const first = transfer.enableDownload({ lishID: ID });
+	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	const second = transfer.enableDownload({ lishID: ID, verify: true });
+	transfer.disableDownload({ lishID: ID });
+	expect(await Promise.all([first, second])).toEqual([{ success: false }, { success: false }]);
+	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	expect(data.isVerifyPending(ID as never)).toBe(false);
+});

@@ -666,7 +666,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) lastManualIntent.set(p.lishID, true);
 		try {
-			if (p.verify === true && triggerVerification && !pendingDownloads.has(p.lishID)) {
+			if (p.verify === true && triggerVerification) {
+				// A start under way would answer for this request too, but it verifies nothing.
+				const asked = requestEpoch.get(p.lishID) ?? 0;
+				while (pendingDownloads.has(p.lishID)) await Bun.sleep(10);
+				if ((requestEpoch.get(p.lishID) ?? 0) !== asked) return { success: false };
 				const verified = enableOnceVerified(p.lishID, triggerVerification);
 				if (verified) return verified;
 			}
