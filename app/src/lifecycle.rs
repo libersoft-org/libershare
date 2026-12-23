@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use tauri::{AppHandle, Manager};
 
 use crate::backend_ipc::BackendBridge;
@@ -32,7 +32,7 @@ struct Flow {
 }
 
 #[derive(Default)]
-pub struct Lifecycle(Mutex<Flow>);
+pub struct Lifecycle(Mutex<Flow>, Condvar);
 
 #[derive(Debug, PartialEq)]
 pub enum Decision {
@@ -100,6 +100,7 @@ impl Lifecycle {
 			return false;
 		}
 		flow.phase = Phase::Ready(if flow.quit { Action::Quit } else { Action::Relaunch });
+		self.1.notify_all();
 		true
 	}
 
@@ -127,6 +128,19 @@ impl Lifecycle {
 		}
 	}
 
+	/// Let a running update end before the process does, and stay closed after it. Quit from the menu or the
+	/// Dock and a logout end a macOS app without asking. The limit is there for an installer that needs
+	/// the thread waiting here, which happens when it asks for an administrator.
+	#[cfg(any(target_os = "macos", test))]
+	pub fn wait_for_update(&self, limit: std::time::Duration) {
+		let running = |flow: &mut Flow| matches!(flow.phase, Phase::Preparing | Phase::Installing);
+		let mut flow = self.0.lock().unwrap();
+		if running(&mut flow) {
+			flow.quit = true;
+			let _ = self.1.wait_timeout_while(flow, limit, running);
+		}
+	}
+
 	// macOS can send Exit without ExitRequested. Invalidate unfinished work.
 	pub fn finish(&self) -> bool {
 		let mut flow = self.0.lock().unwrap();
@@ -140,6 +154,7 @@ impl Lifecycle {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use std::time::Duration;
 
 	#[test]
 	fn an_exit_or_host_command_and_update_cannot_both_win() {
@@ -171,6 +186,27 @@ mod tests {
 			assert!(flow.finish());
 			assert!(!flow.finish());
 		}
+	}
+
+	#[test]
+	fn an_unannounced_exit_waits_for_a_running_update_and_stays_closed() {
+		let flow = Lifecycle::default();
+		flow.wait_for_update(Duration::from_secs(60));
+		assert!(flow.begin_update() && flow.handoff());
+		std::thread::scope(|scope| {
+			let installer = scope.spawn(|| {
+				std::thread::sleep(Duration::from_millis(100));
+				flow.relaunch()
+			});
+			flow.wait_for_update(Duration::from_secs(60));
+			assert!(!flow.finish());
+			assert!(installer.join().unwrap(), "the installation has ended before the exit");
+		});
+
+		let flow = Lifecycle::default();
+		assert!(flow.begin_update() && flow.handoff());
+		flow.wait_for_update(Duration::from_millis(50));
+		assert!(!flow.finish(), "a stuck installer does not hold the exit for ever");
 	}
 
 	#[test]

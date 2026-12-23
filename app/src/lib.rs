@@ -17,6 +17,9 @@ use std::{cell::Cell, rc::Rc};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
+#[cfg(target_os = "macos")]
+const UPDATE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 // While an update replaces the app, closing only decides that it stays closed. A Windows installer
 // starts the new version by itself, so nothing is promised there.
 fn quit(app: &tauri::AppHandle) -> Result<(), String> {
@@ -359,6 +362,8 @@ pub fn run() {
 			}
 		}
 		RunEvent::Exit => {
+			#[cfg(target_os = "macos")]
+			handle.state::<Lifecycle>().wait_for_update(UPDATE_WAIT);
 			let relaunch = handle.state::<Lifecycle>().finish();
 			let exit_code = handle
 				.try_state::<BackendBridge>()
