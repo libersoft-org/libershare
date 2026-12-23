@@ -348,6 +348,7 @@
 				receive({ payload: { ...initial, revision: 10, recovery: 'pending' } });
 				connected.set(true);
 				await settle();
+				assert(!lost && !get(updates.checkingError), 'a server that has not answered yet is not an error');
 				receive({ payload: { ...initial, revision: 11, recovery: 'failed', error: 'backend' } });
 				await waitFor(() => calls.filter(cmd => cmd === 'app_update_confirm').length && get(updates.desktopUpdate).recovery !== 'failed', 'a lost version request is repeated and confirms a slow start');
 				const expired = { ...offer, revision: 13, offerId: 'expired' };

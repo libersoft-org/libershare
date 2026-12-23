@@ -139,7 +139,6 @@ function startDesktop(): () => void {
 				return;
 			} catch {
 				if (!wanted()) return;
-				checkingError.set(true);
 				await new Promise(resolve => setTimeout(resolve, 2000));
 			}
 		}
