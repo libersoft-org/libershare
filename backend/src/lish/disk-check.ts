@@ -1,14 +1,12 @@
-import { lstat, open } from 'node:fs/promises';
-import { join } from 'node:path';
-import type { DiskFault, ILISHDetail, ILISHListResult, ILISHSummary } from '@shared';
+import { lstat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { DiskFault, ILISHDetail, ILISHListResult, ILISHSummary, IStoredLISH } from '@shared';
 import type { LISHEntries } from '../db/lishs.ts';
 import type { DataServer } from './data-server.ts';
+import { filesBeingAllocated } from './files-being-allocated.ts';
 
 /** How many files are looked at together: enough for a list of thousands, and no flood for a slow disk. */
 const LOOKUPS = 32;
-
-/** How much of the start of a file tells whether anything was written to it. */
-const START_BYTES = 4096;
 
 /**
  * What the disk has other than the LISH lists. The files are compared by their size: a verification does
@@ -26,11 +24,11 @@ export async function findDiskFault({ directory, files, directories }: LISHEntri
 
 /**
  * The LISH with `diskFault` set when the disk has something else than it lists. Of one that lacks chunks
- * only 'changed' is told: files that are not there yet are nothing unusual, but a resume writes over the others.
+ * 'missing' is not told: files that are not there yet are nothing unusual, but a resume writes over the others.
  */
 export async function withDiskChecked<T extends ILISHSummary | ILISHDetail>(dataServer: DataServer, lish: T): Promise<T> {
 	const diskFault = await dataServer.findDiskFault(lish.id);
-	return diskFault && (diskFault === 'changed' || lish.verifiedChunks >= lish.totalChunks) ? { ...lish, diskFault } : lish;
+	return diskFault && (diskFault !== 'missing' || lish.verifiedChunks >= lish.totalChunks) ? { ...lish, diskFault } : lish;
 }
 
 /**
@@ -44,29 +42,31 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
 	return { ...list, items };
 }
 
+/** Take the chunks of files that are gone or have another size for not downloaded: a download fills such files with zeros first, whatever they hold. */
+export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH): Promise<void> {
+	if (!lish.directory) return;
+	for (const [index, { path, size }] of (lish.files ?? []).entries()) {
+		const found = await lstat(join(lish.directory, path)).then(
+			info => info.size,
+			error => (error.code === 'ENOENT' ? undefined : size)
+		);
+		if (found !== size) dataServer.resetFileChunks(lish.id, index);
+	}
+}
+
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */
 async function faultOf(path: string, size: number | undefined): Promise<DiskFault | undefined> {
 	try {
+		// Asked before the size: the writing may end in between.
+		const filling = filesBeingAllocated.has(resolve(path));
 		const info = await lstat(path);
 		if (size === undefined) return info.isDirectory() ? undefined : 'changed';
 		if (!info.isFile()) return 'changed';
 		if (info.size === size) return undefined;
-		// A download that was stopped while it took its space leaves a shorter file of zeros, which nobody wrote.
-		return info.size < size && (await startsWithZeros(path)) ? 'missing' : 'changed';
+		return info.size === 0 || filling ? 'missing' : 'changed';
 	} catch (error: any) {
 		if (error.code === 'ENOENT') return 'missing';
 		// A file has the name of a folder on the way.
 		return error.code === 'ENOTDIR' ? 'changed' : 'unreadable';
-	}
-}
-
-/** Whether the start of a file holds nothing but zeros, as an empty one does. */
-async function startsWithZeros(path: string): Promise<boolean> {
-	const file = await open(path, 'r');
-	try {
-		const { bytesRead, buffer } = await file.read(Buffer.alloc(START_BYTES), 0, START_BYTES, 0);
-		return buffer.subarray(0, bytesRead).every(byte => byte === 0);
-	} finally {
-		await file.close();
 	}
 }

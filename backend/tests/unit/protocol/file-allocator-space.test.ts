@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from 'bun:test';
-import { mkdtempSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
+import { filesBeingAllocated } from '../../../src/lish/files-being-allocated.ts';
 import { FileAllocator } from '../../../src/protocol/file-allocator.ts';
 
 /**
@@ -50,6 +51,21 @@ describe('FileAllocator free space', () => {
 			])
 		);
 		expect(result).toEqual({ created: 1, skipped: 1 });
+	});
+
+	it('leaves a file empty when it is stopped before its end, and tells of it meanwhile', async () => {
+		const path = join(dir, 'stopped.bin');
+		const abort = new AbortController();
+		let seen = false;
+		const size = 101 * 1024 * 1024;
+		const progress = (): void => {
+			seen = filesBeingAllocated.has(path) && statSync(path).size < size;
+			abort.abort();
+		};
+		await new FileAllocator(dir).allocateStructure(lish([{ path: 'stopped.bin', size }]), progress, abort.signal);
+		expect(seen).toBe(true);
+		expect(statSync(path).size).toBe(0);
+		expect(filesBeingAllocated.size).toBe(0);
 	});
 });
 

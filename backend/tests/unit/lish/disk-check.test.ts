@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { filesBeingAllocated } from '../../../src/lish/files-being-allocated.ts';
 import { findDiskFault } from '../../../src/lish/disk-check.ts';
 
 const lish = {
@@ -61,15 +62,22 @@ it('tells of what was changed also when more is missing', async () => {
 	expect(await findDiskFault({ files: [...gone, ...lish.files], directories: lish.directories, directory })).toBe('changed');
 });
 
-for (const [what, content] of [
-	['is empty', ''],
-	['holds only the zeros of an interrupted download', '\0\0'],
-] as const) {
-	it(`takes a shorter file for missing when it ${what}`, async () => {
-		await writeFile(join(directory, 'data', 'a.bin'), content);
+it('takes an empty file for missing when it is listed with content', async () => {
+	await writeFile(join(directory, 'data', 'a.bin'), '');
+	expect(await findDiskFault({ ...lish, directory })).toBe('missing');
+});
+
+it('takes a shorter file of zeros for missing only while a download fills it', async () => {
+	const file = join(directory, 'data', 'a.bin');
+	await writeFile(file, '\0\0');
+	expect(await findDiskFault({ ...lish, directory })).toBe('changed');
+	filesBeingAllocated.add(file);
+	try {
 		expect(await findDiskFault({ ...lish, directory })).toBe('missing');
-	});
-}
+	} finally {
+		filesBeingAllocated.delete(file);
+	}
+});
 
 it.skipIf(process.platform === 'win32')('does not take what cannot be looked at for whole or only missing', async () => {
 	const files = [{ path: 'x'.repeat(300), size: 1 }];

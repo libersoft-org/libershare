@@ -259,7 +259,7 @@ export interface ILISHSummary {
 	publisher?: string | undefined;
 	/** Where the data are moved to once they are all here. Absent when they are in their place. */
 	finalDirectory?: string | undefined;
-	/** Set when the disk does not have the files and folders as listed; while chunks are missing only for 'changed'. Told only when `checkDisk` was asked for. */
+	/** Set when the disk does not have the files and folders as listed; while chunks are missing, not for 'missing'. Told only when `checkDisk` was asked for. */
 	diskFault?: DiskFault | undefined;
 }
 // Detail for the download detail view (files without checksums, no chunks)
@@ -295,7 +295,7 @@ export interface ILISHDetail {
 	publisher?: string | undefined;
 	/** What checking the manifest's signature found. */
 	checks: LISHChecks;
-	/** Set when the disk does not have the files and folders as listed; while chunks are missing only for 'changed'. Told only when `checkDisk` was asked for. */
+	/** Set when the disk does not have the files and folders as listed; while chunks are missing, not for 'missing'. Told only when `checkDisk` was asked for. */
 	diskFault?: DiskFault | undefined;
 }
 
