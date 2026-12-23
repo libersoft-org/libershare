@@ -362,7 +362,14 @@ pub fn run() {
 		}
 		RunEvent::Exit => {
 			#[cfg(target_os = "macos")]
-			handle.state::<Lifecycle>().wait_for_update(UPDATE_WAIT);
+			handle.state::<Lifecycle>().wait_for_update(
+				|| {
+					if let Some(bridge) = handle.try_state::<BackendBridge>() {
+						bridge.finish_shutdown();
+					}
+				},
+				UPDATE_WAIT,
+			);
 			let relaunch = handle.state::<Lifecycle>().finish();
 			let exit_code = handle
 				.try_state::<BackendBridge>()

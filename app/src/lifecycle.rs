@@ -137,15 +137,20 @@ impl Lifecycle {
 
 	/// Let a running update end before the process does, and stay closed after it. Quit from the menu or the
 	/// Dock and a logout end a macOS app without asking. The limit is there for an installer that needs
-	/// the thread waiting here, which happens when it asks for an administrator.
+	/// the thread waiting here, which happens when it asks for an administrator. Stopping the backend has
+	/// its own limit and must not use up this one.
 	#[cfg(any(target_os = "macos", test))]
-	pub fn wait_for_update(&self, limit: std::time::Duration) {
+	pub fn wait_for_update(&self, stop_backend: impl FnOnce(), limit: std::time::Duration) {
 		let running = |flow: &mut Flow| matches!(flow.phase, Phase::Preparing | Phase::Installing);
-		let mut flow = self.0.lock().unwrap();
-		if running(&mut flow) {
+		{
+			let mut flow = self.0.lock().unwrap();
+			if !running(&mut flow) {
+				return;
+			}
 			flow.quit = true;
-			let _ = self.1.wait_timeout_while(flow, limit, running);
 		}
+		stop_backend();
+		let _ = self.1.wait_timeout_while(self.0.lock().unwrap(), limit, running);
 	}
 
 	// macOS can send Exit without ExitRequested. Invalidate unfinished work, a restart of the app included,
@@ -198,22 +203,42 @@ mod tests {
 	#[test]
 	fn an_unannounced_exit_waits_for_a_running_update_and_stays_closed() {
 		let flow = Lifecycle::default();
-		flow.wait_for_update(Duration::from_secs(60));
+		flow.wait_for_update(|| panic!("no update runs"), Duration::from_secs(60));
 		assert!(flow.begin_update() && flow.handoff());
 		std::thread::scope(|scope| {
 			let installer = scope.spawn(|| {
 				std::thread::sleep(Duration::from_millis(100));
 				flow.relaunch()
 			});
-			flow.wait_for_update(Duration::from_secs(60));
+			flow.wait_for_update(|| {}, Duration::from_secs(60));
 			assert!(!flow.finish());
 			assert!(installer.join().unwrap(), "the installation has ended before the exit");
 		});
 
 		let flow = Lifecycle::default();
 		assert!(flow.begin_update() && flow.handoff());
-		flow.wait_for_update(Duration::from_millis(50));
+		flow.wait_for_update(|| {}, Duration::from_millis(50));
 		assert!(!flow.finish(), "a stuck installer does not hold the exit for ever");
+
+		// A backend that stops longer than the limit leaves the installer all of its time.
+		let flow = Lifecycle::default();
+		assert!(flow.begin_update());
+		std::thread::scope(|scope| {
+			let (stopped, wait) = std::sync::mpsc::channel();
+			let flow = &flow;
+			let installer = scope.spawn(move || {
+				wait.recv().unwrap();
+				assert!(flow.handoff());
+				std::thread::sleep(Duration::from_millis(100));
+				flow.relaunch()
+			});
+			flow.wait_for_update(|| {
+				std::thread::sleep(Duration::from_millis(1200));
+				stopped.send(()).unwrap();
+			}, Duration::from_secs(1));
+			assert!(!flow.finish());
+			assert!(installer.join().unwrap());
+		});
 	}
 
 	#[test]
