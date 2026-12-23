@@ -675,7 +675,7 @@ describe('overwrite import that downloads', () => {
 	});
 
 	for (const how of ['added there again', 'pointed there again'] as const) {
-		for (const size of [5000, 1024]) {
+		for (const size of [5000, 1024, 128]) {
 			it(`leaves a verified file the user changed to ${size} bytes before the LISH was ${how} without a download`, async () => {
 				const lish = three('same-place');
 				const dir = join(base, lish.id);
