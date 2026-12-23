@@ -1282,6 +1282,36 @@ it('does not resume a download whose files cannot be looked at, unless told to o
 	expect((await server.run('download', 'resume', WHOLE.id, '--overwrite')).code).toBe(0);
 }, 20_000);
 
+for (const checks of [0, 2]) {
+	it(`says after ${checks === 0 ? 'a quick' : 'a slow'} verification that a resume with --overwrite waits for a network`, async () => {
+		let asked = 0;
+		const changed = { ...WHOLE, diskFault: 'changed' };
+		server.answer({
+			'lishs.list': () => ({ ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [WHOLE.id], verifying: asked++ > 0 && asked <= checks + 1 ? WHOLE.id : null }) as never,
+			'transfer.getActiveTransfers': [],
+			'transfer.enableDownload': { success: true },
+			'lishnets.infoAll': [],
+		});
+		const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
+		expect(resumed.err).toContain('waits for a network: none is joined');
+		expect(resumed.code).toBe(1);
+	});
+}
+
+it('ends well without a network when the verification finds the data whole', async () => {
+	let asked = 0;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [WHOLE], uploadEnabled: [], downloadEnabled: [WHOLE.id], verifying: asked++ === 1 ? WHOLE.id : null }) as never,
+		'transfer.getActiveTransfers': [],
+		'transfer.enableDownload': { success: true },
+		'lishnets.infoAll': [],
+	});
+	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
+	expect(resumed.out).toContain('Nothing to download, the LISH is complete');
+	expect(resumed.err).toContain('Verifying the data first');
+	expect(resumed.code).toBe(0);
+});
+
 it('resumes a LISH that lacks a file on the disk without asking for --overwrite', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
 	expect((await server.run('download', 'resume', WHOLE.id)).code).toBe(0);

@@ -29,6 +29,9 @@ const ERROR_EVENTS = ['transfer.download:error', 'lishs:finalize:error'];
 /** A LISH is told of at most once in this long while it only makes progress. */
 const PROGRESS_LINE_INTERVAL_MS = 1_000;
 
+/** How often the backend is asked whether a verification is over. */
+const VERIFIED_POLL_MS = 250;
+
 /**
  * How often the state of what is followed is asked for. The backend says nothing when it does not
  * start a download, so its reports alone would leave the run waiting without an end.
@@ -430,6 +433,17 @@ const start: Command = {
 	},
 };
 
+/** Wait until the backend has verified the data of a LISH and started what it does with them. */
+async function verified(api: Connection['api'], lishID: string): Promise<void> {
+	for (let told = false; ; await Bun.sleep(VERIFIED_POLL_MS)) {
+		const checked = isChecked(lishID, setsOf(await api.lishs.list(undefined, undefined, [lishID])));
+		// Asked second: the start follows the end of the verification at once.
+		if (!checked && !(await api.call<ActiveTransfer[]>('transfer.getActiveTransfers')).some(transfer => transfer.lishID === lishID && transfer.type === 'starting')) return;
+		if (!told) console.error(`Verifying the data first: ${lishID}`);
+		told = true;
+	}
+}
+
 /** `download pause` and `download resume`: the same but for the method and the words. */
 function toggle(name: 'pause' | 'resume', method: string, done: string, summary: string): Command {
 	return {
@@ -450,9 +464,13 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
 			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id, ...(overwrite ? { verify: true } : {}) });
 			if (name === 'resume') {
+				const offline = !(await api.lishnets.infoAll()).some(network => network.enabled);
+				// Only the end of the verification tells whether anything has to be downloaded, which nothing does without a network.
+				if (overwrite && offline) await verified(api, lish.id);
 				const running = (await runningDownloads(api)).has(lish.id);
 				const now = await api.lishs.list(undefined, undefined, [lish.id]);
 				const sets = setsOf(now);
+				const whole = now.items.some(item => item.id === lish.id && isComplete(item) && !item.diskFault);
 				// The backend refuses while it verifies the data, or checks first what it kept, and downloads by itself afterwards when the download is on.
 				if (isChecked(lish.id, sets) && sets.downloadEnabled.has(lish.id)) {
 					return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
@@ -466,7 +484,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				// It clears an old error when it starts, so one that is there comes from this start.
 				if (reason && !running) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
 				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
-				if ((response?.success !== true || (overwrite && !running && !now.items.some(item => item.id === lish.id && isComplete(item)))) && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
+				if ((response?.success !== true || (overwrite && !running && !whole)) && offline) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
 				if (!waits && !running && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
 			}
