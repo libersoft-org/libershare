@@ -4,6 +4,7 @@ import { productGithub, productVersion } from '@shared/product.ts';
 import { isNewerVersion, isReleaseVersion, productRelease, type UpdateStatus } from '@shared/updates.ts';
 
 const DAY_MS = 86_400_000;
+const WAKE_MS = 60_000;
 const MAX_BYTES = 256 * 1024;
 const FEED = productGithub + '/releases/latest/download/latest.json';
 
@@ -119,20 +120,26 @@ export class UpdateChecks {
 		this.schedule();
 	}
 
+	/** Milliseconds until the next automatic check. */
+	private delay(): number {
+		const age = this.status.checkedAt ? this.now() - Date.parse(this.status.checkedAt) : DAY_MS;
+		// Only a successful check may wait a day. After a failed one, the growing retry limit decides. A check
+		// from the future means that the clock was wrong then, so nobody knows how old it is.
+		const due = this.failures || age < 0 ? 0 : DAY_MS - age;
+		return Math.max(0, this.retryAt - this.elapsed(), due);
+	}
+
 	private schedule(): void {
 		if (this.timer) clearTimeout(this.timer);
 		this.timer = null;
 		if (this.stopped || this.active || !this.status.enabled || !this.status.available) return;
-		// Only a successful check may wait a day. After a failed one, the growing retry limit decides.
-		const due = this.status.checkedAt && !this.failures ? Date.parse(this.status.checkedAt) + DAY_MS - this.now() : 0;
-		const delay = Math.max(this.retryAt - this.elapsed(), due);
+		// Timers stand still while the computer sleeps, so one long wait would take days on a laptop.
 		this.timer = setTimeout(
 			() => {
-				void this.check();
-				// A timer can fire just before the limit ends. A refused check must not be the last one.
+				if (this.delay() <= 0) void this.check();
 				if (!this.active) this.schedule();
 			},
-			Math.min(DAY_MS, Math.max(0, delay))
+			Math.min(WAKE_MS, this.delay())
 		);
 		this.timer.unref();
 	}

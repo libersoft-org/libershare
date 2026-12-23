@@ -92,6 +92,45 @@ test('a clock moved back after a failed check neither blocks the next one nor dr
 	}
 });
 
+test('the daily check comes soon after a sleep and after a clock that was ahead', async () => {
+	jest.useFakeTimers();
+	let requests = 0;
+	let now = Date.now();
+	let elapsed = 0;
+	const request = async () => {
+		requests++;
+		return Response.json(manifest);
+	};
+	const checks = new UpdateChecks(directory(), false, () => {}, { available: true, now: () => now, elapsed: () => elapsed, request });
+	const pass = (ms: number) => {
+		now += ms;
+		elapsed += ms;
+		jest.advanceTimersByTime(ms);
+	};
+	try {
+		checks.configure(true);
+		await checks.check();
+		pass(3_600_000);
+		expect(requests).toBe(1);
+		// The clock goes on during a sleep and the timers do not.
+		now += 86_400_000;
+		pass(60_000);
+		expect(checks.get().state).toBe('checking');
+		await checks.check();
+		pass(3_600_000);
+		expect(requests).toBe(2);
+		now -= 7 * 86_400_000;
+		pass(60_000);
+		expect(checks.get().state).toBe('checking');
+		await checks.check();
+		pass(3_600_000);
+		expect(requests).toBe(3);
+	} finally {
+		checks.stop();
+		jest.useRealTimers();
+	}
+});
+
 test('a failed manual check is retried soon although the last good one is recent', async () => {
 	jest.useFakeTimers();
 	let requests = 0;
