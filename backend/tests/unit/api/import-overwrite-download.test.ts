@@ -727,6 +727,53 @@ describe('overwrite import that downloads', () => {
 		}
 	}
 
+	for (const how of ['added', 'added again', 'pointed there'] as const) {
+		it(`leaves what the user wrote to an empty file after its LISH was ${how} without a download`, async () => {
+			const lish: ILISH = { ...manifest('was-empty'), files: [{ path: 'empty.txt', size: 0, checksums: [] }] };
+			const dir = join(base, lish.id);
+			await mkdir(dir);
+			await writeFile(join(dir, 'empty.txt'), '');
+			await handlers.importManifest(lish, how === 'pointed there' ? join(base, 'other') : base, share);
+			await until(() => !isBusy(lish.id));
+			if (how === 'added again') await handlers.importManifest(lish, base, { ...share, overwrite: true });
+			if (how === 'pointed there') await handlers.move({ lishID: lish.id, newDirectory: base, moveData: false });
+			await until(() => !isBusy(lish.id));
+			const mine = Buffer.alloc(5000, 9);
+			await writeFile(join(dir, 'empty.txt'), mine);
+			await transfer.enableDownload({ lishID: lish.id });
+			await until(() => dataServer.get(lish.id as never)?.directory === join(temp, lish.id) && !isBusy(lish.id));
+			expect(await readFile(join(dir, 'empty.txt'))).toEqual(mine);
+		});
+	}
+
+	it('lets the look at the disk end when the downloads go on after a start', async () => {
+		const lish = three('slow-start');
+		lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+		const dir = join(base, lish.id);
+		await mkdir(dir);
+		for (const { path, size } of lish.files!) if (size > 0) await writeFile(join(dir, path), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		dataServer.setDownloadEnabled(lish.id as never, true);
+		dataServer.setVerifyPending(lish.id as never, true);
+		const prepare = SafeDataset.prototype.prepare;
+		// Longer than the start waits before the downloads go on.
+		const slow = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+			if (args[1]?.reserve === 'missing') await Bun.sleep(3300);
+			return prepare.apply(this, args);
+		});
+		try {
+			start();
+			events.length = 0;
+			handlers.resumePendingVerifications();
+			await until(() => dataServer.isKept(lish.id as never));
+			expect(events.filter(event => event === 'transfer.download:enabled')).toHaveLength(1);
+		} finally {
+			slow.mockRestore();
+		}
+		expect(existsSync(join(dir, 'empty.txt'))).toBe(true);
+	}, 20_000);
+
 	it('keeps the whole data of a removed LISH in place when it is added again without a download', async () => {
 		const lish = three('removed-whole');
 		const dir = join(base, lish.id);

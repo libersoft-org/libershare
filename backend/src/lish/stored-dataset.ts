@@ -34,15 +34,12 @@ export function storedDatasetFilesPresent(dataServer: DataServer, lish: IStoredL
 	});
 }
 
-/** Whether a directory holds a file that a download of the LISH would write over. One that cannot be read may. */
+/** Whether a directory holds a file of the LISH, one that is empty now included: the user may write to it before the download is turned on. One that cannot be read may. */
 export async function holdsDatasetFiles(root: DatasetRoot, lish: Pick<ILISH, 'files'>): Promise<boolean> {
 	try {
 		const dataset = await openDataset(root);
 		try {
-			for (const file of lish.files ?? []) {
-				const info = await dataset.statFile(file.path);
-				if (info && (info.size > 0 || file.size > 0)) return true;
-			}
+			for (const file of lish.files ?? []) if (await dataset.statFile(file.path)) return true;
 			return false;
 		} finally {
 			await dataset.close();
