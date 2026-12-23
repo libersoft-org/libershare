@@ -16,26 +16,38 @@
 
 	const areaID = 'update-dialog';
 	let previous = get(activeArea);
-	createNavArea(() => ({ areaID, position: LAYOUT.content, activate: true, trap: true, onBack: dismissUpdate }));
-	const typingPause = 1000;
-	let typing: ReturnType<typeof setTimeout> | undefined;
-	// The dialog can open in the middle of a word. A space or Enter meant for the text must not answer it.
-	function ignoreTyping(event?: KeyboardEvent): void {
-		event?.preventDefault();
-		event?.stopImmediatePropagation();
-		clearTimeout(typing);
-		typing = setTimeout(acceptKeys, typingPause);
+	createNavArea(() => ({ areaID, position: LAYOUT.content, activate: true, trap: true, onBack: () => answer(dismissUpdate) }));
+	const TYPING_PAUSE_MS = 1000;
+	const SETTLE_MS = 500;
+	let answerable = 0;
+	// Buttons of the next step take the place of the previous ones. The second half of a double click or
+	// a press meant for the page below must not answer them.
+	function answer(action: () => void): void {
+		if (performance.now() >= answerable) action();
 	}
-	function acceptKeys(): void {
-		clearTimeout(typing);
-		window.removeEventListener('keydown', ignoreTyping, true);
+	$effect.pre(() => {
+		void $updateDialog;
+		answerable = performance.now() + SETTLE_MS;
+	});
+	let field: HTMLInputElement | HTMLTextAreaElement | undefined;
+	let typed = 0;
+	// The dialog can open in the middle of a word. A space or Enter meant for the text must not answer it,
+	// and Backspace never does, because it is how people keep correcting the text.
+	function ignoreTyping(event: KeyboardEvent): void {
+		const typing = performance.now() - typed < TYPING_PAUSE_MS;
+		if (typing) typed = performance.now();
+		else if (event.key !== 'Backspace') return;
+		event.preventDefault();
+		event.stopImmediatePropagation();
 	}
 	onMount(() => {
-		const field = document.activeElement;
-		if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
-			field.blur();
+		const focused = document.activeElement;
+		// Anything below that kept the focus would still answer keys, for example a switch to Enter.
+		if (focused instanceof HTMLElement) focused.blur();
+		if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) {
+			field = focused;
+			typed = performance.now();
 			window.addEventListener('keydown', ignoreTyping, true);
-			ignoreTyping();
 		}
 		// A page that mounts or finishes loading under the dialog activates itself. Take the input back
 		// and leave it to that page once the dialog closes.
@@ -46,12 +58,16 @@
 		});
 		return () => {
 			release();
-			acceptKeys();
+			window.removeEventListener('keydown', ignoreTyping, true);
 		};
 	});
 	onDestroy(() => {
 		const area = previous;
-		if (area) queueMicrotask(() => activateArea(area));
+		queueMicrotask(() => {
+			if (area) activateArea(area);
+			// The user goes on writing where the dialog interrupted.
+			if (field?.isConnected && document.activeElement === document.body) field.focus();
+		});
 	});
 	let busy = $derived($transferStats.downloadPeers > 0 || $transferStats.uploadPeers > 0 || $downloads.some(d => ['downloading', 'uploading', 'downloading-uploading', 'moving', 'allocating', 'verifying'].includes(d.status)));
 </script>
@@ -100,19 +116,19 @@
 					{#if $checkingError}<div>{$t('updates.installError')}</div>{/if}
 					<ButtonBar justify="center">
 						{#if $matchedBackend && $connected}
-							<Button label={$t('updates.continue')} position={[0, 0]} onConfirm={dismissUpdate} />
+							<Button label={$t('updates.continue')} position={[0, 0]} onConfirm={() => answer(dismissUpdate)} />
 						{/if}
 						{#if update.error !== 'install'}
-							<Button label={$t('updates.retry')} icon="/img/restart.svg" position={[1, 0]} onConfirm={() => recoverUpdate('retry')} />
+							<Button label={$t('updates.retry')} icon="/img/restart.svg" position={[1, 0]} onConfirm={() => answer(() => recoverUpdate('retry'))} />
 						{/if}
-						<Button label={$t('updates.release')} icon="/img/online.svg" position={[2, 0]} onConfirm={openRelease} />
-						<Button label={$t('exit.quitApplication.title')} icon="/img/exit.svg" position={[3, 0]} onConfirm={() => recoverUpdate('quit')} />
+						<Button label={$t('updates.release')} icon="/img/online.svg" position={[2, 0]} onConfirm={() => answer(openRelease)} />
+						<Button label={$t('exit.quitApplication.title')} icon="/img/exit.svg" position={[3, 0]} onConfirm={() => answer(() => recoverUpdate('quit'))} />
 					</ButtonBar>
 				{:else if $updateDialog === 'error'}
 					<div>{$t('updates.installError')}</div>
 					<ButtonBar justify="center">
-						<Button label={$t('common.ok')} position={[0, 0]} onConfirm={dismissUpdate} />
-						<Button label={$t('updates.release')} icon="/img/online.svg" position={[1, 0]} onConfirm={openRelease} />
+						<Button label={$t('common.ok')} position={[0, 0]} onConfirm={() => answer(dismissUpdate)} />
+						<Button label={$t('updates.release')} icon="/img/online.svg" position={[1, 0]} onConfirm={() => answer(openRelease)} />
 					</ButtonBar>
 				{:else if $updateDialog === 'progress'}
 					<div>{$t('updates.' + update.state)}</div>
@@ -123,7 +139,7 @@
 					{#if update.state === 'installing'}<div>{$t('updates.permission')}</div>{/if}
 					{#if update.quitting}<strong>{$t('updates.quitting')}</strong>{/if}
 					{#if update.offerId && (update.state === 'downloading' || update.state === 'verifying')}
-						<Button label={$t('common.cancel')} icon="/img/cross.svg" position={[0, 0]} onConfirm={dismissUpdate} />
+						<Button label={$t('common.cancel')} icon="/img/cross.svg" position={[0, 0]} onConfirm={() => answer(dismissUpdate)} />
 					{/if}
 				{:else if update.offerId}
 					{@const id = update.offerId}
@@ -132,8 +148,8 @@
 					<div>{$t('updates.restart')}</div>
 					{#if busy}<strong>{$t('updates.transfers')}</strong>{/if}
 					<ButtonBar justify="center">
-						<Button label={$t('updates.later')} position={[0, 0]} disabled={$installing} onConfirm={dismissUpdate} />
-						<Button label={$t('updates.install')} icon="/img/download.svg" position={[1, 0]} disabled={$installing} onConfirm={() => installUpdate(id)} />
+						<Button label={$t('updates.later')} position={[0, 0]} disabled={$installing} onConfirm={() => answer(dismissUpdate)} />
+						<Button label={$t('updates.install')} icon="/img/download.svg" position={[1, 0]} disabled={$installing} onConfirm={() => answer(() => installUpdate(id))} />
 					</ButtonBar>
 				{/if}
 			</div>
