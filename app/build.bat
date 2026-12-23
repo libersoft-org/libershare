@@ -213,6 +213,12 @@ if "!_NEEDS_WINDOWS!"=="1" (
     where bun >nul 2>&1 || ( echo Error: bun is required. Install from https://bun.sh & exit /b 1 )
     where magick >nul 2>&1 || ( echo Error: ImageMagick is required. Install from https://imagemagick.org & exit /b 1 )
     cargo tauri --version >nul 2>&1 || ( echo Error: cargo-tauri is required. Run: cargo install tauri-cli & exit /b 1 )
+    rem The installers are verified with 7-Zip after a long build. A portable ZIP does not need it.
+    set "_NEEDS_7ZIP=0"
+    for %%f in (!FORMAT_LIST!) do for %%i in (all nsis msi) do if "%%f"=="%%i" set "_NEEDS_7ZIP=1"
+    if "!_NEEDS_7ZIP!"=="1" if not exist "%ProgramFiles%\7-Zip\7z.exe" (
+        where 7z >nul 2>&1 || ( echo Error: 7-Zip is required for installers. Install from https://www.7-zip.org & exit /b 1 )
+    )
 )
 
 rem Vite and SvelteKit must see the same path even when a checkout uses a junction.
