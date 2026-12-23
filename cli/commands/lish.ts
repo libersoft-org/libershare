@@ -29,10 +29,12 @@ export function outputFile(invocation: Invocation): { file: string; compress: bo
 }
 
 /**
- * Whether every chunk of the LISH is here and verified. Without chunks it is complete when it lists a
- * file or a folder; one that lists nothing is a placeholder whose manifest has not come yet.
+ * Whether every chunk of the LISH is here and verified, and no folder or empty file is known to be missing.
+ * Without chunks it is complete when it lists a file or a folder; one that lists nothing is a placeholder
+ * whose manifest has not come yet.
  */
-export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'fileCount' | 'directoryCount'>): boolean {
+export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'fileCount' | 'directoryCount' | 'lacksStructure'>): boolean {
+	if (lish.lacksStructure) return false;
 	if (lish.totalChunks === 0) return lish.fileCount + lish.directoryCount > 0;
 	return lish.verifiedChunks >= lish.totalChunks;
 }
@@ -176,7 +178,7 @@ const show: Command = {
 		if (!detail) throw new Error(`No LISH with the ID ${found.lish.id}`);
 		const { errorCode, errorDetail } = found.lish;
 		const error = errorCode && client.redact([errorCode, errorDetail].filter(Boolean).join(': '));
-		invocation.show(detail, detail => describe(detail, error, stateOf(found.lish, setsOf(found.list), running), invocation.has('--files')));
+		invocation.show(detail, detail => describe(detail, error, stateOf({ ...found.lish, lacksStructure: detail.lacksStructure }, setsOf(found.list), running), invocation.has('--files')));
 	},
 };
 

@@ -219,6 +219,27 @@ it('download watch takes a LISH without chunks that lists folders as complete', 
 	expect(code).toBe(0);
 });
 
+it('takes a LISH without chunks as not complete while its folders are not on the disk', async () => {
+	const folders = { ...ARCHIVE, id: 'eeee6666-0000-4000-8000-000000000006', totalSize: 0, fileCount: 0, directoryCount: 2, verifiedChunks: 0, totalChunks: 0, lacksStructure: true };
+	server.answer({ 'lishs.list': { ...LIST, items: [folders], uploadEnabled: [], downloadEnabled: [] } });
+	const watched = await server.run('download', 'watch', folders.id);
+	expect(watched.err).toContain(`${folders.id} is paused`);
+	expect(watched.code).toBe(1);
+	expect((await server.run('download', 'list')).out).toMatch(/eeee6666.*paused/);
+	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.*paused/);
+});
+
+it('download watch does not end a LISH as complete when only its detail tells of a missing folder', async () => {
+	server.answer({
+		'lishs.list': { ...LIST, items: [WHOLE], downloadEnabled: [] },
+		'lishs.get': { ...WHOLE, directory: '/data/finished/Archive', lacksStructure: true },
+	});
+	const { code, out } = await server.run('download', 'watch', WHOLE.id);
+	expect(out).not.toContain(': complete');
+	expect(out).toContain('not downloading; start it with');
+	expect(code).toBe(1);
+}, 20_000);
+
 it('download list says so when nothing is left to download', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [FILM] }, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('download', 'list')).out.trim()).toBe('No unfinished downloads.');
