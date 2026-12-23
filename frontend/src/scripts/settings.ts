@@ -63,6 +63,7 @@ export const autoStartOnBoot = writable(true);
 export const showInTray = writable(true);
 export const minimizeToTray = writable(true);
 export const notificationTimeout = writable(5);
+/** Whether to check for updates daily, as confirmed by the server. Null until then. */
 export const updateCheck = writable<boolean | null>(null);
 let updatePreferenceRevision = 0;
 
@@ -400,6 +401,7 @@ export function setNotificationTimeout(seconds: number): void {
 	updateSetting(notificationTimeout, 'system.notificationTimeout', Math.max(0, seconds));
 }
 
+/** Save whether to check daily. Returns false when the server did not confirm it, after showing the value it holds. */
 export async function setUpdateCheck(enabled: boolean): Promise<boolean> {
 	const path = 'system.updateCheck';
 	const write = ++updatePreferenceRevision;
