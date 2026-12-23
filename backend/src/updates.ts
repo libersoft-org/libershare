@@ -34,12 +34,13 @@ export async function fetchVersion(signal: AbortSignal, request: FetchMetadata =
 	}
 }
 
-interface Options {
-	available?: boolean;
-	now?: () => number;
+/** What the checks take from outside, so that tests can replace it. */
+export interface UpdateChecksDeps {
+	readonly available?: boolean;
+	readonly now?: () => number;
 	/** Milliseconds from a clock that a time correction cannot move. */
-	elapsed?: () => number;
-	request?: FetchMetadata;
+	readonly elapsed?: () => number;
+	readonly request?: FetchMetadata;
 }
 
 /** Checks once a day for a new release and tells connected clients. The last result survives a restart. */
@@ -59,13 +60,13 @@ export class UpdateChecks {
 	private stopped = false;
 	private status: UpdateStatus;
 
-	constructor(dataDir: string, ipc: boolean, send: (status: UpdateStatus) => void, options: Options = {}) {
+	constructor(dataDir: string, ipc: boolean, send: (status: UpdateStatus) => void, deps: UpdateChecksDeps = {}) {
 		this.file = join(dataDir, 'update-check.json');
 		this.send = send;
-		this.now = options.now ?? Date.now;
-		this.elapsed = options.elapsed ?? (() => performance.now());
-		this.request = options.request;
-		const available = !ipc && (options.available ?? Boolean(productRelease));
+		this.now = deps.now ?? Date.now;
+		this.elapsed = deps.elapsed ?? (() => performance.now());
+		this.request = deps.request;
+		const available = !ipc && (deps.available ?? Boolean(productRelease));
 		this.status = { serverVersion: productVersion, latestVersion: null, checkedAt: null, revision: 0, state: 'disabled', enabled: false, available };
 		if (available) this.restore();
 	}
@@ -95,6 +96,7 @@ export class UpdateChecks {
 		}
 	}
 
+	/** A copy of the current status. */
 	get(): UpdateStatus {
 		return { ...this.status };
 	}
@@ -108,6 +110,7 @@ export class UpdateChecks {
 		}
 	}
 
+	/** Turn the daily check on or off. Turning it off also cancels a running check. */
 	configure(enabled: boolean): void {
 		if (this.stopped || enabled === this.status.enabled) return;
 		if (!enabled) {
@@ -144,6 +147,7 @@ export class UpdateChecks {
 		this.timer.unref();
 	}
 
+	/** Check now, or return the last status when the previous check is less than a minute old. */
 	check(): Promise<UpdateStatus> {
 		if (this.active) return this.active.result;
 		if (this.stopped || !this.status.available || this.elapsed() < this.manualAt) return Promise.resolve(this.get());
@@ -193,6 +197,7 @@ export class UpdateChecks {
 		this.active = null;
 	}
 
+	/** Cancel everything for good. */
 	stop(): void {
 		this.stopped = true;
 		this.cancel();
