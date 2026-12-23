@@ -238,9 +238,9 @@ impl Verified {
 		&self.update.version
 	}
 
-	pub fn install(self) {
-		// If the installer returns an error, the caller relaunches the old version.
-		let _ = self.update.install(self.bytes);
+	/// On success, Windows ends the app in here and the installer starts the new version.
+	pub fn install(self) -> Result<(), String> {
+		self.update.install(self.bytes).map_err(|error| error.to_string())
 	}
 }
 

@@ -880,6 +880,8 @@
 		"verifying": "Verifying the update signature…",
 		"stopping": "Stopping transfers and saving data…",
 		"installing": "Installing the update…",
+		"notInstalled": "Version {version} was not installed. The app is still running version {current}. You can start the update again on the About screen.",
+		"reason": "Reason: {reason}",
 		"success": "The application and server are now running version {version}.",
 		"installError": "The update failed. Check your connection, available disk space and installation permissions.",
 		"cancelFailed": "The download can no longer be cancelled.",

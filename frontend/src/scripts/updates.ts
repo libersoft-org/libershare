@@ -23,6 +23,7 @@ export interface DesktopUpdate {
 	recovery: 'pending' | 'failed' | 'success' | null;
 	expectedVersion: string | null;
 	error: 'network' | 'invalid' | 'storage' | 'backend' | 'install' | null;
+	reason: string | null;
 }
 
 interface Bridge {

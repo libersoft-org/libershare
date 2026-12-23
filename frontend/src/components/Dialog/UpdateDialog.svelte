@@ -8,6 +8,7 @@
 	import { downloads, transferStats } from '../../scripts/downloads.ts';
 	import { formatSize } from '../../scripts/utils.ts';
 	import { connected } from '../../scripts/ws-client.ts';
+	import { productVersion } from '@shared';
 	import { desktopUpdate, dismissUpdate, installUpdate, installing, matchedBackend, recoverUpdate, updateDialog, openRelease, checkingError } from '../../scripts/updates.ts';
 	import Dialog from './Dialog.svelte';
 	import Button from '../Buttons/Button.svelte';
@@ -90,13 +91,20 @@
 		<Dialog title={$t('updates.title')}>
 			<div class="update" aria-live="polite">
 				{#if $updateDialog === 'recovery'}
-					<div>{$t('updates.recovery', { version: update.expectedVersion ?? '' })}</div>
+					{#if update.error === 'install'}
+						<div>{$t('updates.notInstalled', { version: update.expectedVersion ?? '', current: productVersion })}</div>
+						{#if update.reason}<div class="notes">{$t('updates.reason', { reason: update.reason })}</div>{/if}
+					{:else}
+						<div>{$t('updates.recovery', { version: update.expectedVersion ?? '' })}</div>
+					{/if}
 					{#if $checkingError}<div>{$t('updates.installError')}</div>{/if}
 					<ButtonBar justify="center">
 						{#if $matchedBackend && $connected}
 							<Button label={$t('updates.continue')} position={[0, 0]} onConfirm={dismissUpdate} />
 						{/if}
-						<Button label={$t('updates.retry')} icon="/img/restart.svg" position={[1, 0]} onConfirm={() => recoverUpdate('retry')} />
+						{#if update.error !== 'install'}
+							<Button label={$t('updates.retry')} icon="/img/restart.svg" position={[1, 0]} onConfirm={() => recoverUpdate('retry')} />
+						{/if}
 						<Button label={$t('updates.release')} icon="/img/online.svg" position={[2, 0]} onConfirm={openRelease} />
 						<Button label={$t('exit.quitApplication.title')} icon="/img/exit.svg" position={[3, 0]} onConfirm={() => recoverUpdate('quit')} />
 					</ButtonBar>

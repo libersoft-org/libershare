@@ -46,6 +46,8 @@ pub struct Status {
 	recovery: Option<&'static str>,
 	expected_version: Option<String>,
 	error: Option<Failure>,
+	/// What the installer said when it failed, in the language of the system.
+	reason: Option<String>,
 }
 
 struct Policy {
@@ -210,6 +212,7 @@ impl Inner {
 		self.status.recovery = None;
 		self.status.expected_version = None;
 		self.status.error = None;
+		self.status.reason = None;
 	}
 
 	fn checking_allowed(&self, manual: bool, now: Instant) -> bool {
@@ -509,7 +512,11 @@ fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified)
 			Updates::publish(app, &mut inner);
 		},
 		|package| {
-			package.install();
+			let version = package.version().to_owned();
+			if let Err(reason) = package.install() {
+				// The next start tells the user. Without the reason it still knows that the update failed.
+				let _ = recovery::explain(&updates.dir, &version, &reason);
+			}
 			// Windows may have cleaned up Tauri before returning a UAC error.
 			#[cfg(windows)]
 			tauri::process::restart(&env);

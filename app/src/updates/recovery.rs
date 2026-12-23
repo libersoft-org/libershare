@@ -8,6 +8,9 @@ use tauri::{AppHandle, Manager};
 
 const ATTEMPT: &str = ".update-attempt.json";
 const CACHE: &str = ".update-cache.json";
+const RECORD_LIMIT: u64 = 4096;
+/// Even fully escaped, this many characters fit in the record.
+const REASON_LIMIT: usize = 500;
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
@@ -15,8 +18,8 @@ const FORGET_RETRY: Duration = Duration::from_secs(10);
 
 fn load(path: &Path) -> Option<Value> {
 	let mut bytes = Vec::new();
-	fs::File::open(path).ok()?.take(1025).read_to_end(&mut bytes).ok()?;
-	if bytes.len() > 1024 {
+	fs::File::open(path).ok()?.take(RECORD_LIMIT + 1).read_to_end(&mut bytes).ok()?;
+	if bytes.len() as u64 > RECORD_LIMIT {
 		return None;
 	}
 	serde_json::from_slice(&bytes).ok()
@@ -32,6 +35,12 @@ fn write(dir: &Path, file: &str, data: Value) -> io::Result<()> {
 
 fn record(dir: &Path, version: &str) -> io::Result<()> {
 	write(dir, ATTEMPT, json!({"expectedVersion": version}))
+}
+
+/// Keep why the installer failed for the start that reports it.
+pub fn explain(dir: &Path, version: &str, reason: &str) -> io::Result<()> {
+	let reason: String = reason.chars().take(REASON_LIMIT).collect();
+	write(dir, ATTEMPT, json!({"expectedVersion": version, "reason": reason}))
 }
 
 // The attempt is on disk before anything stops. Whatever ends it afterwards, the next start
@@ -57,6 +66,7 @@ pub fn read(dir: &Path, status: &mut Status) {
 		if let Some(expected) = data["expectedVersion"].as_str().and_then(manifest::stable) {
 			status.expected_version = Some(expected.to_string());
 			status.recovery = Some("pending");
+			status.reason = data["reason"].as_str().map(str::to_owned);
 		}
 	}
 	if let Some(data) = load(&dir.join(CACHE)) {
@@ -196,6 +206,9 @@ impl Inner {
 		}
 		self.status.recovery = Some(if result.is_ok() { "success" } else { "failed" });
 		self.status.error = result.err();
+		if self.status.error != Some(Failure::Install) {
+			self.status.reason = None;
+		}
 	}
 
 	fn forget(&mut self, dir: &Path) -> bool {
@@ -252,6 +265,25 @@ mod tests {
 		inner.confirm(dir, "1.9.9", "1.9.9");
 		assert_eq!(inner.status.error, Some(Failure::Install));
 		assert!(!dir.join(ATTEMPT).exists());
+	}
+
+	#[test]
+	fn the_reason_of_a_failed_installer_is_shown_until_the_user_goes_on() {
+		let tmp = tempfile::tempdir().unwrap();
+		let dir = tmp.path();
+		for (reason, server) in [("Access is denied.", "1.9.9"), ("\u{1}".repeat(2000).as_str(), "1.9.9"), ("late", "1.10.0")] {
+			record(dir, "1.10.0").unwrap();
+			explain(dir, "1.10.0", reason).unwrap();
+			let mut inner = Inner::default();
+			inner.status.mode = "install";
+			read(dir, &mut inner.status);
+			assert_eq!(inner.status.recovery, Some("pending"));
+			inner.confirm(dir, server, server);
+			let shown = (server == "1.9.9").then(|| reason.chars().take(REASON_LIMIT).collect::<String>());
+			assert_eq!(inner.status.reason, shown);
+			inner.leave_recovery();
+			assert_eq!(inner.status.reason, None);
+		}
 	}
 
 	#[test]
