@@ -19,6 +19,8 @@ let db: Database;
 let data: DataServer;
 let transfer: ReturnType<typeof initTransferHandlers>;
 let stop: () => Promise<unknown>;
+let joined: boolean;
+let leaveNetwork: () => void;
 /** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
 let downloaders: number;
 
@@ -37,7 +39,12 @@ beforeEach(async () => {
 	);
 	downloaders = 0;
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [{ networkID: 'network-a' }], isJoined: () => true };
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined } as { onNetworkLeft?: (networkID: string) => void };
+	joined = true;
+	leaveNetwork = (): void => {
+		joined = false;
+		networks.onNetworkLeft!('network-a');
+	};
 	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as never, enabled));
 	initUploadState(new Set(), () => {});
 	transfer = initTransferHandlers(
@@ -47,7 +54,8 @@ beforeEach(async () => {
 		() => {},
 		() => {},
 		settings,
-		lishs.startVerification
+		lishs.startVerification,
+		lishs.finalizeDownloadAdmitted
 	);
 	stop = lishs.stopVerifyAll;
 	const checksums = [0, 1, 2, 3].map(index => new Bun.CryptoHasher('sha256').update(content.subarray(index * CHUNK, (index + 1) * CHUNK)).digest('hex'));
@@ -170,4 +178,23 @@ it('stays off when the pause comes last, also after a verification that waited f
 	expect(await Promise.all([first, second])).toEqual([{ success: false }, { success: false }]);
 	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 	expect(data.isVerifyPending(ID as never)).toBe(false);
+});
+
+it('moves whole data to their place when the last network was left', async () => {
+	const id = 'half-in-temp';
+	const [temp, final] = [join(dir, 'temp'), join(dir, 'final')];
+	await mkdir(temp);
+	const { checksums } = data.get(ID as never)!.files![0]!;
+	const part = (index: number): Buffer => content.subarray(index * CHUNK, (index + 1) * CHUNK);
+	const files = [0, 1].map(index => ({ path: `${index}.bin`, size: CHUNK, checksums: [checksums[index]!] }));
+	await writeFile(join(temp, '0.bin'), part(0));
+	data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory: temp, finalDirectory: final, files });
+	data.markChunkDownloaded(id as never, checksums[0] as never);
+	expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+	await until(() => transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === id));
+	leaveNetwork();
+	await writeFile(join(temp, '1.bin'), part(1));
+	expect(await transfer.enableDownload({ lishID: id, verify: true })).toEqual({ success: true });
+	await until(() => data.get(id as never)!.finalDirectory === undefined);
+	expect(await readFile(join(final, '1.bin'))).toEqual(Buffer.from(part(1)));
 });

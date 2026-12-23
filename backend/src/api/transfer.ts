@@ -827,11 +827,18 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
 		const dl = activeDownloaders.get(p.lishID);
 		if (dl) {
+			const paused = dl.isDisabled?.() === true && !dl.getError() ? dataServer.get(p.lishID) : null;
+			if (paused) {
+				await forgetResizedFiles(dataServer, paused, withdrawn);
+				if (withdrawn()) return { success: false };
+			}
+			// Whole data are only moved to their place, which takes no lishnet.
+			const whole = paused !== null && isStoredComplete(p.lishID);
 			// A download suspended by leaving its last lishnet is retained (disabled) for
 			// resume on rejoin. Enabling it before a bound lishnet is re-joined would make
 			// it broadcast WANTs / probe on a topic we already left — keep it suspended.
 			const boundIDs = dl.getOriginalNetworkIDs?.() ?? dl.getNetworkIDs?.() ?? [];
-			if (networkSuspended.has(p.lishID) && boundIDs.length > 0 && !boundIDs.some((id: string) => networks.isJoined(id))) {
+			if (!whole && networkSuspended.has(p.lishID) && boundIDs.length > 0 && !boundIDs.some((id: string) => networks.isJoined(id))) {
 				// Drop the runtime enabled flag we just set; the DB flag (persisted above)
 				// stays true so a later rejoin of a bound lishnet resumes the download.
 				downloadEnabledLishs.delete(p.lishID);
@@ -844,12 +851,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (activeDownloaders.get(p.lishID) === dl) activeDownloaders.delete(p.lishID);
 				// Fall through to create new downloader below
 			} else {
-				const paused = dl.isDisabled?.() === true ? dataServer.get(p.lishID) : null;
-				if (paused) {
-					await forgetResizedFiles(dataServer, paused, withdrawn);
-					if (withdrawn()) return { success: false };
-					dl.recheckFiles?.();
-				}
+				if (paused) dl.recheckFiles?.();
 				await dl.enable();
 				if (dl.getError()) {
 					const err = dl.getError()!;
@@ -868,7 +870,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				// would drop the record that this download is waiting for a lishnet to return,
 				// and report an enable for one that has nothing left to download from.
 				const boundNow = dl.getOriginalNetworkIDs?.() ?? dl.getNetworkIDs?.() ?? [];
-				if (boundNow.length > 0 && !boundNow.some((id: string) => networks.isJoined(id))) {
+				if (!whole && boundNow.length > 0 && !boundNow.some((id: string) => networks.isJoined(id))) {
 					console.log(`[Transfer] ${p.lishID.slice(0, 8)}: last lishnet left while enabling, staying suspended`);
 					dl.disable();
 					downloadEnabledLishs.delete(p.lishID);
