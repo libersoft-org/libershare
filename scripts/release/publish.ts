@@ -79,6 +79,19 @@ export async function verifyDownload(response: Response, expected: Asset): Promi
 	}
 }
 
+/** Repeat a check of the public release, because GitHub shows a new release everywhere only after a moment. */
+export async function eventually(check: () => unknown, tries = 6, pause = 10000): Promise<void> {
+	while (true) {
+		try {
+			await check();
+			return;
+		} catch (error) {
+			if (!--tries) throw error;
+			await Bun.sleep(pause);
+		}
+	}
+}
+
 type Approval = { state: string; comment?: string; environments: { name: string }[] };
 
 /** Require a review comment that names exactly the verified draft and digest. */
@@ -129,17 +142,11 @@ async function operate(action: string): Promise<void> {
 		const result = api('releases/' + id, '-X', 'PATCH', '-F', 'draft=false', '-f', 'make_latest=true');
 		assert(!result.draft && result.id === id);
 	}
-	assert(!refresh().draft);
-	assert.equal(api('releases/latest').id, id, 'Latest release changed');
-	for (const item of inventory.assets) {
-		const response = await fetch(inventory.origin.base + item.name, { credentials: 'omit', signal: AbortSignal.timeout(300000) });
-		await verifyDownload(response, item);
-	}
-	const latest = await fetch(inventory.origin.base.split('/download/')[0] + '/latest/download/latest.json', { credentials: 'omit', signal: AbortSignal.timeout(15000) });
-	await verifyDownload(
-		latest,
-		inventory.assets.find(a => a.name === 'latest.json')!
-	);
+	await eventually(() => assert(!refresh().draft));
+	await eventually(() => assert.equal(api('releases/latest').id, id, 'Latest release changed'));
+	const download = (url: string, item: Asset, timeout: number) => eventually(async () => verifyDownload(await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(timeout) }), item));
+	for (const item of inventory.assets) await download(inventory.origin.base + item.name, item, 300000);
+	await download(inventory.origin.base.split('/download/')[0] + '/latest/download/latest.json', inventory.assets.find(a => a.name === 'latest.json')!, 15000);
 }
 
 function apiUpload(id: number, name: string): Remote {

@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { assets, assemble, compose, hash, json, matrix, record, verifySignature, type Origin } from './assets.ts';
 import { checkOrder, checkTag, repo, requireCI, run, stamp, version, separateKeys } from './version.ts';
-import { matchRelease, remaining, verifyDownload, requireApproval } from './publish.ts';
+import { eventually, matchRelease, remaining, verifyDownload, requireApproval } from './publish.ts';
 
 const dirs: string[] = [];
 const temp = () => {
@@ -241,6 +241,10 @@ test.skipIf(!cli)(
 test('verify public download status, size and digest', async () => {
 	const expected = { name: 'file', size: 5, sha256: hash('hello') };
 	await verifyDownload(new Response('hello'), expected);
+	const answers = [new Response('', { status: 404 }), new Response('hello')];
+	await eventually(() => verifyDownload(answers.shift()!, expected), 2, 1);
+	let tries = 0;
+	await expect(eventually(() => Promise.reject(Error('try ' + ++tries)), 3, 1)).rejects.toThrow('try 3');
 	for (const response of [new Response('error'), new Response('hello!'), new Response(''), new Response('hello', { status: 403 })]) await expect(verifyDownload(response, expected)).rejects.toThrow();
 });
 
