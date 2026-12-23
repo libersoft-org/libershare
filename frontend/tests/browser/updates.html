@@ -82,7 +82,7 @@
 			}
 			const { api } = await import('/src/scripts/api.ts');
 			const { connected, wsClient } = await import('/src/scripts/ws-client.ts');
-			const { acceptUpdateCheck, updateCheck } = await import('/src/scripts/settings.ts');
+			const { acceptUpdateCheck, updateCheck, showInTray } = await import('/src/scripts/settings.ts');
 			const { t, translations } = await import('/src/scripts/language.ts');
 			const updates = await import('/src/scripts/updates.ts');
 			const { default: About } = await import('/src/pages/About/About.svelte');
@@ -155,6 +155,20 @@
 				acceptUpdateCheck(false);
 				await settle();
 				assert(calls.includes('configured-false'), 'read disabled preference');
+				showInTray.set(false);
+				let closed = 0;
+				const shifted = mount(SettingsSystem, { target, props: { areaID: 'system', onBack: () => closed++ } });
+				await tick();
+				const checksSwitch = target.querySelector('[role=switch][aria-label="' + get(t)('updates.automatic') + '"]');
+				const before = checksSwitch.getAttribute('aria-checked');
+				target.querySelector('[role=switch][aria-label="' + get(t)('settings.system.showInTray') + ':"]').click();
+				await tick();
+				for (let i = 0; i < 20; i++) emit('down');
+				emit('confirmDown');
+				emit('confirmUp');
+				await settle();
+				assert(closed === 1 && checksSwitch.getAttribute('aria-checked') === before, 'the keyboard reaches Save after a row was added');
+				await unmount(shifted);
 				const settings = mount(SettingsSystem, { target, props: { areaID: 'system', onBack: () => returns++ } });
 				await tick();
 				const toggle = target.querySelector('[role=switch][aria-label="' + get(t)('updates.automatic') + '"]');

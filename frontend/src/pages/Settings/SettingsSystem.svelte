@@ -152,8 +152,8 @@
 			</SwitchRow>
 		</div>
 	</div>
-	<ButtonBar justify="center" basePosition={[0, buttonsY]}>
-		<Button icon="/img/save.svg" label={$t('common.save')} disabled={saving} onConfirm={saveSettings} />
-		<Button icon="/img/back.svg" label={$t('common.back')} disabled={saving} onConfirm={onBack} />
+	<ButtonBar justify="center">
+		<Button icon="/img/save.svg" label={$t('common.save')} disabled={saving} position={[0, buttonsY]} onConfirm={saveSettings} />
+		<Button icon="/img/back.svg" label={$t('common.back')} disabled={saving} position={[1, buttonsY]} onConfirm={onBack} />
 	</ButtonBar>
 </div>
