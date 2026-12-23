@@ -189,8 +189,8 @@ With `--overwrite`, files already in the directory are never written over with o
 # the IDs of the LISHs that are not whole
 libershare-cli --json lish list | jq -r '.items[] | select(.verifiedChunks < .totalChunks) | .id'
 
-# tell somebody when everything is downloaded
-libershare-cli download watch && notify-send "Downloads are complete"
+# tell somebody how one download ended; without a LISH only what still downloads is watched, not what failed before
+if libershare-cli download watch "$LISH_ID"; then notify-send "Download complete"; else notify-send "Download failed"; fi
 ```
 
 ## Interactive console
