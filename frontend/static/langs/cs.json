@@ -880,6 +880,8 @@
 		"verifying": "Ověřuji podpis aktualizace…",
 		"stopping": "Ukončuji sdílení a ukládám data…",
 		"installing": "Instaluji aktualizaci…",
+		"permission": "Systém se může zeptat na povolení k instalaci. Pokračujte jeho potvrzením.",
+		"quitting": "Po instalaci už se aplikace znovu nespustí.",
 		"notInstalled": "Verze {version} se nenainstalovala. Aplikace dál běží ve verzi {current}. Aktualizaci můžete spustit znovu na obrazovce O aplikaci.",
 		"reason": "Důvod: {reason}",
 		"success": "Aplikace i server nyní běží ve verzi {version}.",

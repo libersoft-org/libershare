@@ -880,6 +880,8 @@
 		"verifying": "Verifying the update signature…",
 		"stopping": "Stopping transfers and saving data…",
 		"installing": "Installing the update…",
+		"permission": "Your system may ask for permission to install. Confirm it to continue.",
+		"quitting": "The app will stay closed after the installation.",
 		"notInstalled": "Version {version} was not installed. The app is still running version {current}. You can start the update again on the About screen.",
 		"reason": "Reason: {reason}",
 		"success": "The application and server are now running version {version}.",

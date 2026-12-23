@@ -24,6 +24,7 @@ export interface DesktopUpdate {
 	expectedVersion: string | null;
 	error: 'network' | 'invalid' | 'storage' | 'backend' | 'install' | null;
 	reason: string | null;
+	quitting: boolean;
 }
 
 interface Bridge {

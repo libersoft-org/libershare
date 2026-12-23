@@ -120,6 +120,8 @@
 						<progress value={update.total ? update.received : undefined} max={update.total || 1}></progress>
 						<div>{formatSize(update.received)}{update.total ? ' / ' + formatSize(update.total) : ''}</div>
 					{/if}
+					{#if update.state === 'installing'}<div>{$t('updates.permission')}</div>{/if}
+					{#if update.quitting}<strong>{$t('updates.quitting')}</strong>{/if}
 					{#if update.offerId && (update.state === 'downloading' || update.state === 'verifying')}
 						<Button label={$t('common.cancel')} icon="/img/cross.svg" position={[0, 0]} onConfirm={dismissUpdate} />
 					{/if}

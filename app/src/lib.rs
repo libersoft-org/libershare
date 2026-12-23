@@ -17,10 +17,21 @@ use std::{cell::Cell, rc::Rc};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
+// While an update replaces the app, closing only decides that it stays closed. A Windows installer
+// starts the new version by itself, so nothing is promised there.
+fn quit(app: &tauri::AppHandle) -> Result<(), String> {
+	let lifecycle = app.state::<Lifecycle>();
+	lifecycle.request(app, Action::Quit)?;
+	if cfg!(not(windows)) && lifecycle.quits_after_update() {
+		app.state::<updates::Updates>().closing(app);
+	}
+	Ok(())
+}
+
 #[tauri::command]
 fn app_quit(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
 	require_main(&window)?;
-	app.state::<Lifecycle>().request(&app, Action::Quit)
+	quit(&app)
 }
 
 fn restart_host() {
@@ -333,7 +344,7 @@ pub fn run() {
 			..
 		} if label == "main" => {
 			api.prevent_close();
-			let _ = handle.state::<Lifecycle>().request(handle, Action::Quit);
+			let _ = quit(handle);
 		}
 		RunEvent::ExitRequested { api, .. } => {
 			match handle.state::<Lifecycle>().exit_requested(handle) {

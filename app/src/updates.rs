@@ -48,6 +48,8 @@ pub struct Status {
 	error: Option<Failure>,
 	/// What the installer said when it failed, in the language of the system.
 	reason: Option<String>,
+	/// The app will not start again after the running update.
+	quitting: bool,
 }
 
 struct Policy {
@@ -145,6 +147,17 @@ impl Updates {
 		inner.status.revision += 1;
 		let _ = app.emit_to("main", "app-update-status", &inner.status);
 		inner.status.clone()
+	}
+}
+
+impl Updates {
+	/// Tell the user that the app stays closed once the running installation ends.
+	pub fn closing(&self, app: &AppHandle) {
+		let mut inner = self.inner.lock().unwrap();
+		if !inner.status.quitting {
+			inner.status.quitting = true;
+			Self::publish(app, &mut inner);
+		}
 	}
 }
 
@@ -519,7 +532,11 @@ fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified)
 			}
 			// Windows may have cleaned up Tauri before returning a UAC error.
 			#[cfg(windows)]
-			tauri::process::restart(&env);
+			if lifecycle.quits_after_update() {
+				std::process::exit(0);
+			} else {
+				tauri::process::restart(&env);
+			}
 		},
 	);
 	if let Err(error) = outcome {
