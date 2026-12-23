@@ -228,7 +228,16 @@
 				assert(get(updates.updateDialog) === 'offer' && pressed === 1 && cancelled === 1, 'a press that began on the page does not answer the dialog');
 				await unmount(early);
 				await settle();
+				key('keydown', 'Enter');
 				leavePress();
+				let chosen = 0;
+				const leaveMenu = useArea('pressed-page', { confirmUp: () => chosen++ }, { x: 0, y: 8 });
+				activateArea('pressed-page');
+				key('keyup', 'Enter');
+				assert(pressed === 2 && cancelled === 2 && !chosen, 'a press that began on a page does not choose from the menu that replaced it');
+				press('Enter');
+				assert(chosen === 1, 'the menu answers its own press');
+				leaveMenu();
 				focusable.remove();
 				const field = target.appendChild(document.createElement('input'));
 				field.focus();

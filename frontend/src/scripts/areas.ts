@@ -25,13 +25,13 @@ export const areaLayout = writable<Record<string, Position>>({});
 export const activeArea = writable<string | null>(null);
 // Internal handlers map
 const areaHandlers = new Map<string, AreaHandlers>();
-// The area that got a confirm press which has not ended yet.
-let confirmArea: string | null = null;
+// The handlers that got a confirm press which has not ended yet. An ID is not enough, because a page and
+// the menu it returns to use the same one.
+let pressed: AreaHandlers | null = null;
 
 function cancelConfirm(): void {
-	if (!confirmArea) return;
-	areaHandlers.get(confirmArea)?.confirmCancel?.();
-	confirmArea = null;
+	pressed?.confirmCancel?.();
+	pressed = null;
 }
 
 // Clear all areas (used on navigation/page change)
@@ -75,7 +75,7 @@ export function activateArea(areaID: string): void {
 	if (handlers) {
 		const wasActive = get(activeArea) === areaID;
 		// A press belongs to the area it began in. Released here, it would confirm something the user did not choose.
-		if (confirmArea !== areaID) cancelConfirm();
+		if (pressed !== handlers) cancelConfirm();
 		activeArea.set(areaID);
 		// Only fire onActivate when actually transitioning into this area.
 		// Re-activating the already-active area would re-trigger scrollIntoView,
@@ -148,13 +148,13 @@ export function emit(action: InputAction): void {
 	if (!handlers) return;
 	// Handle confirm state
 	if (action === 'confirmDown') {
-		confirmArea = current;
+		pressed = handlers;
 		handlers.confirmDown?.();
 		return;
 	}
 	if (action === 'confirmUp') {
-		if (confirmArea !== current) return cancelConfirm();
-		confirmArea = null;
+		if (pressed !== handlers) return cancelConfirm();
+		pressed = null;
 		play('confirm');
 		handlers.confirmUp?.();
 		return;
