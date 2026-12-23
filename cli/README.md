@@ -180,14 +180,14 @@ With `--overwrite`, files already in the directory are never written over with o
 | Exit code | Meaning                                                                             |
 | --------- | ----------------------------------------------------------------------------------- |
 | 0         | The command did what it was asked; a watched download is whole and in its place     |
-| 1         | It failed, or a watched download was paused, deleted or stopped; the reason is on the error output |
+| 1         | It failed, and the reason is on the error output; or a watched download was paused, deleted or stopped, or its data was not moved, and the last line about it says why |
 | 130       | `download watch`, `lish create` or `console` was ended with Ctrl+C                  |
 
 `--json` prints one document. `download watch` and `download start --watch` print one line of JSON for every report instead.
 
 ```sh
 # the IDs of the LISHs that are not whole
-libershare-cli --json lish list | jq -r '.items[] | select(.verifiedChunks < .totalChunks) | .id'
+libershare-cli --json lish list | jq -r '.items[] | select(.verifiedChunks < .totalChunks or .lacksStructure) | .id'
 
 # tell somebody how one download ended; without a LISH only what still downloads is watched, not what failed before
 if libershare-cli download watch "$LISH_ID"; then notify-send "Download complete"; else notify-send "Download failed"; fi
