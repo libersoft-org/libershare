@@ -546,7 +546,7 @@ if not "!FORMAT_LIST!"=="" set "INNER_FORMAT_ARGS=--format !FORMAT_LIST!"
 
 rem --init: tini as PID 1 forwards signals to the entire process group
 rem exec: build script replaces sh, becoming tini's direct child
-rem Shell scripts have LF line endings via .gitattributes.
+rem A checkout older than .gitattributes can still have shell scripts with CRLF, which sh cannot run.
 set "LISH_EXPECTED_UPDATE_MODE=auto"
 if defined LISH_UPDATE_MODE set "LISH_EXPECTED_UPDATE_MODE=!LISH_UPDATE_MODE!"
 docker run --rm --init ^
@@ -559,7 +559,7 @@ docker run --rm --init ^
     -v "%USERPROFILE%\.bun\install\cache:/root/.bun/install/cache" ^
     -e APPIMAGE_EXTRACT_AND_RUN=1 ^
     "!DOCKER_IMAGE!" ^
-    sh -c "cd /workspace/app && exec sh build.sh --docker-inner --inner-os !_os! --inner-arch !_arch! --compress !COMPRESS_LEVEL! !INNER_FORMAT_ARGS!"
+    sh -c "cd /workspace/app && perl -pi -e 's/\r$//' *.sh bundle-scripts/*.sh ../backend/build.sh ../frontend/build.sh && exec sh build.sh --docker-inner --inner-os !_os! --inner-arch !_arch! --compress !COMPRESS_LEVEL! !INNER_FORMAT_ARGS!"
 set "_rc=!errorlevel!"
 endlocal & exit /b %_rc%
 
