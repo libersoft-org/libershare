@@ -53,6 +53,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 	});
 
 	afterEach(async () => {
+		// A verification holds the files open, which Windows does not let go of a directory with.
+		for (let waited = 0; dataServer.list().some(({ id }) => isBusy(id)) && waited < 300; waited++) await Bun.sleep(10);
 		// The download flag is process-wide state the transfer tests of this suite read.
 		for (const { id } of dataServer.list()) await handlers.delete({ lishID: id, deleteLISH: true, deleteData: false });
 		for (const dir of [base, temp]) await rm(dir, { recursive: true, force: true });
@@ -408,6 +410,100 @@ describe('overwrite import of a download that is being moved to its place', () =
 					await moving.catch(() => {});
 					await creating?.catch(() => {});
 				}
+			});
+		}
+	}
+
+	for (const kind of ['final', 'requested'] as const) {
+		for (const how of ['within one disk', 'between two disks'] as const) {
+			const paths = ['a.bin', 'b.bin', 'c.bin'];
+			const several: ILISH = { ...manifest, files: paths.map(path => ({ ...manifest.files![0]!, path })) };
+			const target = (): string => (kind === 'final' ? base : join(base, 'asked'));
+			const start = (): Promise<unknown> => (kind === 'final' ? handlers.finalizeDownloadAdmitted('moving') : handlers.move({ lishID: 'moving', newDirectory: target(), moveData: true }));
+			/** Store an item of three files and have links refused when the move is to copy. */
+			const store = async (): Promise<{ mockRestore: () => void } | undefined> => {
+				await mkdir(join(temp, 'moving'));
+				for (const path of paths) await writeFile(join(temp, 'moving', path), PAYLOAD);
+				dataServer.add({ ...several, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: several.files![0]!.checksums });
+				if (how === 'within one disk') return undefined;
+				return spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async () => {
+					throw new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED);
+				});
+			};
+
+			it(`gives an item added again during a ${kind} move ${how} the whole copy, which can be moved on`, async () => {
+				const refusing = await store();
+				const held = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				const wait = async (path: string): Promise<void> => {
+					if (path !== 'b.bin') return;
+					held.resolve();
+					await gate.promise;
+				};
+				const linkFileTo = SafeDataset.prototype.linkFileTo;
+				const linking = refusing
+					? undefined
+					: spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['linkFileTo']>) {
+							await wait(args[0]);
+							return linkFileTo.apply(this, args);
+						});
+				const openFile = SafeDataset.prototype.openFile;
+				const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+					if (args[1] !== 'read') await wait(args[0]);
+					return openFile.apply(this, args);
+				});
+				const moving = start().catch(error => error);
+				const place = join(target(), 'moving');
+				try {
+					await held.promise;
+					await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+					await handlers.importManifest(several, target(), share);
+					for (let waited = 0; dataServer.isVerifyPending('moving' as never) && waited < 300; waited++) await Bun.sleep(10);
+					expect(dataServer.getMissingChunks('moving' as never).length).toBeGreaterThan(0);
+					gate.resolve();
+					await moving;
+				} finally {
+					gate.resolve();
+					opening.mockRestore();
+					linking?.mockRestore();
+					refusing?.mockRestore();
+					await moving;
+				}
+				for (let waited = 0; dataServer.getMissingChunks('moving' as never).length > 0 && waited < 300; waited++) await Bun.sleep(10);
+				expect(dataServer.getMissingChunks('moving' as never)).toEqual([]);
+				for (const path of paths) {
+					expect(await readFile(join(place, path), 'utf8')).toBe(PAYLOAD);
+					expect(await readFile(join(temp, 'moving', path), 'utf8')).toBe(PAYLOAD);
+					expect((await stat(join(place, path))).nlink).toBe(1);
+				}
+				for (let waited = 0; isBusy('moving') && waited < 300; waited++) await Bun.sleep(10);
+				expect(await handlers.move({ lishID: 'moving', newDirectory: join(base, 'further'), moveData: true })).toEqual({ success: true });
+				expect(existsSync(place)).toBe(false);
+			});
+
+			it(`can repeat a ${kind} move ${how} that had no space for the copy of a file another item has`, async () => {
+				const refusing = await store();
+				dataServer.add({ ...several, id: 'other', name: 'other', files: [several.files![1]!], directory: join(temp, 'moving') });
+				const openFile = SafeDataset.prototype.openFile;
+				let full = true;
+				const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+					if (full && args[0] === 'b.bin' && args[1] !== 'read') throw new CodedError(ErrorCodes.DISK_FULL);
+					return openFile.apply(this, args);
+				});
+				const place = join(target(), 'moving');
+				try {
+					const failed = await start().catch(error => error);
+					expect(failed).not.toEqual({ success: true });
+					expect(existsSync(place)).toBe(false);
+					for (const path of paths) expect((await stat(join(temp, 'moving', path))).nlink).toBe(1);
+					full = false;
+					expect(await start()).toEqual({ success: true });
+				} finally {
+					opening.mockRestore();
+					refusing?.mockRestore();
+				}
+				for (const path of paths) expect(await readFile(join(place, path), 'utf8')).toBe(PAYLOAD);
+				expect(paths.filter(path => existsSync(join(temp, 'moving', path)))).toEqual(['b.bin']);
 			});
 		}
 	}
