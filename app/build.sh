@@ -542,7 +542,7 @@ docker_inner_build() {
 	_inner_fail=0
 
 	PACKAGES="$SCRIPT_DIR/scripts/package-output.ts"
-	bun "$PACKAGES" prepare "$BUILD_OS" "$BUILD_ARCH"
+	bun "$PACKAGES" prepare "$BUILD_OS" "$BUILD_ARCH" "$BUILD_OUTPUT_DIR"
 	sync_product_info
 	build_icons
 	build_frontend

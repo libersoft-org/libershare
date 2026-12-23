@@ -1,9 +1,9 @@
 import { afterEach, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { checkArch, label, verifyType } from '../scripts/package-type.ts';
-import { checkInputs, collectNative, finish, packageNames } from '../scripts/package-output.ts';
+import { checkInputs, clearNative, collectNative, finish, packageNames } from '../scripts/package-output.ts';
 
 const script = resolve(import.meta.dir, '../scripts/package-type.ts');
 const marker = '__TAURI_BUNDLE_TYPE_VAR_UNK';
@@ -45,7 +45,9 @@ it('rejects stale, ambiguous, empty or skipped Windows packages before moving th
 	expect(collect).toThrow('exactly one');
 	writeFileSync(file, 'fixture');
 	expect(collect).toThrow('exactly one');
-	rmSync(other);
+	clearNative(root);
+	expect(existsSync(stage) && !existsSync(source)).toBe(true);
+	mkdirSync(source);
 	writeFileSync(file, '');
 	expect(collect).toThrow('empty');
 	writeFileSync(file, 'fixture');

@@ -620,7 +620,7 @@ set "FINAL_DIR=!OUTPUT_DIR!\.stage-!_os!-!_arch!"
 set "BUILD_RESULTS_FILE=!OUTPUT_DIR!\.build-results-!_os!-!_arch!"
 echo EXPECTED!_all_expected!>"!BUILD_RESULTS_FILE!"
 set "PACKAGES=!SCRIPT_DIR!scripts\package-output.ts"
-call bun "!PACKAGES!" prepare "!_os!" "!_arch!"
+call bun "!PACKAGES!" prepare "!_os!" "!_arch!" "!BUILD_OUTPUT_DIR!"
 if errorlevel 1 ( endlocal & exit /b 1 )
 call :sync_product_info
 if errorlevel 1 ( endlocal & exit /b 1 )

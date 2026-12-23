@@ -1,8 +1,9 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 type Product = { name: string; version: string };
 const app = resolve(import.meta.dir, '..');
+const NATIVE = ['nsis', 'msi', 'dmg'];
 
 /** Refuse to build with mismatched versions, a changed update mode or a release without its signing identity. */
 export function checkInputs(os: string, version: string, manifest: string, lock: string, env: NodeJS.ProcessEnv): void {
@@ -42,13 +43,18 @@ function checkFile(path: string): void {
 	if (!stat.isFile() || !stat.size) throw Error('Missing or empty package: ' + path);
 }
 
+/** Delete what the Tauri bundler left in its folders. It only adds files, so an installer of another version would stay. */
+export function clearNative(dir: string): void {
+	for (const format of NATIVE) rmSync(join(dir, format), { recursive: true, force: true });
+}
+
 /** Move a package made by the Tauri bundler to the staging directory under its published name. */
 export function collectNative(dir: string, stage: string, product: Product, os: string, arch: string, format: string): void {
 	const cpu = arch === 'x86_64' ? 'x64' : os === 'windows' ? 'arm64' : arch;
 	const base = `${product.name}_${product.version}_${cpu}`;
 	const name = packageNames(product, os, arch)[format];
 	const suffix = format === 'nsis' ? '-setup.exe' : format === 'msi' ? '_en-US.msi' : '.dmg';
-	if (!name || !['nsis', 'msi', 'dmg'].includes(format)) throw Error('Invalid Tauri bundle');
+	if (!name || !NATIVE.includes(format)) throw Error('Invalid Tauri bundle');
 	const source = join(dir, format);
 	const files = readdirSync(source).filter(f => f.toLowerCase().endsWith(suffix.slice(-4)));
 	if (files.length !== 1 || files[0] !== base + suffix) throw Error(`Expected exactly one ${base + suffix} in ${source}`);
@@ -83,6 +89,7 @@ if (import.meta.main) {
 	if (command === 'prepare') {
 		checkInputs(os, product.version, readFileSync(join(app, 'Cargo.toml'), 'utf8'), readFileSync(join(app, 'Cargo.lock'), 'utf8'), process.env);
 		mkdirSync(stage);
+		if (formats[0]) clearNative(formats[0]);
 		const certificateThumbprint = process.env['WINDOWS_CERTIFICATE_THUMBPRINT']?.replaceAll(' ', '');
 		if (os === 'windows' && certificateThumbprint) {
 			if (!/^[a-f0-9]{40}$/i.test(certificateThumbprint)) throw Error('Invalid certificate thumbprint');
