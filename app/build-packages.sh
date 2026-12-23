@@ -8,13 +8,15 @@ _stage_linux_package() {
 _build_deb() {
 	mkdir -p "$WORK/control" "$WORK/data"
 	_stage_linux_package "$WORK/data" deb
+	# The updater installs with dpkg, which unpacks a package before it looks at Depends. A missing
+	# library would then leave the new version half installed. Pre-Depends refuses it in time.
 	cat >"$WORK/control/control" <<CTRL_EOF
 Package: ${PRODUCT_NAME_LOWER}
 Version: ${PRODUCT_VERSION}
 Architecture: ${PKG_DEB_ARCH}
 Maintainer: LiberSoft <info@libersoft.org>
 Installed-Size: ${PKG_INSTALLED_SIZE}
-Depends: libwebkit2gtk-4.1-0, libgtk-3-0, pkexec, libsystemd0, libasound2t64 | libasound2, libglib2.0-0t64 | libglib2.0-0
+Pre-Depends: libwebkit2gtk-4.1-0, libgtk-3-0, pkexec, libsystemd0, libasound2t64 | libasound2, libglib2.0-0t64 | libglib2.0-0
 Recommends: libpulse0
 Section: net
 Priority: optional
