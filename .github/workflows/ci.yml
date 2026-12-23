@@ -34,7 +34,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           full=true
-          if [ -n "$BASE" ] && git diff --quiet "$BASE" HEAD -- app scripts/release .github/workflows docker shared/src/product.json backend/build.sh backend/build.bat frontend/build.sh; then full=false; fi
+          if [ -n "$BASE" ] && git diff --quiet "$BASE" HEAD -- app scripts/release .github/workflows docker shared/src/product.json backend/build.sh backend/build.bat backend/scripts frontend/build.sh frontend/build.bat; then full=false; fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
