@@ -657,6 +657,14 @@
 				assert(writes.length === 0, 'Moving around the picker wrote to the host');
 			});
 
+			await test('typing after the field gets the focus back starts a new search', async () => {
+				await pickZone('UTC');
+				zone().focus();
+				await settle();
+				assert(zone().selectionStart === 0 && zone().selectionEnd === 'UTC'.length, 'The chosen zone would stay in the search');
+				zone().blur();
+			});
+
 			await test('a zone confirmed with the mouse saves exactly like a typed one', async () => {
 				await pickZone('UTC', { withMouse: true });
 				await click(label('common.save'));
