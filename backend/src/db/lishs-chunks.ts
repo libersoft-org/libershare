@@ -8,12 +8,13 @@ export interface MissingChunk {
 	chunkID: ChunkID;
 }
 
+/** Whether every place that has this content is downloaded: files can share a chunk, and only some of them may have lost it. */
 export function isChunkDownloaded(db: Database, lishID: LISHid, chunkID: ChunkID): boolean {
 	const internalID = getInternalID(db, lishID);
 	if (internalID === null) return false;
 	const row = db
-		.query<{ have: number }, [number, string]>(
-			`SELECT c.have FROM lishs_chunks c
+		.query<{ have: number | null }, [number, string]>(
+			`SELECT MIN(c.have) AS have FROM lishs_chunks c
 		 JOIN lishs_files f ON f.id = c.id_lishs_files
 		 WHERE f.id_lishs = ? AND c.checksum = ?`
 		)
@@ -100,7 +101,7 @@ export function getMissingChunks(db: Database, lishID: LISHid): MissingChunk[] {
 /**
  * Every chunk slot (fileIndex, chunkIndex, checksum) for a LISH, in manifest order.
  * Mirrors getMissingChunks ordering so the indexes line up with DataServer.writeChunk.
- * Used so a downloaded chunk can be written to EVERY offset that shares its checksum —
+ * Used so a downloaded chunk can be written to EVERY missing offset that shares its checksum —
  * markChunkDownloaded flips `have` for all matching slots, so any slot not also written
  * would be left zero-filled from allocation (silent corruption).
  */
@@ -109,6 +110,12 @@ export interface ChunkSlot {
 	fileIndex: number;
 	chunkIndex: number;
 	checksum: ChunkID;
+	rowID: number;
+}
+
+/** Whether the chunk of this one slot is still to be downloaded. */
+export function isSlotMissing(db: Database, rowID: number): boolean {
+	return db.query<{ have: number }, [number]>('SELECT have FROM lishs_chunks WHERE id = ?').get(rowID)?.have === 0;
 }
 
 export function getAllChunkSlots(db: Database, lishID: LISHid): ChunkSlot[] {
@@ -117,8 +124,8 @@ export function getAllChunkSlots(db: Database, lishID: LISHid): ChunkSlot[] {
 	const files = db.query<{ id: number }, [number]>('SELECT id FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
 	const slots: ChunkSlot[] = [];
 	for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
-		const chunks = db.query<{ checksum: string }, [number]>('SELECT checksum FROM lishs_chunks WHERE id_lishs_files = ? ORDER BY id').all(files[fileIndex]!.id);
-		for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) slots.push({ fileIndex, chunkIndex, checksum: chunks[chunkIndex]!.checksum as ChunkID });
+		const chunks = db.query<{ id: number; checksum: string }, [number]>('SELECT id, checksum FROM lishs_chunks WHERE id_lishs_files = ? ORDER BY id').all(files[fileIndex]!.id);
+		for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) slots.push({ fileIndex, chunkIndex, checksum: chunks[chunkIndex]!.checksum as ChunkID, rowID: chunks[chunkIndex]!.id });
 	}
 	return slots;
 }
