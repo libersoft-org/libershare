@@ -91,7 +91,7 @@ async function removeCaptured(parent: number, name: Buffer, kind: 'file' | 'dire
 			const info = await file.stat();
 			if (info.kind !== kind || info.identity !== expectedIdentity) throw failure('LISH_UNSAFE_PATH', 'Dataset entry changed before removal');
 			if (guard) {
-				if (process.platform === 'linux') lease = acquireMoveLease(fd, info.links);
+				if (process.platform === 'linux') lease = acquireMoveLease(fd);
 				if (info.size !== guard.size || info.modified !== guard.modified) throw failure('FS_FILE_CHANGED', 'Source file changed');
 				const hash = new Bun.CryptoHasher('sha256');
 				const buffer = new Uint8Array(256 * 1024);
@@ -259,7 +259,7 @@ class DirectoryHandle extends Descriptor implements DatasetDirectoryHandle {
 				const info = await statFd(fd);
 				if (info.kind !== 'file' || info.identity !== expectedIdentity) throw failure('LISH_UNSAFE_PATH', 'Source file was replaced');
 				if (process.platform === 'linux') {
-					const lease = acquireMoveLease(fd, info.links);
+					const lease = acquireMoveLease(fd);
 					lease.close();
 				}
 			} finally {
