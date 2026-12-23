@@ -72,11 +72,14 @@ impl Target {
 	/// Check free space only where the updater of this format writes: Windows installers go to the temporary
 	/// folder, DEB and RPM packages to the first of two folders that takes them, the rest next to the app.
 	pub fn room(&self, app: &Path, temp: &Path, cache: Option<&Path>, size: u64) -> Result<(), Failure> {
-		space(app, size * 2)?;
+		// An unpacked app takes about three times the size of its package. DEB and RPM put it next to the
+		// old one, and an NSIS installer unpacks it into the temporary folder first.
+		let times = |n: u64| size.saturating_mul(n);
+		space(app, times(match self.kind { "deb" | "rpm" => 5, "app" => 3, _ => 2 }))?;
 		match self.kind {
 			"nsis" | "msi" => {
 				tempfile::NamedTempFile::new_in(temp).map_err(|_| Failure::Storage)?;
-				space(temp, size * 2)
+				space(temp, times(if self.kind == "nsis" { 5 } else { 2 }))
 			}
 			"deb" | "rpm" => [Some(temp), cache].into_iter().flatten()
 				.any(|dir| tempfile::NamedTempFile::new_in(dir).is_ok() && space(dir, size).is_ok())
@@ -692,12 +695,19 @@ mod tests {
 		let room = |kind, temp, cache, size| Target { key: String::new(), kind }.room(app, temp, cache, size);
 		for kind in ["nsis", "msi", "app", "appimage", "deb", "rpm"] {
 			assert_eq!(room(kind, app, None, 1), Ok(()));
-			assert_eq!(room(kind, app, Some(app), u64::MAX / 4), Err(Failure::Storage));
+			for size in [u64::MAX / 4, u64::MAX] {
+				assert_eq!(room(kind, app, Some(app), size), Err(Failure::Storage));
+			}
 			// The temporary folder is full or cannot be written.
 			let elsewhere = matches!(kind, "app" | "appimage");
 			assert_eq!(room(kind, &missing, None, 1).is_ok(), elsewhere, "{kind}");
 			let fallback = elsewhere || matches!(kind, "deb" | "rpm");
 			assert_eq!(room(kind, &missing, Some(app), 1).is_ok(), fallback, "{kind}");
+		}
+		// Room for the package and a copy of it is not enough where the format unpacks the app.
+		let size = fs2::available_space(app).unwrap() * 2 / 5;
+		for (kind, enough) in [("nsis", false), ("deb", false), ("rpm", false), ("app", false), ("msi", true), ("appimage", true)] {
+			assert_eq!(room(kind, app, None, size).is_ok(), enough, "{kind}");
 		}
 	}
 
