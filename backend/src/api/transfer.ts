@@ -680,12 +680,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		}
 	}
 
-	/** Turn a download on and have its data verified; the end of the verification starts it. Undefined when it runs already or there is nothing to verify. */
+	/** Turn a download on and have its data verified; the end of the verification starts it, also one that runs until then. Undefined when there is nothing to verify. */
 	function enableOnceVerified(lishID: string, verify: (lishID: string) => void): { success: boolean } | undefined {
-		const paused = activeDownloaders.get(lishID);
-		if (!dataServer.get(lishID)?.directory || (paused && paused.isDisabled?.() !== true)) return undefined;
+		if (!dataServer.get(lishID)?.directory) return undefined;
 		const busy = getBusyReason(lishID);
 		if (busy && busy !== 'verifying') return { success: false };
+		activeDownloaders.get(lishID)?.disable();
 		dataServer.clearError(lishID);
 		markDownloadEnabled(lishID);
 		verify(lishID);

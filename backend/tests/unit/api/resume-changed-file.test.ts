@@ -170,6 +170,14 @@ it('verifies the data when that is asked for while a resume paused again still l
 	await until(() => missing() === 3 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
 });
 
+it('verifies the data also when the download runs already', async () => {
+	await writeFile(film, Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	await until(() => missing() === 3 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	expect(downloaders).toBe(1);
+});
+
 it('stays off when the pause comes last, also after a verification that waited for its turn', async () => {
 	const first = transfer.enableDownload({ lishID: ID });
 	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
