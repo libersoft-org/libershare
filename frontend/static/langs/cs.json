@@ -853,7 +853,7 @@
 		}
 	},
 	"updates": {
-		"title": "Aktualizace LiberShare",
+		"title": "Aktualizace {productName}",
 		"automatic": "Denně kontrolovat nové verze",
 		"privacy": "Při kontrole se aplikace spojí s GitHubem.",
 		"unavailable": "Kontrola nové verze není dostupná.",

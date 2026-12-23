@@ -8,7 +8,7 @@
 	import { downloads, transferStats } from '../../scripts/downloads.ts';
 	import { formatSize } from '../../scripts/utils.ts';
 	import { connected } from '../../scripts/ws-client.ts';
-	import { productVersion } from '@shared';
+	import { productName, productVersion } from '@shared';
 	import { desktopUpdate, dismissUpdate, installUpdate, installing, matchedBackend, recoverUpdate, updateDialog, openRelease, checkingError } from '../../scripts/updates.ts';
 	import Dialog from './Dialog.svelte';
 	import Button from '../Buttons/Button.svelte';
@@ -106,8 +106,8 @@
 
 {#if $desktopUpdate}
 	{@const update = $desktopUpdate}
-	<div class="overlay" role="dialog" aria-modal="true" aria-label={$t('updates.title')}>
-		<Dialog title={$t('updates.title')}>
+	<div class="overlay" role="dialog" aria-modal="true" aria-label={$t('updates.title', { productName })}>
+		<Dialog title={$t('updates.title', { productName })}>
 			<div class="update">
 				<!-- Only the messages. A screen reader would also read out every change of the download counter. -->
 				<div class="messages" aria-live="polite">

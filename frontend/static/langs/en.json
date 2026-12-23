@@ -853,7 +853,7 @@
 		}
 	},
 	"updates": {
-		"title": "LiberShare update",
+		"title": "{productName} update",
 		"automatic": "Check for updates daily",
 		"privacy": "Checking for updates contacts GitHub.",
 		"unavailable": "Update checks are unavailable.",
