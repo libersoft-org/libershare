@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -49,6 +49,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 		base = await mkdtemp(join(tmpdir(), 'lish-import-move-base-'));
 		temp = await mkdtemp(join(tmpdir(), 'lish-import-move-temp-'));
 		await settings.set('storage.tempPath', temp);
+		events.length = 0;
 	});
 
 	afterEach(async () => {
@@ -298,12 +299,15 @@ describe('overwrite import of a download that is being moved to its place', () =
 				adding = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false }).then(() => handlers.importManifest(manifest, temp, share));
 			});
 			try {
-				await start();
+				// The item that was to move is gone, and the copy made for it goes too.
+				if (kind === 'final') expect(await start()).toEqual({ success: false });
+				else await expect(start()).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
 				await adding;
 			} finally {
 				look.mockRestore();
 			}
 			await whole('moving', join(temp, 'moving'));
+			expect(existsSync(kind === 'final' ? join(base, 'moving') : join(base, 'asked', 'moving'))).toBe(false);
 		});
 
 		it(`removes the old files of a ${kind} move beside those of another item in the same directory`, async () => {
@@ -321,7 +325,116 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(await start()).toEqual({ success: true });
 			expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		});
+
+		for (const how of ['within one disk', 'between two disks'] as const) {
+			it(`removes only the files of a ${kind} move that no other item has ${how}`, async () => {
+				const linking =
+					how === 'within one disk'
+						? undefined
+						: spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async () => {
+								throw new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED);
+							});
+				const file = manifest.files![0]!;
+				const dir = join(temp, 'moving');
+				const paths = ['all/a', 'all/b', 'all/c', 'own/d'];
+				const target = kind === 'final' ? join(base, 'moving') : join(base, 'asked', 'moving');
+				for (const path of paths) {
+					await mkdir(join(dir, path, '..'), { recursive: true });
+					await writeFile(join(dir, path), PAYLOAD);
+				}
+				dataServer.add({ ...manifest, files: paths.map(path => ({ ...file, path })), directories: [{ path: 'all' }, { path: 'own' }], directory: dir, finalDirectory: join(base, 'moving'), chunks: file.checksums });
+				dataServer.add({ ...manifest, id: 'second', name: 'second', files: [{ ...file, path: 'all/c' }], directories: [{ path: 'all' }], directory: dir });
+				try {
+					expect(await start()).toEqual({ success: true });
+				} finally {
+					linking?.mockRestore();
+				}
+				expect(paths.filter(path => existsSync(join(dir, path)))).toEqual(['all/c']);
+				expect(existsSync(join(dir, 'own'))).toBe(false);
+				for (const path of paths) expect(await readFile(join(target, path), 'utf8')).toBe(PAYLOAD);
+				// A file with two names could be neither written to nor moved again.
+				expect((await stat(join(dir, 'all/c'))).nlink).toBe(1);
+				expect(events.filter(event => event.startsWith('lishs:move:cleanup'))).toEqual([]);
+				expect(await handlers.move({ lishID: 'second', newDirectory: join(base, 'second'), moveData: true })).toEqual({ success: true });
+				expect(existsSync(dir)).toBe(false);
+			});
+		}
+
+		it(`tells the files of a ${kind} move from those of an item whose directory differs in case only`, async () => {
+			await store();
+			const other = join(temp, 'MOVING');
+			const sameDirectory = existsSync(other);
+			if (!sameDirectory) await mkdir(other);
+			await writeFile(join(other, 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, id: 'case', name: 'case', directory: other });
+			expect(await start()).toEqual({ success: true });
+			expect(existsSync(join(temp, 'moving'))).toBe(sameDirectory);
+			expect(await readFile(join(other, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
+
+		for (const when of ['before', 'while'] as const) {
+			it(`creates no item from files that a ${kind} move removes, when asked ${when} it removes them`, async () => {
+				await store();
+				await writeFile(join(temp, 'moving', 'left.bin'), PAYLOAD);
+				dataServer.add({ ...manifest, id: 'beside', name: 'beside', directory: join(temp, 'beside') });
+				const removing = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				const create = (): Promise<{ lishID: string }> => handlers.create({ dataPath: join(temp, 'moving'), addToSharing: true }, null);
+				let creating: Promise<{ lishID: string }> | undefined;
+				const look = when === 'before' ? duringLook(async () => void (creating = create())) : undefined;
+				const removeFile = SafeDataset.prototype.removeFile;
+				const removal = spyOn(SafeDataset.prototype, 'removeFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['removeFile']>) {
+					removing.resolve();
+					await gate.promise;
+					return removeFile.apply(this, args);
+				});
+				const moving = start();
+				try {
+					if (when === 'while') {
+						await removing.promise;
+						creating = create();
+						await Bun.sleep(100);
+					}
+					gate.resolve();
+					expect(await moving).toEqual({ success: true });
+					const { lishID } = await creating!;
+					const created = dataServer.get(lishID as never)!;
+					expect(created.files!.map(({ path }) => path).sort()).toEqual(when === 'before' ? ['left.bin', 'payload.bin'] : ['left.bin']);
+					for (const { path } of created.files!) expect(await readFile(join(created.directory!, path), 'utf8')).toBe(PAYLOAD);
+				} finally {
+					gate.resolve();
+					look?.mockRestore();
+					removal.mockRestore();
+					await moving.catch(() => {});
+					await creating?.catch(() => {});
+				}
+			});
+		}
 	}
+
+	it('lets an item waiting for the old files in when the move fails before its commit', async () => {
+		await mkdir(join(temp, 'moving'));
+		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+		dataServer.add({ ...manifest, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+		let creating: Promise<{ lishID: string }> | undefined;
+		const binding = SafeDataset.prototype.assertPathBinding;
+		const failing = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementationOnce(async function (this: SafeDataset) {
+			await binding.call(this);
+			creating = handlers.create({ dataPath: join(temp, 'moving'), addToSharing: true }, null);
+			await Bun.sleep(100);
+			throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH);
+		});
+		try {
+			expect(await handlers.finalizeDownloadAdmitted('moving')).toEqual({ success: false });
+			const { lishID } = await creating!;
+			expect(dataServer.get(lishID as never)?.directory).toBe(join(temp, 'moving'));
+		} finally {
+			failing.mockRestore();
+			await creating?.catch(() => {});
+		}
+		expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		expect(dataServer.get('moving' as never)?.directory).toBe(join(temp, 'moving'));
+	});
 
 	it('leaves the copy to an item that was pointed to it', async () => {
 		// A copy that is a second name of the old file is refused as a place for an item.
