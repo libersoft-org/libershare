@@ -536,14 +536,14 @@ pub fn app_update_retry(app: AppHandle, window: WebviewWindow) -> Result<(), Str
 	app.state::<Lifecycle>().request(&app, Action::Relaunch)
 }
 
-/// The user keeps the running version, so a failed update no longer holds back other checks.
+/// The user has seen the result of the last update. A failed one no longer holds back other checks and
+/// a successful one is not announced again to a reloaded window.
 #[tauri::command]
 pub fn app_update_continue(app: AppHandle, window: WebviewWindow) -> Result<Status, String> {
 	require_main(&window)?;
 	let updates = app.state::<Updates>();
 	let mut inner = updates.inner.lock().unwrap();
-	// A late confirmation may have settled it in the meantime.
-	if inner.status.recovery != Some("failed") {
+	if !matches!(inner.status.recovery, Some("failed" | "success")) {
 		return Ok(inner.status.clone());
 	}
 	inner.leave_recovery();

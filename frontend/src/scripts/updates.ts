@@ -65,12 +65,13 @@ export const updateDialog = derived([desktopUpdate, connected, dismissedVersion,
 const announced = new Set<string>();
 let connection = 0;
 
-function announce(component: 'server' | 'client' | 'success', version: string): void {
+function announce(component: 'server' | 'client' | 'success', version: string): boolean {
 	const url = new URL(apiURL);
 	const key = [url.origin, url.pathname, component, version].join('|');
-	if (announced.has(key)) return;
+	if (announced.has(key)) return false;
 	announced.add(key);
 	addNotification(tt('updates.' + component, { version }), component === 'success' ? 'success' : 'info');
+	return true;
 }
 
 function applyWeb(status: UpdateStatus): void {
@@ -164,7 +165,8 @@ export function startUpdates(): () => void {
 			for (const target of updateTargets(web, productRelease ? productVersion : null)) announce(target, web.latestVersion);
 		}
 		if (desktop?.state === 'ok' && desktop.mode !== 'off' && !desktop.offerId && desktop.latestVersion && desktop.latestVersion !== get(dismissedVersion) && isNewerVersion(desktop.latestVersion, productVersion)) announce('client', desktop.latestVersion);
-		if (desktop?.recovery === 'success') announce('success', productVersion);
+		// The app keeps the result, so without an answer every reload of the window would announce it again.
+		if (desktop?.recovery === 'success' && announce('success', productVersion)) void invoke('app_update_continue').catch(() => {});
 	});
 	const disconnect = connected.subscribe(online => {
 		connection++;
