@@ -301,6 +301,21 @@ describe('a check of the files and folders on the disk', () => {
 		}
 	});
 
+	it('tells of a changed file also when a verification found its chunks wrong', async () => {
+		const f = await fixture();
+		try {
+			const id = randomUUID();
+			f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: f.directory, files: [file] });
+			const listed = async () => (await listWithDiskChecked(f.data, f.handlers.list())).items.find(item => item.id === id)!;
+			expect(await listed()).toMatchObject({ verifiedChunks: 0, totalChunks: 1 });
+			expect(await listed()).not.toHaveProperty('diskFault');
+			await writeFile(join(f.directory, 'a.bin'), 'edited');
+			expect((await listed()).diskFault).toBe('changed');
+		} finally {
+			await f.cleanup();
+		}
+	});
+
 	it('says nothing about data that were moved while it looked for them', async () => {
 		const f = await fixture();
 		try {

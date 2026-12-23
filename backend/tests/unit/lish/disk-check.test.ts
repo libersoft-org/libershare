@@ -38,7 +38,7 @@ for (const path of ['spare/deep', 'docs/empty.txt', 'docs', 'data/a.bin', 'data'
 for (const [what, path, content] of [
 	['an empty file with content', 'docs/empty.txt', 'written later'],
 	['a file that grew', 'data/a.bin', 'more than four'],
-	['a file that is empty now', 'data/a.bin', ''],
+	['a file that was cut short', 'data/a.bin', 'cut'],
 ] as const) {
 	it(`finds ${what} changed`, async () => {
 		await writeFile(join(directory, path), content);
@@ -59,4 +59,21 @@ it('tells of what was changed also when more is missing', async () => {
 	await writeFile(join(directory, 'data', 'a.bin'), 'longer');
 	const gone = Array.from({ length: 100 }, (_, index) => ({ path: `gone-${index}`, size: 1 }));
 	expect(await findDiskFault({ files: [...gone, ...lish.files], directories: lish.directories, directory })).toBe('changed');
+});
+
+for (const [what, content] of [
+	['is empty', ''],
+	['holds only the zeros of an interrupted download', '\0\0'],
+] as const) {
+	it(`takes a shorter file for missing when it ${what}`, async () => {
+		await writeFile(join(directory, 'data', 'a.bin'), content);
+		expect(await findDiskFault({ ...lish, directory })).toBe('missing');
+	});
+}
+
+it.skipIf(process.platform === 'win32')('does not take what cannot be looked at for whole or only missing', async () => {
+	const files = [{ path: 'x'.repeat(300), size: 1 }];
+	expect(await findDiskFault({ files, directories: [], directory })).toBe('unreadable');
+	expect(await findDiskFault({ files: [...files, { path: 'gone', size: 1 }], directories: [], directory })).toBe('unreadable');
+	expect(await findDiskFault({ files: [...files, { path: 'data/a.bin', size: 1 }], directories: [], directory })).toBe('changed');
 });

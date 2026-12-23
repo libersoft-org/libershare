@@ -243,7 +243,7 @@ it('download watch does not end a LISH as complete when only its detail tells of
 	});
 	const { code, out } = await server.run('download', 'watch', WHOLE.id);
 	expect(out).not.toContain(': complete');
-	expect(out).toContain('not downloading; start it with');
+	expect(out).toContain('not downloading; resume it with');
 	expect(code).toBe(1);
 }, 20_000);
 
@@ -322,11 +322,11 @@ it('download watch says that a LISH is complete or paused instead of waiting for
 	expect(complete.out.trim()).toBe('Film (aaaa1111): complete');
 	expect(complete.code).toBe(0);
 	const stopped = await server.run('download', 'watch', BROKEN.id);
-	expect(stopped.err.trim()).toBe(`Error: ${BROKEN.id} stopped on the error IO_NOT_FOUND: missing directory; resume it with "libershare-cli download resume ${BROKEN.id}"`);
+	expect(stopped.err.trim()).toBe(`Error: ${BROKEN.id} stopped on the error IO_NOT_FOUND: missing directory; resume it with "libershare-cli download resume ${BROKEN.id}", which may write over files that were changed in its directory`);
 	expect(stopped.code).toBe(1);
 	server.answer({ 'lishs.list': { ...LIST, downloadEnabled: [] } });
 	const paused = await server.run('download', 'watch', ARCHIVE.id);
-	expect(paused.err.trim()).toBe(`Error: ${ARCHIVE.id} is paused; resume it with "libershare-cli download resume ${ARCHIVE.id}"`);
+	expect(paused.err.trim()).toBe(`Error: ${ARCHIVE.id} is paused; resume it with "libershare-cli download resume ${ARCHIVE.id}", which may write over files that were changed in its directory`);
 	expect(paused.code).toBe(1);
 });
 
@@ -838,7 +838,7 @@ it('download watch does not take the end of a move for success when the LISH was
 		}, 300);
 	});
 	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
-	expect(out.trimEnd().split('\n').at(-1)).toContain('Archive (bbbb2222): not downloading; start it with');
+	expect(out.trimEnd().split('\n').at(-1)).toContain('Archive (bbbb2222): not downloading; resume it with');
 	expect(code).toBe(1);
 }, 20_000);
 
@@ -1249,6 +1249,26 @@ it('does not advise a resume over a file that was changed, and resumes it only w
 	expect(resumed.code).toBe(0);
 	expect(server.sent('transfer.enableDownload')).toHaveLength(1);
 }, 20_000);
+
+it('refuses a resume over a changed file whose chunks a verification found wrong', async () => {
+	const changed = { ...WHOLE, verifiedChunks: 0, diskFault: 'changed' };
+	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
+	const watched = await server.run('download', 'watch', WHOLE.id);
+	expect(watched.code).toBe(1);
+	expect(watched.err).toContain('move away what you want to keep');
+	expect(watched.err).not.toContain('resume it with');
+	const refused = await server.run('download', 'resume', WHOLE.id);
+	expect(refused.code).toBe(1);
+	expect(refused.err).toContain('Nothing was resumed');
+	expect(server.sent('transfer.enableDownload')).toEqual([]);
+}, 20_000);
+
+it('does not take a LISH for complete when its files cannot be looked at', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'unreadable' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
+	const watched = await server.run('download', 'watch', WHOLE.id);
+	expect(watched.code).toBe(1);
+	expect(watched.err).toContain('cannot be looked at on the disk');
+});
 
 it('resumes a LISH that lacks a file on the disk without asking for --overwrite', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });

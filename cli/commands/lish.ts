@@ -1,4 +1,4 @@
-import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type DiskFault, type ILISHSummary, type ImportLISHResponse, type LISHSortField, type SortOrder } from '@shared';
+import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type DiskFault, type ILISHSummary, type ImportLISHResponse, type LISHSortField } from '@shared';
 import { Advised, Refusal, TOOL_NAME, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
 import { runMakelish } from '../makelish.ts';
@@ -42,6 +42,7 @@ export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChu
 /** Why a LISH with a fault on the disk is not whole, and what to do about it. A resume is not advised where it would write over something. */
 export function diskAdvice(lishID: string, fault: DiskFault): string {
 	if (fault === 'changed') return `a file on the disk has another size than the LISH lists, or something else has the name of a file or a folder; move away what you want to keep: "${TOOL_NAME} download resume ${lishID} --overwrite" may write over it, and while the download is on, so may a restart of the backend or a verification`;
+	if (fault === 'unreadable') return 'a file or a folder cannot be looked at on the disk, so nothing tells whether the data are whole; see that the backend may read it';
 	return `a file or a folder is missing on the disk; put it back, or get it again with "${TOOL_NAME} download resume ${lishID}"`;
 }
 
@@ -97,9 +98,10 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	return parts.join(', ');
 }
 
-/** What the backend has, with the files and folders of each LISH looked up on the disk. */
-export function listLISHs(api: API, sortBy?: LISHSortField, sortOrder?: SortOrder): Promise<ILISHListResult> {
-	return api.lishs.list(sortBy, sortOrder, true);
+/** How a LISH that is not whole is downloaded further. What lies in its place, not in the temporary directory, may be files the user has changed. */
+export function resumeAdvice(lish: Pick<ILISHSummary, 'id' | 'diskFault' | 'finalDirectory' | 'totalChunks'>): string {
+	if (lish.diskFault) return diskAdvice(lish.id, lish.diskFault);
+	return `resume it with "${TOOL_NAME} download resume ${lish.id}"${!lish.finalDirectory && lish.totalChunks > 0 ? ', which may write over files that were changed in its directory' : ''}`;
 }
 
 /**
@@ -109,7 +111,7 @@ export function listLISHs(api: API, sortBy?: LISHSortField, sortOrder?: SortOrde
  * @param whole what the command does that cannot be undone; given, the start of an ID is refused.
  */
 export async function findLISH(api: API, typed: string, whole?: string): Promise<{ lish: ILISHSummary; list: ILISHListResult }> {
-	const list = await listLISHs(api);
+	const list = await api.lishs.list(undefined, undefined, true);
 	return { lish: matchID(list.items, item => item.id, typed, ['LISH', 'LISHs'], whole), list };
 }
 
@@ -131,7 +133,7 @@ const list: Command = {
 		if (sort !== undefined && !field) throw new Refusal(`Invalid --sort ${sort}; give one of ${[...SORT_FIELDS.keys()].join(', ')}`, 'lish list');
 		const { api } = await invocation.connect();
 		const running = await runningDownloads(api);
-		const result = await listLISHs(api, field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined);
+		const result = await api.lishs.list(field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined, true);
 		invocation.show(result, result => {
 			if (result.items.length === 0) return 'No LISHs.';
 			const sets = setsOf(result);
