@@ -223,15 +223,15 @@ it('takes a LISH without chunks as not complete while its folders are not on the
 	const folders = { ...ARCHIVE, id: 'eeee6666-0000-4000-8000-000000000006', totalSize: 0, fileCount: 0, directoryCount: 2, verifiedChunks: 0, totalChunks: 0, lacksStructure: true };
 	server.answer({ 'lishs.list': { ...LIST, items: [folders], uploadEnabled: [], downloadEnabled: [] } });
 	const watched = await server.run('download', 'watch', folders.id);
-	expect(watched.err).toContain(`${folders.id} is paused`);
+	expect(watched.err).toContain(`${folders.id} is incomplete: a folder or an empty file is missing`);
 	expect(watched.code).toBe(1);
-	expect((await server.run('download', 'list')).out).toMatch(/eeee6666.*paused/);
-	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.*paused/);
+	expect((await server.run('download', 'list')).out).toMatch(/eeee6666.*incomplete/);
+	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.*incomplete/);
 });
 
 it('lists a LISH with all its data that lacks a folder on the disk, as a watch of it tells', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, lacksStructure: true }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
-	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*paused/);
+	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*incomplete/);
 	expect((await server.run('download', 'watch', WHOLE.id)).code).toBe(1);
 	for (const { params } of server.sent('lishs.list')) expect(params).toEqual({ checkStructure: true });
 });
@@ -245,6 +245,19 @@ it('download watch does not end a LISH as complete when only its detail tells of
 	expect(out).not.toContain(': complete');
 	expect(out).toContain('not downloading; start it with');
 	expect(code).toBe(1);
+}, 20_000);
+
+it('tells of a LISH that lacks a folder as incomplete although its download was left on', async () => {
+	const lacking = { ...WHOLE, lacksStructure: true };
+	server.answer({ 'lishs.list': { ...LIST, items: [lacking], uploadEnabled: [], downloadEnabled: [WHOLE.id] }, 'lishs.get': lacking, 'transfer.getActiveTransfers': [] });
+	expect((await server.run('lish', 'list')).out).toMatch(/bbbb2222.*incomplete/);
+	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*incomplete/);
+	const { code, out } = await server.run('download', 'watch', WHOLE.id);
+	expect(out).toContain('incomplete: a folder or an empty file is missing on the disk');
+	expect(code).toBe(1);
+	server.answer({ 'lishs.list': { ...LIST, items: [lacking], downloadEnabled: [WHOLE.id] }, 'transfer.getActiveTransfers': [{ lishID: WHOLE.id, type: 'starting' }] });
+	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*starting/);
+	expect((await server.run('lish', 'list')).out).toMatch(/bbbb2222.*downloading/);
 }, 20_000);
 
 it('download list says so when nothing is left to download', async () => {

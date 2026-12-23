@@ -237,8 +237,6 @@ Pause the download of a LISH.
 Resume the download of a LISH.
 .It Ic download list
 List the downloads that have not ended, and what each is doing.
-A LISH with all its data is listed too when one of its folders or empty files
-is missing on the disk, or such a file has content there.
 The state
 .Dq downloading
 is a download that runs, also while no peer has the data.
@@ -248,6 +246,11 @@ is one whose data on the disk the backend looks at first.
 is one that is on but does not run yet, as while the LISH is verified.
 .Dq paused
 is one that is off, or waits for a network to be joined.
+.Dq incomplete
+is one with all its chunks that lacks a folder or an empty file on the disk, or
+whose empty file has content there;
+.Ic download resume
+makes a missing one again.
 .Dq waiting to move
 is one whose data are all here, but still in the temporary directory.
 When it also shows an error, the move failed;

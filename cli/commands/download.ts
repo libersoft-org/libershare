@@ -1,7 +1,7 @@
 import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
-import { busyWith, isRunningDownload, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, isUnplaced, listLISHs, mustSucceed, setsOf, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, findLISH, isComplete, isUnplaced, lacksOnlyStructure, listLISHs, mustSucceed, setsOf, structureAdvice, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -163,6 +163,7 @@ async function isSettled(connection: Connection, reports: Reports, lishID: strin
 /** Why the backend does not download a LISH that is not complete. */
 async function whyIdle({ api }: Connection, lish: ILISHSummary): Promise<string> {
 	if (lish.errorCode) return `error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`;
+	if (lacksOnlyStructure(lish)) return `incomplete: ${structureAdvice(lish.id)}`;
 	const joined = (await api.lishnets.infoAll()).some(network => network.enabled);
 	return joined ? `not downloading; start it with "${TOOL_NAME} download resume ${lish.id}"` : `not downloading: no network is joined; join one with "${TOOL_NAME} network enable" or "${TOOL_NAME} network import"`;
 }
@@ -475,7 +476,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 /** What the backend is doing about the download of a LISH, or about its data once they are all here. */
 function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTransfer | undefined): string {
 	const finishing = !isComplete(lish) ? undefined : sets.moving.has(lish.id) ? 'moving' : sets.verifying === lish.id ? 'verifying' : isChecked(lish.id, sets) ? 'waiting to verify' : undefined;
-	const activity = finishing ?? (transfer ? transfer.type : isUnplaced(lish) ? 'waiting to move' : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
+	const activity = finishing ?? (transfer ? transfer.type : isUnplaced(lish) ? 'waiting to move' : lacksOnlyStructure(lish) && !isChecked(lish.id, sets) ? 'incomplete' : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
 	return lish.errorCode ? `error ${lish.errorCode}, ${activity}` : activity;
 }
 
@@ -483,7 +484,7 @@ const listDownloads: Command = {
 	name: 'list',
 	summary: 'List the downloads that have not ended, and what each is doing',
 	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
-	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, 'A LISH with all its data is listed too when one of its folders or empty files is missing on the disk, or such a file has content there.', `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
+	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete" is one with all its chunks that lacks a folder or an empty file on the disk, or whose empty file has content there; "${TOOL_NAME} download resume" makes a missing one again.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
@@ -520,7 +521,10 @@ const watch: Command = {
 			if (!list.moving.includes(lish.id) && tellKeptError(lish, invocation.json, connection)) return 1;
 			if (settled || list.moving.includes(lish.id)) tellComplete(lish, invocation.json, connection);
 			if (settled) return 0;
-		} else if (!goesOn(lish, state) && !reports.has(lish.id)) throw new Error(`${lish.id} ${lish.errorCode ? `stopped on the ${connection.redact(clean(`error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`))}` : 'is paused'}; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
+		} else if (!goesOn(lish, state) && !reports.has(lish.id)) {
+			if (!lish.errorCode && lacksOnlyStructure(lish)) throw new Error(`${lish.id} is incomplete: ${structureAdvice(lish.id)}`);
+			throw new Error(`${lish.id} ${lish.errorCode ? `stopped on the ${connection.redact(clean(`error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`))}` : 'is paused'}; resume it with "${TOOL_NAME} download resume ${lish.id}"`);
+		}
 		return await follow(connection, reports, state, [lish.id], invocation.json);
 	},
 };

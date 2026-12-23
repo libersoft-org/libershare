@@ -39,6 +39,16 @@ export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChu
 	return lish.verifiedChunks >= lish.totalChunks;
 }
 
+/** Whether all chunks of a LISH are here, but a folder or an empty file is not on the disk as it lists it. */
+export function lacksOnlyStructure(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'lacksStructure'>): boolean {
+	return lish.lacksStructure === true && lish.verifiedChunks >= lish.totalChunks;
+}
+
+/** Why a LISH that {@link lacksOnlyStructure} is not whole, and what to do about it. */
+export function structureAdvice(lishID: string): string {
+	return `a folder or an empty file is missing on the disk, or the file is not empty there; make it again with "${TOOL_NAME} download resume ${lishID}"`;
+}
+
 /** Whether all data of a LISH are here, but still where they were downloaded to: their move waits or has failed. */
 export function isUnplaced(lish: ILISHSummary): boolean {
 	return isComplete(lish) && lish.finalDirectory !== undefined;
@@ -84,7 +94,8 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	else if (sets.pendingVerification.has(lish.id)) parts.push('waiting to verify');
 	if (sets.moving.has(lish.id)) parts.push('moving');
 	else if (isUnplaced(lish)) parts.push('waiting to move');
-	if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) || running.has(lish.id) ? 'downloading' : 'paused');
+	if (lacksOnlyStructure(lish) && !running.has(lish.id)) parts.push('incomplete');
+	else if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) || running.has(lish.id) ? 'downloading' : 'paused');
 	if (sets.uploadEnabled.has(lish.id)) parts.push('sharing');
 	else if (isComplete(lish)) parts.push('not shared');
 	return parts.join(', ');
