@@ -19,13 +19,20 @@ enum Phase {
 	Draining(Action),
 	Preparing,
 	Installing,
-	ReadyToRelaunch,
+	Ready(Action),
 	Leaving(Action),
 	Done,
 }
 
 #[derive(Default)]
-pub struct Lifecycle(Mutex<Phase>);
+struct Flow {
+	phase: Phase,
+	/// The user closed the app while an update was replacing it.
+	quit: bool,
+}
+
+#[derive(Default)]
+pub struct Lifecycle(Mutex<Flow>);
 
 #[derive(Debug, PartialEq)]
 pub enum Decision {
@@ -36,42 +43,63 @@ pub enum Decision {
 
 impl Lifecycle {
 	pub fn request(&self, app: &AppHandle, action: Action) -> Result<(), String> {
-		if !self.claim(Phase::Requested(action)) {
-			return Err("UPDATE_BUSY".into());
+		if self.ask(action)? {
+			app.exit(0);
 		}
-		app.exit(0);
 		Ok(())
 	}
 
-	fn claim(&self, next: Phase) -> bool {
-		let mut phase = self.0.lock().unwrap();
-		if *phase != Phase::Idle {
-			return false;
+	// Returns whether the caller has to start the exit. One that already runs only takes over the action:
+	// closing the window and then shutting the computer down must still shut it down.
+	fn ask(&self, action: Action) -> Result<bool, String> {
+		use Phase::*;
+		let mut flow = self.0.lock().unwrap();
+		match flow.phase {
+			Idle => {
+				flow.phase = Requested(action);
+				return Ok(true);
+			}
+			Requested(_) if action != Action::Quit => flow.phase = Requested(action),
+			Draining(_) if action != Action::Quit => flow.phase = Draining(action),
+			// The installer must not be interrupted, but the app need not start again after it.
+			Preparing | Installing if action == Action::Quit => flow.quit = true,
+			Ready(_) if action == Action::Quit => flow.phase = Ready(action),
+			Preparing | Installing | Ready(_) => return Err("UPDATE_BUSY".into()),
+			Requested(_) | Draining(_) | Leaving(_) | Done => {}
 		}
-		*phase = next;
-		true
+		Ok(false)
+	}
+
+	/// The app stays closed after the running update.
+	pub fn quits_after_update(&self) -> bool {
+		self.0.lock().unwrap().quit
 	}
 
 	pub fn begin_update(&self) -> bool {
-		self.claim(Phase::Preparing)
+		let mut flow = self.0.lock().unwrap();
+		if flow.phase != Phase::Idle {
+			return false;
+		}
+		flow.phase = Phase::Preparing;
+		true
 	}
 
 	// The caller checks this immediately before handing the bytes to the installer.
 	pub fn handoff(&self) -> bool {
-		let mut phase = self.0.lock().unwrap();
-		if *phase != Phase::Preparing {
+		let mut flow = self.0.lock().unwrap();
+		if flow.phase != Phase::Preparing {
 			return false;
 		}
-		*phase = Phase::Installing;
+		flow.phase = Phase::Installing;
 		true
 	}
 
 	pub fn relaunch(&self) -> bool {
-		let mut phase = self.0.lock().unwrap();
-		if !matches!(*phase, Phase::Preparing | Phase::Installing) {
+		let mut flow = self.0.lock().unwrap();
+		if !matches!(flow.phase, Phase::Preparing | Phase::Installing) {
 			return false;
 		}
-		*phase = Phase::ReadyToRelaunch;
+		flow.phase = Phase::Ready(if flow.quit { Action::Quit } else { Action::Relaunch });
 		true
 	}
 
@@ -83,29 +111,28 @@ impl Lifecycle {
 
 	fn on_request(&self, present: bool, stopped: bool) -> Decision {
 		use Phase::*;
-		let mut phase = self.0.lock().unwrap();
-		let action = match *phase {
+		let mut flow = self.0.lock().unwrap();
+		let action = match flow.phase {
 			Idle => Action::Quit,
-			Requested(action) => action,
+			Requested(action) | Ready(action) => action,
 			Draining(action) if stopped => action,
-			ReadyToRelaunch => Action::Relaunch,
 			_ => return Decision::Prevent,
 		};
-		if present && !stopped && *phase != ReadyToRelaunch {
-			*phase = Draining(action);
+		if present && !stopped && !matches!(flow.phase, Ready(_)) {
+			flow.phase = Draining(action);
 			Decision::Shutdown
 		} else {
-			*phase = Leaving(action);
+			flow.phase = Leaving(action);
 			Decision::Allow(action)
 		}
 	}
 
 	// macOS can send Exit without ExitRequested. Invalidate unfinished work.
 	pub fn finish(&self) -> bool {
-		let mut phase = self.0.lock().unwrap();
-		let relaunch = matches!(*phase, Phase::ReadyToRelaunch | Phase::Leaving(Action::Relaunch)
+		let mut flow = self.0.lock().unwrap();
+		let relaunch = matches!(flow.phase, Phase::Ready(Action::Relaunch) | Phase::Leaving(Action::Relaunch)
 			| Phase::Requested(Action::Relaunch) | Phase::Draining(Action::Relaunch));
-		*phase = Phase::Done;
+		flow.phase = Phase::Done;
 		relaunch
 	}
 }
@@ -118,7 +145,7 @@ mod tests {
 	fn an_exit_or_host_command_and_update_cannot_both_win() {
 		for action in [Action::Quit, Action::ShutdownHost, Action::RestartHost, Action::Relaunch] {
 			let flow = Lifecycle::default();
-			assert!(flow.claim(Phase::Requested(action)));
+			assert_eq!(flow.ask(action), Ok(true));
 			assert!(!flow.begin_update());
 			assert_eq!(flow.on_request(true, false), Decision::Shutdown);
 			assert_eq!(flow.on_request(true, false), Decision::Prevent);
@@ -130,7 +157,9 @@ mod tests {
 
 			let flow = Lifecycle::default();
 			assert!(flow.begin_update());
-			assert!(!flow.claim(Phase::Requested(action)));
+			if action != Action::Quit {
+				assert_eq!(flow.ask(action), Err("UPDATE_BUSY".into()));
+			}
 			assert!(!flow.begin_update());
 			assert_eq!(flow.on_request(true, false), Decision::Prevent);
 			assert_eq!(flow.on_request(true, true), Decision::Prevent);
@@ -145,6 +174,45 @@ mod tests {
 	}
 
 	#[test]
+	fn a_later_host_command_replaces_a_running_exit() {
+		for action in [Action::ShutdownHost, Action::RestartHost, Action::Relaunch] {
+			let flow = Lifecycle::default();
+			assert_eq!(flow.ask(Action::Quit), Ok(true));
+			assert_eq!(flow.ask(action), Ok(false));
+			assert_eq!(flow.on_request(true, false), Decision::Shutdown);
+			assert_eq!(flow.on_request(true, true), Decision::Allow(action));
+
+			let flow = Lifecycle::default();
+			assert_eq!(flow.on_request(true, false), Decision::Shutdown);
+			assert_eq!(flow.ask(action), Ok(false));
+			// Closing the window again does not take it back.
+			assert_eq!(flow.ask(Action::Quit), Ok(false));
+			assert_eq!(flow.on_request(true, true), Decision::Allow(action));
+		}
+	}
+
+	#[test]
+	fn closing_the_app_during_an_update_lets_it_finish_and_stays_closed() {
+		for installing in [false, true] {
+			let flow = Lifecycle::default();
+			assert!(flow.begin_update());
+			assert!(!installing || flow.handoff());
+			assert!(!flow.quits_after_update());
+			assert_eq!(flow.ask(Action::Quit), Ok(false));
+			assert!(flow.quits_after_update());
+			assert_eq!(flow.on_request(true, true), Decision::Prevent);
+			assert!(installing || flow.handoff());
+			assert!(flow.relaunch());
+			assert_eq!(flow.on_request(true, false), Decision::Allow(Action::Quit));
+			assert!(!flow.finish());
+		}
+		let flow = Lifecycle::default();
+		assert!(flow.begin_update() && flow.handoff() && flow.relaunch());
+		assert_eq!(flow.ask(Action::Quit), Ok(false));
+		assert!(!flow.finish());
+	}
+
+	#[test]
 	fn direct_exit_blocks_late_handoff_and_missing_backend_allows_recovery() {
 		let flow = Lifecycle::default();
 		assert!(flow.begin_update());
@@ -155,11 +223,11 @@ mod tests {
 		assert_eq!(flow.on_request(true, false), Decision::Shutdown);
 		assert!(!flow.begin_update());
 		let flow = Lifecycle::default();
-		assert!(flow.claim(Phase::Requested(Action::Relaunch)));
+		assert_eq!(flow.ask(Action::Relaunch), Ok(true));
 		assert_eq!(flow.on_request(false, false), Decision::Allow(Action::Relaunch));
 		assert!(flow.finish());
 		let flow = Lifecycle::default();
-		assert!(flow.claim(Phase::Requested(Action::Relaunch)));
+		assert_eq!(flow.ask(Action::Relaunch), Ok(true));
 		assert!(flow.finish());
 		assert!(!flow.finish());
 	}
@@ -170,14 +238,13 @@ mod tests {
 			let flow = Lifecycle::default();
 			let barrier = std::sync::Barrier::new(5);
 			let count = std::thread::scope(|scope| {
-				let threads = [Phase::Preparing, Phase::Preparing, Phase::Requested(Action::Quit),
-					Phase::Requested(Action::RestartHost), Phase::Requested(Action::ShutdownHost)]
-					.map(|next| {
+				let threads = [None, None, Some(Action::Quit), Some(Action::RestartHost), Some(Action::ShutdownHost)]
+					.map(|action| {
 						let flow = &flow;
 						let barrier = &barrier;
 						scope.spawn(move || {
 							barrier.wait();
-							flow.claim(next)
+							action.map_or_else(|| flow.begin_update(), |action| flow.ask(action) == Ok(true))
 						})
 					});
 				threads.map(|t| t.join().unwrap()).into_iter().filter(|x| *x).count()
