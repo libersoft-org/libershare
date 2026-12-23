@@ -218,16 +218,23 @@ export async function checkNow(): Promise<void> {
 	}
 }
 
+/** Address of a release page that did not open. The update dialog shows it, because notifications need a server. */
+export const unopenedRelease = writable<string | null>(null);
+
 /** Open the page of the offered release in the system browser. */
 export function openRelease(): void {
+	const update = get(desktopUpdate);
+	const version = nativeBackend ? ((update?.recovery === 'failed' ? update.expectedVersion : null) ?? update?.latestVersion) : get(webUpdate)?.latestVersion;
+	const url = productGithub + '/releases/tag/v' + version;
+	unopenedRelease.set(null);
 	if (nativeBackend) {
 		void bridge()
 			.core.invoke('app_update_open')
-			.catch(() => addNotification(tt('updates.openFailed'), 'error'));
-	} else {
-		const version = get(webUpdate)?.latestVersion;
-		if (isReleaseVersion(version)) openExternalURL(productGithub + '/releases/tag/v' + version);
-	}
+			.catch(() => {
+				if (get(updateDialog)) unopenedRelease.set(url);
+				else addNotification(tt('updates.openFailed') + ' ' + url, 'error');
+			});
+	} else if (isReleaseVersion(version)) openExternalURL(url);
 }
 
 // The state that ends the wait goes through applyDesktop, which reports an error while installing is set.

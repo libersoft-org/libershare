@@ -69,6 +69,7 @@
 								assert(args.offerId === offer.offerId, 'install uses the native offer ID');
 								return { ...offer, state: 'downloading', received: 123, total: 1024, revision: 3 };
 							}
+							if (cmd === 'app_update_open') throw 'UPDATE_UNAVAILABLE';
 							if (cmd === 'app_update_cancel') return { ...offer, revision: 4, offerId: 'approved-again' };
 							if (cmd === 'app_update_continue') return { ...initial, revision: get(updates.desktopUpdate).revision + 0.5 };
 							if (cmd === 'app_update_confirm' && late) return { ...initial, revision: 12, recovery: 'success' };
@@ -321,9 +322,13 @@
 				receive({ payload: { ...initial, revision: 9.3, recovery: 'failed', error: 'install', expectedVersion: latestVersion, reason: 'Access is denied.' } });
 				await tick();
 				assert(target.innerText.includes(get(t)('updates.notInstalled', { version: latestVersion, current: productVersion })) && target.innerText.includes('Access is denied.') && !button('updates.retry'), 'a refused installer is not reported as a failed start');
-				receive({ payload: { ...initial, revision: 9.4, recovery: 'failed', error: 'backend' } });
+				receive({ payload: { ...initial, revision: 9.4, recovery: 'failed', error: 'backend', expectedVersion: latestVersion } });
 				await tick();
 				assert(button('updates.retry') && button('exit.quitApplication.title') && !button('updates.continue'), 'repair available without IPC');
+				await pause();
+				button('updates.release').click();
+				await settle();
+				assert(target.querySelector('[role=dialog]').innerText.includes(productGithub + '/releases/tag/v' + latestVersion), 'the address is shown when no browser opens');
 				connected.set(true);
 				await settle();
 				let confirmed = 0;
