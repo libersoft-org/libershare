@@ -238,6 +238,7 @@ fn append(data: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), Failure>
 
 pub struct Verified {
 	update: Update,
+	#[cfg(target_os = "linux")]
 	filename: String,
 	bytes: Vec<u8>,
 }
@@ -320,7 +321,12 @@ pub fn verify(update: Update, filename: &str, bytes: Vec<u8>) -> Result<Verified
 	{
 		return Err(Failure::Invalid);
 	}
-	Ok(Verified { update, filename: filename.to_owned(), bytes })
+	Ok(Verified {
+		update,
+		#[cfg(target_os = "linux")]
+		filename: filename.to_owned(),
+		bytes,
+	})
 }
 
 fn space(path: &Path, required: u64) -> Result<(), Failure> {
