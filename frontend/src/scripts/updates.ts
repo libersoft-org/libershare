@@ -23,6 +23,8 @@ export interface DesktopUpdate {
 	recovery: 'pending' | 'failed' | 'success' | null;
 	expectedVersion: string | null;
 	error: 'network' | 'invalid' | 'storage' | 'backend' | 'install' | null;
+	/** The error comes from an installation and not from a check. */
+	installFailed: boolean;
 	reason: string | null;
 	quitting: boolean;
 }
@@ -53,8 +55,6 @@ export const dismissedVersion = writable<string | null>(null);
 /** An installation was confirmed and has not ended yet. */
 export const installing = writable(false);
 const installError = writable(false);
-/** The last error came from an installation, not from a check. Stays set after its dialog is closed. */
-export const installFailed = writable(false);
 /** Which update dialog to show, null for none. */
 export const updateDialog = derived([desktopUpdate, connected, dismissedVersion, installError], ([update, online, later, failed]) => {
 	if (!update) return null;
@@ -87,11 +87,7 @@ function applyWeb(status: UpdateStatus): void {
 function applyDesktop(status: DesktopUpdate): void {
 	const previous = get(desktopUpdate);
 	if (previous && status.revision <= previous.revision) return;
-	if (status.state !== 'error') installFailed.set(false);
-	else if (get(installing) || get(updateDialog) === 'progress') {
-		installError.set(true);
-		installFailed.set(true);
-	}
+	if (status.state === 'error' && (get(installing) || get(updateDialog) === 'progress')) installError.set(true);
 	desktopUpdate.set(status);
 	checkingError.set(false);
 }

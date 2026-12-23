@@ -331,7 +331,7 @@
 						setTimeout(() => receive({ payload: { ...offer, ...ended, revision: started + 1 } }), 60);
 						throw 'UPDATE_BUSY';
 					}
-					if (cmd === 'app_update_install') return { ...offer, revision: 30, state: 'error', error: 'network', offerId: null };
+					if (cmd === 'app_update_install') return { ...offer, revision: 30, state: 'error', error: 'network', installFailed: true, offerId: null };
 					return invoke(cmd, args);
 				};
 				await updates.installUpdate('expired');
@@ -352,6 +352,11 @@
 				updates.dismissUpdate();
 				await tick();
 				assert(target.innerText.includes(get(t)('updates.installError')) && !target.innerText.includes(get(t)('updates.checkFailed')), 'About does not blame the check for a failed installation');
+				// A reloaded window knows only what the app tells it.
+				updates.desktopUpdate.set(null);
+				receive({ payload: { ...offer, revision: 31, state: 'error', error: 'network', installFailed: true, offerId: null } });
+				await tick();
+				assert(!get(updates.updateDialog) && target.innerText.includes(get(t)('updates.installError')), 'nor does it after a reload of the window');
 				connected.set(false);
 				remote = { ...web, serverVersion: productVersion, available: false, enabled: false, state: 'disabled' };
 				connected.set(true);

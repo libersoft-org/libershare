@@ -46,6 +46,8 @@ pub struct Status {
 	recovery: Option<&'static str>,
 	expected_version: Option<String>,
 	error: Option<Failure>,
+	/// The error comes from an installation and not from a check.
+	install_failed: bool,
 	/// What the installer said when it failed, in the language of the system.
 	reason: Option<String>,
 	/// The app will not start again after the running update.
@@ -334,6 +336,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 		inner.status.state = "checking";
 		inner.status.offer_id = None;
 		inner.status.error = None;
+		inner.status.install_failed = false;
 		Updates::publish(app, &mut inner);
 	}
 	let result = Abortable::new(manifest::check(app, policy), reg).await;
@@ -473,6 +476,7 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 			Err(error) => {
 				inner.status.state = "error";
 				inner.status.error = Some(error);
+				inner.status.install_failed = true;
 				return Ok(Updates::publish(&app, &mut inner));
 			}
 		};
@@ -552,6 +556,7 @@ fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified)
 		let mut inner = updates.inner.lock().unwrap();
 		inner.status.recovery = Some("failed");
 		inner.status.error = Some(error);
+		inner.status.install_failed = true;
 		inner.status.state = "error";
 		Updates::publish(app, &mut inner);
 	}

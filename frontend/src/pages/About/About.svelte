@@ -2,7 +2,7 @@
 	import { productName, productVersion, productGithub, productWebsite } from '@shared';
 	import { isNewerVersion, isReleaseVersion, productRelease } from '@shared/updates.ts';
 	import { updateTargets } from '@shared/watch-updates.ts';
-	import { desktopUpdate, webUpdate, updateAvailable, checking, checkingError, checkNow, dismissedVersion, installFailed, openRelease } from '../../scripts/updates.ts';
+	import { desktopUpdate, webUpdate, updateAvailable, checking, checkingError, checkNow, dismissedVersion, openRelease } from '../../scripts/updates.ts';
 	import { buildDate, commitHash } from '../../scripts/app.ts';
 	import { t } from '../../scripts/language.ts';
 	import { LAYOUT, type Position } from '../../scripts/navigationLayout.ts';
@@ -100,7 +100,7 @@
 			{#if checkActive}
 				{$t('updates.checking')}
 			{:else if $checkingError || status?.state === 'error'}
-				{$t($installFailed && !$checkingError ? 'updates.installError' : 'updates.checkFailed')}
+				{$t($desktopUpdate?.installFailed && !$checkingError ? 'updates.installError' : 'updates.checkFailed')}
 			{:else if !$updateAvailable}
 				{$t('updates.unavailable')}
 			{:else if status?.state === 'disabled'}
