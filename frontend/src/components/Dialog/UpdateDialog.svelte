@@ -134,7 +134,8 @@
 					<div>{$t('updates.' + update.state)}</div>
 					{#if update.state === 'downloading'}
 						<progress value={update.total ? update.received : undefined} max={update.total || 1}></progress>
-						<div>{formatSize(update.received)}{update.total ? ' / ' + formatSize(update.total) : ''}</div>
+						<!-- A screen reader would read out every change of the counter. -->
+						<div aria-live="off">{formatSize(update.received)}{update.total ? ' / ' + formatSize(update.total) : ''}</div>
 					{/if}
 					{#if update.state === 'installing'}<div>{$t('updates.permission')}</div>{/if}
 					{#if update.quitting}<strong>{$t('updates.quitting')}</strong>{/if}
