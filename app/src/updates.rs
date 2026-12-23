@@ -374,13 +374,12 @@ async fn download(app: &AppHandle, offer: Offer, id: &str) -> Result<manifest::V
 	let dir = updates.dir.clone();
 	let app = app.clone();
 	tauri::async_runtime::spawn_blocking(move || {
-		let required = data.len() as u64 * 2;
+		let size = data.len() as u64;
 		let verified = manifest::verify(offer.update, &offer.filename, data)?;
-		manifest::space(&std::env::temp_dir(), required)?;
-		manifest::space(exe.parent().ok_or(Failure::Storage)?, required)?;
-		tempfile::NamedTempFile::new().map_err(|_| Failure::Storage)?;
 		tempfile::NamedTempFile::new_in(dir).map_err(|_| Failure::Storage)?;
-		manifest::Target::detect(&app).ok_or(Failure::Storage)?;
+		let target = manifest::Target::detect(&app).ok_or(Failure::Storage)?;
+		let cache = app.path().cache_dir().ok();
+		target.room(exe.parent().ok_or(Failure::Storage)?, &std::env::temp_dir(), cache.as_deref(), size)?;
 		Ok(verified)
 	}).await.map_err(|_| Failure::Invalid)?
 }

@@ -69,6 +69,22 @@ impl Target {
 		Some(target)
 	}
 
+	/// Check free space only where the updater of this format writes: Windows installers go to the temporary
+	/// folder, DEB and RPM packages to the first of two folders that takes them, the rest next to the app.
+	pub fn room(&self, app: &Path, temp: &Path, cache: Option<&Path>, size: u64) -> Result<(), Failure> {
+		space(app, size * 2)?;
+		match self.kind {
+			"nsis" | "msi" => {
+				tempfile::NamedTempFile::new_in(temp).map_err(|_| Failure::Storage)?;
+				space(temp, size * 2)
+			}
+			"deb" | "rpm" => [Some(temp), cache].into_iter().flatten()
+				.any(|dir| tempfile::NamedTempFile::new_in(dir).is_ok() && space(dir, size).is_ok())
+				.then_some(()).ok_or(Failure::Storage),
+			_ => Ok(()),
+		}
+	}
+
 	fn filename(&self, version: &str) -> String {
 		// Linux lowercases Tauri's productName, but AppImage keeps the release name.
 		let product = env!("LISH_PRODUCT_NAME");
@@ -242,7 +258,7 @@ pub fn verify(update: Update, filename: &str, bytes: Vec<u8>) -> Result<Verified
 	Ok(Verified { update, bytes })
 }
 
-pub fn space(path: &Path, required: u64) -> Result<(), Failure> {
+fn space(path: &Path, required: u64) -> Result<(), Failure> {
 	match fs2::available_space(path) {
 		Ok(bytes) if bytes >= required => Ok(()),
 		_ => Err(Failure::Storage),
@@ -572,6 +588,23 @@ mod tests {
 		assert!(inner.occupied(true));
 		inner.status.error = Some(Failure::Install);
 		assert!(!inner.occupied(true) && inner.occupied(false));
+	}
+
+	#[test]
+	fn space_is_needed_only_where_the_format_writes() {
+		let tmp = tempfile::tempdir().unwrap();
+		let app = tmp.path();
+		let missing = app.join("missing");
+		let room = |kind, temp, cache, size| Target { key: String::new(), kind }.room(app, temp, cache, size);
+		for kind in ["nsis", "msi", "app", "appimage", "deb", "rpm"] {
+			assert_eq!(room(kind, app, None, 1), Ok(()));
+			assert_eq!(room(kind, app, Some(app), u64::MAX / 4), Err(Failure::Storage));
+			// The temporary folder is full or cannot be written.
+			let elsewhere = matches!(kind, "app" | "appimage");
+			assert_eq!(room(kind, &missing, None, 1).is_ok(), elsewhere, "{kind}");
+			let fallback = elsewhere || matches!(kind, "deb" | "rpm");
+			assert_eq!(room(kind, &missing, Some(app), 1).is_ok(), fallback, "{kind}");
+		}
 	}
 
 	#[test]
