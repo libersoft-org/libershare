@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { withLISHOwnership } from '../../../src/lish/lish-ownership.ts';
 import { Settings } from '../../../src/settings.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { signManifestAs } from '../../../src/lish/manifest-signature.ts';
@@ -214,8 +215,8 @@ describe('overwrite import that downloads', () => {
 		}) as never);
 		try {
 			await until(() => asked);
-			await until(() => !isBusy('paused-aside'));
-			await until(() => readdirSync(temp).length === 0);
+			// Whatever makes the directory and removes it again holds the item for as long.
+			await withLISHOwnership('paused-aside', () => {});
 		} finally {
 			read.mockRestore();
 		}
