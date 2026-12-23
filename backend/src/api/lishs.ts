@@ -859,6 +859,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				movingLISHs.delete(lishID);
 				endRemoval();
 				ended();
+				// The item that moved is verified by whoever moved it; another one with its ID came meanwhile.
+				if (itemVersions.get(lishID) === version) move.arrived.delete(lishID);
 				verifyArrived(move, destination).catch(error => console.error('[Verify] items added during a move:', error));
 			},
 		};
@@ -1123,10 +1125,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					await target.close();
 				}
 				commit();
-				tellMoves(p.lishID);
 			}
 			// Deleted while the old copy was removed, and maybe added again: what is there now did not move.
 			if (currentMove.isCurrent()) broadcast('lishs:move', { lishID: p.lishID, directory: newDir });
+			tellMoves(p.lishID);
 		} catch (error) {
 			if (!committed && stopped && moveRecoveryTokens.get(p.lishID) === recoveryToken && dataServer.get(p.lishID)?.directory === lish.directory) {
 				if (error instanceof CodedError && error.code === ErrorCodes.LISH_UNSAFE_PATH) {
