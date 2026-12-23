@@ -1240,7 +1240,7 @@ it('does not advise a resume over a file that was changed, and resumes it only w
 	const watched = await server.run('download', 'watch', WHOLE.id);
 	expect(watched.code).toBe(1);
 	expect(watched.err).toContain('move away what you want to keep');
-	expect(watched.err).toContain('writes over it');
+	expect(watched.err).toContain('may write over it');
 	const refused = await server.run('download', 'resume', WHOLE.id);
 	expect(refused.code).toBe(1);
 	expect(refused.err).toContain('Nothing was resumed: a file on the disk has another size');

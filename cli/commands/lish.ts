@@ -41,7 +41,7 @@ export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChu
 
 /** Why a LISH with a fault on the disk is not whole, and what to do about it. A resume is not advised where it would write over something. */
 export function diskAdvice(lishID: string, fault: DiskFault): string {
-	if (fault === 'changed') return `a file on the disk has another size than the LISH lists, or something else has the name of a file or a folder; move away what you want to keep, because "${TOOL_NAME} download resume ${lishID} --overwrite" writes over it`;
+	if (fault === 'changed') return `a file on the disk has another size than the LISH lists, or something else has the name of a file or a folder; move away what you want to keep, because "${TOOL_NAME} download resume ${lishID} --overwrite" may write over it`;
 	return `a file or a folder is missing on the disk; put it back, or get it again with "${TOOL_NAME} download resume ${lishID}"`;
 }
 

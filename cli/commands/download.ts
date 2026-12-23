@@ -436,7 +436,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		name,
 		summary,
 		args: ['<lish>'],
-		...(name === 'resume' ? { options: [{ name: '--overwrite', summary: 'Resume even if a file on the disk has another size than listed, and write over it' }] } : {}),
+		...(name === 'resume' ? { options: [{ name: '--overwrite', summary: 'Resume even if a file on the disk is not as listed, which may write over it' }] } : {}),
 		notes: [LISH_NOTE],
 		run: async invocation => {
 			const { api, client } = await invocation.connect();
