@@ -179,7 +179,16 @@ export function startUpdates(): () => void {
 		checking.set(false);
 		checkingError.set(false);
 		acceptUpdateCheck(null);
-		if (online && !nativeBackend) stop = watchUpdates(api, applyWeb, () => webUpdate.set(null));
+		if (!online) return;
+		// The desktop app checks by itself and only follows the preference. A save can end long after its
+		// request timed out, and this is how the switch and the app learn about it.
+		stop = nativeBackend
+			? watchUpdates(
+					api,
+					status => acceptUpdateCheck(status.enabled),
+					() => {}
+				)
+			: watchUpdates(api, applyWeb, () => webUpdate.set(null));
 	});
 	const stopDesktop = nativeBackend ? startDesktop() : undefined;
 	return () => {
