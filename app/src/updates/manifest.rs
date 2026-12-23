@@ -382,8 +382,6 @@ mod tests {
 	#[ignore = "requires artifacts from both test builds"]
 	fn signed_release_pair() {
 		use crate::updates::{Inner, Status, recovery};
-		use std::time::Instant;
-
 		let feed = Url::parse(&std::env::var("TEST_FEED").unwrap()).unwrap();
 		let public_key = std::env::var("UPDATER_PUBLIC_KEY").unwrap();
 		let read = |key: &str| {
@@ -431,8 +429,8 @@ mod tests {
 				assert_eq!(inner.status.state, "ok");
 				assert_eq!(inner.status.latest_version, Some(new.to_string()));
 				let id = inner.status.offer_id.clone().expect("new release must be installable");
-				let offer = inner.consume(&id, Instant::now()).unwrap();
-				assert!(inner.consume(&id, Instant::now()).is_err());
+				let offer = inner.consume(&id, crate::updates::now_ms()).unwrap();
+				assert!(inner.consume(&id, crate::updates::now_ms()).is_err());
 				assert_eq!(offer.filename, name);
 				assert_eq!(offer.update.download_url, feed.join(&name).unwrap());
 				let bytes = std::fs::read(dir.join(&name)).unwrap();
@@ -510,7 +508,7 @@ mod tests {
 		let status = serde_json::to_value(&inner.status).unwrap();
 		assert_eq!(status["latestVersion"], "1.10.0");
 		let id = status["offerId"].as_str().unwrap();
-		let offer = inner.consume(id, std::time::Instant::now()).unwrap();
+		let offer = inner.consume(id, crate::updates::now_ms()).unwrap();
 		verify(offer.update, &offer.filename, BYTES.to_vec()).unwrap();
 		doc["platforms"]["windows-x86_64-nsis"]["url"] = json!(format!("https://example.org/{FILENAME}"));
 		assert!(matches!(read(&doc), Err(Failure::Invalid)));
@@ -533,30 +531,40 @@ mod tests {
 
 	#[test]
 	fn only_the_latest_unexpired_offer_may_be_claimed_once() {
-		use crate::updates::{Inner, Offer};
+		use crate::updates::{Inner, Offer, Outcome, DAY};
 		use std::time::Instant;
 
 		let mut inner = Inner::default();
 		inner.status.offer_id = Some("new".into());
 		inner.status.mode = "notify";
-		let issued = Instant::now();
+		let issued = crate::updates::now_ms();
+		let day = DAY.as_millis() as u64;
 		inner.offer = Some(Offer { update: signed_offer("1.10.0"), filename: FILENAME.into(), issued });
 		assert!(inner.consume("new", issued).is_err());
 		inner.status.mode = "install";
 		assert!(inner.consume("replaced", issued).is_err());
 		let used = inner.consume("new", issued).unwrap();
 		assert!(inner.consume("new", issued).is_err());
+		// The time a computer spent asleep counts. With the clock set back the age is unknown.
+		for now in [issued + day, issued - 1] {
+			inner.offer = Some(used.clone());
+			inner.status.offer_id = Some("new".into());
+			inner.outcome = Outcome::Kept;
+			inner.attempt = Some(Instant::now());
+			assert_eq!(inner.consume("new", now).err().as_deref(), Some("UPDATE_EXPIRED"));
+			assert!(inner.status.offer_id.is_none());
+			assert!(inner.checking_allowed(true, Instant::now()), "a fresh offer may be fetched at once");
+		}
 		inner.offer = Some(used);
-		assert!(inner.consume("new", issued + super::super::DAY).is_err());
-		assert!(inner.status.offer_id.is_none());
+		inner.status.offer_id = Some("new".into());
+		assert!(inner.consume("new", issued + day - 1).is_ok());
 	}
 
 	#[test]
 	fn a_cancelled_download_returns_the_offer_under_a_new_id() {
 		use crate::updates::{Inner, Offer};
-		use std::time::Instant;
 
-		let issued = Instant::now();
+		let issued = crate::updates::now_ms();
 		let mut inner = Inner::default();
 		inner.status.mode = "install";
 		inner.status.offer_id = Some("old".into());

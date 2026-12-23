@@ -94,7 +94,8 @@ enum Outcome {
 struct Offer {
 	update: Update,
 	filename: String,
-	issued: Instant,
+	/// Wall clock time. The other clock stands still while a Linux or macOS computer sleeps.
+	issued: u64,
 }
 
 #[derive(Default)]
@@ -123,6 +124,11 @@ pub struct Updates {
 
 fn now_ms() -> u64 {
 	SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+// A clock set back also counts, because then the real age is unknown.
+fn day_passed(since: u64, now: u64) -> bool {
+	now < since || now - since >= DAY.as_millis() as u64
 }
 
 impl Updates {
@@ -168,7 +174,7 @@ impl Inner {
 		self.status.state = "ok";
 		self.status.checked_at = Some(stamp);
 		self.status.notes = candidate.notes;
-		self.offer = candidate.package.map(|(update, filename)| Offer { update, filename, issued: Instant::now() });
+		self.offer = candidate.package.map(|(update, filename)| Offer { update, filename, issued: stamp });
 		self.status.offer_id = self.offer.as_ref().map(|_| self.next_offer_id());
 		let _ = recovery::save_cache(dir, &candidate.version, stamp);
 		self.status.latest_version = Some(candidate.version);
@@ -240,13 +246,10 @@ impl Inner {
 		if self.timer.is_none() || self.attempt.is_some_and(|t| now.duration_since(t) < RETRY) {
 			return false;
 		}
-		self.outcome != Outcome::Kept || self.status.checked_at.is_none_or(|checked| {
-			let now = now_ms();
-			now < checked || now - checked >= DAY.as_millis() as u64
-		})
+		self.outcome != Outcome::Kept || self.status.checked_at.is_none_or(|checked| day_passed(checked, now_ms()))
 	}
 
-	fn consume(&mut self, id: &str, now: Instant) -> Result<Offer, String> {
+	fn consume(&mut self, id: &str, now: u64) -> Result<Offer, String> {
 		if self.check.is_some() || self.download.is_some() {
 			return Err("UPDATE_BUSY".into());
 		}
@@ -254,8 +257,9 @@ impl Inner {
 			return Err("UPDATE_EXPIRED".into());
 		}
 		let offer = self.offer.take().ok_or("UPDATE_EXPIRED")?;
-		if now.duration_since(offer.issued) >= DAY {
-			self.status.offer_id = None;
+		if day_passed(offer.issued, now) {
+			// The window asks for a new offer right away, which the limit of manual checks must not refuse.
+			self.discard();
 			return Err("UPDATE_EXPIRED".into());
 		}
 		self.claimed = Some(offer.clone());
@@ -428,7 +432,7 @@ pub async fn app_update_install(app: AppHandle, window: WebviewWindow, offer_id:
 		if updates.policy.as_ref().and_then(|p| p.target.as_ref()).is_none() {
 			return Err("UPDATE_UNAVAILABLE".into());
 		}
-		let offer = match inner.consume(&offer_id, Instant::now()) {
+		let offer = match inner.consume(&offer_id, now_ms()) {
 			Ok(offer) => offer,
 			Err(error) => {
 				// An expired offer is gone now, so the window must stop showing it.
