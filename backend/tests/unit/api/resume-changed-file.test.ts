@@ -7,7 +7,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { getDownloadEnabledLishs, initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
+import { forceDisableDownload, getDownloadEnabledLishs, initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 
 const CHUNK = 1024;
@@ -111,6 +111,19 @@ for (const [how, change, verify] of [
 		expect(downloaders).toBe(1);
 	});
 }
+
+it('leaves a LISH alone that replaced the resumed one while its files were looked at', async () => {
+	await writeFile(film, '');
+	const resuming = transfer.enableDownload({ lishID: ID });
+	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	const stored = data.get(ID as never)!;
+	data.add({ ...stored, directory: join(dir, 'whole') });
+	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+	await forceDisableDownload(ID);
+	expect(await resuming).toEqual({ success: false });
+	expect(missing()).toBe(0);
+	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+});
 
 it('downloads only the changed one of two whole files again', async () => {
 	const directory = join(dir, 'pair');

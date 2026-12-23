@@ -820,6 +820,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		dataServer.clearError(p.lishID);
 		downloadEnabledLishs.add(p.lishID);
 		persistDownloadEnabled?.(p.lishID, true);
+		const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
 		const dl = activeDownloaders.get(p.lishID);
 		if (dl) {
 			// A download suspended by leaving its last lishnet is retained (disabled) for
@@ -841,7 +842,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			} else {
 				const paused = dl.isDisabled?.() === true ? dataServer.get(p.lishID) : null;
 				if (paused) {
-					await forgetResizedFiles(dataServer, paused);
+					await forgetResizedFiles(dataServer, paused, withdrawn);
+					if (withdrawn()) return { success: false };
 					dl.recheckFiles?.();
 				}
 				await dl.enable();
@@ -893,7 +895,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					if (!diskOk) {
 						// Files missing on disk: only their chunks are downloaded again, the other files keep theirs
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, downloading them again`);
-						await forgetResizedFiles(dataServer, lish);
+						await forgetResizedFiles(dataServer, lish, withdrawn);
+						if (withdrawn()) return { success: false };
 						// Fall through to start download — verify in ENOENT recovery will set accurate per-file state
 					} else if (!(await storedDatasetFoldersPresent(dataServer, lish))) {
 						// Only a folder is gone: fall through, the download creates it again and the files keep their state.
@@ -960,7 +963,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					startRecoveryIfEnabled(p.lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(p.lishID) });
 					return { success: false };
 				}
-				if (hasChunks) await forgetResizedFiles(dataServer, lish);
+				if (hasChunks) await forgetResizedFiles(dataServer, lish, withdrawn);
 			}
 			await startStoredDownloader(p.lishID, joinedNetworks, originalNetworkIDs, false, client, true, scheduledAt);
 			// The start registers the downloader and then keeps awaiting, so a leave landing

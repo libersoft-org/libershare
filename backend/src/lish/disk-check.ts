@@ -45,8 +45,10 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
 /**
  * Take the chunks of files that are gone or have another size for not downloaded: a download fills such
  * files with zeros first, whatever they hold.
+ *
+ * @param withdrawn whether the LISH may have been replaced while the disk was looked at: what was found then says nothing about the new one.
  */
-export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH): Promise<void> {
+export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH, withdrawn: () => boolean): Promise<void> {
 	const { directory, files = [] } = lish;
 	if (!directory) return;
 	const resized: number[] = [];
@@ -61,7 +63,7 @@ export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLI
 		);
 		for (const [offset, same] of kept.entries()) if (!same) resized.push(start + offset);
 	}
-	if (resized.length > 0) dataServer.resetChunksOfFiles(lish.id, resized);
+	if (resized.length > 0 && !withdrawn()) dataServer.resetChunksOfFiles(lish.id, resized);
 }
 
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */
