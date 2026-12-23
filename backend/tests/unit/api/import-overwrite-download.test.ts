@@ -697,6 +697,56 @@ describe('overwrite import that downloads', () => {
 		}
 	}
 
+	for (const how of ['added again', 'created from its files'] as const) {
+		for (const size of [5000, 1024, 128]) {
+			it(`leaves a file the user changed to ${size} bytes after its LISH was removed and ${how} without a download`, async () => {
+				const lish = three('removed');
+				const dir = join(base, lish.id);
+				await handlers.importManifest(lish, base, share);
+				await until(() => !isBusy(lish.id));
+				for (const { path } of lish.files!) await writeFile(join(dir, path), PAYLOAD);
+				await handlers.verify({ lishID: lish.id });
+				await until(() => !isBusy(lish.id));
+				const mine = Buffer.alloc(size, 9);
+				const change = (): Promise<void> => writeFile(join(dir, 'b.bin'), mine);
+				await handlers.delete({ lishID: lish.id, deleteLISH: true, deleteData: false });
+				let id = lish.id;
+				if (how === 'added again') {
+					await change();
+					await handlers.importManifest(lish, base, share);
+					await until(() => !isBusy(id));
+				} else {
+					id = (await handlers.create({ dataPath: dir, chunkSize: 1024, addToSharing: true }, null)).lishID;
+					await until(() => !isBusy(id));
+					await change();
+				}
+				await transfer.enableDownload({ lishID: id });
+				await until(() => dataServer.get(id as never)?.directory !== dir && !isBusy(id));
+				expect(await readFile(join(dir, 'b.bin'))).toEqual(mine);
+			});
+		}
+	}
+
+	it('keeps the whole data of a removed LISH in place when it is added again without a download', async () => {
+		const lish = three('removed-whole');
+		const dir = join(base, lish.id);
+		await mkdir(dir);
+		for (const { path } of lish.files!) await writeFile(join(dir, path), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		await transfer.enableDownload({ lishID: lish.id });
+		await until(() => dataServer.isKept(lish.id as never));
+		expect(dataServer.get(lish.id as never)?.directory).toBe(dir);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('downloads straight into the directory of a LISH added for the first time without any data', async () => {
+		const lish = three('first-time');
+		await handlers.importManifest(lish, base, share);
+		await until(() => !isBusy(lish.id));
+		expect(dataServer.isUnproven(lish.id as never)).toBe(false);
+	});
+
 	it('downloads in place after a LISH with no data yet was added there again', async () => {
 		const lish = three('still-empty');
 		const dir = join(base, lish.id);

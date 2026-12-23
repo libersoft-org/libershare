@@ -379,7 +379,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (addToSharing || addToDownloading) {
 			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
-			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true }));
+			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, unproven: true }));
 		}
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}
@@ -534,19 +534,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		const unproven = !moves && (kept !== undefined || (existing !== null && (await isOfUser(existing, lish, root))));
+		const unproven = !moves && (kept !== undefined || (await isOfUser(existing, lish, root)));
 		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, unproven });
 		return { lishID: lish.id, directory };
 	}
 
 	/**
-	 * Whether a LISH added again without a download finds data of the user in its directory: those
-	 * protected so far, or any that lie there. Nothing is known about the latter, even when they were
-	 * verified in this very directory, as the user may have changed them since.
+	 * Whether a LISH added without a download finds data of the user in its directory: those protected
+	 * so far, or any that lie there. Nothing is known about the latter, even when they were verified in
+	 * this very directory, as the user may have changed them since; the LISH may have been removed meanwhile.
 	 */
-	async function isOfUser(existing: IStoredLISH, lish: ILISH, root: DatasetRoot): Promise<boolean> {
+	async function isOfUser(existing: IStoredLISH | null, lish: ILISH, root: DatasetRoot): Promise<boolean> {
 		const directory = datasetRootPath(root);
-		if ((dataServer.isUnproven(lish.id) || dataServer.isKept(lish.id)) && existing.directory && (await isSameDirectory(existing.directory, directory))) return true;
+		if (existing?.directory && (dataServer.isUnproven(lish.id) || dataServer.isKept(lish.id)) && (await isSameDirectory(existing.directory, directory))) return true;
 		return holdsDatasetFiles(root, lish);
 	}
 
