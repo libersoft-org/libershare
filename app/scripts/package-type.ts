@@ -1,19 +1,19 @@
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
 
-const unknown = '__TAURI_BUNDLE_TYPE_VAR_UNK';
-const markers = { deb: 'DEB', rpm: 'RPM', appimage: 'APP', nsis: 'NSS', msi: 'MSI' } as const;
-type Format = keyof typeof markers;
+const UNKNOWN = '__TAURI_BUNDLE_TYPE_VAR_UNK';
+const MARKERS = { deb: 'DEB', rpm: 'RPM', appimage: 'APP', nsis: 'NSS', msi: 'MSI' } as const;
+type Format = keyof typeof MARKERS;
 
 function markerPosition(data: Buffer): number {
-	const at = data.indexOf(unknown);
-	if (at === -1 || data.lastIndexOf(unknown) !== at) throw Error('Expected exactly one unpatched Tauri bundle type');
-	return at + unknown.length - 3;
+	const at = data.indexOf(UNKNOWN);
+	if (at === -1 || data.lastIndexOf(UNKNOWN) !== at) throw Error('Expected exactly one unpatched Tauri bundle type');
+	return at + UNKNOWN.length - 3;
 }
 
 /** Mark a copy of the binary with its package format. The unmodified input also feeds pacman and portable ZIPs. */
 export function label(data: Buffer, format: Format): Buffer {
 	const copy = Buffer.from(data);
-	copy.write(markers[format], markerPosition(data), 'ascii');
+	copy.write(MARKERS[format], markerPosition(data), 'ascii');
 	return copy;
 }
 
@@ -21,7 +21,7 @@ export function label(data: Buffer, format: Format): Buffer {
 export function verifyType(original: Buffer, packaged: Buffer, format: Format | 'portable'): void {
 	// Rust can also embed all five string constants in bundle_type(). Check the original slot.
 	const pos = markerPosition(original);
-	const expected = format === 'portable' ? 'UNK' : markers[format];
+	const expected = format === 'portable' ? 'UNK' : MARKERS[format];
 	if (packaged.toString('ascii', pos, pos + 3) !== expected) throw Error(`Expected ${expected} in packaged binary`);
 }
 

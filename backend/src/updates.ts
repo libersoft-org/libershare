@@ -3,20 +3,20 @@ import { join } from 'node:path';
 import { productGithub, productVersion } from '@shared/product.ts';
 import { isNewerVersion, isReleaseVersion, productRelease, type UpdateStatus } from '@shared/updates.ts';
 
-const day = 86_400_000;
-const maxBytes = 256 * 1024;
-const feed = productGithub + '/releases/latest/download/latest.json';
+const DAY_MS = 86_400_000;
+const MAX_BYTES = 256 * 1024;
+const FEED = productGithub + '/releases/latest/download/latest.json';
 
 type FetchMetadata = (url: string, init: RequestInit) => Promise<Response>;
 
 /** Read the version of the newest release from its update manifest. */
 export async function fetchVersion(signal: AbortSignal, request: FetchMetadata = fetch): Promise<string> {
-	const response = await request(feed, { signal, credentials: 'omit', headers: { Accept: 'application/json' } });
+	const response = await request(FEED, { signal, credentials: 'omit', headers: { Accept: 'application/json' } });
 	const reader = response.body?.getReader();
 	if (!reader) throw Error('Empty manifest');
 	try {
-		if (response.status !== 200 || (response.url && !response.url.startsWith('https://')) || Number(response.headers.get('content-length')) > maxBytes) throw Error('Invalid response');
-		const bytes = new Uint8Array(maxBytes);
+		if (response.status !== 200 || (response.url && !response.url.startsWith('https://')) || Number(response.headers.get('content-length')) > MAX_BYTES) throw Error('Invalid response');
+		const bytes = new Uint8Array(MAX_BYTES);
 		let offset = 0;
 		while (true) {
 			const { value, done } = await reader.read();
@@ -124,7 +124,7 @@ export class UpdateChecks {
 		this.timer = null;
 		if (this.stopped || this.active || !this.status.enabled || !this.status.available) return;
 		// Only a successful check may wait a day. After a failed one, the growing retry limit decides.
-		const due = this.status.checkedAt && !this.failures ? Date.parse(this.status.checkedAt) + day - this.now() : 0;
+		const due = this.status.checkedAt && !this.failures ? Date.parse(this.status.checkedAt) + DAY_MS - this.now() : 0;
 		const delay = Math.max(this.retryAt - this.elapsed(), due);
 		this.timer = setTimeout(
 			() => {
@@ -132,7 +132,7 @@ export class UpdateChecks {
 				// A timer can fire just before the limit ends. A refused check must not be the last one.
 				if (!this.active) this.schedule();
 			},
-			Math.min(day, Math.max(0, delay))
+			Math.min(DAY_MS, Math.max(0, delay))
 		);
 		this.timer.unref();
 	}
@@ -166,7 +166,7 @@ export class UpdateChecks {
 			this.persist();
 		} catch {
 			if (this.active?.controller === controller) {
-				this.retryAt = this.elapsed() + Math.min(day, 60_000 * 2 ** this.failures++);
+				this.retryAt = this.elapsed() + Math.min(DAY_MS, 60_000 * 2 ** this.failures++);
 				this.publish({ state: 'error' });
 			}
 		} finally {

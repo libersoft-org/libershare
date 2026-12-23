@@ -2,10 +2,10 @@ import type { IRpcClient } from './api.ts';
 import { ErrorCodes } from './errors.ts';
 import { isNewerVersion, isReleaseVersion, type UpdateStatus } from './updates.ts';
 
-const event = 'system:updateStatus';
-const params = { events: [event] };
-const statusTimeout = 5000;
-const checkTimeout = 20000; // The server can spend up to 15 seconds fetching the manifest.
+const EVENT = 'system:updateStatus';
+const PARAMS = { events: [EVENT] };
+const STATUS_TIMEOUT_MS = 5000;
+const CHECK_TIMEOUT_MS = 20000; // The server can spend up to 15 seconds fetching the manifest.
 
 /** Check a status that came from another version of the program. Throws when it is malformed. */
 export function readUpdateStatus(value: UpdateStatus): UpdateStatus {
@@ -24,19 +24,19 @@ export function updateTargets(status: UpdateStatus, clientVersion: string | null
 
 /** Ask the server to check now, regardless of its automatic checks. */
 export async function checkForUpdates(api: Pick<IRpcClient, 'call'>, timeoutMs?: number): Promise<UpdateStatus> {
-	return readUpdateStatus(await api.call<UpdateStatus>('system.updateCheck', {}, Math.min(timeoutMs ?? checkTimeout, checkTimeout)));
+	return readUpdateStatus(await api.call<UpdateStatus>('system.updateCheck', {}, Math.min(timeoutMs ?? CHECK_TIMEOUT_MS, CHECK_TIMEOUT_MS)));
 }
 
 /** Owns one connection only. Never send an unsubscribe on a replacement connection. */
 export function watchUpdates(api: IRpcClient, onStatus: (status: UpdateStatus) => void, unavailable: () => void, timeoutMs?: number): (connected?: boolean) => void {
-	const limit = Math.min(timeoutMs ?? statusTimeout, statusTimeout);
+	const limit = Math.min(timeoutMs ?? STATUS_TIMEOUT_MS, STATUS_TIMEOUT_MS);
 	let active = true;
 	let revision = -1;
 	function stop(connected = true): void {
 		if (!active) return;
 		active = false;
-		api.off(event, receive);
-		if (connected) void api.call('events.unsubscribe', params, limit).catch(() => {});
+		api.off(EVENT, receive);
+		if (connected) void api.call('events.unsubscribe', PARAMS, limit).catch(() => {});
 	}
 	function receive(value: UpdateStatus): void {
 		if (!active) return;
@@ -52,11 +52,11 @@ export function watchUpdates(api: IRpcClient, onStatus: (status: UpdateStatus) =
 		onStatus(status);
 	}
 	async function start(): Promise<void> {
-		api.on(event, receive);
+		api.on(EVENT, receive);
 		// An event carries the whole status, so once one arrives the first answer is not needed.
 		while (active && revision < 0) {
 			try {
-				if ((await api.call('events.subscribe', params, limit)) !== true) throw new Error('Update subscription refused');
+				if ((await api.call('events.subscribe', PARAMS, limit)) !== true) throw new Error('Update subscription refused');
 				if (active) receive(await api.call<UpdateStatus>('system.updateStatus', {}, limit));
 				return;
 			} catch (error) {
