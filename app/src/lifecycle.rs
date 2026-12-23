@@ -76,6 +76,12 @@ impl Lifecycle {
 		self.0.lock().unwrap().quit
 	}
 
+	/// Whether the user can be told so. A Windows installer learns it when it starts and not later.
+	pub fn promises_quit(&self, windows: bool) -> bool {
+		let flow = self.0.lock().unwrap();
+		flow.quit && !(windows && flow.phase == Phase::Installing)
+	}
+
 	pub fn begin_update(&self) -> bool {
 		let mut flow = self.0.lock().unwrap();
 		if flow.phase != Phase::Idle {
@@ -242,8 +248,10 @@ mod tests {
 			assert!(flow.begin_update());
 			assert!(!installing || flow.handoff());
 			assert!(!flow.quits_after_update());
+			assert!(!flow.promises_quit(false));
 			assert_eq!(flow.ask(Action::Quit), Ok(false));
-			assert!(flow.quits_after_update());
+			assert!(flow.quits_after_update() && flow.promises_quit(false));
+			assert_eq!(flow.promises_quit(true), !installing);
 			assert_eq!(flow.on_request(true, true), Decision::Prevent);
 			assert!(installing || flow.handoff());
 			assert!(flow.relaunch());

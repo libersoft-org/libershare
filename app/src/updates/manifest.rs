@@ -242,15 +242,19 @@ impl Verified {
 		&self.update.version
 	}
 
-	/// On success, Windows ends the app in here and the installer starts the new version. The cache folder
-	/// takes a Linux package when the temporary one cannot.
-	pub fn install(self, #[cfg_attr(not(target_os = "linux"), allow(unused))] cache: Option<&Path>) -> Result<(), String> {
+	/// On success, Windows ends the app in here and the installer starts the new version if `restart` is set.
+	/// The cache folder takes a Linux package when the temporary one cannot.
+	pub fn install(
+		self,
+		restart: bool,
+		#[cfg_attr(not(target_os = "linux"), allow(unused))] cache: Option<&Path>,
+	) -> Result<(), String> {
 		#[cfg(target_os = "linux")]
 		if let Some(manager) = PackageManager::of(&self.filename) {
 			let temp = std::env::temp_dir();
 			return manager.install(&self.bytes, Path::new("pkexec"), [Some(temp.as_path()), cache].into_iter().flatten());
 		}
-		self.update.install(self.bytes).map_err(|error| error.to_string())
+		self.update.restart_after_install(restart).install(self.bytes).map_err(|error| error.to_string())
 	}
 }
 
