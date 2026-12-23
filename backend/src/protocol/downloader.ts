@@ -417,6 +417,20 @@ export class Downloader {
 		return this.disabled;
 	}
 
+	/** Called before {@link enable}: have the download look at the files on the disk and at the stored chunks again, as both may have changed during the pause. The known peers are kept. */
+	recheckFiles(): void {
+		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+		if (this.state === 'downloading') this.transitionTo('preparing', 'recheckFiles()');
+		if (!this.workMutex.isLocked()) return;
+		// The run the pause interrupted has not ended yet: the resume cannot start one, and the retry it leaves behind comes 10 s later.
+		void this.workMutex.waitForUnlock().then(() => {
+			this.lastExhaustedTime = 0;
+			return this.doWork().catch(e => {
+				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
+			});
+		});
+	}
+
 	/**
 	 * Idempotently release network-level subscriptions: the peer:disconnect handler
 	 * and the unicast HAVE announcement handler. Called from every terminal path

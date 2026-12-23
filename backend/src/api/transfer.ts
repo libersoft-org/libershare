@@ -667,7 +667,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (manual) lastManualIntent.set(p.lishID, true);
 		try {
 			if (p.verify === true && triggerVerification && !pendingDownloads.has(p.lishID)) {
-				const verified = await enableOnceVerified(p.lishID, triggerVerification);
+				const verified = enableOnceVerified(p.lishID, triggerVerification);
 				if (verified) return verified;
 			}
 			return await enableDownloadAdmitted(p, client, recoveryAttempt);
@@ -677,17 +677,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	}
 
 	/** Turn a download on and have its data verified; the end of the verification starts it. Undefined when it runs already or there is nothing to verify. */
-	async function enableOnceVerified(lishID: string, verify: (lishID: string) => void): Promise<{ success: boolean } | undefined> {
+	function enableOnceVerified(lishID: string, verify: (lishID: string) => void): { success: boolean } | undefined {
 		const paused = activeDownloaders.get(lishID);
 		if (!dataServer.get(lishID)?.directory || (paused && paused.isDisabled?.() !== true)) return undefined;
 		const busy = getBusyReason(lishID);
 		if (busy && busy !== 'verifying') return { success: false };
-		// It remembers which chunks it had before the verification.
-		if (paused) {
-			await paused.destroy();
-			if (activeDownloaders.get(lishID) === paused) activeDownloaders.delete(lishID);
-		}
-		if (lastManualIntent.get(lishID) === false || !dataServer.get(lishID)) return { success: false };
 		dataServer.clearError(lishID);
 		markDownloadEnabled(lishID);
 		verify(lishID);
@@ -838,14 +832,18 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				downloadEnabledLishs.delete(p.lishID);
 				return { success: false };
 			}
-			// One in an error state is replaced by a fresh one, and so is a paused one that counts on data gone from the disk.
-			const stored = dl.isDisabled?.() === true ? dataServer.get(p.lishID) : null;
-			if (dl.getError() || (stored && (await forgetResizedFiles(dataServer, stored)))) {
-				console.debug(`[Transfer] ${p.lishID.slice(0, 8)}: destroying the kept downloader, will create fresh`);
+			// If downloader is in error state, destroy it and create a fresh one
+			if (dl.getError()) {
+				console.debug(`[Transfer] ${p.lishID.slice(0, 8)}: destroying error-state downloader, will create fresh`);
 				await dl.destroy();
 				if (activeDownloaders.get(p.lishID) === dl) activeDownloaders.delete(p.lishID);
 				// Fall through to create new downloader below
 			} else {
+				const paused = dl.isDisabled?.() === true ? dataServer.get(p.lishID) : null;
+				if (paused) {
+					await forgetResizedFiles(dataServer, paused);
+					dl.recheckFiles?.();
+				}
 				await dl.enable();
 				if (dl.getError()) {
 					const err = dl.getError()!;
@@ -1051,11 +1049,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		}
 		// Enabled downloads not actively downloading
 		for (const lishID of downloadEnabledLishs) {
-			if (!reported.has(lishID) && !activeDownloaders.has(lishID)) {
+			if (!reported.has(lishID)) {
 				transfers.push({ lishID, type: 'download-enabled', peers: 0, bytesPerSecond: 0 });
 			}
 		}
-		for (const lishID of pendingDownloads.keys()) if (!activeDownloaders.has(lishID)) transfers.push({ lishID, type: 'starting', peers: 0, bytesPerSecond: 0 });
+		for (const lishID of pendingDownloads.keys()) {
+			const dl = activeDownloaders.get(lishID);
+			if (!dl || dl.isDisabled?.() === true) transfers.push({ lishID, type: 'starting', peers: 0, bytesPerSecond: 0 });
+		}
 		return transfers;
 	}
 

@@ -19,6 +19,8 @@ let db: Database;
 let data: DataServer;
 let transfer: ReturnType<typeof initTransferHandlers>;
 let stop: () => Promise<unknown>;
+/** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
+let downloaders: number;
 
 /** The first half of the only file is here, and the download is paused with its downloader kept. */
 beforeEach(async () => {
@@ -33,7 +35,8 @@ beforeEach(async () => {
 		() => {},
 		settings
 	);
-	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
+	downloaders = 0;
+	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
 	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [{ networkID: 'network-a' }], isJoined: () => true };
 	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as never, enabled));
 	initUploadState(new Set(), () => {});
@@ -96,6 +99,19 @@ for (const verify of [undefined, true]) {
 	});
 }
 
+for (const [how, change, verify] of [
+	['an emptied file', () => writeFile(film, ''), undefined],
+	['a deleted file', () => rm(film), undefined],
+	['a verification', async () => {}, true],
+] as const) {
+	it(`keeps the peers it knew before the pause after ${how}`, async () => {
+		await change();
+		expect(await transfer.enableDownload({ lishID: ID, ...(verify ? { verify } : {}) })).toEqual({ success: true });
+		await until(async () => (await stat(film).catch(() => null))?.size === content.length && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+		expect(downloaders).toBe(1);
+	});
+}
+
 it('downloads only the changed one of two whole files again', async () => {
 	const directory = join(dir, 'pair');
 	await mkdir(directory);
@@ -118,7 +134,8 @@ it('downloads only the changed one of two whole files again', async () => {
 it('stays off when it is paused before the verification ends', async () => {
 	const enabling = transfer.enableDownload({ lishID: ID, verify: true });
 	transfer.disableDownload({ lishID: ID });
-	expect(await enabling).toEqual({ success: false });
+	await enabling;
+	await until(() => !data.isVerifyPending(ID as never));
 	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 	expect(transfer.getActiveTransfers().some(({ type }) => type === 'downloading' || type === 'allocating')).toBe(false);
 });

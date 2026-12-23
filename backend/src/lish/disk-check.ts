@@ -42,21 +42,26 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
 	return { ...list, items };
 }
 
-/** Take the chunks of files that are gone or have another size for not downloaded: a download fills such files with zeros first, whatever they hold. Returns whether any chunk was thought to be here until now. */
-export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH): Promise<boolean> {
-	if (!lish.directory) return false;
+/**
+ * Take the chunks of files that are gone or have another size for not downloaded: a download fills such
+ * files with zeros first, whatever they hold.
+ */
+export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH): Promise<void> {
+	const { directory, files = [] } = lish;
+	if (!directory) return;
 	const resized: number[] = [];
-	for (const [index, { path, size }] of (lish.files ?? []).entries()) {
-		const found = await lstat(join(lish.directory, path)).then(
-			info => info.size,
-			error => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? undefined : size)
+	for (let start = 0; start < files.length; start += LOOKUPS) {
+		const kept = await Promise.all(
+			files.slice(start, start + LOOKUPS).map(({ path, size }) =>
+				lstat(join(directory, path)).then(
+					info => info.size === size,
+					error => error.code !== 'ENOENT' && error.code !== 'ENOTDIR'
+				)
+			)
 		);
-		if (found !== size) resized.push(index);
+		for (const [offset, same] of kept.entries()) if (!same) resized.push(start + offset);
 	}
-	if (resized.length === 0) return false;
-	const missing = dataServer.getMissingChunks(lish.id).length;
-	dataServer.resetChunksOfFiles(lish.id, resized);
-	return dataServer.getMissingChunks(lish.id).length > missing;
+	if (resized.length > 0) dataServer.resetChunksOfFiles(lish.id, resized);
 }
 
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */
