@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -85,6 +85,34 @@ it('downloads a file whole when something was added to its end', async () => {
 	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
 	await until(async () => missing() === 4 && (await stat(film)).size === content.length);
 	expect(await readFile(film)).toEqual(Buffer.alloc(content.length));
+});
+
+for (const verify of [undefined, true]) {
+	it(`downloads an emptied file whole after a pause${verify ? ' and a verification' : ''}`, async () => {
+		await writeFile(film, '');
+		expect(await transfer.enableDownload({ lishID: ID, ...(verify ? { verify } : {}) })).toEqual({ success: true });
+		await until(async () => missing() === 4 && (await stat(film)).size === content.length);
+		await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	});
+}
+
+it('downloads only the changed one of two whole files again', async () => {
+	const directory = join(dir, 'pair');
+	await mkdir(directory);
+	const files = ['kept.bin', 'changed.bin'].map((path, index) => {
+		const part = content.subarray(index * 2 * CHUNK, (index + 1) * 2 * CHUNK);
+		return { path, size: part.length, part, checksums: [0, 1].map(at => new Bun.CryptoHasher('sha256').update(part.subarray(at * CHUNK, (at + 1) * CHUNK)).digest('hex')) };
+	});
+	for (const { path, part } of files) await writeFile(join(directory, path), part);
+	const pair = 'two-whole-files';
+	data.add({ id: pair, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory, files: files.map(({ part: _part, ...file }) => file) });
+	for (const { checksums } of files) for (const checksum of checksums) data.markChunkDownloaded(pair as never, checksum as never);
+	await appendFile(join(directory, 'changed.bin'), 'more');
+	expect(await transfer.enableDownload({ lishID: pair, verify: true })).toEqual({ success: true });
+	const wanted = (): string[] => data.getMissingChunks(pair as never).map(({ chunkID }) => chunkID);
+	await until(() => wanted().length > 0 && transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === pair));
+	expect(wanted().sort()).toEqual([...files[1]!.checksums].sort());
+	expect(await readFile(join(directory, 'kept.bin'))).toEqual(Buffer.from(files[0]!.part));
 });
 
 it('stays off when it is paused before the verification ends', async () => {

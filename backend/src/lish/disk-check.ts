@@ -42,16 +42,21 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
 	return { ...list, items };
 }
 
-/** Take the chunks of files that are gone or have another size for not downloaded: a download fills such files with zeros first, whatever they hold. */
-export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH): Promise<void> {
-	if (!lish.directory) return;
+/** Take the chunks of files that are gone or have another size for not downloaded: a download fills such files with zeros first, whatever they hold. Returns whether any chunk was thought to be here until now. */
+export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH): Promise<boolean> {
+	if (!lish.directory) return false;
+	const resized: number[] = [];
 	for (const [index, { path, size }] of (lish.files ?? []).entries()) {
 		const found = await lstat(join(lish.directory, path)).then(
 			info => info.size,
-			error => (error.code === 'ENOENT' ? undefined : size)
+			error => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? undefined : size)
 		);
-		if (found !== size) dataServer.resetFileChunks(lish.id, index);
+		if (found !== size) resized.push(index);
 	}
+	if (resized.length === 0) return false;
+	const missing = dataServer.getMissingChunks(lish.id).length;
+	for (const index of resized) dataServer.resetFileChunks(lish.id, index);
+	return dataServer.getMissingChunks(lish.id).length > missing;
 }
 
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */

@@ -838,9 +838,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				downloadEnabledLishs.delete(p.lishID);
 				return { success: false };
 			}
-			// If downloader is in error state, destroy it and create a fresh one
-			if (dl.getError()) {
-				console.debug(`[Transfer] ${p.lishID.slice(0, 8)}: destroying error-state downloader, will create fresh`);
+			// One in an error state is replaced by a fresh one, and so is a paused one that counts on data gone from the disk.
+			const stored = dl.isDisabled?.() === true ? dataServer.get(p.lishID) : null;
+			if (dl.getError() || (stored && (await forgetResizedFiles(dataServer, stored)))) {
+				console.debug(`[Transfer] ${p.lishID.slice(0, 8)}: destroying the kept downloader, will create fresh`);
 				await dl.destroy();
 				if (activeDownloaders.get(p.lishID) === dl) activeDownloaders.delete(p.lishID);
 				// Fall through to create new downloader below
@@ -892,9 +893,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (lish.directory) {
 					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
 					if (!diskOk) {
-						// Files missing on disk — reset ALL chunks and start fresh download
-						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, resetting for re-download`);
-						dataServer.resetVerification(p.lishID);
+						// Files missing on disk: only their chunks are downloaded again, the other files keep theirs
+						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, downloading them again`);
+						await forgetResizedFiles(dataServer, lish);
 						// Fall through to start download — verify in ENOENT recovery will set accurate per-file state
 					} else if (!(await storedDatasetFoldersPresent(dataServer, lish))) {
 						// Only a folder is gone: fall through, the download creates it again and the files keep their state.
