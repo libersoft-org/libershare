@@ -306,4 +306,5 @@ jobs:
           path: signed/
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          # A release waits for its approval for up to 30 days, and a rerun may wait again.
+          retention-days: ${{ inputs.mode == 'release' && 90 || 14 }}

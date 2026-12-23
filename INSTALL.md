@@ -148,7 +148,7 @@ Before the first release, a maintainer protects `v*` tags against being overwrit
 
 A manual run of `Release` from the `main` branch prepares two test versions from the given SHAs. The default pair is `v0.0.1` and `v0.0.2`. It needs a separate HTTPS address in the repository variable `UPDATER_TEST_FEED` that ends with `/latest.json`, and it publishes nothing. To test, install A on an isolated system and put the contents of the `files` folder of set B at the test address. Confirm the installation in A, then check the restart, the app and backend versions and that the data was kept. Repeat with a modified package and check that the installer does not start.
 
-If an upload fails, re-run only the failed jobs of the original run. The workflow checks the files that are already uploaded and adds the missing ones. On a mismatch, an unfinished attachment or lost build outputs, a maintainer has to inspect the draft. Fix a published version by releasing a higher tag.
+If an upload fails, re-run only the failed jobs of the original run. The workflow checks the files that are already uploaded and adds the missing ones. On a mismatch, an unfinished attachment or lost build outputs, a maintainer has to inspect the draft. GitHub waits 30 days for the approval. After that, delete the draft and release a higher tag. The first release has to be `v0.0.1`, so in that case a maintainer deletes the tag and pushes it again. Fix a published version by releasing a higher tag.
 
 #### Build compatibility matrix
 
