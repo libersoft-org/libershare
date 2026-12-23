@@ -97,6 +97,8 @@ struct Offer {
 struct Inner {
 	status: Status,
 	startup: Option<recovery::Startup>,
+	/// The last preference from the window, none before the first one.
+	enabled: Option<bool>,
 	timer: Option<tauri::async_runtime::JoinHandle<()>>,
 	check: Option<AbortHandle>,
 	download: Option<AbortHandle>,
@@ -184,6 +186,26 @@ impl Inner {
 		self.status.offer_id = None;
 	}
 
+	// A reloaded window repeats its preference. Only a change may throw away what a manual check found.
+	fn disable(&mut self) -> bool {
+		if self.enabled.replace(false) == Some(false) {
+			return false;
+		}
+		if let Some(timer) = self.timer.take() {
+			timer.abort();
+		}
+		if let Some(check) = self.check.take() {
+			check.abort();
+		}
+		if self.download.is_none() && !matches!(self.status.state, "stopping" | "installing") {
+			if self.attempt.is_some() {
+				self.discard();
+			}
+			self.status.state = "disabled";
+		}
+		true
+	}
+
 	fn leave_recovery(&mut self) {
 		self.status.recovery = None;
 		self.status.expected_version = None;
@@ -240,19 +262,11 @@ pub fn app_update_configure(app: AppHandle, window: WebviewWindow, enabled: bool
 		return Ok(inner.status.clone());
 	}
 	if !enabled {
-		if let Some(timer) = inner.timer.take() {
-			timer.abort();
-		}
-		if let Some(check) = inner.check.take() {
-			check.abort();
-		}
-		if inner.download.is_none() && !matches!(inner.status.state, "stopping" | "installing") {
-			if inner.attempt.is_some() {
-				inner.discard();
-			}
-			inner.status.state = "disabled";
+		if !inner.disable() {
+			return Ok(inner.status.clone());
 		}
 	} else if inner.timer.is_none() {
+		inner.enabled = Some(true);
 		if inner.status.state == "disabled" {
 			inner.status.state = if inner.status.checked_at.is_some() { "ok" } else { "unknown" };
 		}
@@ -578,6 +592,24 @@ mod tests {
 		inner.discard();
 		assert!(inner.status.offer_id.is_none());
 		assert!(inner.checking_allowed(true, now));
+	}
+
+	#[test]
+	fn a_repeated_preference_keeps_an_offer_found_by_a_manual_check() {
+		let mut inner = checked_inner(Instant::now());
+		inner.status.offer_id = Some("1".into());
+		assert!(inner.disable());
+		assert!(inner.status.offer_id.is_none() && inner.timer.is_none());
+		assert_eq!(inner.status.state, "disabled");
+		// The user checks by hand while automatic checks are off.
+		inner.status.state = "ok";
+		inner.status.offer_id = Some("2".into());
+		assert!(!inner.disable());
+		assert_eq!(inner.status.offer_id.as_deref(), Some("2"));
+		assert_eq!(inner.status.state, "ok");
+		inner.enabled = Some(true);
+		assert!(inner.disable());
+		assert!(inner.status.offer_id.is_none());
 	}
 
 	#[test]
