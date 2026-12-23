@@ -138,6 +138,8 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           if ($env:ARCH -eq 'aarch64') { bun -e "if (process.arch !== 'arm64') throw Error('Expected native ARM64')" }
+          # Only the last exit code ends the step, and an installation below would replace this one.
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (-not (Get-Command magick.exe -ErrorAction SilentlyContinue)) {
             choco install imagemagick --yes --no-progress
             (Get-ChildItem 'C:\Program Files\ImageMagick-*' -Directory | Select-Object -First 1).FullName >> $env:GITHUB_PATH
