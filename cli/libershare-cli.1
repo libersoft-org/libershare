@@ -238,10 +238,11 @@ Pause the download of a LISH.
 .It Ic download resume Ar lish Op Fl -overwrite
 Resume the download of a LISH.
 It is refused when a file on the disk has another size than listed, or something
-else has the name of a file or a folder.
+else has the name of a file or a folder, or when one cannot be looked at.
 .Bl -tag -width Ds
 .It Fl -overwrite
 Resume it all the same, which may write over what is there.
+The backend verifies the data first and downloads what does not match.
 .El
 .It Ic download list
 List the downloads that have not ended, and what each is doing.

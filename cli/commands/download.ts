@@ -436,7 +436,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		name,
 		summary,
 		args: ['<lish>'],
-		...(name === 'resume' ? { options: [{ name: '--overwrite', summary: 'Resume even if a file on the disk is not as listed, which may write over it' }] } : {}),
+		...(name === 'resume' ? { options: [{ name: '--overwrite', summary: 'Resume even if a file on the disk is not as listed or cannot be looked at, which may write over it; the data are verified first' }] } : {}),
 		notes: [LISH_NOTE],
 		run: async invocation => {
 			const { api, client } = await invocation.connect();
@@ -444,10 +444,11 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: true });
 			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.
 			if (name === 'pause' && isComplete(lish) && !isWorkedOn(lish.id, { ...stateFrom(before, list), sets: { ...setsOf(list), moving: new Set() } })) throw new Error(`${lish.id} is complete; there is no download to pause`);
-			if (name === 'resume' && lish.diskFault === 'changed' && !invocation.has('--overwrite') && !(await runningDownloads(api)).has(lish.id)) throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}`);
+			const overwrite = name === 'resume' && invocation.has('--overwrite');
+			if (name === 'resume' && lish.diskFault && lish.diskFault !== 'missing' && !overwrite && !(await runningDownloads(api)).has(lish.id)) throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}`);
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
-			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id });
+			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id, ...(overwrite ? { verify: true } : {}) });
 			if (name === 'resume') {
 				const running = (await runningDownloads(api)).has(lish.id);
 				const now = await api.lishs.list(undefined, undefined, [lish.id]);
@@ -465,7 +466,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				// It clears an old error when it starts, so one that is there comes from this start.
 				if (reason && !running) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
 				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
-				if (response?.success !== true && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
+				if ((response?.success !== true || (overwrite && !running && !now.items.some(item => item.id === lish.id && isComplete(item)))) && !(await api.lishnets.infoAll()).some(network => network.enabled)) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
 				if (!waits && !running && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
 			}

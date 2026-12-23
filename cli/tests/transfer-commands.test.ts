@@ -1247,7 +1247,7 @@ it('does not advise a resume over a file that was changed, and resumes it only w
 	expect(server.sent('transfer.enableDownload')).toEqual([]);
 	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
 	expect(resumed.code).toBe(0);
-	expect(server.sent('transfer.enableDownload')).toHaveLength(1);
+	expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([{ lishID: WHOLE.id, verify: true }]);
 }, 20_000);
 
 it('refuses a resume over a changed file whose chunks a verification found wrong', async () => {
@@ -1270,6 +1270,17 @@ it('does not take a LISH for complete when its files cannot be looked at', async
 	expect(watched.code).toBe(1);
 	expect(watched.err).toContain('cannot be looked at on the disk');
 });
+
+it('does not resume a download whose files cannot be looked at, unless told to overwrite', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, verifiedChunks: 1, diskFault: 'unreadable' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
+	const watched = await server.run('download', 'watch', WHOLE.id);
+	expect(watched.err).toContain('cannot be looked at on the disk');
+	const refused = await server.run('download', 'resume', WHOLE.id);
+	expect(refused.code).toBe(1);
+	expect(refused.err).toContain('Nothing was resumed: a file or a folder cannot be looked at');
+	expect(server.sent('transfer.enableDownload')).toEqual([]);
+	expect((await server.run('download', 'resume', WHOLE.id, '--overwrite')).code).toBe(0);
+}, 20_000);
 
 it('resumes a LISH that lacks a file on the disk without asking for --overwrite', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
