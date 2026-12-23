@@ -134,6 +134,11 @@ fn day_passed(since: u64, now: u64) -> bool {
 impl Updates {
 	pub fn new(app: &AppHandle, dir: PathBuf) -> Self {
 		let policy = Policy::read(app);
+		#[cfg(windows)]
+		if policy.is_some() {
+			let product = app.package_info().name.clone();
+			std::thread::spawn(move || recovery::remove_installers(&std::env::temp_dir(), &product, SystemTime::now()));
+		}
 		let mut inner = Inner::default();
 		inner.status.mode = match &policy {
 			None => "off",

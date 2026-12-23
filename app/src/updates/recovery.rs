@@ -54,6 +54,23 @@ pub fn prepare(dir: &Path, version: &str, begin: impl FnOnce() -> bool) -> Resul
 	Ok(())
 }
 
+/// Delete the installers of earlier updates. The updater starts one from its own temporary folder and ends
+/// the app, so nobody else does. A recent one may still be running or wait for a permission.
+#[cfg(any(windows, test))]
+pub fn remove_installers(temp: &Path, product: &str, now: std::time::SystemTime) {
+	let prefix = format!("{product}-");
+	for entry in fs::read_dir(temp).into_iter().flatten().flatten() {
+		let name = entry.file_name();
+		let ours = name.to_str().and_then(|name| name.strip_prefix(&prefix)?.split_once("-updater-"))
+			.is_some_and(|(version, _)| manifest::stable(version).is_some());
+		let old = || entry.metadata().and_then(|data| data.modified())
+			.is_ok_and(|changed| now.duration_since(changed).is_ok_and(|age| age >= super::DAY));
+		if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) && old() {
+			let _ = fs::remove_dir_all(entry.path());
+		}
+	}
+}
+
 pub fn save_cache(dir: &Path, version: &str, checked: u64) -> io::Result<()> {
 	write(dir, CACHE, json!({"latestVersion": version, "checkedAt": checked}))
 }
@@ -244,6 +261,26 @@ mod tests {
 		assert!(startup.waiting(t, Ok((true, true))));
 		assert!(startup.waiting(t + OPEN_TIMEOUT, Ok((true, false))));
 		assert!(!startup.waiting(t + VERSION_TIMEOUT, Ok((true, true))));
+	}
+
+	#[test]
+	fn only_old_installers_of_this_app_are_deleted() {
+		use super::super::DAY;
+		let tmp = tempfile::tempdir().unwrap();
+		let old = tmp.path().join("Demo-1.10.0-updater-AbC123");
+		let others = ["Demo-updater-x", "Demo-notes-updater-x", "Demo Two-1.10.0-updater-x", "Demo-1.10.0"].map(|name| tmp.path().join(name));
+		for dir in others.iter().chain([&old]) {
+			fs::create_dir(dir).unwrap();
+			fs::write(dir.join("Demo-1.10.0-installer.exe"), "x").unwrap();
+		}
+		let file = tmp.path().join("Demo-1.10.0-updater-file");
+		fs::write(&file, "x").unwrap();
+		let now = std::time::SystemTime::now();
+		remove_installers(tmp.path(), "Demo", now);
+		assert!(old.exists(), "an installer may still be running");
+		remove_installers(tmp.path(), "Demo", now + DAY * 2);
+		assert!(!old.exists());
+		assert!(file.exists() && others.iter().all(|dir| dir.join("Demo-1.10.0-installer.exe").exists()));
 	}
 
 	#[test]
