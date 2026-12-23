@@ -31,6 +31,7 @@
 		void shown;
 		answerable = performance.now() + SETTLE_MS;
 	});
+	let overlay: HTMLElement | undefined = $state();
 	let field: HTMLInputElement | HTMLTextAreaElement | undefined;
 	let typed = 0;
 	// The dialog can open in the middle of a word. A space or Enter meant for the text must not answer it,
@@ -44,8 +45,10 @@
 	}
 	onMount(() => {
 		const focused = document.activeElement;
-		// Anything below that kept the focus would still answer keys, for example a switch to Enter.
-		if (focused instanceof HTMLElement) focused.blur();
+		// Anything below that kept the focus would still answer keys, for example a switch to Enter. A
+		// screen reader also reads the dialog only when the focus moves into it.
+		if (overlay) overlay.focus({ preventScroll: true });
+		else if (focused instanceof HTMLElement) focused.blur();
 		if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) {
 			field = focused;
 			typed = performance.now();
@@ -80,6 +83,7 @@
 		inset: 0;
 		z-index: 3000;
 		background-color: rgb(0 0 0 / 65%);
+		outline: none;
 	}
 	.update,
 	.messages {
@@ -108,11 +112,11 @@
 
 {#if $desktopUpdate}
 	{@const update = $desktopUpdate}
-	<div class="overlay" role="dialog" aria-modal="true" aria-label={$t('updates.title', { productName })}>
+	<div bind:this={overlay} class="overlay" role="dialog" aria-modal="true" aria-label={$t('updates.title', { productName })} aria-describedby="update-messages" tabindex="-1">
 		<Dialog title={$t('updates.title', { productName })}>
 			<div class="update">
 				<!-- Only the messages. A screen reader would also read out every change of the download counter. -->
-				<div class="messages" aria-live="polite">
+				<div class="messages" id="update-messages" aria-live="polite">
 					{#if $updateDialog === 'recovery'}
 						{#if update.error === 'install'}
 							<div>{$t('updates.notInstalled', { version: update.expectedVersion ?? '', current: productVersion })}</div>

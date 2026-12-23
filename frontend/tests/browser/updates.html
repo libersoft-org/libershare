@@ -222,7 +222,9 @@
 				key('keydown', 'Enter');
 				const early = mount(UpdateDialog, { target });
 				await pause();
-				assert(document.activeElement === document.body, 'nothing under the dialog keeps the keys');
+				const dialog = target.querySelector('.overlay');
+				assert(document.activeElement === dialog, 'nothing under the dialog keeps the keys');
+				assert(document.getElementById(dialog.getAttribute('aria-describedby')).innerText.includes(notice('client')), 'a screen reader reads the offer when the dialog opens');
 				key('keyup', 'Enter');
 				await settle();
 				assert(get(updates.updateDialog) === 'offer' && pressed === 1 && cancelled === 1, 'a press that began on the page does not answer the dialog');
