@@ -452,14 +452,14 @@ class LISHsAPI {
 		this.client = client;
 	}
 
-	/** @param checkStructure also look at the disk and set `lacksStructure`, which takes longer. */
-	list(sortBy?: LISHSortField, sortOrder?: SortOrder, checkStructure?: boolean): Promise<ILISHListResult> {
-		return this.client.call<ILISHListResult>('lishs.list', { sortBy, sortOrder, checkStructure });
+	/** @param checkDisk also look at the disk and set `diskFault`, which takes longer. */
+	list(sortBy?: LISHSortField, sortOrder?: SortOrder, checkDisk?: boolean): Promise<ILISHListResult> {
+		return this.client.call<ILISHListResult>('lishs.list', { sortBy, sortOrder, checkDisk });
 	}
 
-	/** @param checkStructure as for {@link list}. */
-	get(lishID: string, checkStructure?: boolean): Promise<ILISHDetail | null> {
-		return this.client.call<ILISHDetail | null>('lishs.get', { lishID, checkStructure });
+	/** @param checkDisk as for {@link list}. */
+	get(lishID: string, checkDisk?: boolean): Promise<ILISHDetail | null> {
+		return this.client.call<ILISHDetail | null>('lishs.get', { lishID, checkDisk });
 	}
 
 	exportToFile(lishID: string, filePath: string, minifyJSON?: boolean, compress?: boolean, compressionAlgorithm?: CompressionAlgorithm): Promise<SuccessResponse> {

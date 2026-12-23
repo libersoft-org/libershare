@@ -232,19 +232,21 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 }
 
 /** Where the data of a LISH are, and the files and folders it lists. */
-export interface LISHStructure {
+export interface LISHEntries {
 	directory: string;
 	files: { path: string; size: number }[];
 	directories: { path: string }[];
 }
 
-/** The {@link LISHStructure} of a LISH that lists a folder or an empty file and has a directory, or null. */
-export function getLISHStructure(db: Database, lishID: LISHid): LISHStructure | null {
+/** The {@link LISHEntries} of a LISH that has a directory, or null. */
+export function getLISHEntries(db: Database, lishID: LISHid): LISHEntries | null {
 	const meta = getLISHMeta(db, lishID);
 	if (!meta?.directory) return null;
-	const directories = db.query<{ path: string }, [number]>('SELECT path FROM lishs_directories WHERE id_lishs = ?').all(meta.internalID);
-	if (directories.length === 0 && !db.query('SELECT 1 FROM lishs_files WHERE id_lishs = ? AND size = 0 LIMIT 1').get(meta.internalID)) return null;
-	return { directory: meta.directory, files: db.query<{ path: string; size: number }, [number]>('SELECT path, size FROM lishs_files WHERE id_lishs = ?').all(meta.internalID), directories };
+	return {
+		directory: meta.directory,
+		files: db.query<{ path: string; size: number }, [number]>('SELECT path, size FROM lishs_files WHERE id_lishs = ?').all(meta.internalID),
+		directories: db.query<{ path: string }, [number]>('SELECT path FROM lishs_directories WHERE id_lishs = ?').all(meta.internalID),
+	};
 }
 
 /** Returns detailed view of a LISH including file-level verification progress, or null. */

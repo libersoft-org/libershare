@@ -220,26 +220,26 @@ it('download watch takes a LISH without chunks that lists folders as complete', 
 });
 
 it('takes a LISH without chunks as not complete while its folders are not on the disk', async () => {
-	const folders = { ...ARCHIVE, id: 'eeee6666-0000-4000-8000-000000000006', totalSize: 0, fileCount: 0, directoryCount: 2, verifiedChunks: 0, totalChunks: 0, lacksStructure: true };
+	const folders = { ...ARCHIVE, id: 'eeee6666-0000-4000-8000-000000000006', totalSize: 0, fileCount: 0, directoryCount: 2, verifiedChunks: 0, totalChunks: 0, diskFault: 'missing' };
 	server.answer({ 'lishs.list': { ...LIST, items: [folders], uploadEnabled: [], downloadEnabled: [] } });
 	const watched = await server.run('download', 'watch', folders.id);
-	expect(watched.err).toContain(`${folders.id} is incomplete: a folder or an empty file is missing`);
+	expect(watched.err).toContain(`${folders.id} is incomplete: a file or a folder is missing`);
 	expect(watched.code).toBe(1);
 	expect((await server.run('download', 'list')).out).toMatch(/eeee6666.*incomplete/);
 	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.*incomplete/);
 });
 
 it('lists a LISH with all its data that lacks a folder on the disk, as a watch of it tells', async () => {
-	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, lacksStructure: true }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*incomplete/);
 	expect((await server.run('download', 'watch', WHOLE.id)).code).toBe(1);
-	for (const { params } of server.sent('lishs.list')) expect(params).toEqual({ checkStructure: true });
+	for (const { params } of server.sent('lishs.list')) expect(params).toEqual({ checkDisk: true });
 });
 
 it('download watch does not end a LISH as complete when only its detail tells of a missing folder', async () => {
 	server.answer({
 		'lishs.list': { ...LIST, items: [WHOLE], downloadEnabled: [] },
-		'lishs.get': { ...WHOLE, directory: '/data/finished/Archive', lacksStructure: true },
+		'lishs.get': { ...WHOLE, directory: '/data/finished/Archive', diskFault: 'missing' },
 	});
 	const { code, out } = await server.run('download', 'watch', WHOLE.id);
 	expect(out).not.toContain(': complete');
@@ -248,12 +248,12 @@ it('download watch does not end a LISH as complete when only its detail tells of
 }, 20_000);
 
 it('tells of a LISH that lacks a folder as incomplete although its download was left on', async () => {
-	const lacking = { ...WHOLE, lacksStructure: true };
+	const lacking = { ...WHOLE, diskFault: 'missing' };
 	server.answer({ 'lishs.list': { ...LIST, items: [lacking], uploadEnabled: [], downloadEnabled: [WHOLE.id] }, 'lishs.get': lacking, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('lish', 'list')).out).toMatch(/bbbb2222.*incomplete/);
 	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*incomplete/);
 	const { code, out } = await server.run('download', 'watch', WHOLE.id);
-	expect(out).toContain('incomplete: a folder or an empty file is missing on the disk');
+	expect(out).toContain('incomplete: a file or a folder is missing on the disk');
 	expect(code).toBe(1);
 	server.answer({ 'lishs.list': { ...LIST, items: [lacking], downloadEnabled: [WHOLE.id] }, 'transfer.getActiveTransfers': [{ lishID: WHOLE.id, type: 'starting' }] });
 	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*starting/);
@@ -1232,4 +1232,26 @@ it('download watch tells the check after a file was gone from the progress of th
 	emitAfterList(['transfer.download:progress', { lishID: ARCHIVE.id, filePath: '__verifying__', downloadedChunks: 1, totalChunks: 20, peers: 0, bytesPerSecond: 0 }], ['transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' }]);
 	const { out } = await server.run('download', 'watch', ARCHIVE.id);
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): verifying the data on the disk', 'Archive (bbbb2222): error DOWNLOAD_ERROR']);
+});
+
+it('does not advise a resume over a file that was changed, and resumes it only with --overwrite', async () => {
+	const changed = { ...WHOLE, diskFault: 'changed' };
+	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
+	const watched = await server.run('download', 'watch', WHOLE.id);
+	expect(watched.code).toBe(1);
+	expect(watched.err).toContain('move away what you want to keep');
+	expect(watched.err).toContain('writes over it');
+	const refused = await server.run('download', 'resume', WHOLE.id);
+	expect(refused.code).toBe(1);
+	expect(refused.err).toContain('Nothing was resumed: a file on the disk has another size');
+	expect(server.sent('transfer.enableDownload')).toEqual([]);
+	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
+	expect(resumed.code).toBe(0);
+	expect(server.sent('transfer.enableDownload')).toHaveLength(1);
+}, 20_000);
+
+it('resumes a LISH that lacks a file on the disk without asking for --overwrite', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
+	expect((await server.run('download', 'resume', WHOLE.id)).code).toBe(0);
+	expect(server.sent('transfer.enableDownload')).toHaveLength(1);
 });

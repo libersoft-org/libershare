@@ -1,4 +1,4 @@
-import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type ILISHSummary, type ImportLISHResponse, type LISHSortField, type SortOrder } from '@shared';
+import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type DiskFault, type ILISHSummary, type ImportLISHResponse, type LISHSortField, type SortOrder } from '@shared';
 import { Advised, Refusal, TOOL_NAME, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
 import { runMakelish } from '../makelish.ts';
@@ -29,24 +29,20 @@ export function outputFile(invocation: Invocation): { file: string; compress: bo
 }
 
 /**
- * Whether every chunk of the LISH is here and verified, and its folders and empty files are on the disk as it lists them.
+ * Whether every chunk of the LISH is here and verified, and its files and folders are on the disk as it lists them.
  * Without chunks it is complete when it lists a file or a folder; one that lists nothing is a placeholder
  * whose manifest has not come yet.
  */
-export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'fileCount' | 'directoryCount' | 'lacksStructure'>): boolean {
-	if (lish.lacksStructure) return false;
+export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'fileCount' | 'directoryCount' | 'diskFault'>): boolean {
+	if (lish.diskFault) return false;
 	if (lish.totalChunks === 0) return lish.fileCount + lish.directoryCount > 0;
 	return lish.verifiedChunks >= lish.totalChunks;
 }
 
-/** Whether all chunks of a LISH are here, but a folder or an empty file is not on the disk as it lists it. */
-export function lacksOnlyStructure(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'lacksStructure'>): boolean {
-	return lish.lacksStructure === true && lish.verifiedChunks >= lish.totalChunks;
-}
-
-/** Why a LISH that {@link lacksOnlyStructure} is not whole, and what to do about it. */
-export function structureAdvice(lishID: string): string {
-	return `a folder or an empty file is missing on the disk, or the file is not empty there; make it again with "${TOOL_NAME} download resume ${lishID}"`;
+/** Why a LISH with a fault on the disk is not whole, and what to do about it. A resume is not advised where it would write over something. */
+export function diskAdvice(lishID: string, fault: DiskFault): string {
+	if (fault === 'changed') return `a file on the disk has another size than the LISH lists, or something else has the name of a file or a folder; move away what you want to keep, because "${TOOL_NAME} download resume ${lishID} --overwrite" writes over it`;
+	return `a file or a folder is missing on the disk; put it back, or get it again with "${TOOL_NAME} download resume ${lishID}"`;
 }
 
 /** Whether all data of a LISH are here, but still where they were downloaded to: their move waits or has failed. */
@@ -94,14 +90,14 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	else if (sets.pendingVerification.has(lish.id)) parts.push('waiting to verify');
 	if (sets.moving.has(lish.id)) parts.push('moving');
 	else if (isUnplaced(lish)) parts.push('waiting to move');
-	if (lacksOnlyStructure(lish) && !running.has(lish.id)) parts.push('incomplete');
+	if (lish.diskFault && !running.has(lish.id)) parts.push('incomplete');
 	else if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) || running.has(lish.id) ? 'downloading' : 'paused');
 	if (sets.uploadEnabled.has(lish.id)) parts.push('sharing');
 	else if (isComplete(lish)) parts.push('not shared');
 	return parts.join(', ');
 }
 
-/** What the backend has, each LISH checked for its folders and empty files too. */
+/** What the backend has, with the files and folders of each LISH looked up on the disk. */
 export function listLISHs(api: API, sortBy?: LISHSortField, sortOrder?: SortOrder): Promise<ILISHListResult> {
 	return api.lishs.list(sortBy, sortOrder, true);
 }
@@ -194,7 +190,7 @@ const show: Command = {
 		if (!detail) throw new Error(`No LISH with the ID ${found.lish.id}`);
 		const { errorCode, errorDetail } = found.lish;
 		const error = errorCode && client.redact([errorCode, errorDetail].filter(Boolean).join(': '));
-		invocation.show(detail, detail => describe(detail, error, stateOf({ ...found.lish, lacksStructure: detail.lacksStructure }, setsOf(found.list), running), invocation.has('--files')));
+		invocation.show(detail, detail => describe(detail, error, stateOf({ ...found.lish, diskFault: detail.diskFault }, setsOf(found.list), running), invocation.has('--files')));
 	},
 };
 

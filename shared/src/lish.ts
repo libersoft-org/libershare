@@ -238,6 +238,9 @@ export interface IFileEntry {
 // Summary for the download list table (lightweight, no files/chunks)
 export type LISHSortField = 'created' | 'name' | 'totalSize' | 'fileCount';
 export type SortOrder = 'asc' | 'desc';
+/** What is wrong with the data of a LISH on the disk: something is gone, or something else is there, such as a file with another size, which a download would write over. */
+export type DiskFault = 'missing' | 'changed';
+
 export interface ILISHSummary {
 	id: string;
 	name?: string | undefined;
@@ -256,8 +259,8 @@ export interface ILISHSummary {
 	publisher?: string | undefined;
 	/** Where the data are moved to once they are all here. Absent when they are in their place. */
 	finalDirectory?: string | undefined;
-	/** Set when every chunk is here, but a folder or an empty file is missing on the disk, or the file is not empty there. Told only when `checkStructure` was asked for. */
-	lacksStructure?: true | undefined;
+	/** Set when every chunk is verified, but the disk no longer has the files and folders as listed. Told only when `checkDisk` was asked for. */
+	diskFault?: DiskFault | undefined;
 }
 // Detail for the download detail view (files without checksums, no chunks)
 export interface ILISHDetailFile {
@@ -292,8 +295,8 @@ export interface ILISHDetail {
 	publisher?: string | undefined;
 	/** What checking the manifest's signature found. */
 	checks: LISHChecks;
-	/** Set when every chunk is here, but a folder or an empty file is missing on the disk, or the file is not empty there. Told only when `checkStructure` was asked for. */
-	lacksStructure?: true | undefined;
+	/** Set when every chunk is verified, but the disk no longer has the files and folders as listed. Told only when `checkDisk` was asked for. */
+	diskFault?: DiskFault | undefined;
 }
 
 // Result of `lishs.list`: the summaries plus the transient per-LISH activity sets.

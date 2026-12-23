@@ -233,8 +233,14 @@ does.
 .El
 .It Ic download pause Ar lish
 Pause the download of a LISH.
-.It Ic download resume Ar lish
+.It Ic download resume Ar lish Op Fl -overwrite
 Resume the download of a LISH.
+A LISH whose data were all here is refused when a file on the disk has another
+size than listed, or something else has the name of a file or a folder.
+.Bl -tag -width Ds
+.It Fl -overwrite
+Resume it all the same, and write over what is there.
+.El
 .It Ic download list
 List the downloads that have not ended, and what each is doing.
 The state
@@ -247,10 +253,10 @@ is one that is on but does not run yet, as while the LISH is verified.
 .Dq paused
 is one that is off, or waits for a network to be joined.
 .Dq incomplete
-is one with all its chunks that lacks a folder or an empty file on the disk, or
-whose empty file has content there;
-.Ic download resume
-makes a missing one again.
+is one whose data were all here, but a file or a folder is now missing on the
+disk or is not as listed;
+.Ic download watch
+with its ID tells which of the two and what to do.
 .Dq waiting to move
 is one whose data are all here, but still in the temporary directory.
 When it also shows an error, the move failed;
