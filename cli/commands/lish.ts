@@ -41,7 +41,7 @@ export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChu
 
 /** Why a LISH with a fault on the disk is not whole, and what to do about it. A resume is not advised where it would write over something. */
 export function diskAdvice(lishID: string, fault: DiskFault): string {
-	if (fault === 'changed') return `a file on the disk has another size than the LISH lists, or something else has the name of a file or a folder; move away what you want to keep, because "${TOOL_NAME} download resume ${lishID} --overwrite" may write over it`;
+	if (fault === 'changed') return `a file on the disk has another size than the LISH lists, or something else has the name of a file or a folder; move away what you want to keep: "${TOOL_NAME} download resume ${lishID} --overwrite" may write over it, and while the download is on, so may a restart of the backend or a verification`;
 	return `a file or a folder is missing on the disk; put it back, or get it again with "${TOOL_NAME} download resume ${lishID}"`;
 }
 
@@ -311,7 +311,7 @@ const verify: Command = {
 	summary: 'Queue a check of the data against the checksums: of one LISH, or of all',
 	args: ['[lish]'],
 	options: [{ name: '--stop', summary: 'Stop the check instead of queueing it' }],
-	notes: ['The check runs in the backend after the command ends; "lish list" shows whether it still runs.', LISH_NOTE],
+	notes: ['The check runs in the backend after the command ends; "lish list" shows whether it still runs.', 'While the download of a LISH is on, the backend then downloads again what differs and may write over it, so move away changed files you want to keep first.', LISH_NOTE],
 	run: async invocation => {
 		const typed = invocation.args[0];
 		const stop = invocation.has('--stop');

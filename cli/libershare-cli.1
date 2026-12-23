@@ -203,6 +203,8 @@ Queue a check of the data against the checksums, of one LISH or of all.
 The check runs in the backend after the command ends;
 .Ic lish list
 shows whether it still runs.
+While the download of a LISH is on, the backend then downloads again what
+differs and may write over it, so move away changed files you want to keep first.
 .Bl -tag -width Ds
 .It Fl -stop
 Stop the check instead of queueing it.
