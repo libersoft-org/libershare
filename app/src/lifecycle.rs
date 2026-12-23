@@ -59,8 +59,9 @@ impl Lifecycle {
 				flow.phase = Requested(action);
 				return Ok(true);
 			}
-			Requested(_) if action != Action::Quit => flow.phase = Requested(action),
-			Draining(_) if action != Action::Quit => flow.phase = Draining(action),
+			// Quitting takes back a restart of the app, but not a command for the computer.
+			Requested(now) if action != Action::Quit || now == Action::Relaunch => flow.phase = Requested(action),
+			Draining(now) if action != Action::Quit || now == Action::Relaunch => flow.phase = Draining(action),
 			// The installer must not be interrupted, but the app need not start again after it.
 			Preparing | Installing if action == Action::Quit => flow.quit = true,
 			Ready(_) if action == Action::Quit => flow.phase = Ready(action),
@@ -141,11 +142,11 @@ impl Lifecycle {
 		}
 	}
 
-	// macOS can send Exit without ExitRequested. Invalidate unfinished work.
+	// macOS can send Exit without ExitRequested. Invalidate unfinished work, a restart of the app included,
+	// because it was the user or a logout that ended the app before it.
 	pub fn finish(&self) -> bool {
 		let mut flow = self.0.lock().unwrap();
-		let relaunch = matches!(flow.phase, Phase::Ready(Action::Relaunch) | Phase::Leaving(Action::Relaunch)
-			| Phase::Requested(Action::Relaunch) | Phase::Draining(Action::Relaunch));
+		let relaunch = matches!(flow.phase, Phase::Ready(Action::Relaunch) | Phase::Leaving(Action::Relaunch));
 		flow.phase = Phase::Done;
 		relaunch
 	}
@@ -221,10 +222,17 @@ mod tests {
 			let flow = Lifecycle::default();
 			assert_eq!(flow.on_request(true, false), Decision::Shutdown);
 			assert_eq!(flow.ask(action), Ok(false));
-			// Closing the window again does not take it back.
+			// Closing the window again takes back only a restart of the app.
+			let last = if action == Action::Relaunch { Action::Quit } else { action };
 			assert_eq!(flow.ask(Action::Quit), Ok(false));
-			assert_eq!(flow.on_request(true, true), Decision::Allow(action));
+			assert_eq!(flow.on_request(true, true), Decision::Allow(last));
+			assert!(!flow.finish());
 		}
+		let flow = Lifecycle::default();
+		assert_eq!(flow.ask(Action::Relaunch), Ok(true));
+		assert_eq!(flow.ask(Action::Quit), Ok(false));
+		assert_eq!(flow.on_request(true, false), Decision::Shutdown);
+		assert_eq!(flow.on_request(true, true), Decision::Allow(Action::Quit));
 	}
 
 	#[test]
@@ -264,8 +272,7 @@ mod tests {
 		assert!(flow.finish());
 		let flow = Lifecycle::default();
 		assert_eq!(flow.ask(Action::Relaunch), Ok(true));
-		assert!(flow.finish());
-		assert!(!flow.finish());
+		assert!(!flow.finish(), "an exit nobody announced ends the app");
 	}
 
 	#[test]
