@@ -122,7 +122,7 @@ Options of `lish create`:
 | ----------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
 | `download start <lish-file-or-url>` | Add a LISH and download it                                              | `--to`, `--share`, `--no-share`, `--overwrite`, `--accept-unverified`, `--watch` |
 | `download pause <lish>`             | Pause a download                                                        |                                                                                  |
-| `download resume <lish>`            | Resume a download                                                       |                                                                                  |
+| `download resume <lish>`            | Resume a download                                                       | `--overwrite`                                                                    |
 | `download list`                     | List the downloads that have not ended, and what each is doing          |                                                                                  |
 | `download watch [lish]`             | Report one download, or all of them, until the data is in its place     |                                                                                  |
 
@@ -137,6 +137,8 @@ Options of `download start` and `lish import`:
 | `--watch`               | Only `download start`: stay and report as `download watch` does                                     |
 
 With `--overwrite`, files already in the directory are never written over with other content. When one of them differs from the LISH, the backend leaves it and downloads into the temporary directory.
+
+`download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it. Move away what you want to keep, or give `--overwrite`. A file changed without changing its size is not noticed.
 
 ### Sharing
 
@@ -187,7 +189,7 @@ With `--overwrite`, files already in the directory are never written over with o
 
 ```sh
 # the IDs of the LISHs that are not whole
-libershare-cli --json lish list | jq -r '.items[] | select(.verifiedChunks < .totalChunks or .lacksStructure) | .id'
+libershare-cli --json lish list | jq -r '.items[] | select(.verifiedChunks < .totalChunks or .diskFault) | .id'
 
 # tell somebody how one download ended; without a LISH only what still downloads is watched, not what failed before
 if libershare-cli download watch "$LISH_ID"; then notify-send "Download complete"; else notify-send "Download failed"; fi
