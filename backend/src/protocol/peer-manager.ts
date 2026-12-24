@@ -109,8 +109,13 @@ export class PeerManager {
 	 * tryAdd() re-checks atomically — this is just an advisory gate.
 	 */
 	hasCapacity(): boolean {
+		return this.freePlaces() > 0;
+	}
+
+	/** How many more peers fit under the per-LISH cap; Infinity without one. */
+	freePlaces(): number {
 		const cap = maxDownloadPeersPerLISH();
-		return cap === 0 || this.peers.size < cap;
+		return cap === 0 ? Infinity : cap - this.peers.size;
 	}
 
 	// ============ Adding / removing peers ============

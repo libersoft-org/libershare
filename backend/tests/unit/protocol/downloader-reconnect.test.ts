@@ -100,13 +100,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 				const fast = Array.from({ length: limit }, (_, i) => `peer-fast-${i}`);
 				(dl as any).transitionTo('downloading', 'test', true);
 				dl.disable();
-				(priv(dl)['pausedPeers'] as Set<string>).add('peer-full');
-				for (const peerID of fast) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
-				const dial = s.net.dialProtocolByPeerId.bind(s.net);
-				s.net.dialProtocolByPeerId = async (peerID: string): Promise<never> => {
-					if (peerID === 'peer-full') await settle(30);
-					return dial(peerID);
-				};
+				for (const peerID of [...fast, 'peer-full']) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
 				await dl.enable();
 				await settle(80);
 				expect(fast.every(peerID => peerManager(dl!).has(peerID))).toBe(true);
@@ -116,6 +110,41 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 				expect(peerManager(dl).has('peer-full')).toBe(true);
 			});
 		}
+
+		it('dials on resume no more peers than there are places, those the pause cut off first', async () => {
+			useNetworkSettings(() => network(3));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			for (let i = 0; i < 20; i++) await have(dl, `peer-announced-${i}`);
+			for (const peerID of ['peer-a', 'peer-b']) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
+			await dl.enable();
+			await settle(50);
+			expect(s.net.dials.map(({ kind, target }) => (kind === 'id' ? target : kind))).toEqual(['peer-a', 'peer-b', 'addrs']);
+			expect(s.net.aborted).toBe(0);
+			remove(dl, 'peer-a');
+			await settle(20);
+			expect(s.net.dials.length).toBe(4);
+		});
+
+		it('goes on to the next peers when the dials of a resume fail', async () => {
+			useNetworkSettings(() => network(2));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			for (const peerID of ['gone-1', 'gone-2', 'gone-3', 'peer-a', 'peer-b']) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
+			const dial = s.net.dialProtocolByPeerId.bind(s.net);
+			s.net.dialProtocolByPeerId = async (peerID: string): Promise<never> => {
+				if (peerID.startsWith('gone')) throw new Error('dial failed');
+				return dial(peerID);
+			};
+			await dl.enable();
+			await settle(50);
+			expect(peerManager(dl).has('peer-a')).toBe(true);
+			expect(peerManager(dl).has('peer-b')).toBe(true);
+		});
 
 		it('offers the free place to the next peer when the dial of the first one fails', async () => {
 			useNetworkSettings(() => network(1));

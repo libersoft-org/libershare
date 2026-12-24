@@ -86,7 +86,7 @@ export class Downloader {
 	private state: State = 'added';
 	private workMutex = new Mutex();
 	private missingChunks: MissingChunk[] = [];
-	private readonly peerManager = new PeerManager(() => this.offerFreePlace());
+	private readonly peerManager = new PeerManager(() => this.offerFreePlaces());
 	// File allocation (zero-fill + directory layout). Stateless — only config is downloadDir;
 	// it's assigned in the constructor once downloadDir is known.
 	private fileAllocator: FileAllocator;
@@ -153,6 +153,8 @@ export class Downloader {
 	private readonly pausedPeers = new Set<NodeID>();
 	/** Peers that found every place of this download taken. The next one to come free is offered to them. */
 	private readonly turnedAway = new Set<NodeID>();
+	/** Peers being dialed for a free place since the last pause. Each holds its place until the dial ends. */
+	private offered = new Set<NodeID>();
 	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
 	private pauses = 0;
 	/** The last run threw. Read by a resume that waits for the run to end: a failed download is not started again. */
@@ -389,6 +391,7 @@ export class Downloader {
 		for (const [peerID] of this.peerManager.snapshot()) this.pausedPeers.add(peerID);
 		for (const peerID of [...this.reconnectTimers.values(), ...this.reconnecting.keys(), ...this.turnedAway]) this.pausedPeers.add(peerID);
 		this.turnedAway.clear();
+		this.offered = new Set();
 		this.pauses++;
 		this.disabled = true;
 		this.clearRetryTimer();
@@ -431,13 +434,12 @@ export class Downloader {
 				// After another pause its own resume does this.
 				if (this.wantsNoPeers() || this.pauses !== pauses || this.runFailed) return;
 				// Whoever announced the data is worth a dial too: one being dialed at the pause is in neither list.
-				for (const peerID of new Set([...this.pausedPeers, ...this.seederHave.keys()])) {
-					this.reconnectPeer(peerID)
-						.catch(e => trace(`[DL] resume reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`))
-						.finally(() => {
-							if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) this.pausedPeers.delete(peerID);
-						});
-				}
+				// Those of the pause come first; the ones there is no place for wait until one is free.
+				const waiting = [...this.pausedPeers, ...this.seederHave.keys(), ...this.turnedAway];
+				this.pausedPeers.clear();
+				this.turnedAway.clear();
+				for (const peerID of waiting) this.turnedAway.add(peerID);
+				this.offerFreePlaces();
 				// The interrupted run ended without a retry, and every start made while it held the mutex was skipped.
 				this.doWork().catch(e => {
 					if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
@@ -1152,7 +1154,7 @@ export class Downloader {
 		this.reconnectAttempts.delete(peerID);
 	}
 
-	/** Give the peer a place in this download. One refused only because all are taken is remembered for {@link offerFreePlace}. */
+	/** Give the peer a place in this download. One refused only because all are taken is remembered for {@link offerFreePlaces}. */
 	private addPeer(peerID: NodeID, client: LISHClient, connectionType: ConnectionType, havePercent?: number): boolean {
 		if (this.peerManager.tryAdd(peerID, client, connectionType, havePercent)) return true;
 		if (!this.peerManager.has(peerID)) this.turnedAway.add(peerID);
@@ -1160,21 +1162,24 @@ export class Downloader {
 	}
 
 	/**
-	 * Dial one of the peers turned away, now that a place is free. A peer without any missing chunk
+	 * Dial as many of the peers turned away as there are free places. A peer without any missing chunk
 	 * can take the last place first; once it is dropped, the next HAVE of a full seeder is up to a
 	 * minute away. A dial that brings nobody passes the place on to the next one.
 	 */
-	private offerFreePlace(): void {
-		if (this.wantsNoPeers() || !this.peerManager.hasCapacity()) return;
+	private offerFreePlaces(): void {
+		if (this.wantsNoPeers()) return;
+		const { offered } = this;
 		for (const peerID of this.turnedAway) {
+			if (offered.size >= this.peerManager.freePlaces()) return;
 			this.turnedAway.delete(peerID);
 			if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) continue;
+			offered.add(peerID);
 			this.reconnectPeer(peerID)
 				.catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`))
 				.finally(() => {
-					if (!this.peerManager.has(peerID)) this.offerFreePlace();
+					offered.delete(peerID);
+					this.offerFreePlaces();
 				});
-			return;
 		}
 	}
 
