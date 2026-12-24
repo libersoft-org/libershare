@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
@@ -8,6 +8,7 @@ import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { ErrorCodes, isDerivedLISHID, validateLISHStructure, type ILISH } from '@shared';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
@@ -96,6 +97,40 @@ for (const when of ['once the data is hashed', 'once its file is written'] as co
 		}
 		expect(dataServer.list()).toEqual([]);
 		expect(existsSync(lishFile)).toBe(false);
+	});
+}
+
+for (const replaced of [false, true]) {
+	it(`stores nothing when it is stopped during the last look at the data${replaced ? ', and leaves the file another creation wrote' : ''}`, async () => {
+		const source = await tempDir('lish-stopped-late-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-late-out-'), 'out.lish');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const prepare = SafeDataset.prototype.prepare;
+		const looking = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+			await prepare.apply(this, args);
+			if (replaced) await handler.create({ dataPath: source, chunkSize: 1024, lishFile, name: 'other' }, {});
+			await handler.stopCreate(undefined, client);
+		});
+		try {
+			const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+				() => 'created',
+				error => error.code
+			);
+			expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		} finally {
+			looking.mockRestore();
+		}
+		expect(dataServer.list()).toEqual([]);
+		expect(existsSync(lishFile)).toBe(replaced);
+		if (replaced) expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
 	});
 }
 
