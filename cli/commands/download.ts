@@ -504,15 +504,16 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			if (name === 'resume' && lish.diskFault && lish.diskFault !== 'missing' && !overwrite && !(await runningDownloads(api)).has(lish.id)) throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}`);
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
-			const ask = (verify: boolean): Promise<{ success: boolean; waitsForNetwork?: true }> => api.call(method, { lishID: lish.id, ...(verify ? { verify: true } : {}) });
-			let response = await ask(overwrite);
+			const ask = (how: { verify?: true; unlessPaused?: true }): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> => api.call(method, { lishID: lish.id, ...how });
+			let response = await ask(overwrite ? { verify: true } : {});
 			if (name === 'resume') {
 				const offline = !(await api.lishnets.infoAll()).some(network => network.enabled);
 				// Only the end of the verification tells whether anything has to be downloaded, which nothing does without a network.
 				let strands = offline || response?.waitsForNetwork === true;
 				// One refused because of the verification of another resume is asked for again.
 				if (strands && (await verified(api, lish.id)) && !overwrite) {
-					response = await ask(false);
+					response = await ask({ unlessPaused: true });
+					if (response?.paused) throw new Error(`The download of ${lish.id} was paused while its data were verified`);
 					strands = offline || response?.waitsForNetwork === true;
 				}
 				const running = (await runningDownloads(api)).has(lish.id);

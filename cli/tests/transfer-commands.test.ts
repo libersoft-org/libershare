@@ -1366,6 +1366,18 @@ for (const whole of [false, true]) {
 	});
 }
 
+it('leaves a download paused that was paused while the resume waited for the end of a verification', async () => {
+	let listed = 0;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [], verifying: ++listed < 4 ? ARCHIVE.id : null }),
+		'transfer.enableDownload': ({ unlessPaused }: Record<string, unknown>) => (unlessPaused ? { success: false, paused: true } : { success: false, waitsForNetwork: true }),
+	});
+	const resumed = await server.run('download', 'resume', ARCHIVE.id);
+	expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([{ lishID: ARCHIVE.id }, { lishID: ARCHIVE.id, unlessPaused: true }]);
+	expect(resumed.err).toContain('was paused while its data were verified');
+	expect(resumed.code).toBe(1);
+});
+
 it('looks at the disk once when a download is turned on whose data are all here', async () => {
 	let whole = false;
 	let looks = 0;
