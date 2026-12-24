@@ -890,6 +890,7 @@
 		"installError": "The update failed. Check your connection, available disk space and installation permissions.",
 		"cancelFailed": "The download can no longer be cancelled.",
 		"openFailed": "Could not open the release page.",
+		"releaseAddress": "If the release page did not open, its address is",
 		"recovery": "Could not confirm that both the app and server started on version {version}. Restart the app or repair it using the installer on the release page.",
 		"retry": "Restart app",
 		"continue": "Continue"

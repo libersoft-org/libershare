@@ -219,21 +219,21 @@ export async function checkNow(): Promise<void> {
 	}
 }
 
-/** Address of a release page that did not open. The update dialog shows it, because notifications need a server. */
-export const unopenedRelease = writable<string | null>(null);
+/** Address of the release page the user asked for. The update dialog always shows it, because Windows
+ * reports success even when no program opens the page. */
+export const releaseAddress = writable<string | null>(null);
 
 /** Open the page of the offered release in the system browser. */
 export function openRelease(): void {
 	const update = get(desktopUpdate);
 	const version = nativeBackend ? ((update?.recovery === 'failed' ? update.expectedVersion : null) ?? update?.latestVersion) : get(webUpdate)?.latestVersion;
 	const url = productGithub + '/releases/tag/v' + version;
-	unopenedRelease.set(null);
 	if (nativeBackend) {
+		releaseAddress.set(get(updateDialog) ? url : null);
 		void bridge()
 			.core.invoke('app_update_open')
 			.catch(() => {
-				if (get(updateDialog)) unopenedRelease.set(url);
-				else addNotification(tt('updates.openFailed') + ' ' + url, 'error');
+				if (!get(updateDialog)) addNotification(tt('updates.openFailed') + ' ' + url, 'error');
 			});
 	} else if (isReleaseVersion(version)) openExternalURL(url);
 }

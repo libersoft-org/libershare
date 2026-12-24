@@ -890,6 +890,7 @@
 		"installError": "Aktualizace se nezdařila. Zkontrolujte připojení, volné místo a oprávnění k instalaci.",
 		"cancelFailed": "Stahování už nelze zrušit.",
 		"openFailed": "Stránku vydání se nepodařilo otevřít.",
+		"releaseAddress": "Pokud se stránka vydání neotevřela, najdete ji na adrese",
 		"recovery": "Spuštění aplikace a serveru ve verzi {version} se nepodařilo potvrdit. Zkuste aplikaci znovu spustit nebo ji opravte pomocí instalačního balíčku na stránce vydání.",
 		"retry": "Spustit znovu",
 		"continue": "Pokračovat"

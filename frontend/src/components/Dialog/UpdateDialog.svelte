@@ -9,7 +9,7 @@
 	import { formatSize } from '../../scripts/utils.ts';
 	import { connected } from '../../scripts/ws-client.ts';
 	import { productName, productVersion } from '@shared';
-	import { desktopUpdate, dismissUpdate, installUpdate, installing, matchedBackend, recoverUpdate, updateDialog, openRelease, unopenedRelease, checkingError } from '../../scripts/updates.ts';
+	import { desktopUpdate, dismissUpdate, installUpdate, installing, matchedBackend, recoverUpdate, updateDialog, openRelease, releaseAddress, checkingError } from '../../scripts/updates.ts';
 	import Dialog from './Dialog.svelte';
 	import Button from '../Buttons/Button.svelte';
 	import ButtonBar from '../Buttons/ButtonBar.svelte';
@@ -29,7 +29,7 @@
 	let shown = $derived([$updateDialog, $desktopUpdate?.error, $matchedBackend && $connected].join());
 	$effect.pre(() => {
 		void shown;
-		unopenedRelease.set(null);
+		releaseAddress.set(null);
 		answerable = performance.now() + SETTLE_MS;
 	});
 	let overlay: HTMLElement | undefined = $state();
@@ -149,7 +149,7 @@
 						{#if update.manualStart}<div>{$t('updates.manualStart')}</div>{/if}
 						{#if busy}<strong>{$t('updates.transfers')}</strong>{/if}
 					{/if}
-					{#if $unopenedRelease}<div class="address">{$t('updates.openFailed')} {$unopenedRelease}</div>{/if}
+					{#if $releaseAddress}<div class="address">{$t('updates.releaseAddress')} {$releaseAddress}</div>{/if}
 				</div>
 				{#if $updateDialog === 'recovery'}
 					<ButtonBar justify="center">

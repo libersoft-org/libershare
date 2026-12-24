@@ -69,7 +69,6 @@
 								assert(args.offerId === offer.offerId, 'install uses the native offer ID');
 								return { ...offer, state: 'downloading', received: 123, total: 1024, revision: 3 };
 							}
-							if (cmd === 'app_update_open') throw 'UPDATE_UNAVAILABLE';
 							if (cmd === 'app_update_cancel') return { ...offer, revision: 4, offerId: 'approved-again' };
 							if (cmd === 'app_update_continue') return { ...initial, revision: get(updates.desktopUpdate).revision + 0.5 };
 							if (cmd === 'app_update_confirm' && late) return { ...initial, revision: 12, recovery: 'success' };
@@ -349,7 +348,7 @@
 				await pause();
 				button('updates.release').click();
 				await settle();
-				assert(target.querySelector('[role=dialog]').innerText.includes(productGithub + '/releases/tag/v' + latestVersion), 'the address is shown when no browser opens');
+				assert(target.querySelector('[role=dialog]').innerText.includes(productGithub + '/releases/tag/v' + latestVersion), 'the address is shown even when the system reports that the page opened');
 				connected.set(true);
 				await settle();
 				let confirmed = 0;
