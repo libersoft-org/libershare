@@ -384,8 +384,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					() => false,
 					() => true
 				);
-				refuseStopped();
-				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm);
+				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm, refuseStopped);
 				return isNew ? await fileVersion(lishFilePath) : undefined;
 			});
 			resultLISHFile = lishFilePath;
@@ -394,13 +393,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				lishFiles.runExclusive(async () => {
 					if (written !== undefined && (await fileVersion(lishFilePath)) === written) await rm(lishFilePath, { force: true });
 				});
+			if (ac.signal.aborted) {
+				await takeFileBack();
+				refuseStopped();
+			}
 		}
 		// 3. Save to data-server if requested (required for both sharing and downloading)
 		if (addToSharing || addToDownloading) {
-			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
+			// Stored whole: a path typed as relative would name another place once the backend starts elsewhere.
+			lish.directory = resolve(dataPathStat.isFile() ? dirname(dataPath) : dataPath);
 			const stored = lish;
 			try {
-				await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal }));
+				await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: stored.directory! }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal }));
 			} catch (error) {
 				if (error instanceof CodedError && error.code === ErrorCodes.LISH_CREATE_CANCELLED) await takeFileBack();
 				throw error;
