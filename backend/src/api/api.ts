@@ -16,6 +16,7 @@ import { assertUsableToken, requestHasToken } from './access-policy.ts';
 import { drainForShutdown, type ShutdownDeps } from './shutdown.ts';
 import { initUploadHandlers } from './upload.ts';
 import { initLISHsHandlers } from './lishs.ts';
+import { listWithDiskChecked, withDiskChecked } from '../lish/disk-check.ts';
 import { initTransferHandlers } from './transfer.ts';
 import { initEventsHandlers } from './events.ts';
 import { initSystemHandlers, restrictNetworkCapabilities } from './system.ts';
@@ -493,8 +494,11 @@ export class APIServer {
 			'search.startSearch': _search.startSearch,
 			'search.cancelSearch': _search.cancelSearch,
 			// LISHs
-			'lishs.list': _lishs.list,
-			'lishs.get': _lishs.get,
+			'lishs.list': p => (p?.checkDisk === true || Array.isArray(p?.checkDisk) ? listWithDiskChecked(this.dataServer, _lishs.list(p), p.checkDisk === true ? undefined : p.checkDisk) : _lishs.list(p)),
+			'lishs.get': async p => {
+				const detail = _lishs.get(p);
+				return detail && p.checkDisk === true ? withDiskChecked(this.dataServer, detail) : detail;
+			},
 			'lishs.exportToFile': _lishs.exportToFile,
 			'lishs.exportAllToFile': _lishs.exportAllToFile,
 			'lishs.backup': _lishs.backup,

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import type { LISHid } from '@shared';
-import { addLISH, deleteLISH, lishExists, getLISH, getLISHMeta, getLISHDetail, listLISHSummaries, listAllStoredLISHs, isChunkDownloaded, markChunkDownloaded, isComplete, getHaveChunks, getMissingChunks, findChunkLocation, getVerificationProgress, getFileVerificationProgress, setUploadEnabled, setDownloadEnabled, getUploadEnabledLishs, getDownloadEnabledLishs, getFilesForVerification, markChunkVerified, markChunkFailed, markAllFileChunksFailed, resetVerification, isVerified } from '../../../src/db/lishs.ts';
+import { addLISH, deleteLISH, lishExists, getLISH, getLISHMeta, getLISHDetail, listLISHSummaries, listAllStoredLISHs, isChunkDownloaded, markChunkDownloaded, isComplete, getHaveChunks, getMissingChunks, findChunkLocation, getVerificationProgress, getFileVerificationProgress, setUploadEnabled, setDownloadEnabled, getUploadEnabledLishs, getDownloadEnabledLishs, getFilesForVerification, markChunkVerified, markChunkFailed, markAllFileChunksFailed, resetVerification, isVerified, updateLISHFinalDirectory } from '../../../src/db/lishs.ts';
 import { TEST_LISH_ID, TEST_LISH_ID_2, TEST_CHUNK_IDS, createTestLISH, createTestDB, populateTestDB } from '../helpers/fixtures.ts';
 
 // ---------------------------------------------------------------------------
@@ -551,6 +551,13 @@ describe('getFilesForVerification', () => {
 describe('listLISHSummaries', () => {
 	it('returns empty array with no LISHs', () => {
 		expect(listLISHSummaries(db)).toEqual([]);
+	});
+
+	it('names the place of the data only while they still have to be moved there', () => {
+		addLISH(db, { ...createTestLISH({ id: TEST_LISH_ID }), finalDirectory: '/data/finished/Test' });
+		expect(listLISHSummaries(db)[0]?.finalDirectory).toBe('/data/finished/Test');
+		updateLISHFinalDirectory(db, TEST_LISH_ID, null);
+		expect(listLISHSummaries(db)[0]).not.toHaveProperty('finalDirectory');
 	});
 
 	it('returns one summary after insert', () => {

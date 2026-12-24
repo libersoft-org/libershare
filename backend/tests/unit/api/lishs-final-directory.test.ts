@@ -141,6 +141,17 @@ describe('lishs.importFromJSON', () => {
 	});
 });
 
+describe('lishs.get', () => {
+	it('tells where the data of a download are to be moved, and nothing once they are there', () => {
+		const lish = { ...downloadingLISH(), id: 'detail-final' };
+		dataServer.add(lish);
+		expect(dataServer.getDetail(lish.id)?.finalDirectory).toBe(lish.finalDirectory);
+		dataServer.updateFinalDirectory(lish.id, null);
+		expect(dataServer.getDetail(lish.id)?.finalDirectory).toBeUndefined();
+		dataServer.delete(lish.id);
+	});
+});
+
 describe('lishs export handlers', () => {
 	it('writes no local path into a single-LISH export', async () => {
 		dataServer.add(downloadingLISH());

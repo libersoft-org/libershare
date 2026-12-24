@@ -2,6 +2,9 @@ import { type Database } from 'bun:sqlite';
 import { openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
 import { conservativeDatasetRoot } from './dataset-root.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
+import { findDiskFault } from './disk-check.ts';
+import type { DiskFault } from '@shared';
+import { getLISHEntries } from '../db/lishs.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
@@ -91,6 +94,14 @@ export class DataServer {
 
 	getDetail(lishID: LISHid): ILISHDetail | null {
 		return getLISHDetail(this.db, lishID);
+	}
+
+	/** What the disk has other than a LISH lists, see {@link findDiskFault}. */
+	async findDiskFault(lishID: LISHid): Promise<DiskFault | undefined> {
+		const entries = getLISHEntries(this.db, lishID);
+		const fault = entries && (await findDiskFault(entries));
+		// Data that were moved meanwhile are no longer where they were looked for.
+		return fault && getLISHMeta(this.db, lishID)?.directory === entries.directory ? fault : undefined;
 	}
 
 	/**

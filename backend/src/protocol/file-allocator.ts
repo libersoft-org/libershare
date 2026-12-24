@@ -1,8 +1,10 @@
+import { resolve } from 'node:path';
 import { type IStoredLISH } from '@shared';
 import { trace } from '../logger.ts';
 import { openDataset, datasetPath, validateDatasetNamespace, type DatasetRoot, type SafeDataset } from '../lish/safe-dataset-files.ts';
 import { checkDatasetSpace } from '../lish/dataset-space.ts';
 import { datasetCopyBytes } from '../lish/dataset-transfer.ts';
+import { filesBeingAllocated } from '../lish/files-being-allocated.ts';
 
 /**
  * Progress event emitted while zero-filling files.
@@ -196,6 +198,8 @@ export class FileAllocator {
 				const file = lish.files?.[fi];
 				if (!file) continue;
 				const fd = await dataset.openFile(file.path, 'write');
+				const path = resolve(this.downloadDir, file.path);
+				let unfinished = false;
 				try {
 					if (signal?.aborted) return { created, skipped };
 					if (present.has(file.path) && (await fd.stat()).size === file.size) {
@@ -204,6 +208,8 @@ export class FileAllocator {
 						continue;
 					}
 					if (signal?.aborted) return { created, skipped };
+					filesBeingAllocated.add(path);
+					unfinished = true;
 					await fd.truncate(0);
 					let remaining = file.size;
 					let fileBytesWritten = 0;
@@ -230,7 +236,11 @@ export class FileAllocator {
 							}
 						}
 					}
+					unfinished = false;
 				} finally {
+					// A shorter file with content is taken for one the user has changed.
+					if (unfinished) await fd.truncate(0).catch(error => console.warn(`[FA] ${file.path} stays shorter than listed:`, error));
+					filesBeingAllocated.delete(path);
 					await fd.close();
 				}
 				created++;
