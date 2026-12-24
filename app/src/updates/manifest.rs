@@ -91,9 +91,15 @@ impl Target {
 				tempfile::NamedTempFile::new_in(temp).map_err(|_| Failure::Storage)?;
 				space(temp, times(if self.kind == "nsis" { 5 } else { 2 }))
 			}
-			"deb" | "rpm" => [Some(temp), cache].into_iter().flatten()
-				.any(|dir| tempfile::NamedTempFile::new_in(dir).is_ok() && space(dir, size).is_ok())
-				.then_some(()).ok_or(Failure::Storage),
+			"deb" | "rpm" => {
+				// The administrator's copy, see INSTALL_COPY.
+				if cfg!(target_os = "linux") {
+					space(Path::new("/var/tmp"), size)?;
+				}
+				[Some(temp), cache].into_iter().flatten()
+					.any(|dir| tempfile::NamedTempFile::new_in(dir).is_ok() && space(dir, size).is_ok())
+					.then_some(()).ok_or(Failure::Storage)
+			}
 			_ => Ok(()),
 		}
 	}
@@ -269,6 +275,20 @@ impl Verified {
 	}
 }
 
+/// Any program of the user can replace the package while it waits for the password. The administrator
+/// therefore copies it, compares the copy with the verified bytes and installs only that copy.
+/// Arguments: package, its SHA-256, file name of the copy, command.
+#[cfg(target_os = "linux")]
+const INSTALL_COPY: &str = r#"set -eu
+package=$1 sum=$2 name=$3
+shift 3
+dir=$(mktemp -d /var/tmp/update-XXXXXX)
+trap 'rm -f "$dir/$name"; rmdir "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+cp "$package" "$dir/$name"
+echo "$sum  $dir/$name" | sha256sum -c --quiet - >&2
+"$@" "$dir/$name""#;
+
 /// Installs DEB and RPM packages in place of the updater plugin. After a refused permission the plugin asks
 /// for a password by itself and then runs sudo, and it does not pass on what went wrong.
 #[cfg(target_os = "linux")]
@@ -298,16 +318,20 @@ impl PackageManager {
 				Ok((folder, package))
 			});
 			match stored {
-				Ok((_folder, package)) => return self.run(pkexec, &package),
+				Ok((_folder, package)) => return self.run(pkexec, &package, bytes),
 				Err(error) => failure = error.to_string(),
 			}
 		}
 		Err(failure)
 	}
 
-	fn run(&self, pkexec: &Path, package: &Path) -> Result<(), String> {
+	fn run(&self, pkexec: &Path, package: &Path, bytes: &[u8]) -> Result<(), String> {
+		use sha2::Digest;
+
+		let sum: String = sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
 		// Without its own agent, pkexec cannot wait for a password in a terminal the user does not watch.
-		let output = std::process::Command::new(pkexec).arg("--disable-internal-agent").args(self.command).arg(package)
+		let output = std::process::Command::new(pkexec).arg("--disable-internal-agent")
+			.args(["/bin/sh", "-c", INSTALL_COPY, "sh"]).arg(package).args([&sum, self.filename]).args(self.command)
 			.stdin(std::process::Stdio::null()).output().map_err(|error| format!("pkexec: {error}"))?;
 		if output.status.success() {
 			return Ok(());
@@ -685,6 +709,7 @@ mod tests {
 		let tmp = tempfile::tempdir().unwrap();
 		let pkexec = tmp.path().join("pkexec");
 		let log = tmp.path().join("log");
+		let digest = "277089d91c0bdf4f2e6862ba7e4a07605119431f5d13f726dd352b06f1b206a9";
 		assert!(PackageManager::of("LiberShare_1.10.0_linux_x86_64.AppImage").is_none());
 		for (name, command) in [("libershare_1.10.0_amd64.deb", "/usr/bin/dpkg -i"), ("libershare-1.10.0-1.x86_64.rpm", "/usr/bin/rpm -U --nosignature")] {
 			let manager = PackageManager::of(name).unwrap();
@@ -693,7 +718,7 @@ mod tests {
 				("echo progress; echo 'Request dismissed' >&2; exit 126", Err("Request dismissed".to_owned())),
 				("exit 1", Err("exit status: 1".to_owned())),
 			] {
-				let script = format!("#!/bin/sh\nline=\nwhile [ $# -gt 1 ]; do line=\"$line$1 \"; shift; done\necho \"$line$(cat \"$1\")\" >>'{}'\n{end}\n", log.display());
+				let script = format!("#!/bin/sh\necho \"$1 $2 $3 $(cat \"$6\")\" >>'{}'\nshift 6\necho \"$*\" >>'{}'\n{end}\n", log.display(), log.display());
 				std::fs::write(&pkexec, script).unwrap();
 				std::fs::set_permissions(&pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
 				// The first folder cannot take the package.
@@ -701,13 +726,44 @@ mod tests {
 				let result = manager.install(b"bytes", &pkexec, [missing.as_path(), tmp.path()].into_iter());
 				assert_eq!(result, expected);
 				let calls = std::fs::read_to_string(&log).unwrap();
-				assert_eq!(calls, format!("--disable-internal-agent {command} bytes\n"));
+				assert_eq!(calls, format!("--disable-internal-agent /bin/sh -c bytes\n{digest} {} {command}\n", manager.filename));
 				std::fs::remove_file(&log).unwrap();
 			}
 			assert!(manager.install(b"bytes", &tmp.path().join("none"), [tmp.path()].into_iter()).unwrap_err().starts_with("pkexec: "));
 			assert!(manager.install(b"bytes", &pkexec, [tmp.path().join("missing").as_path()].into_iter()).is_err());
 		}
 		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1, "no package stays behind");
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_package_replaced_during_the_password_prompt_is_not_installed() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let tmp = tempfile::tempdir().unwrap();
+		let pkexec = tmp.path().join("pkexec");
+		let log = tmp.path().join("log");
+		// Stands in for the package manager: records what it got and where the file was.
+		let tool = tmp.path().join("tool");
+		std::fs::write(&tool, format!("cat \"$1\" >'{0}'; echo \" $1\" >>'{0}'; exit 3\n", log.display())).unwrap();
+		let command: &'static [&'static str] = vec!["/bin/sh", &*tool.to_str().unwrap().to_owned().leak()].leak();
+		let manager = PackageManager { command, filename: "package.deb" };
+		for (swap, installed) in [("", true), ("echo other >\"$6\"", false)] {
+			std::fs::write(&pkexec, format!("#!/bin/sh\n{swap}\nshift\nexec \"$@\"\n")).unwrap();
+			std::fs::set_permissions(&pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
+			let error = manager.install(b"bytes", &pkexec, [tmp.path()].into_iter()).unwrap_err();
+			if installed {
+				assert_eq!(error, "exit status: 3", "the result of the package manager is passed on");
+				let got = std::fs::read_to_string(&log).unwrap();
+				let copy = got.trim().strip_prefix("bytes ").unwrap();
+				assert!(copy.starts_with("/var/tmp/update-") && copy.ends_with("/package.deb"), "{copy}");
+				assert!(!Path::new(copy).parent().unwrap().exists(), "no copy stays behind");
+				std::fs::remove_file(&log).unwrap();
+			} else {
+				assert!(error.contains("FAILED"), "{error}");
+				assert!(!log.exists());
+			}
+		}
 	}
 
 	#[test]

@@ -31,6 +31,9 @@ tokio = { version = "1", features = ["time", "sync"] }
 [dev-dependencies]
 tauri = { version = "=2.12.5", features = ["test"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2 = "0.10"
+
 # macOS withholds every Wi-Fi network name from a process that has not been
 # granted Location Services access, so the network settings screen needs the app
 # to ask for it. Both crates already arrive with tauri on this platform.
