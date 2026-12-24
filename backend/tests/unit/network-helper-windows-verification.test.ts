@@ -6,13 +6,7 @@ for (const scenario of ['timeout', 'abort', 'already-aborted', 'default-limit', 
 		const script = String.raw`
 			import { mock } from 'bun:test';
 			import { getEventListeners } from 'node:events';
-			const os = await import('node:os');
-			// Bun reports os.uptime() on Linux in whole seconds, rounded up, so the 0.2 s launcher
-			// deadline could pass between the two reads. The test and the launcher share one finer clock.
-			const startUptime = os.uptime();
-			const startedAt = performance.now();
-			const uptime = () => startUptime + (performance.now() - startedAt) / 1000;
-			mock.module('node:os', () => ({ ...os, uptime }));
+			import { uptime } from 'node:os';
 			const fs = await import('node:fs');
 			const createReadStream = fs.createReadStream;
 			const promises = await import('node:fs/promises');
