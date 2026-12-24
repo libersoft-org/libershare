@@ -118,7 +118,7 @@ describe('overwrite import that downloads', () => {
 		for (const directory of ['one', 'two']) await mkdir(join(base, 'order', directory), { recursive: true });
 		for (const path of ['a.bin', 'b.bin']) await writeFile(join(base, 'order', path), PAYLOAD);
 		await handlers.importManifest(lish, base, share);
-		const again = await handlers.importManifest({ ...lish, files: lish.files.toReversed(), directories: lish.directories.toReversed() }, base, { ...download, overwrite: true });
+		const again = await handlers.importManifest({ ...lish, files: [...lish.files].reverse(), directories: [...lish.directories].reverse() }, base, { ...download, overwrite: true });
 		expect(again.directory).toBe(join(base, 'order'));
 		await until(() => !isBusy('order'));
 	});
