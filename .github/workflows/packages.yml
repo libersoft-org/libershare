@@ -134,6 +134,7 @@ jobs:
         run: |
           sudo env LISH_UPDATE_MODE="$LISH_UPDATE_MODE" sh app/build.sh --os linux --target "$ARCH" --format deb rpm pacman appimage zip
           test -r app/build/release/bundle
+          sudo docker run --rm --init -e LISH_UPDATE_MODE="$LISH_UPDATE_MODE" -v "$PWD:/workspace" -w /workspace/app libershare-builder cargo test --locked --lib
       - name: Check Windows tools
         if: runner.os == 'Windows'
         run: |
