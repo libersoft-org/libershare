@@ -308,7 +308,9 @@ pub fn app_update_configure(app: AppHandle, window: WebviewWindow, enabled: bool
 		let handle = app.clone();
 		inner.timer = Some(tauri::async_runtime::spawn(async move {
 			loop {
-				let _ = check(&handle, false).await;
+				// In a task of its own, because stopping the timer in the middle would leave the check marked as running.
+				let app = handle.clone();
+				let _ = tauri::async_runtime::spawn(async move { check(&app, false).await }).await;
 				tokio::time::sleep(MANUAL_LIMIT).await;
 			}
 		}));
@@ -563,14 +565,7 @@ fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified)
 			}
 		},
 	);
-	if let Err(error) = outcome {
-		let mut inner = updates.inner.lock().unwrap();
-		inner.status.recovery = Some("failed");
-		inner.status.error = Some(error);
-		inner.status.install_failed = true;
-		inner.status.state = "error";
-		Updates::publish(app, &mut inner);
-	}
+	// The next start tells the user when the update did not happen.
 	if lifecycle.relaunch() {
 		app.exit(i32::from(outcome.is_err()));
 	}
