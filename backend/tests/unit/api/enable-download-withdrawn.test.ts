@@ -45,6 +45,8 @@ describe('enableDownload — withdrawn while starting', () => {
 			// thing between entry and registration is the downloader init below.
 			get: (): any => ({ id: LISH_ID, name: 'x', directory: null, files: [] }),
 			getDatasetRoot: (): null => null,
+			getDataPath: (): undefined => undefined,
+			getTransferStats: (): { downloadedBytes: number; uploadedBytes: number } => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 			getAllChunkCount: (): number => 4,
 			isCompleteLISH: (): boolean => false,
 			getMissingChunks: (): string[] => {
@@ -72,6 +74,8 @@ describe('enableDownload — withdrawn while starting', () => {
 			setError: (): void => {},
 			get: (): any => ({ id: LISH_ID, name: 'x', directory: null, files: [] }),
 			getDatasetRoot: (): null => null,
+			getDataPath: (): undefined => undefined,
+			getTransferStats: (): { downloadedBytes: number; uploadedBytes: number } => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 			getAllChunkCount: (): number => 4,
 			isCompleteLISH: (): boolean => false,
 			getMissingChunks: (): string[] => ['chunk-0'],

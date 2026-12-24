@@ -108,6 +108,7 @@ function makeDataServer(duringInit: () => void = () => {}, directory: string | n
 		// a switch-off has to be able to land inside.
 		get: (): any => ({ id: LISH_ID, name: 'x', directory, files: [] }),
 		getDatasetRoot: (): null => null,
+		getDataPath: (): string | undefined => directory ?? undefined,
 		getAllChunkCount: (): number => 4,
 		isCompleteLISH: (): boolean => false,
 		getMissingChunks: (): string[] => {
@@ -143,6 +144,7 @@ function makeCompleteDataServer(duringCheck: () => void): DataServer & { forget(
 		// test is the one that answers "complete", not the one that re-verifies bytes.
 		get: (): any => (present ? { id: LISH_ID, name: 'x', directory: tmpdir(), files: [] } : null),
 		getDatasetRoot: () => ({ kind: 'explicit', path: tmpdir() }),
+		getDataPath: (): string => tmpdir(),
 		getAllChunkCount: (): number => 4,
 		isCompleteLISH: (): boolean => true,
 		getMissingChunks: (): string[] => {
