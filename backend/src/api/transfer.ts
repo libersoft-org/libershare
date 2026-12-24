@@ -42,7 +42,8 @@ interface TransferHandlers {
 	download: (p: { networkID: string; lishPath: string; acceptUnverified?: boolean }, client: any) => Promise<DownloadResponse>;
 	disableDownload: (p: { lishID: string }) => { success: boolean };
 	/** `verify`: check the data on the disk first, so that chunks of files changed since are downloaded again. */
-	enableDownload: (p: { lishID: string; verify?: boolean }, client?: any) => Promise<{ success: boolean; waitsForNetwork?: true }>;
+	/** With `unlessPaused` nothing is started when the user has turned the download off last, and the answer says `paused`. */
+	enableDownload: (p: { lishID: string; verify?: boolean; unlessPaused?: boolean }, client?: any) => Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }>;
 	disableUpload: (p: { lishID: string }) => { success: boolean };
 	enableUpload: (p: { lishID: string }) => { success: boolean };
 	getActiveTransfers: () => ActiveTransfer[];
@@ -657,7 +658,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 * `recoveryAttempt` is set only by the error recovery restarting this download: its success
 	 * must not stop recovery, which would supersede the very attempt that is running.
 	 */
-	async function enableDownload(p: { lishID: string; verify?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean): Promise<{ success: boolean; waitsForNetwork?: true }> {
+	async function enableDownload(p: { lishID: string; verify?: boolean; unlessPaused?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean, byUser = manual): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> {
+		if (p.unlessPaused === true && lastManualIntent.get(p.lishID) === false) return { success: false, paused: true };
 		// A verification that failed before its end stays owed; only the user may start the download over it.
 		if (!manual && dataServer.isVerifyPending(p.lishID)) return { success: false };
 		const leave = transferAdmission.tryEnter();
