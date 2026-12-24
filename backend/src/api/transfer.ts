@@ -147,6 +147,10 @@ export function setActiveDownloadersRef(ref: Map<string, any>): void {
 export function setNetworkSuspendedRef(ref: Map<string, Set<string>>): void {
 	_networkSuspended = ref;
 }
+/** The downloads that go on by themselves once a lishnet they belong to is joined. */
+export function getNetworkSuspendedLishs(): string[] {
+	return [...(_networkSuspended?.keys() ?? [])];
+}
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 	_lastManualIntent = ref;
 }
@@ -824,14 +828,15 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 * may be on a disk that is not connected just now, so the start is left to fail and to wait for it.
 	 */
 	async function forgetChangedFiles(lish: IStoredLISH, byUser: boolean, withdrawn: () => boolean): Promise<void> {
-		if (!lish.directory) return;
-		const isGone = await access(lish.directory).then(
+		const directory = dataServer.getDataPath(lish.id);
+		if (!directory) return;
+		const isGone = await access(directory).then(
 			() => false,
 			error => error.code === 'ENOENT'
 		);
 		if (isGone) {
 			if (!byUser) return;
-			const canBeMade = await access(dirname(lish.directory), constants.R_OK | constants.W_OK).then(
+			const canBeMade = await access(dirname(directory), constants.R_OK | constants.W_OK).then(
 				() => true,
 				() => false
 			);
@@ -932,7 +937,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					if (!diskOk) {
 						// Files missing on disk: only their chunks are downloaded again, the other files keep theirs
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, downloading them again`);
-						await forgetResizedFiles(dataServer, lish, withdrawn);
+						await forgetChangedFiles(lish, p.byUser, withdrawn);
 						if (withdrawn()) return { success: false };
 						// Fall through to start download — verify in ENOENT recovery will set accurate per-file state
 					} else if (!(await storedDatasetFoldersPresent(dataServer, lish))) {

@@ -49,6 +49,19 @@ for (const [what, path, content] of [
 	});
 }
 
+it('looks where the data are, also when their directory was typed as relative and the backend runs elsewhere now', async () => {
+	const db = openDatabase(await mkdtemp(join(directory, 'db-')));
+	try {
+		const data = new DataServer(db);
+		data.addDataset({ id: 'typed' as never, created: '2026-01-01T00:00:00Z', chunkSize: 4, checksumAlgo: 'sha256', directory: 'typed-as-relative', files: [{ path: 'data/a.bin', size: 4, checksums: ['a'] }] }, { kind: 'explicit', path: directory });
+		expect(await data.findDiskFault('typed' as never)).toBeUndefined();
+		await rm(join(directory, 'data', 'a.bin'));
+		expect(await data.findDiskFault('typed' as never)).toBe('missing');
+	} finally {
+		db.close();
+	}
+});
+
 it('finds a file in the place of a folder changed, also when only a file in it is listed', async () => {
 	await rm(join(directory, 'data'), { recursive: true });
 	await writeFile(join(directory, 'data'), '');

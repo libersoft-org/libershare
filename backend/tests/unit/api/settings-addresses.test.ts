@@ -36,10 +36,14 @@ for (const [path, value] of [
 for (const [path, value] of [
 	['network.maxUploadSpeed', -5],
 	['network.maxDownloadPeersPerLISH', -1],
+	['network.maxDownloadSpeed', '-1'],
+	['network.maxDownloadSpeed', null],
+	['network.allowRelay', 'false'],
+	['network.mdnsInterval', '999'],
 	['network.mdnsInterval', 0],
 	['network.mdnsInterval', 999],
 ] as const) {
-	it(`does not save ${path} = ${value}, which is no limit or interval`, async () => {
+	it(`does not save ${path} = ${JSON.stringify(value)}, which is no limit, interval or flag`, async () => {
 		const before = settings.get(path);
 		await expect(settings.set(path, value)).rejects.toMatchObject({ code: 'INVALID_INPUT_TYPE' });
 		expect(settings.get(path)).toEqual(before);
@@ -49,7 +53,9 @@ for (const [path, value] of [
 for (const [path, value] of [
 	['network.incomingPort', 65536],
 	['network.maxUploadSpeed', -5],
+	['network.maxUploadSpeed', '-1'],
 	['network.mdnsInterval', 999],
+	['network.mdnsInterval', '999'],
 	['network.chunkWindowBytes', -1],
 	['network.announceAddresses', ['203.0.113.5']],
 ] as const) {

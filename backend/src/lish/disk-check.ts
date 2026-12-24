@@ -13,7 +13,7 @@ const LOOKUPS = 32;
  * the rest. 'changed' wins, because a download writes over what is there; 'unreadable' wins over 'missing',
  * because more may be wrong where nothing can be looked at.
  */
-export async function findDiskFault({ directory, files, directories }: LISHEntries): Promise<DiskFault | undefined> {
+export async function findDiskFault({ directory, files, directories }: LISHEntries & { directory: string }): Promise<DiskFault | undefined> {
 	const wanted: { path: string; size?: number }[] = [...directories.map(({ path }) => ({ path })), ...files];
 	const found = new Set<DiskFault | undefined>();
 	for (let start = 0; start < wanted.length && !found.has('changed'); start += LOOKUPS) {
@@ -49,7 +49,8 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
  * @param withdrawn whether the LISH may have been replaced while the disk was looked at: what was found then says nothing about the new one.
  */
 export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH, withdrawn: () => boolean): Promise<void> {
-	const { directory, files = [] } = lish;
+	const { files = [] } = lish;
+	const directory = dataServer.getDataPath(lish.id);
 	if (!directory) return;
 	const resized: number[] = [];
 	for (let start = 0; start < files.length; start += LOOKUPS) {
