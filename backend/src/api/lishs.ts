@@ -9,7 +9,7 @@ import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
-import { join, dirname, resolve } from 'path';
+import { basename, join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
@@ -495,7 +495,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await destinationBase.close();
 		let root: DatasetRoot = finalRoot;
 		const kept = enableDownloading && existing ? await keptRoot(existing, lish, finalRoot) : undefined;
-		if (kept) root = kept;
+		if (kept) root = kept.root;
 		else if (enableDownloading) {
 			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
 			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
@@ -515,7 +515,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await created.close();
 		}
 		const directory = datasetRootPath(root);
-		const moves = enableDownloading && directory !== datasetRootPath(finalRoot);
+		const moves = enableDownloading && !kept?.inPlace;
 		// Construct local state explicitly; imported root choices never grant authority.
 		const storedLISH: IStoredLISH = {
 			...(lish.version !== undefined ? { version: lish.version } : {}),
@@ -547,12 +547,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * lacks a file with data, and for either directory with a file of another size: the download would
 	 * write such a file anew, over the part of it that is right.
 	 */
-	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
+	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<{ root: DatasetRoot; inPlace: boolean } | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
-		const destination = datasetRootPath(finalRoot);
-		const inPlace = resolve(existing.directory) === destination;
-		if (!inPlace && (!existing.finalDirectory || resolve(existing.finalDirectory) !== destination)) return undefined;
 		const root = storedRoot(existing);
+		const inPlace = await isSamePlace(root, finalRoot);
+		if (!inPlace && (!existing.finalDirectory || !(await isSamePlace(storedRoot(existing, true), finalRoot)))) return undefined;
 		try {
 			const dataset = await openDataset(root);
 			try {
@@ -569,7 +568,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} catch {
 			return undefined;
 		}
-		return root;
+		return { root, inPlace };
+	}
+
+	/** Whether two roots are one place on the disk, whatever case or links their paths are written with. */
+	async function isSamePlace(a: DatasetRoot, b: DatasetRoot): Promise<boolean> {
+		const paths = [datasetRootPath(a), datasetRootPath(b)] as const;
+		if (paths[0] === paths[1]) return true;
+		const [one, other] = await Promise.all(paths.map(path => stat(path, { bigint: true }).catch(() => undefined)));
+		// Some network disks number no entry.
+		if (one && other) return one.ino !== 0n && one.dev === other.dev && one.ino === other.ino;
+		// A destination nothing was moved to yet is known by the directory it will be made in.
+		if (one || other || basename(paths[0]) !== basename(paths[1]) || paths.some(path => dirname(path) === path)) return false;
+		return isSamePlace({ kind: 'explicit', path: dirname(paths[0]) }, { kind: 'explicit', path: dirname(paths[1]) });
 	}
 
 	/** What a manifest says is on the disk, in a form two manifests can be compared by, whatever order they list it in and whether or not they list the folders of their files. */

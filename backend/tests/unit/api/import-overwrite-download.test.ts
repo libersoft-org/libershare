@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, readdirSync } from 'node:fs';
-import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -123,6 +123,45 @@ describe('overwrite import that downloads', () => {
 		expect(again.directory).toBe(join(base, 'order'));
 		await until(() => !isBusy('order'));
 	});
+
+	it('leaves data stored under a relative path alone when the backend runs in another folder', async () => {
+		const [first, second] = [join(base, 'first'), join(base, 'second')];
+		for (const folder of [first, second]) await mkdir(folder);
+		await mkdir(join(first, 'data', 'cwd'), { recursive: true });
+		await writeFile(join(first, 'data', 'cwd', 'a.bin'), PAYLOAD);
+		const cwd = process.cwd();
+		try {
+			process.chdir(first);
+			const lish = manifest('cwd');
+			dataServer.addDataset({ ...lish, directory: join('data', 'cwd') }, { kind: 'explicit', path: join(first, 'data', 'cwd') });
+			process.chdir(second);
+			const again = await handlers.importManifest(lish, 'data', { ...download, overwrite: true });
+			expect(again.directory).toBe(join(temp, 'cwd'));
+			await until(() => !isBusy('cwd'));
+		} finally {
+			process.chdir(cwd);
+		}
+		expect(await readFile(join(first, 'data', 'cwd', 'a.bin'))).toEqual(PAYLOAD);
+		expect(existsSync(join(second, 'data', 'cwd'))).toBe(false);
+	});
+
+	for (const waits of [false, true]) {
+		it(`knows the destination by another path to it${waits ? ' while the data still wait in the temporary directory' : ''}`, async () => {
+			await mkdir(join(base, 'Folder'));
+			// Windows takes another letter case for the same folder; elsewhere a link stands in for it.
+			const other = join(base, process.platform === 'win32' ? 'folder' : 'link');
+			if (process.platform !== 'win32') await symlink(join(base, 'Folder'), other);
+			const place = join(waits ? temp : join(base, 'Folder'), 'again');
+			await mkdir(place);
+			await writeFile(join(place, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...manifest('again'), directory: place, ...(waits ? { finalDirectory: join(base, 'Folder', 'again') } : {}) });
+			const again = await handlers.importManifest(manifest('again'), other, { ...download, overwrite: true });
+			expect(again.directory).toBe(place);
+			await until(() => !isBusy('again') && dataServer.getMissingChunks('again' as never).length === 0 && dataServer.get('again' as never)?.finalDirectory === undefined);
+			expect(await readFile(join(base, 'Folder', 'again', 'a.bin'))).toEqual(PAYLOAD);
+			expect(readdirSync(temp)).toEqual([]);
+		});
+	}
 
 	for (const listed of [true, false]) {
 		it(`goes on in place when only the ${listed ? 'stored' : 'new'} manifest lists the folder of a file`, async () => {
