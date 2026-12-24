@@ -1392,6 +1392,41 @@ for (const offline of [false, true]) {
 	});
 }
 
+it('does not call data complete whose verification was paused before its end', async () => {
+	let asked = false;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [WHOLE], uploadEnabled: [], downloadEnabled: [], verifying: asked ? WHOLE.id : null }),
+		'transfer.enableDownload': ({ unlessPaused }: Record<string, unknown>) => ((asked = true), unlessPaused ? { success: false, paused: true } : { success: true }),
+	});
+	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
+	expect(resumed.out).not.toContain('complete');
+	expect(resumed.err).toContain('was paused while its data were verified');
+	expect(resumed.code).toBe(1);
+});
+
+it('looks at no disk for a download that runs, started with --watch or come while everything is followed', async () => {
+	const running = { ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id] };
+	const looks = (): unknown[] => server.sent('lishs.list').flatMap(({ params }) => params['checkDisk'] ?? []);
+	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'lishs.list': running, 'lishs.importFromFile': { lishID: ARCHIVE.id, lishIDs: [ARCHIVE.id], directory: '/temp/Archive' } });
+	server.afterRequest(({ method }) => {
+		if (method === 'lishs.list') server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' });
+	});
+	expect((await server.run('download', 'start', 'archive.lish', '--watch')).out).toContain('error DOWNLOAD_ERROR');
+	expect(server.sent('lishs.list').length).toBeGreaterThan(0);
+	expect(looks()).toEqual([]);
+
+	let listed = 0;
+	const other = { ...ARCHIVE, id: 'cccc3333', name: 'Later' };
+	server.answer({ 'lishs.list': () => (++listed === 1 ? running : { ...running, items: [ARCHIVE, other], downloadEnabled: [ARCHIVE.id, other.id] }) });
+	server.afterRequest(({ method }) => {
+		if (method !== 'lishs.list') return;
+		if (listed === 1) server.emit('transfer.download:enabled', { lishID: other.id });
+		else for (const { id } of [ARCHIVE, other]) server.emit('transfer.download:error', { lishID: id, error: 'DOWNLOAD_ERROR' });
+	});
+	expect((await server.run('download', 'watch')).out).toContain('Later (cccc3333)');
+	expect(looks()).toEqual([]);
+}, 20_000);
+
 it('advises no resume of a download that waits for the network it was started in', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [ARCHIVE], downloadEnabled: [], waitingForNetwork: [ARCHIVE.id] } });
 	const watched = await server.run('download', 'watch', ARCHIVE.id);
