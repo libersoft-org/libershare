@@ -1,3 +1,5 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { brotliCompressSync } from 'node:zlib';
 import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
@@ -15,6 +17,25 @@ async function networkNameIn(path: string): Promise<string | undefined> {
 	if (!(await file.exists())) return undefined;
 	const content = await file.json().catch(() => null);
 	return String(content?.name ?? '');
+}
+
+/** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
+async function refuseOther(path: string, name: string): Promise<void> {
+	const taken = await networkNameIn(path);
+	if (taken !== undefined && taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
+}
+
+/** Write a file named after its network. It is created only when it is not there, so that of two runs at once the later one sees the file of the other. */
+async function writeNamed(path: string, name: string, content: string | Uint8Array): Promise<void> {
+	// The write says why when the directory cannot be made.
+	await mkdir(dirname(resolve(path)), { recursive: true }).catch(() => {});
+	try {
+		await writeFile(path, content, { flag: 'wx' });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+		await refuseOther(path, name);
+		await writeFile(path, content);
+	}
 }
 
 interface IArgs {
@@ -145,9 +166,8 @@ export async function runMakenet(argv: string[], program = './makenet.sh'): Prom
 		process.exit(1);
 	}
 	try {
-		// Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab".
-		const taken = outputTemplate.includes('[NAME]') ? await networkNameIn(outputFile) : undefined;
-		if (taken !== undefined && taken !== name) throw new Error(`${outputFile} is already there and is not of the network "${name}"; choose another file with --output`);
+		const named = outputTemplate.includes('[NAME]');
+		if (named) await refuseOther(outputFile, name);
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
@@ -168,7 +188,9 @@ export async function runMakenet(argv: string[], program = './makenet.sh'): Prom
 		}
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
-		await Bun.write(outputFile, contentFor(outputFile, network));
+		const content = contentFor(outputFile, network);
+		if (named) await writeNamed(outputFile, name, content);
+		else await Bun.write(outputFile, content);
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
 		const networkFile = Bun.file(outputFile);

@@ -101,6 +101,17 @@ it('does not write over the file of a network whose name gives the same file', a
 	expect(same.code).toBe(0);
 });
 
+it('lets only one of two networks with the same file name write it when they run at once', async () => {
+	for (let round = 0; round < 5; round++) {
+		const output = join(fixture, `at-once-${round}`, '[NAME].lishnet');
+		const names = ['A:B', 'A_B', 'A?B', 'A*B'];
+		const runs = await Promise.all(names.map(name => makenet('--name', name, '--bootstrap', PEER, '--output', output)));
+		const created = names.filter((_, index) => runs[index]!.code === 0);
+		expect(created).toHaveLength(1);
+		expect(written(join(fixture, `at-once-${round}`), 'A_B.lishnet')['name']).toBe(created[0]);
+	}
+}, 60_000);
+
 it('leaves a path given in --output as it is', async () => {
 	const { code, dir, left } = await makenet('--name', 'Lab: one', '--bootstrap', PEER, '--output', 'nets/[NAME].lishnet');
 	expect(code).toBe(0);

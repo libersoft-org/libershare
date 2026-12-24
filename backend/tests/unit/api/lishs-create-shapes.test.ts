@@ -134,6 +134,77 @@ for (const replaced of [false, true]) {
 	});
 }
 
+it('leaves the file another creation writes right after its own', async () => {
+	const source = await tempDir('lish-stopped-race-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const lishFile = join(await tempDir('lish-stopped-race-out-'), 'out.lish');
+	const client = {};
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	let other: Promise<unknown> | undefined;
+	const write = Utils.writeJSONToFile.bind(Utils);
+	const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+		await write(...args);
+		other = handler.create({ dataPath: source, chunkSize: 1024, lishFile, name: 'other' }, {});
+		await Promise.race([other, Bun.sleep(300)]);
+	});
+	const prepare = SafeDataset.prototype.prepare;
+	const looking = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+		await prepare.apply(this, args);
+		await other;
+		await handler.stopCreate(undefined, client);
+	});
+	try {
+		const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+			() => 'created',
+			error => error.code
+		);
+		expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+	} finally {
+		looking.mockRestore();
+		writing.mockRestore();
+	}
+	expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
+});
+
+it('writes no file when it is stopped while it waits for another one to be written', async () => {
+	const source = await tempDir('lish-stopped-wait-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const out = await tempDir('lish-stopped-wait-out-');
+	const client = {};
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const write = Utils.writeJSONToFile.bind(Utils);
+	let stopped: Promise<string> | undefined;
+	const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+		stopped = handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, 'stopped.lish') }, client).then(
+			() => 'created',
+			error => error.code
+		);
+		await Bun.sleep(300);
+		await handler.stopCreate(undefined, client);
+		await write(...args);
+	});
+	try {
+		await handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, 'first.lish') }, {});
+		expect(await stopped).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+	} finally {
+		writing.mockRestore();
+	}
+	expect(existsSync(join(out, 'first.lish'))).toBe(true);
+	expect(existsSync(join(out, 'stopped.lish'))).toBe(false);
+});
+
 for (const sign of [false, true]) {
 	describe(`create ${sign ? 'signed' : 'unsigned'}`, () => {
 		/** The stored manifest, checked the way every receiver checks it. */
