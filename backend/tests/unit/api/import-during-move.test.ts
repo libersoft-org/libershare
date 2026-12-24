@@ -141,8 +141,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(await readFile(join(tempDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
 
-	/** Store the finished item, start its final move and keep the move waiting once the data are copied, right before its commit. */
-	async function heldBeforeCommit(): Promise<{ moving: Promise<{ success: boolean }>; release: () => void }> {
+	/** Store the finished item, start its final or a requested move and keep the move waiting once the data are copied, right before its commit. */
+	async function heldBeforeCommit(requested = false): Promise<{ moving: Promise<{ success: boolean }>; release: () => void }> {
 		const tempDir = join(temp, 'moving');
 		const finalDir = join(base, 'moving');
 		await mkdir(tempDir);
@@ -161,7 +161,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 			return originalBinding.call(this);
 		});
-		const moving = handlers.finalizeDownloadAdmitted('moving');
+		const moving = requested ? handlers.move({ lishID: 'moving', newDirectory: base, moveData: true }) : handlers.finalizeDownloadAdmitted('moving');
 		await copied.promise;
 		return {
 			moving,
@@ -215,6 +215,20 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		});
 	}
+
+	it('finds the destination free after a requested move of the deleted LISH took its copy back', async () => {
+		const { moving, release } = await heldBeforeCommit(true);
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+		} finally {
+			release();
+		}
+		expect(await moving.catch(error => error.code)).toBe('INTERNAL_ERROR');
+		expect(existsSync(join(base, 'moving'))).toBe(false);
+		dataServer.add({ ...manifest, directory: join(temp, 'moving'), chunks: manifest.files![0]!.checksums });
+		expect(await handlers.move({ lishID: 'moving', newDirectory: base, moveData: true })).toEqual({ success: true });
+		expect(await readFile(join(base, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
 
 	it('waits for the copy of the old move to be gone before it takes the same directory', async () => {
 		const { moving, release } = await heldBeforeCommit();
