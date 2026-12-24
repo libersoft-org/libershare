@@ -241,7 +241,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		printLine(redact(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`));
 	};
 	const following = new Set<string>();
-	/** Those a line was printed about. */
+	/** Those whose progress was reported since they were turned on. */
 	const heard = new Set<string>();
 	// Those whose download is complete and whose data the backend is moving to its place.
 	const placing = new Set<string>();
@@ -370,7 +370,9 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		}
 		// Of a download that is complete only its move is news, and a move is news of nothing else. A deletion ends either.
 		if (report.event !== REMOVE_EVENT && placing.has(lishID) !== MOVE_EVENTS.includes(report.event)) continue;
-		heard.add(lishID);
+		// The files being made or checked on the disk are reported under names of that form, and say nothing of the download after it.
+		if (kind === 'progress' && !String(report.data['filePath'] ?? '').startsWith('__')) heard.add(lishID);
+		else if (kind === 'enabled' || kind === 'resumed') heard.delete(lishID);
 		if (asJSON) printLine(json(report, undefined, redact));
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
@@ -461,12 +463,16 @@ const start: Command = {
 	},
 };
 
-/** Wait until the backend has verified the data of a LISH and started what it does with them. */
-async function verified(api: Connection['api'], lishID: string): Promise<void> {
+/**
+ * Wait until the backend has verified the data of a LISH and started what it does with them.
+ *
+ * @returns whether there was anything to wait for.
+ */
+async function verified(api: Connection['api'], lishID: string): Promise<boolean> {
 	for (let told = false; ; await Bun.sleep(VERIFIED_POLL_MS)) {
 		const checked = isChecked(lishID, setsOf(await api.lishs.list(undefined, undefined, [lishID])));
 		// Asked second: the start follows the end of the verification at once.
-		if (!checked && !(await api.call<ActiveTransfer[]>('transfer.getActiveTransfers')).some(transfer => transfer.lishID === lishID && transfer.type === 'starting')) return;
+		if (!checked && !(await api.call<ActiveTransfer[]>('transfer.getActiveTransfers')).some(transfer => transfer.lishID === lishID && transfer.type === 'starting')) return told;
 		if (!told) console.error(`Verifying the data first: ${lishID}`);
 		told = true;
 	}
@@ -490,12 +496,17 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			if (name === 'resume' && lish.diskFault && lish.diskFault !== 'missing' && !overwrite && !(await runningDownloads(api)).has(lish.id)) throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}`);
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
-			const response = await api.call<{ success: boolean; waitsForNetwork?: true }>(method, { lishID: lish.id, ...(overwrite ? { verify: true } : {}) });
+			const ask = (verify: boolean): Promise<{ success: boolean; waitsForNetwork?: true }> => api.call(method, { lishID: lish.id, ...(verify ? { verify: true } : {}) });
+			let response = await ask(overwrite);
 			if (name === 'resume') {
 				const offline = !(await api.lishnets.infoAll()).some(network => network.enabled);
 				// Only the end of the verification tells whether anything has to be downloaded, which nothing does without a network.
-				const strands = offline || response?.waitsForNetwork === true;
-				if (overwrite && strands) await verified(api, lish.id);
+				let strands = offline || response?.waitsForNetwork === true;
+				// One refused because of the verification of another resume is asked for again.
+				if (strands && (await verified(api, lish.id)) && !overwrite) {
+					response = await ask(false);
+					strands = offline || response?.waitsForNetwork === true;
+				}
 				const running = (await runningDownloads(api)).has(lish.id);
 				const now = await api.lishs.list(undefined, undefined, [lish.id]);
 				const sets = setsOf(now);

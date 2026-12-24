@@ -647,6 +647,17 @@ for (const asJSON of [false, true]) {
 	}, 25_000);
 }
 
+it('download watch says that a download waits for peers after a report that it was turned on', async () => {
+	server.answer({ 'lishs.list': LIST, 'transfer.getActiveTransfers': [{ lishID: ARCHIVE.id, type: 'downloading', peers: 0, bytesPerSecond: 0 }] });
+	server.afterRequest(request => {
+		if (request.method !== 'lishs.list' || server.sent('lishs.list').length !== 1) return;
+		setTimeout(() => server.emit('transfer.download:enabled', { lishID: ARCHIVE.id }), 100);
+		setTimeout(() => server.emit('transfer.download:complete', { lishID: ARCHIVE.id }), 6_000);
+	});
+	const { out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out).toContain('waiting for peers');
+}, 20_000);
+
 it('download watch does not call data in the temporary directory finished', async () => {
 	server.answer({ 'lishs.get': { id: FILM.id, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' }, 'lishs.list': LIST });
 	emitAfterList(['lishs:move:status', { lishID: FILM.id, moving: true }]);
@@ -1337,6 +1348,23 @@ it('says that a resume with --overwrite waits for the network it was started in'
 	expect(resumed.err).toContain('waits for a network: the one it was started in is not joined');
 	expect(resumed.code).toBe(1);
 });
+
+for (const whole of [false, true]) {
+	it(`a resume during the verification of another one waits for its end and ${whole ? 'finds the data whole' : 'says that the network is not joined'}`, async () => {
+		let listed = 0;
+		server.answer({
+			'lishs.list': () => ({ ...LIST, items: [whole ? WHOLE : ARCHIVE], uploadEnabled: [], downloadEnabled: [whole ? WHOLE.id : ARCHIVE.id], verifying: ++listed < 4 ? (whole ? WHOLE.id : ARCHIVE.id) : null }),
+			'transfer.getActiveTransfers': [],
+			'transfer.enableDownload': () => (listed >= 4 && whole ? { success: true } : { success: false, waitsForNetwork: true }),
+			'lishnets.infoAll': [{ networkID: 'other', name: 'Other', enabled: true }],
+		});
+		const resumed = await server.run('download', 'resume', whole ? WHOLE.id : ARCHIVE.id);
+		expect(server.sent('transfer.enableDownload')).toHaveLength(2);
+		if (whole) expect(resumed.out).toContain('Nothing to download');
+		else expect(resumed.err).toContain('waits for a network: the one it was started in is not joined');
+		expect(resumed.code).toBe(whole ? 0 : 1);
+	});
+}
 
 it('ends well without a network when the verification finds the data whole', async () => {
 	let asked = 0;
