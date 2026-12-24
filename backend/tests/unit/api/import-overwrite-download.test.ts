@@ -252,6 +252,19 @@ describe('overwrite import that downloads', () => {
 		expect(readdirSync(temp)).toEqual(['unfinished']);
 	});
 
+	it('downloads a gone folder right to its place when the temporary directory is the destination', async () => {
+		await settings.set('storage.tempPath', base);
+		const lish = manifest('same');
+		await mkdir(join(base, 'same'));
+		await writeFile(join(base, 'same', 'a.bin'), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		await rm(join(base, 'same'), { recursive: true });
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'same'));
+		expect(dataServer.get('same' as never)?.finalDirectory).toBeUndefined();
+		expect(dataServer.getDatasetRoot('same' as never, true)).toBeNull();
+	});
+
 	it('downloads into the temporary directory again once the stored directory is gone', async () => {
 		await handlers.importManifest(manifest('gone'), base, share);
 		await rm(join(base, 'gone'), { recursive: true });

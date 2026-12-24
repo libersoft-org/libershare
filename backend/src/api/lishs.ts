@@ -496,7 +496,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await destinationBase.close();
 		let root: DatasetRoot = finalRoot;
 		const kept = enableDownloading && existing ? await keptRoot(existing, lish, finalRoot) : undefined;
-		if (kept) root = kept.root;
+		if (kept) root = kept;
 		else if (enableDownloading) {
 			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
 			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
@@ -516,7 +516,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await created.close();
 		}
 		const directory = datasetRootPath(root);
-		const moves = enableDownloading && !kept?.inPlace;
+		// The temporary directory may be the destination itself.
+		const moves = enableDownloading && !(await isSamePlace(root, finalRoot));
 		// Construct local state explicitly; imported root choices never grant authority.
 		const storedLISH: IStoredLISH = {
 			...(lish.version !== undefined ? { version: lish.version } : {}),
@@ -548,7 +549,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * lacks a file with data, and for either directory with a file of another size: the download would
 	 * write such a file anew, over the part of it that is right.
 	 */
-	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<{ root: DatasetRoot; inPlace: boolean } | undefined> {
+	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
 		const root = storedRoot(existing);
 		const inPlace = await isSamePlace(root, finalRoot);
@@ -569,7 +570,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} catch {
 			return undefined;
 		}
-		return { root, inPlace };
+		return root;
 	}
 
 	/** Whether two roots are one place on the disk, whatever case or links their paths are written with. */
