@@ -4,7 +4,7 @@ import { conservativeDatasetRoot } from './dataset-root.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { findDiskFault } from './disk-check.ts';
 import type { DiskFault } from '@shared';
-import { getLISHEntries } from '../db/lishs.ts';
+import { getLISHEntries, isSlotMissing as dbIsSlotMissing, resetChunksOfFiles as dbResetChunksOfFiles } from '../db/lishs.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
@@ -13,7 +13,7 @@ import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLis
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { type AddLISHOptions, type MissingChunk, type VerificationProgress, type FileVerificationProgress, type ChunkSlot, type FileForVerification, type TransferStats, getLISH, getLISHMeta, addLISH, deleteLISH as dbDeleteLISH, updateLISHDirectory as dbUpdateLISHDirectory, updateLISHFinalDirectory as dbUpdateLISHFinalDirectory, listLISHSummaries, getLISHDetail, listAllStoredLISHs, getDatasets as dbGetDatasets, isChunkDownloaded as dbIsChunkDownloaded, markChunkDownloaded as dbMarkChunkDownloaded, isComplete as dbIsComplete, getHaveChunks as dbGetHaveChunks, getMissingChunks as dbGetMissingChunks, getAllChunkSlots as dbGetAllChunkSlots, findChunkLocation, getVerificationProgress as dbGetVerificationProgress, getFileVerificationProgress as dbGetFileVerificationProgress, markChunkVerified as dbMarkChunkVerified, markChunkFailed as dbMarkChunkFailed, markAllFileChunksFailed as dbMarkAllFileChunksFailed, resetVerification as dbResetVerification, isVerified as dbIsVerified, getFilesForVerification as dbGetFilesForVerification, incrementUploadedBytes as dbIncrementUploadedBytes, incrementDownloadedBytes as dbIncrementDownloadedBytes, getTransferStats as dbGetTransferStats, setLISHError as dbSetLISHError, clearLISHError as dbClearLISHError, resetFileChunks as dbResetFileChunks, getFileInternalID as dbGetFileInternalID } from '../db/lishs.ts';
 
-export type { MissingChunk };
+export type { ChunkSlot, MissingChunk };
 
 /** What reading one chunk can come back with. */
 export type ChunkReadResult = Uint8Array | 'lish_not_found' | 'chunk_not_found' | 'file_missing' | 'io_error';
@@ -219,6 +219,10 @@ export class DataServer {
 
 	getAllChunkSlots(lishID: LISHid): ChunkSlot[] {
 		return dbGetAllChunkSlots(this.db, lishID);
+	}
+
+	isSlotMissing(rowID: number): boolean {
+		return dbIsSlotMissing(this.db, rowID);
 	}
 
 	getAllChunkCount(lishID: LISHid): number {
