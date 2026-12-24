@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, it } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { forceDisableDownload, getDownloadEnabledLishs, initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
+import { forceDisableDownload, getDownloadEnabledLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 
 const CHUNK = 1024;
@@ -22,6 +22,7 @@ let stop: () => Promise<unknown>;
 let joined: boolean;
 let events: string[];
 let leaveNetwork: () => void;
+let joinNetwork: () => void;
 /** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
 let downloaders: number;
 
@@ -42,12 +43,16 @@ beforeEach(async () => {
 	);
 	downloaders = 0;
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined } as { onNetworkLeft?: (networkID: string) => void };
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
 	joined = true;
 	events = [];
 	leaveNetwork = (): void => {
 		joined = false;
 		networks.onNetworkLeft!('network-a');
+	};
+	joinNetwork = (): void => {
+		joined = true;
+		networks.onNetworkJoined!('network-a');
 	};
 	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as never, enabled));
 	initUploadState(new Set(), () => {});
@@ -154,6 +159,72 @@ it('downloads only the changed one of two whole files again', async () => {
 	await until(() => wanted().length > 0 && transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === pair));
 	expect(wanted().sort()).toEqual([...files[1]!.checksums].sort());
 	expect(await readFile(join(directory, 'kept.bin'))).toEqual(Buffer.from(files[0]!.part));
+});
+
+for (const paused of [false, true]) {
+	it(`has a folder that is gone whole downloaded again by the user's resume${paused ? ' of a paused download' : ''}, not by another start`, async () => {
+		const own = join(dir, 'gone');
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		await mkdir(own);
+		await writeFile(join(own, 'film.bin'), content);
+		data.add({ ...stored, directory: own });
+		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+		if (paused) {
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+			leaveNetwork();
+		}
+		await rm(own, { recursive: true });
+		if (paused) {
+			joined = true;
+			transfer.disableDownload({ lishID: ID });
+		} else {
+			triggerEnableDownload(ID);
+			await until(() => data.listSummaries()[0]!.errorCode === 'IO_NOT_FOUND');
+			expect(missing()).toBe(2);
+		}
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(async () => missing() === 4 && (await stat(join(own, 'film.bin')).catch(() => null))?.size === content.length);
+	});
+}
+
+it('keeps what is downloaded when the network comes back while the folder of the download is not there', async () => {
+	const own = join(dir, 'gone');
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	await mkdir(own);
+	await writeFile(join(own, 'film.bin'), content);
+	data.add({ ...stored, directory: own });
+	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+	triggerEnableDownload(ID);
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	leaveNetwork();
+	await rename(own, join(dir, 'away'));
+	joinNetwork();
+	await until(() => data.listSummaries()[0]!.errorCode === 'IO_NOT_FOUND');
+	expect(missing()).toBe(2);
+});
+
+it('moves whole data that waited in the temporary directory to their place', async () => {
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	const [temp, place] = [join(dir, 'temp-whole'), join(dir, 'place')];
+	await mkdir(temp);
+	await writeFile(join(temp, 'film.bin'), content);
+	data.add({ ...stored, directory: temp, finalDirectory: place });
+	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(() => data.get(ID as never)!.finalDirectory === undefined);
+	expect(await readFile(join(place, 'film.bin'))).toEqual(content);
+});
+
+it('starts nothing for a resume that is not to undo a pause, once the download was paused', async () => {
+	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	expect(data.getDownloadEnabledLishs().has(ID)).toBe(false);
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: true });
 });
 
 it('stays off when it is paused before the verification ends', async () => {

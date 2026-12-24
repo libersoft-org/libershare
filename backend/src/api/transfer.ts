@@ -2,7 +2,7 @@ import { destroyAllDownloaders, TransferTeardownError } from './transfer-teardow
 export { destroyAllDownloaders, TransferTeardownError } from './transfer-teardown.ts';
 import { type Networks } from '../lishnet/lishnets.ts';
 import { type DataServer } from '../lish/data-server.ts';
-import { type DownloadResponse, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
+import { type DownloadResponse, type IStoredLISH, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { Downloader } from '../protocol/downloader.ts';
 import { conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
@@ -676,7 +676,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				const verified = enableOnceVerified(p.lishID, triggerVerification);
 				if (verified) return waitsForNetwork(p.lishID) ? { ...verified, waitsForNetwork: true } : verified;
 			}
-			const started = await enableDownloadAdmitted(p, client, recoveryAttempt);
+			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
 			return !started.success && waitsForNetwork(p.lishID) ? { ...started, waitsForNetwork: true } : started;
 		} finally {
 			leave();
@@ -701,7 +701,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		return { success: true };
 	}
 
-	async function enableDownloadAdmitted(p: { lishID: string }, client?: any, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
+	async function enableDownloadAdmitted(p: { lishID: string; byUser: boolean }, client?: any, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
 		assert(p, ['lishID']);
 		const inFlight = pendingDownloads.get(p.lishID);
 		if (inFlight) {
@@ -819,10 +819,32 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	}
 
 	/**
+	 * Forget what the disk no longer has of a download. When its whole folder is gone, only the user's own
+	 * resume has it downloaded again, and only where a new one can be made; for any other start the folder
+	 * may be on a disk that is not connected just now, so the start is left to fail and to wait for it.
+	 */
+	async function forgetChangedFiles(lish: IStoredLISH, byUser: boolean, withdrawn: () => boolean): Promise<void> {
+		if (!lish.directory) return;
+		const isGone = await access(lish.directory).then(
+			() => false,
+			error => error.code === 'ENOENT'
+		);
+		if (isGone) {
+			if (!byUser) return;
+			const canBeMade = await access(dirname(lish.directory), constants.R_OK | constants.W_OK).then(
+				() => true,
+				() => false
+			);
+			if (!canBeMade) return;
+		}
+		await forgetResizedFiles(dataServer, lish, withdrawn);
+	}
+
+	/**
 	 * The body of {@link enableDownload}: everything from the busy check to starting
 	 * the downloader. Split out so the caller can own the in-flight bookkeeping.
 	 */
-	async function startEnableDownload(p: { lishID: string }, client?: any, scheduledAt = requestEpoch.get(p.lishID) ?? 0, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
+	async function startEnableDownload(p: { lishID: string; byUser: boolean }, client?: any, scheduledAt = requestEpoch.get(p.lishID) ?? 0, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
 		// The body is deferred by a microtask (see the registration in enableDownloadAdmitted),
 		// and a switch-off can land in that window — from the user, or as the manual half of a
 		// resume that was scheduled before it. Re-read the last word here rather than trusting
@@ -838,7 +860,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (dl) {
 			const paused = dl.isDisabled?.() === true && !dl.getError() ? dataServer.get(p.lishID) : null;
 			if (paused) {
-				await forgetResizedFiles(dataServer, paused, withdrawn);
+				await forgetChangedFiles(paused, p.byUser, withdrawn);
 				if (withdrawn()) return { success: false };
 			}
 			// Whole data are only moved to their place, which takes no lishnet.
@@ -919,6 +941,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					} else {
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
+						// Whole, yet still in the temporary directory: no download will run to end with the move.
+						if (lish.finalDirectory && finalizeDownloadAdmitted) {
+							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
+							trackDownloadLifecycle(
+								finalizeDownloadAdmitted(p.lishID).then(
+									() => {},
+									err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err)
+								)
+							);
+						}
 						return { success: true };
 					}
 				} else {
@@ -926,6 +958,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					send('transfer.download:enabled', { lishID: p.lishID });
 					return { success: true };
 				}
+			}
+			if (missing.length > 0) {
+				await forgetChangedFiles(lish, p.byUser, withdrawn);
+				if (withdrawn()) return { success: false };
 			}
 			let joinedNetworks = getJoinedEnabledNetworkIDs(networks);
 			let originalNetworkIDs = joinedNetworks;
@@ -941,16 +977,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					},
 					networkID => joinedNetworks.includes(networkID)
 				);
-						// Whole, yet still in the temporary directory: no download will run to end with the move.
-						if (lish.finalDirectory && finalizeDownloadAdmitted) {
-							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
-							trackDownloadLifecycle(
-								finalizeDownloadAdmitted(p.lishID).then(
-									() => {},
-									err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err)
-								)
-							);
-						}
 				if (restorePlan.kind === 'suspend') {
 					downloadEnabledLishs.delete(p.lishID);
 					return { success: false };
@@ -988,7 +1014,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					startRecoveryIfEnabled(p.lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(p.lishID) });
 					return { success: false };
 				}
-				if (hasChunks) await forgetResizedFiles(dataServer, lish, withdrawn);
 			}
 			await startStoredDownloader(p.lishID, joinedNetworks, originalNetworkIDs, false, client, true, scheduledAt);
 			// The start registers the downloader and then keeps awaiting, so a leave landing
@@ -1029,7 +1054,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	}
 
 	// Register enableDownload for module-level restartDownloadIfEnabled
-	setEnableDownloadFn(enableDownload);
+	setEnableDownloadFn(p => enableDownload(p, undefined, true, undefined, false));
 	setStopRecoveryFn(lishID => recovery.stop(lishID));
 	// Hook upload I/O errors into download recovery
 	setUploadRecoveryHooks(
