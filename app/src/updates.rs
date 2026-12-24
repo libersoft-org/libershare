@@ -54,6 +54,8 @@ pub struct Status {
 	quitting: bool,
 	/// The user has to start the app after refusing the installation.
 	manual_start: bool,
+	/// The app cannot replace itself where it is, but could from another folder.
+	misplaced: bool,
 }
 
 struct Policy {
@@ -151,6 +153,7 @@ impl Updates {
 		};
 		inner.status.manual_start = policy.as_ref().and_then(|p| p.target.as_ref())
 			.is_some_and(manifest::Target::needs_manual_start);
+		inner.status.misplaced = policy.is_some() && manifest::Target::misplaced(app);
 		inner.status.state = "disabled";
 		recovery::read(&dir, &mut inner.status);
 		Self { policy, dir, inner: Mutex::new(inner) }

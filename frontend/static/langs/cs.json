@@ -869,6 +869,7 @@
 		"current": "Používáte aktuální verzi.",
 		"refresh": "Pro obnovení nabídky instalace zvolte „Zkontrolovat nyní“. Pokud se nabídka nezobrazí, otevřete stránku vydání.",
 		"manual": "Přenosnou aplikaci ukončete a nový archiv rozbalte do jiné složky. Instalaci spravovanou systémem aktualizujte přes správce balíčků.",
+		"misplaced": "Z tohoto umístění se aplikace neumí sama aktualizovat. Ukončete ji a přesuňte do složky, kam můžete zapisovat, na macOS do složky Aplikace. AppImage spouštějte přímo z jeho souboru.",
 		"admin": "Požádejte správce o aktualizaci. V Dockeru sestavte obě služby z nového vydání se stejnou konfigurací a svazky.",
 		"release": "Otevřít vydání",
 		"review": "Zobrazit nabídku",

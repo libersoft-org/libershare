@@ -40,33 +40,37 @@ impl Target {
 	}
 
 	pub fn detect(app: &AppHandle) -> Option<Self> {
+		Self::packaged().filter(|target| target.in_place(app))
+	}
+
+	/// The app could update itself if the user started it from another folder.
+	pub fn misplaced(app: &AppHandle) -> bool {
+		Self::packaged().is_some_and(|target| !target.in_place(app))
+	}
+
+	fn packaged() -> Option<Self> {
 		let bundle = std::hint::black_box(tauri::utils::platform::bundle_type());
 		let target = Self::new(std::env::consts::OS, std::env::consts::ARCH, bundle)?;
 		let managed = std::env::args_os().any(|a| a == "--no-self-update");
-		if !Self::allowed(env!("LISH_UPDATE_MODE"), managed) {
-			return None;
+		Self::allowed(env!("LISH_UPDATE_MODE"), managed).then_some(target)
+	}
+
+	fn in_place(&self, app: &AppHandle) -> bool {
+		if !matches!(self.kind, "app" | "appimage") {
+			return true;
 		}
-		if matches!(target.kind, "app" | "appimage") {
-			let path = tauri::process::current_binary(&app.env()).ok()?;
-			if target.kind == "app" {
-				let bundle = path.parent()?.parent()?.parent()?;
-				if !replaceable(bundle, Path::new("/Volumes")) {
-					return None;
-				}
-			}
-			if target.kind == "appimage" {
-				#[cfg(target_os = "linux")]
-				if app.env().appimage.is_none() {
-					return None;
-				}
-				if path.metadata().ok()?.permissions().readonly()
-					|| tempfile::NamedTempFile::new_in(path.parent()?).is_err()
-				{
-					return None;
-				}
-			}
+		#[cfg(target_os = "linux")]
+		if app.env().appimage.is_none() {
+			return false;
 		}
-		Some(target)
+		let Ok(path) = tauri::process::current_binary(&app.env()) else {
+			return false;
+		};
+		if self.kind == "app" {
+			return path.ancestors().nth(3).is_some_and(|bundle| replaceable(bundle, Path::new("/Volumes")));
+		}
+		path.metadata().is_ok_and(|file| !file.permissions().readonly())
+			&& path.parent().is_some_and(|dir| tempfile::NamedTempFile::new_in(dir).is_ok())
 	}
 
 	/// The app ends before Windows asks for permission to install an MSI, so nobody opens it after a refusal.

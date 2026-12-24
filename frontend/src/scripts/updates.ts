@@ -29,6 +29,7 @@ export interface DesktopUpdate {
 	quitting: boolean;
 	/** The user has to start the app after refusing the installation. */
 	manualStart: boolean;
+	misplaced: boolean;
 }
 
 interface Bridge {

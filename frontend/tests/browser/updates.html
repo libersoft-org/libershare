@@ -297,6 +297,10 @@
 				receive({ payload: { ...offer, revision: 5, mode: 'notify', offerId: null } });
 				await settle();
 				assert(!get(updates.updateDialog) && !button('updates.review'), 'notification-only packages cannot install');
+				assert(target.innerText.includes(get(t)('updates.manual')), 'a managed installation points to its own way of updating');
+				receive({ payload: { ...offer, revision: 5.05, mode: 'notify', offerId: null, misplaced: true } });
+				await settle();
+				assert(target.innerText.includes(get(t)('updates.misplaced')) && !target.innerText.includes(get(t)('updates.manual')), 'an app in the wrong folder says where to move it');
 				receive({ payload: { ...offer, revision: 5.1, offerId: 'msi', manualStart: true } });
 				updates.dismissedVersion.set(null);
 				connected.set(true);

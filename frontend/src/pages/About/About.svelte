@@ -107,7 +107,7 @@
 				{$t('updates.disabled')}
 			{:else if status?.state === 'ok' && latest}
 				{#if newer && !canInstall}
-					{$t($desktopUpdate?.mode === 'install' ? 'updates.refresh' : 'updates.manual')}
+					{$t($desktopUpdate?.mode === 'install' ? 'updates.refresh' : $desktopUpdate?.misplaced ? 'updates.misplaced' : 'updates.manual')}
 				{:else if targets.length}
 					{#each targets as target}
 						<div>{$t('updates.' + target, { version: latest })}</div>
