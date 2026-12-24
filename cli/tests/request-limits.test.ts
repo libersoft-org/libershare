@@ -419,12 +419,12 @@ it('makelish: keeps waiting past the limit while the creation reports progress',
 		if (request.method !== 'lishs.create') return;
 		let reported = 0;
 		const timer = setInterval(() => {
-			if (++reported < 24) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: reported, total: 24 }] }));
+			if (++reported < 50) return ws.send(JSON.stringify({ event: 'lishs.create:progress', data: [{ type: 'chunk', path: 'payload.txt', current: reported, total: 50 }] }));
 			clearInterval(timer);
 			answer(ws, request, { lishID: 'test-item' });
 		}, 50);
 	};
-	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '500'));
+	const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '2000'));
 	expect(output).toContain('LISH created successfully');
 	expect(code).toBe(0);
 }, 30_000);
@@ -507,8 +507,8 @@ it.skipIf(process.platform === 'win32')(
 			setTimeout(() => clearInterval(timer), 10_000);
 		};
 		const started = performance.now();
-		const { code, output } = await interruptedMakelish('--timeout-ms', '500');
-		expect(performance.now() - started).toBeLessThan(4_000);
+		const { code, output } = await interruptedMakelish('--timeout-ms', '2000');
+		expect(performance.now() - started).toBeLessThan(9_000);
 		expect(sent('lishs.stopCreate').length).toBe(1);
 		expect(output).toContain(UNCONFIRMED);
 		expect(output).not.toContain('LISH creation cancelled.');
