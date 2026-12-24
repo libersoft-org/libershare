@@ -38,7 +38,7 @@ jobs:
           echo "full=$full" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - name: Install package test tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libarchive-tools xz-utils
       - name: Install
@@ -93,7 +93,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - name: Require the native architecture
         env:
           EXPECTED_NATIVE_ARCH: ${{ matrix.arch }}
@@ -117,7 +117,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - name: Install
         run: bun install --frozen-lockfile
       - name: Native dataset regressions
@@ -134,7 +134,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - name: Require native macOS ARM64
         run: bun -e "if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Native macOS ARM64 is required'); console.log(process.platform, process.arch, Bun.version)"
       - name: Install backend dependencies
@@ -161,13 +161,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bun: ["1.4.0", "1.4.5"]
+        # The oldest release with bun:ffi on Windows ARM64, and the one in .bun-version.
+        bun: ["1.4.0", "pinned"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Pick the Bun version
+        id: bun
+        shell: bash
+        env:
+          MATRIX_BUN: ${{ matrix.bun }}
+        run: |
+          version="$MATRIX_BUN"
+          if [ "$version" = pinned ]; then version="$(tr -d '[:space:]' < .bun-version)"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ matrix.bun }}
-          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v${{ matrix.bun }}/bun-windows-aarch64.zip
+          bun-version: ${{ steps.bun.outputs.version }}
+          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v${{ steps.bun.outputs.version }}/bun-windows-aarch64.zip
       - name: Require native Windows ARM64
         run: bun -e "if (process.platform !== 'win32' || process.arch !== 'arm64') throw new Error('Native Windows ARM64 is required'); console.log(process.platform, process.arch, Bun.version)"
       - name: Select native PowerShell oracle
@@ -214,7 +224,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - name: Compile the native Docker API smoke client
         env:
           EXPECTED_NATIVE_ARCH: ${{ matrix.arch }}

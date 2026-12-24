@@ -111,7 +111,7 @@ if [ -n "$ZIP_EXE" ]; then exec "$ZIP_EXE" "$@"; fi
 	const env = { ...process.env, APPLE_SIGNING_IDENTITY: '', FAIL_STAGE: failure, ZIP_EXE: Bun.which('zip')?.replaceAll('\\', '/') ?? '', LISH_EXPECTED_UPDATE_MODE: mode, LISH_UPDATE_MODE: mode, WANT_DMG: formats.includes('dmg') ? '1' : '0', PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
 	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), '--docker-inner', '--inner-os', 'macos', '--inner-arch', 'aarch64', '--format', ...formats], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
 	const results = join(root, 'app/build/release/bundle/.build-results-macos-aarch64');
-	return { root, code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
+	return { root, code: result.exitCode ?? -1, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
 }
 
 for (const stage of ['compile', 'sign', 'architecture', 'copy', 'zip']) {
