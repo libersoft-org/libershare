@@ -1,7 +1,6 @@
 import { type Database } from 'bun:sqlite';
 import { openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
 import { conservativeDatasetRoot } from './dataset-root.ts';
-import { getDatasetDirectories as dbGetDatasetDirectories } from '../db/lishs.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
@@ -85,11 +84,6 @@ export class DataServer {
 	/** The directory a stored LISH has its data in (null when it has none), or undefined when the LISH is not stored. Reads one row. */
 	getDirectory(lishID: LISHid): string | null | undefined {
 		return getLISHMeta(this.db, lishID)?.directory;
-	}
-
-	/** The directory of every item that has one, without reading any manifest. */
-	getDatasetDirectories(): { lishID: LISHid; directory: string }[] {
-		return dbGetDatasetDirectories(this.db);
 	}
 
 	list(): IStoredLISH[] {
