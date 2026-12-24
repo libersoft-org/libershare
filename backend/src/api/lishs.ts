@@ -9,7 +9,7 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, rm, stat, access } from 'fs/promises';
+import { readdir, readFile, rm, stat, access, writeFile } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
@@ -379,19 +379,20 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} catch {
 				// Path doesn't exist yet — treat as a file path
 			}
-			const written = await lishFiles.runExclusive(async () => {
-				const isNew = await access(lishFilePath).then(
-					() => false,
-					() => true
-				);
+			const { before, written } = await lishFiles.runExclusive(async () => {
+				const info = await stat(lishFilePath).catch(() => undefined);
+				const before = info?.isFile() ? await readFile(lishFilePath) : undefined;
 				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm, refuseStopped);
-				return isNew ? await fileVersion(lishFilePath) : undefined;
+				// A device has nothing to take back.
+				return { before, written: !info || before ? await fileVersion(lishFilePath) : undefined };
 			});
 			resultLISHFile = lishFilePath;
-			// Without the LISH the file describes something nobody keeps. One written over has nothing to go back to.
+			// Without the LISH the file describes something nobody keeps. One written over gets back what it had.
 			takeFileBack = () =>
 				lishFiles.runExclusive(async () => {
-					if (written !== undefined && (await fileVersion(lishFilePath)) === written) await rm(lishFilePath, { force: true });
+					if (written === undefined || (await fileVersion(lishFilePath)) !== written) return;
+					if (before) await writeFile(lishFilePath, before);
+					else await rm(lishFilePath, { force: true });
 				});
 			if (ac.signal.aborted) {
 				await takeFileBack();
