@@ -1,3 +1,4 @@
+import type { Interface } from 'node:readline';
 import { productGithub, productVersion } from '@shared';
 import type { IRpcClient } from '@shared/api.ts';
 import { productRelease, type UpdateStatus } from '@shared/updates.ts';
@@ -13,8 +14,8 @@ function notices(status: UpdateStatus): string[] {
 	});
 }
 
-/** Report new versions on stderr during an interactive session, each one once. Scripts and pipes get nothing. */
-export function startUpdateNotices(api: IRpcClient, requestTimeoutMs?: number): () => void {
+/** Report new versions on stderr during an interactive session, each one once. Scripts and pipes get nothing. A half-typed command is finished first. */
+export function startUpdateNotices(api: IRpcClient, rl: Interface, requestTimeoutMs?: number): () => void {
 	if (process.stdin.isTTY !== true || process.stdout.isTTY !== true || process.stderr.isTTY !== true) return () => {};
 	const seen = new Set<string>();
 	const stop = watchUpdates(
@@ -25,7 +26,9 @@ export function startUpdateNotices(api: IRpcClient, requestTimeoutMs?: number): 
 				if (seen.has(text)) continue;
 				seen.add(text);
 				// console.error would colour the notice as an error on a terminal.
-				process.stderr.write(text + '\n');
+				const write = (): boolean => process.stderr.write(text + '\n');
+				if (rl.line) rl.prependOnceListener('line', write);
+				else write();
 			}
 		},
 		() => {},

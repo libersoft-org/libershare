@@ -114,7 +114,6 @@ async function main(): Promise<void> {
 	}
 	console.log('Connected!\n');
 	const api = new API(client);
-	const stopNotices = startUpdateNotices(api);
 
 	async function getFirstNetworkID(): Promise<string | null> {
 		const networks = await api.lishnets.list();
@@ -131,6 +130,7 @@ async function main(): Promise<void> {
 		output: process.stdout,
 		terminal: true,
 	});
+	const stopNotices = startUpdateNotices(api, rl);
 
 	console.log('Type "help" for commands\n');
 

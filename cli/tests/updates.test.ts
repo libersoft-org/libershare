@@ -79,3 +79,44 @@ test('piped commands never subscribe, only an explicit check asks for release in
 	expect(result).toContain('Server version: 1.9.9');
 	expect(result).toContain('/releases/tag/v1.10.0');
 }, 25000);
+
+test.skipIf(process.platform === 'win32')('a notice waits until the user finishes the command being typed', async () => {
+	let answer = (): void => {};
+	const busy = Bun.serve({
+		port: 0,
+		hostname: '127.0.0.1',
+		fetch: (req, s) => (s.upgrade(req) ? undefined : new Response('Expected WebSocket', { status: 400 })),
+		websocket: {
+			message(ws, data) {
+				const { id, method } = JSON.parse(String(data));
+				const reply = (result: unknown): unknown => ws.send(JSON.stringify({ id, result }));
+				if (method === 'system.updateStatus') answer = () => reply({ ...status, enabled: true });
+				else reply(method === 'lishnets.list' ? [] : true);
+			},
+		},
+	});
+	const decoder = new TextDecoder();
+	let out = '';
+	const seen = async (text: string): Promise<void> => {
+		while (!out.includes(text)) await Bun.sleep(10);
+	};
+	const proc = Bun.spawn([process.execPath, join(import.meta.dir, '..', 'cli.ts'), '--url', 'ws://127.0.0.1:' + busy.port], {
+		terminal: { cols: 200, rows: 24, data: (_terminal, data) => void (out += decoder.decode(data, { stream: true })) },
+	});
+	try {
+		await seen('Type "help"');
+		proc.terminal!.write('lishnets.li');
+		await seen('lishnets.li');
+		answer();
+		await Bun.sleep(400);
+		expect(out).not.toContain('New version');
+		proc.terminal!.write('st\r');
+		await seen('(none)');
+		await seen('New version for the server: 1.9.9 → 1.10.0');
+		expect(out).toContain('lishnets.list');
+	} finally {
+		proc.kill();
+		await proc.exited;
+		await busy.stop(true);
+	}
+}, 15000);
