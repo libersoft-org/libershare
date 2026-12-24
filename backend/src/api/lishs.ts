@@ -562,7 +562,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					if (size !== file.size) return undefined;
 				}
 				// The start of a download takes a missing empty file for lost data and downloads everything again.
-				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true });
+				// One that cannot be created is left to that start, which reports why.
+				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
 			} finally {
 				await dataset.close();
 			}

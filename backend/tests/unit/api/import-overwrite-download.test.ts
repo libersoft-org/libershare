@@ -1,10 +1,11 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, readdirSync } from 'node:fs';
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
@@ -137,6 +138,26 @@ describe('overwrite import that downloads', () => {
 		await until(() => !isBusy('hollow'));
 		await Bun.sleep(100);
 		expect(dataServer.getMissingChunks('hollow' as never)).toEqual([]);
+	});
+
+	it('stays in place when a missing empty file cannot be created', async () => {
+		const lish = manifest('closed');
+		lish.files = [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }];
+		await mkdir(join(base, 'closed'));
+		await writeFile(join(base, 'closed', 'a.bin'), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		const prepare = SafeDataset.prototype.prepare;
+		const closed = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, manifest, options) {
+			if (options?.reserve) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+			return prepare.call(this, manifest, options);
+		});
+		try {
+			const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(join(base, 'closed'));
+			await until(() => !isBusy('closed'));
+		} finally {
+			closed.mockRestore();
+		}
 	});
 
 	it('downloads aside when a file of the unfinished download was shortened', async () => {
