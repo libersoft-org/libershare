@@ -332,7 +332,9 @@ impl PackageManager {
 		// Without its own agent, pkexec cannot wait for a password in a terminal the user does not watch.
 		let output = std::process::Command::new(pkexec).arg("--disable-internal-agent")
 			.args(["/bin/sh", "-c", INSTALL_COPY, "sh"]).arg(package).args([&sum, self.filename]).args(self.command)
-			.stdin(std::process::Stdio::null()).output().map_err(|error| format!("pkexec: {error}"))?;
+			.stdin(std::process::Stdio::null())
+			// Not a pipe: dpkg gives up in the middle when it cannot write there after the app has ended.
+			.stdout(std::process::Stdio::null()).output().map_err(|error| format!("pkexec: {error}"))?;
 		if output.status.success() {
 			return Ok(());
 		}
