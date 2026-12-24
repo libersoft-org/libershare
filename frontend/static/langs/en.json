@@ -884,7 +884,7 @@
 		"installing": "Installing the update…",
 		"permission": "Your system may ask for permission to install. Confirm it to continue.",
 		"quitting": "The app will stay closed after the installation.",
-		"notInstalled": "Version {version} was not installed. The app is still running version {current}. You can start the update again on the About screen.",
+		"notInstalled": "Version {version} was not installed. The app is still running version {current}. You can start the update again on the About screen or install the package from the release page yourself.",
 		"reason": "Reason: {reason}",
 		"success": "The application and server are now running version {version}.",
 		"installError": "The update failed. Check your connection, available disk space and installation permissions.",
