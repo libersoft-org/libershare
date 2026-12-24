@@ -13,7 +13,7 @@ const LOOKUPS = 32;
  * the rest. 'changed' wins, because a download writes over what is there; 'unreadable' wins over 'missing',
  * because more may be wrong where nothing can be looked at.
  */
-export async function findDiskFault({ directory, files, directories }: LISHEntries): Promise<DiskFault | undefined> {
+export async function findDiskFault({ directory, files, directories }: LISHEntries & { directory: string }): Promise<DiskFault | undefined> {
 	const wanted: { path: string; size?: number }[] = [...directories.map(({ path }) => ({ path })), ...files];
 	const found = new Set<DiskFault | undefined>();
 	for (let start = 0; start < wanted.length && !found.has('changed'); start += LOOKUPS) {
