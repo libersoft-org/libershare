@@ -9,7 +9,7 @@ import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
-import { join, dirname, resolve } from 'path';
+import { join, dirname, resolve, sep } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
@@ -773,14 +773,20 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// when none did, imports wait from here on until the copy is gone.
 			isCopyUsed: async directory => {
 				const copy = await realpath(directory).catch(() => directory);
+				const inCopy = (path: string): boolean => path === copy || path.startsWith(copy + sep);
+				const realPaths = new Map<string, string>();
 				for (;;) {
 					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
-					const others = dataServer.getDatasets().map(lish => lish.directory!);
-					const used = (await Promise.all(others.map(other => realpath(other).catch(() => other)))).includes(copy);
-					if (used) return true;
-					if (importsRunning.size > 0) continue;
-					move.takingBack = true;
-					return false;
+					// From here to the answer without an await, unless a directory is new: an item can be added during any.
+					const others = dataServer.getDatasets();
+					const unknown = others.map(other => other.directory!).filter(other => !realPaths.has(other));
+					if (unknown.length === 0) {
+						// The item may lie in a folder of the copy, or have the copy as one of its own folders.
+						const used = others.some(({ directory, files }) => inCopy(realPaths.get(directory!)!) || files?.some(file => inCopy(join(realPaths.get(directory!)!, file.path))));
+						move.takingBack = !used;
+						return used;
+					}
+					for (const other of unknown) realPaths.set(other, await realpath(other).catch(() => other));
 				}
 			},
 			end: () => {
