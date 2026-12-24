@@ -1,2 +1,2 @@
 @echo off
-bun run cli/makelish.ts %*
+bun run "%~dp0..\cli\makelish.ts" %*

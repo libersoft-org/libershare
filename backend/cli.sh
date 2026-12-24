@@ -1,3 +1,3 @@
 #!/bin/sh
 
-bun run cli/cli.ts "$@"
+bun run "$(dirname "$0")/../cli/cli.ts" "$@"
