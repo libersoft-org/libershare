@@ -362,7 +362,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		const nodeInfo = network.isRunning() ? network.getNodeInfo() : null;
 		const result: NetworkInfo[] = [];
 		for (const config of configs) {
-			const info: NetworkInfo = { ...config };
+			const info: NetworkInfo = { ...config, joined: networks.isJoined(config.networkID) };
 			if (config.enabled && nodeInfo) {
 				info.peerID = nodeInfo.peerID;
 				info.addresses = nodeInfo.addresses;

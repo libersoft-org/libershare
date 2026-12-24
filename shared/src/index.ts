@@ -236,6 +236,8 @@ export interface LISHNetworkConfig extends LISHNetworkDefinition {
 
 // Combined network info (config + runtime)
 export interface NetworkInfo extends LISHNetworkConfig {
+	/** Whether the running node is in the network now; one that is enabled need not be. */
+	joined?: boolean;
 	// Runtime (only present if enabled)
 	peerID?: string;
 	addresses?: string[];
