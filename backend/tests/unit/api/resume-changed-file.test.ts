@@ -206,6 +206,22 @@ it('keeps what is downloaded when the network comes back while the folder of the
 	expect(missing()).toBe(2);
 });
 
+it('keeps whole data whose folder is not there at a start that is not of the user', async () => {
+	const own = join(dir, 'gone');
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	await mkdir(own);
+	await writeFile(join(own, 'film.bin'), content);
+	data.add({ ...stored, directory: own });
+	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+	await rm(own, { recursive: true });
+	triggerEnableDownload(ID);
+	await until(() => data.listSummaries()[0]!.errorCode === 'IO_NOT_FOUND');
+	expect(missing()).toBe(0);
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(() => missing() === 4);
+});
+
 it('moves whole data that waited in the temporary directory to their place', async () => {
 	const stored = data.get(ID as never)!;
 	await removeDownloadState(ID);

@@ -49,7 +49,8 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
  * @param withdrawn whether the LISH may have been replaced while the disk was looked at: what was found then says nothing about the new one.
  */
 export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH, withdrawn: () => boolean): Promise<void> {
-	const { directory, files = [] } = lish;
+	const { files = [] } = lish;
+	const directory = dataServer.getDataPath(lish.id);
 	if (!directory) return;
 	const resized: number[] = [];
 	for (let start = 0; start < files.length; start += LOOKUPS) {
