@@ -378,6 +378,33 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(existsSync(kind === 'final' ? join(base, 'moving') : join(base, 'asked', 'moving'))).toBe(false);
 		});
 
+		for (const other of ['deleted', 'moved'] as const) {
+			it(`leaves no old copy after a ${kind} move of an item whose files another one has that is ${other} meanwhile`, async () => {
+				await store();
+				dataServer.add({ ...manifest, id: 'other', name: 'other', directory: join(temp, 'moving'), chunks: manifest.files![0]!.checksums });
+				let leaving: Promise<unknown> | undefined;
+				const originalBinding = SafeDataset.prototype.assertPathBinding;
+				const binding = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
+					const selection = (this as unknown as { selection?: DatasetRoot }).selection;
+					// Asked for the copy right before the commit, when who else uses the old files is known.
+					if (!leaving && selection && datasetRootPath(selection).startsWith(base) && existsSync(join(datasetRootPath(selection), 'payload.bin'))) {
+						leaving = other === 'deleted' ? handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: true }) : handlers.move({ lishID: 'other', newDirectory: join(base, 'elsewhere'), moveData: true });
+						await Promise.race([leaving, Bun.sleep(300)]);
+					}
+					return originalBinding.call(this);
+				});
+				try {
+					expect(await start()).toEqual({ success: true });
+					expect(leaving).toBeDefined();
+					await leaving;
+				} finally {
+					binding.mockRestore();
+				}
+				expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
+				if (other === 'moved') expect(await readFile(join(base, 'elsewhere', 'other', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			});
+		}
+
 		it(`removes the old files of a ${kind} move beside those of another item in the same directory`, async () => {
 			await store();
 			await writeFile(join(temp, 'moving', 'other.bin'), PAYLOAD);
@@ -674,6 +701,19 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	it('leaves the files another item stored under a relative path when the backend runs in another folder', async () => {
+		const place = join(base, 'data', 'shared');
+		await mkdir(place, { recursive: true });
+		await writeFile(join(place, 'payload.bin'), PAYLOAD);
+		const chunks = manifest.files![0]!.checksums;
+		dataServer.addDataset({ ...manifest, id: 'leaving', directory: place, chunks }, { kind: 'explicit', path: place });
+		dataServer.addDataset({ ...manifest, id: 'staying', directory: join('data', 'shared'), chunks }, { kind: 'explicit', path: place });
+		await handlers.delete({ lishID: 'leaving', deleteLISH: true, deleteData: true });
+		expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		await handlers.delete({ lishID: 'staying', deleteLISH: true, deleteData: true });
+		expect(existsSync(join(place, 'payload.bin'))).toBe(false);
+	});
+
 	it('removes the files of two items that are deleted at once', async () => {
 		const place = join(base, 'shared');
 		await mkdir(place);
@@ -699,19 +739,6 @@ describe('overwrite import of a download that is being moved to its place', () =
 			readAll.mockRestore();
 		}
 		expect(existsSync(join(temp, 'moving'))).toBe(false);
-	});
-
-	it('leaves the files another item stored under a relative path when the backend runs in another folder', async () => {
-		const place = join(base, 'data', 'shared');
-		await mkdir(place, { recursive: true });
-		await writeFile(join(place, 'payload.bin'), PAYLOAD);
-		const chunks = manifest.files![0]!.checksums;
-		dataServer.addDataset({ ...manifest, id: 'leaving', directory: place, chunks }, { kind: 'explicit', path: place });
-		dataServer.addDataset({ ...manifest, id: 'staying', directory: join('data', 'shared'), chunks }, { kind: 'explicit', path: place });
-		await handlers.delete({ lishID: 'leaving', deleteLISH: true, deleteData: true });
-		expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
-		await handlers.delete({ lishID: 'staying', deleteLISH: true, deleteData: true });
-		expect(existsSync(join(place, 'payload.bin'))).toBe(false);
 	});
 
 	it('started first, keeps its item free of the old move even when both name the same directories', async () => {

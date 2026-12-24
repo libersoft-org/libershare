@@ -759,6 +759,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const storing = new Set<Promise<unknown>>();
 	/** Places files are being removed from, by a move or a deletion. */
 	const removals = new Set<{ readonly place: string; readonly over: Promise<void> }>();
+	/** Held by a deletion or a move from the moment it asks who else uses the files until they are removed. */
 	const removing = new Mutex();
 	/** Creations in progress with the path they read; a move waits for those that read the files it is to remove. */
 	const creating = new Set<{ readonly path: string; readonly ended: Promise<unknown> }>();
@@ -796,8 +797,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function verifyArrived({ arrived }: DatasetMove, destination: string): Promise<void> {
 		if (arrived.size === 0) return;
 		const place = await realPathOf(destination);
-		for (const lishID of arrived) {
 		const directories = new Map(dataServer.getDatasetDirectories().map(item => [item.lishID as string, item]));
+		for (const lishID of arrived) {
 			const { directory } = directories.get(lishID) ?? {};
 			if (!directory || !mayOverlap(await realPathOf(directory), place)) continue;
 			// One that moves is verified at the end of its own move.
@@ -857,7 +858,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Remove the files of an item but those another one uses, and then run `forget`. */
 	async function removeData(lish: IStoredLISH, forget: () => void): Promise<void> {
-		// One at a time: two items with the same files, deleted at once, would each leave them to the other.
+		// One at a time: two items with the same files, removed at once, would each leave them to the other.
 		await removing.runExclusive(async () => {
 			const { isUsed, end } = await startRemoval(lish.id, itemVersions.get(lish.id), lish, datasetRootPath(storedRoot(lish)));
 			try {
@@ -882,8 +883,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			findUsed: async (lish, directory) => {
 				// A move that failed goes on to its copy; what waited for the source may be what it now waits for.
 				endRemoval();
+				// No other removal until this one is over: it would leave the files to an item that is about to leave them itself.
+				const release = await removing.acquire();
+				endRemoval = release;
 				const removal = await startRemoval(lishID, version, lish, directory);
-				endRemoval = removal.end;
+				endRemoval = () => {
+					removal.end();
+					release();
+				};
 				return removal.isUsed;
 			},
 			end: () => {
