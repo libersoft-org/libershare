@@ -8,7 +8,7 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, rm, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -235,6 +235,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			moving: [...movingLISHs],
 			uploadEnabled: [...getEnabledUploads()],
 			downloadEnabled: [...getDownloadEnabledLishs()],
+			waitingForNetwork: getNetworkSuspendedLishs(),
 		};
 	}
 
