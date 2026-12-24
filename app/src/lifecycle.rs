@@ -157,7 +157,7 @@ impl Lifecycle {
 	// because it was the user or a logout that ended the app before it.
 	pub fn finish(&self) -> bool {
 		let mut flow = self.0.lock().unwrap();
-		let relaunch = matches!(flow.phase, Phase::Ready(Action::Relaunch) | Phase::Leaving(Action::Relaunch));
+		let relaunch = flow.phase == Phase::Leaving(Action::Relaunch);
 		flow.phase = Phase::Done;
 		relaunch
 	}
@@ -287,6 +287,9 @@ mod tests {
 		assert!(flow.begin_update() && flow.handoff() && flow.relaunch());
 		assert_eq!(flow.ask(Action::Quit), Ok(false));
 		assert!(!flow.finish());
+		let flow = Lifecycle::default();
+		assert!(flow.begin_update() && flow.handoff() && flow.relaunch());
+		assert!(!flow.finish(), "an exit that overtakes the restart ends the app");
 	}
 
 	#[test]
