@@ -233,17 +233,15 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 
 /** Where the data of a LISH are, and the files and folders it lists. */
 export interface LISHEntries {
-	directory: string;
 	files: { path: string; size: number }[];
 	directories: { path: string }[];
 }
 
-/** The {@link LISHEntries} of a LISH that has a directory, or null. */
+/** The {@link LISHEntries} of a stored LISH, or null. */
 export function getLISHEntries(db: Database, lishID: LISHid): LISHEntries | null {
 	const meta = getLISHMeta(db, lishID);
-	if (!meta?.directory) return null;
+	if (!meta) return null;
 	return {
-		directory: meta.directory,
 		files: db.query<{ path: string; size: number }, [number]>('SELECT path, size FROM lishs_files WHERE id_lishs = ?').all(meta.internalID),
 		directories: db.query<{ path: string }, [number]>('SELECT path FROM lishs_directories WHERE id_lishs = ?').all(meta.internalID),
 	};

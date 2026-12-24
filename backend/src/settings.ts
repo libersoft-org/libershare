@@ -485,7 +485,7 @@ export class Settings {
 	 * Why a network value cannot be saved, or undefined when it can. A port or an announced address
 	 * no node can be built from would keep the backend from starting again, a limit below zero would be
 	 * taken for none at all, and an mDNS interval under a second would have the node ask the local
-	 * network without a pause.
+	 * network without a pause. A number or a flag given as text would pass for one without being checked as one.
 	 */
 	private static refusalOf(key: string, value: unknown): string | undefined {
 		if (key === 'incomingPort') return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 65535 ? undefined : 'network.incomingPort takes a port, 0 to 65535';
@@ -500,9 +500,11 @@ export class Settings {
 			}
 			return undefined;
 		}
-		if (typeof value !== 'number') return undefined;
+		const kind = typeof (DEFAULT_SETTINGS.network as unknown as Record<string, unknown>)[key];
+		if (kind === 'boolean' && typeof value !== 'boolean') return `network.${key} takes true or false`;
+		if (kind !== 'number' && typeof value !== 'number') return undefined;
 		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;
-		return value >= least ? undefined : `network.${key} takes a number from ${least} up`;
+		return Number.isFinite(value) && (value as number) >= least ? undefined : `network.${key} takes a number from ${least} up`;
 	}
 
 	/** The network values a write changes to one that cannot be saved. A value that was there before is left alone. */

@@ -307,4 +307,6 @@ export interface ILISHListResult {
 	moving: string[];
 	uploadEnabled: string[];
 	downloadEnabled: string[];
+	/** Downloads that are not in `downloadEnabled` because they wait for a lishnet to be joined, not because they are paused. */
+	waitingForNetwork: string[];
 }
