@@ -153,7 +153,7 @@ export class Downloader {
 	private readonly pausedPeers = new Set<NodeID>();
 	/** Peers that found every place of this download taken. The next one to come free is offered to them. */
 	private readonly turnedAway = new Set<NodeID>();
-	/** Peers being dialed for a free place since the last pause. Each holds its place until the dial ends. */
+	/** Peers being dialed since the last pause, for a free place or after a HAVE. Each holds its place until the dial ends. */
 	private offered = new Set<NodeID>();
 	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
 	private pauses = 0;
@@ -1325,16 +1325,22 @@ export class Downloader {
 			this.chunkDownloader?.notifyPeerHave(ann.peerID, ann.chunks);
 			return;
 		}
-		if (!this.peerManager.hasCapacity()) {
-			trace(`[DL] HAVE from ${peerIDShort} put off: per-LISH peer cap reached`);
+		const { offered } = this;
+		// The dials under way hold places too, and one of them may be to this very peer: it is dialed again only if that one fails.
+		if (offered.has(ann.peerID) || offered.size >= this.peerManager.freePlaces()) {
+			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
 			this.turnedAway.add(ann.peerID);
 			return;
 		}
+		offered.add(ann.peerID);
 		try {
 			await this.connectToPeer(ann.peerID, ann.multiaddrs, ann.chunks);
 		} catch (err: any) {
 			console.debug(`[DL] connectToPeer failed: ${peerIDShort}: ${err.message?.slice(0, 80)}`);
 			return;
+		} finally {
+			offered.delete(ann.peerID);
+			this.offerFreePlaces();
 		}
 		if (this.destroyed) return;
 		this.lastExhaustedTime = 0;
