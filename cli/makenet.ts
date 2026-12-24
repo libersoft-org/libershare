@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { brotliCompressSync } from 'node:zlib';
+import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
 import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from './path-utils.ts';
@@ -11,12 +11,23 @@ import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from './path-utils.ts';
  */
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
+const DECOMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => Uint8Array> = {
+	gzip: data => Bun.gunzipSync(data),
+	brotli: data => brotliDecompressSync(data),
+	zstd: data => Bun.zstdDecompressSync(data),
+};
+
 /** The name of the network a file already there holds, or nothing when there is no such file. */
 async function networkNameIn(path: string): Promise<string | undefined> {
 	const file = Bun.file(path);
 	if (!(await file.exists())) return undefined;
-	const content = await file.json().catch(() => null);
-	return String(content?.name ?? '');
+	const algorithm = detectCompression(path);
+	try {
+		const bytes = await file.bytes();
+		return String(JSON.parse(new TextDecoder().decode(algorithm ? DECOMPRESS[algorithm](bytes) : bytes))?.name ?? '');
+	} catch {
+		return '';
+	}
 }
 
 /** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */

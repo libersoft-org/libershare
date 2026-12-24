@@ -101,6 +101,15 @@ it('does not write over the file of a network whose name gives the same file', a
 	expect(same.code).toBe(0);
 });
 
+for (const ending of ['gz', 'br', 'zst']) {
+	it(`writes the compressed file of a network again, and refuses it to another, with .${ending}`, async () => {
+		const output = join(fixture, `again-${ending}`, `[NAME].lishnet.${ending}`);
+		const codes: number[] = [];
+		for (const name of ['A:B', 'A:B', 'A_B']) codes.push((await makenet('--name', name, '--bootstrap', PEER, '--output', output)).code);
+		expect(codes).toEqual([0, 0, 1]);
+	});
+}
+
 it('lets only one of two networks with the same file name write it when they run at once', async () => {
 	for (let round = 0; round < 5; round++) {
 		const output = join(fixture, `at-once-${round}`, '[NAME].lishnet');
