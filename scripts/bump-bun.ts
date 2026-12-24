@@ -5,10 +5,11 @@
  *   bun scripts/bump-bun.ts 1.5.0      a given release
  *
  * Writes `.bun-version` (read by CI), the Bun images and the checksummed download in the
- * Dockerfiles, the Docker README example and `@types/bun`, then refreshes the three lockfiles.
- * Each pin must be found exactly once, otherwise nothing is written.
+ * Dockerfiles, the Docker README example, `@types/bun` and the three lockfiles.
+ * Each pin must be found exactly once and every lockfile must resolve, otherwise nothing is written.
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const repo = resolve(import.meta.dir, '..');
@@ -63,12 +64,37 @@ edit('docker/README.md', [[/oven\/bun:[0-9.]+-debian/, `oven/bun:${version}-debi
 for (const dir of typesPackages) edit(`${dir}/package.json`, [[/"@types\/bun": "[^"]+"/, `"@types/bun": "^${version}"`]]);
 
 pending.set('.bun-version', `${version}\n`);
-for (const [path, text] of pending) {
-	writeFileSync(join(repo, path), text);
-	console.log(`updated ${path}`);
+
+/** Resolves the new lockfiles in a copy, because a download can fail halfway through. */
+function resolveLockfiles(): void {
+	const scratch = mkdtempSync(join(tmpdir(), 'bump-bun-'));
+	try {
+		for (const dir of typesPackages) {
+			const copy = join(scratch, dir);
+			mkdirSync(copy);
+			writeFileSync(join(copy, 'package.json'), pending.get(`${dir}/package.json`)!);
+			cpSync(join(repo, dir, 'bun.lock'), join(copy, 'bun.lock'));
+			const patches = join(repo, dir, 'patches');
+			if (existsSync(patches)) cpSync(patches, join(copy, 'patches'), { recursive: true });
+			const install = Bun.spawnSync([process.execPath, 'install', '--lockfile-only'], { cwd: copy, stdout: 'inherit', stderr: 'inherit' });
+			if (install.exitCode !== 0) throw new Error(`bun install in ${dir} failed, nothing was changed`);
+			pending.set(`${dir}/bun.lock`, readFileSync(join(copy, 'bun.lock'), 'utf8'));
+		}
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
 }
-for (const dir of typesPackages) {
-	const install = Bun.spawnSync(['bun', 'install'], { cwd: join(repo, dir), stdout: 'inherit', stderr: 'inherit' });
-	if (install.exitCode !== 0) throw new Error(`bun install in ${dir} failed`);
+resolveLockfiles();
+
+const originals = new Map([...pending.keys()].map(path => [path, readFileSync(join(repo, path))]));
+try {
+	for (const [path, text] of pending) writeFileSync(join(repo, path), text);
+} catch (error) {
+	for (const [path, content] of originals) {
+		if (!readFileSync(join(repo, path)).equals(content)) writeFileSync(join(repo, path), content);
+	}
+	throw error;
 }
+for (const path of pending.keys()) console.log(`updated ${path}`);
+console.log(`Run bun install in ${typesPackages.join(', ')} to update node_modules.`);
 console.log(`Bun ${version}: install it locally with  curl -fsSL https://bun.sh/install | bash -s "bun-v${version}"`);
