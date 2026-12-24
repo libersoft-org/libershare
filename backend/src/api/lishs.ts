@@ -1,3 +1,4 @@
+import { Mutex } from 'async-mutex';
 import { type DataServer } from '../lish/data-server.ts';
 import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
@@ -249,7 +250,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// `finalDirectory` goes out with the other node-local state: it is an absolute
 		// path on this machine (it carries the OS user name) and means nothing anywhere else.
 		const { directory, finalDirectory, chunks, ...exportData } = lish;
-		await Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
+		await lishFiles.runExclusive(() => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
 		console.log(`✓ LISH exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -262,7 +263,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const { directory, finalDirectory, chunks, ...data } = lish;
 			return data;
 		});
-		await Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
+		await lishFiles.runExclusive(() => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
 		console.log(`✓ All LISHs exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -291,6 +292,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (currentCreation.get(owner) === ac) currentCreation.delete(owner);
 		}
 	}
+
+	/** Held while a LISH file is written or taken back, so that a creation can tell its own file from one written there since. */
+	const lishFiles = new Mutex();
 
 	/** What tells one written version of a file from the next; nothing for a file that is not there. */
 	async function fileVersion(path: string): Promise<string | undefined> {
@@ -344,7 +348,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			validateLISHStructure(lish, maxChunkSize);
 			await ManifestAdmission.requireUnattended(lish);
 		}
-		if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+		const refuseStopped = (): void => {
+			if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+		};
+		refuseStopped();
 		// 2. Export to .lish(.gz) file if requested
 		let resultLISHFile: string | undefined;
 		let takeFileBack = async (): Promise<void> => {};
@@ -372,20 +379,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} catch {
 				// Path doesn't exist yet — treat as a file path
 			}
-			const isNew = await access(lishFilePath).then(
-				() => false,
-				() => true
-			);
-			await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm);
+			const written = await lishFiles.runExclusive(async () => {
+				const isNew = await access(lishFilePath).then(
+					() => false,
+					() => true
+				);
+				refuseStopped();
+				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm);
+				return isNew ? await fileVersion(lishFilePath) : undefined;
+			});
 			resultLISHFile = lishFilePath;
 			// Without the LISH the file describes something nobody keeps. One written over has nothing to go back to.
-			if (isNew) {
-				const written = await fileVersion(lishFilePath);
-				// Another creation can have written its own LISH there since.
-				takeFileBack = async () => {
+			takeFileBack = () =>
+				lishFiles.runExclusive(async () => {
 					if (written !== undefined && (await fileVersion(lishFilePath)) === written) await rm(lishFilePath, { force: true });
-				};
-			}
+				});
 		}
 		// 3. Save to data-server if requested (required for both sharing and downloading)
 		if (addToSharing || addToDownloading) {
