@@ -59,6 +59,9 @@ fn forget_foreign_appimage() {
 		for key in APPIMAGE_ENV {
 			std::env::remove_var(key);
 		}
+	} else if std::env::var_os("APPDIR").is_some_and(|dir| dir.to_string_lossy().contains("/appimage_extracted_")) {
+		// Without FUSE the user starts it with --appimage-extract-and-run, which a restart would not repeat.
+		std::env::set_var("APPIMAGE_EXTRACT_AND_RUN", "1");
 	}
 }
 
