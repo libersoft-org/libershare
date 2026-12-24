@@ -268,7 +268,7 @@ impl Verified {
 /// for a password by itself and then runs sudo, and it does not pass on what went wrong.
 #[cfg(target_os = "linux")]
 struct PackageManager {
-	command: [&'static str; 2],
+	command: &'static [&'static str],
 	filename: &'static str,
 }
 
@@ -276,8 +276,10 @@ struct PackageManager {
 impl PackageManager {
 	fn of(filename: &str) -> Option<Self> {
 		match Path::new(filename).extension()?.to_str()? {
-			"deb" => Some(Self { command: ["/usr/bin/dpkg", "-i"], filename: "package.deb" }),
-			"rpm" => Some(Self { command: ["/usr/bin/rpm", "-U"], filename: "package.rpm" }),
+			"deb" => Some(Self { command: &["/usr/bin/dpkg", "-i"], filename: "package.deb" }),
+			// The package has no signature of its own, which rpm on newer systems refuses. The app has already
+			// verified the update signature of these bytes, and rpm still checks the digests inside.
+			"rpm" => Some(Self { command: &["/usr/bin/rpm", "-U", "--nosignature"], filename: "package.rpm" }),
 			_ => None,
 		}
 	}
@@ -679,14 +681,14 @@ mod tests {
 		let pkexec = tmp.path().join("pkexec");
 		let log = tmp.path().join("log");
 		assert!(PackageManager::of("LiberShare_1.10.0_linux_x86_64.AppImage").is_none());
-		for (name, command) in [("libershare_1.10.0_amd64.deb", "/usr/bin/dpkg -i"), ("libershare-1.10.0-1.x86_64.rpm", "/usr/bin/rpm -U")] {
+		for (name, command) in [("libershare_1.10.0_amd64.deb", "/usr/bin/dpkg -i"), ("libershare-1.10.0-1.x86_64.rpm", "/usr/bin/rpm -U --nosignature")] {
 			let manager = PackageManager::of(name).unwrap();
 			for (end, expected) in [
 				("exit 0", Ok(())),
 				("echo progress; echo 'Request dismissed' >&2; exit 126", Err("Request dismissed".to_owned())),
 				("exit 1", Err("exit status: 1".to_owned())),
 			] {
-				let script = format!("#!/bin/sh\necho \"$1 $2 $3 $(cat \"$4\")\" >>'{}'\n{end}\n", log.display());
+				let script = format!("#!/bin/sh\nline=\nwhile [ $# -gt 1 ]; do line=\"$line$1 \"; shift; done\necho \"$line$(cat \"$1\")\" >>'{}'\n{end}\n", log.display());
 				std::fs::write(&pkexec, script).unwrap();
 				std::fs::set_permissions(&pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
 				// The first folder cannot take the package.
