@@ -772,8 +772,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// Asked by a move that failed. An item added meanwhile may have found its data in the copy;
 			// when none did, imports wait from here on until the copy is gone.
 			isCopyUsed: async directory => {
-				const copy = await realpath(directory).catch(() => directory);
-				const inCopy = (path: string): boolean => path === copy || path.startsWith(join(copy, '/'));
+				// A disk may take names that differ only in case or Unicode form for one. When in doubt the copy stays.
+				const comparable = (path: string): string => path.normalize('NFC').toLowerCase();
+				const copy = comparable(await realpath(directory).catch(() => directory));
+				const inCopy = (path: string): boolean => comparable(path) === copy || comparable(path).startsWith(join(copy, '/'));
 				const realPaths = new Map<string, string>();
 				for (;;) {
 					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
