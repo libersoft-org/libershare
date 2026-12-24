@@ -379,6 +379,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} catch {
 				// Path doesn't exist yet — treat as a file path
 			}
+			// An import tells a compressed file by its ending only.
+			const ending = compress ? compressionExtension(compressionAlgorithm) : '';
+			if (!lishFilePath.toLowerCase().endsWith(ending)) lishFilePath += ending;
 			const written = await lishFiles.runExclusive(async () => {
 				const isNew = await access(lishFilePath).then(
 					() => false,
