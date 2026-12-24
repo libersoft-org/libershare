@@ -544,7 +544,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * The directory an overwrite goes on downloading into: that of the stored item, when the manifest
 	 * lists the same content for the same destination. A second copy could never be moved over a
 	 * destination that exists. Undefined means a new temporary directory, also for a destination that
-	 * lacks a file or has one of another size.
+	 * lacks a file with data or has one of another size.
 	 */
 	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
@@ -556,7 +556,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const dataset = await openDataset(root);
 			try {
 				await dataset.prepare(lish, { reserve: false, writable: true });
-				if (inPlace) for (const file of lish.files ?? []) if ((await dataset.statFile(file.path))?.size !== file.size) return undefined;
+				// An empty file has nothing to download; one that is gone is created again in place.
+				if (inPlace) for (const file of lish.files ?? []) if (((await dataset.statFile(file.path))?.size ?? 0) !== file.size) return undefined;
 			} finally {
 				await dataset.close();
 			}

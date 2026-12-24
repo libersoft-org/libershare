@@ -123,6 +123,19 @@ describe('overwrite import that downloads', () => {
 		await until(() => !isBusy('order'));
 	});
 
+	it('goes on in place when only an empty file is gone from the destination', async () => {
+		const lish = manifest('hollow');
+		lish.files = [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }];
+		await mkdir(join(base, 'hollow'));
+		await writeFile(join(base, 'hollow', 'a.bin'), PAYLOAD);
+		await writeFile(join(base, 'hollow', 'empty.txt'), '');
+		await handlers.importManifest(lish, base, share);
+		await rm(join(base, 'hollow', 'empty.txt'));
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'hollow'));
+		await until(() => !isBusy('hollow'));
+	});
+
 	it('repairs a shared LISH that lost one file in place, downloading only the chunks of that file', async () => {
 		const lish = manifest('shared');
 		lish.files = Array.from({ length: 20 }, (_, i) => ({ path: `${i}.bin`, size: 1024, checksums: [sha256(Buffer.alloc(1024, i))] }));
