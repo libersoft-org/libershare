@@ -128,6 +128,28 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			expect(s.net.dials.length).toBe(4);
 		});
 
+		it('dials no more peers at once than there are places when failed dials are repeated', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			let running = 0;
+			let most = 0;
+			s.net.dialProtocolByPeerId = async (peerID: string): Promise<never> => {
+				s.net.dials.push({ kind: 'id', target: peerID });
+				most = Math.max(most, ++running);
+				await settle(s.net.dials.length <= 6 ? 10 : 200);
+				running--;
+				throw new Error('dial failed');
+			};
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			for (let i = 0; i < 6; i++) (priv(dl)['pausedPeers'] as Set<string>).add(`peer-${i}`);
+			await dl.enable();
+			await settle(1500);
+			expect(s.net.dials.length).toBeGreaterThan(7);
+			expect(most).toBe(1);
+		});
+
 		it('goes on to the next peers when the dials of a resume fail', async () => {
 			useNetworkSettings(() => network(2));
 			const s = await setup(resumeDirectory());

@@ -1139,7 +1139,9 @@ export class Downloader {
 		this.reconnectAttempts.set(peerID, recent);
 		const timer = setTimeout(() => {
 			this.reconnectTimers.delete(timer);
-			this.reconnectPeer(peerID).catch(e => trace(`[DL] reconnect ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
+			// Through the queue of free places: dialed on its own, it would come on top of the dials that hold them.
+			this.turnedAway.add(peerID);
+			this.offerFreePlaces();
 		}, 1000 * recent.length);
 		this.reconnectTimers.set(timer, peerID);
 	}
