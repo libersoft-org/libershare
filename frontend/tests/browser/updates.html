@@ -269,6 +269,20 @@
 				keyboard.stop();
 				field.remove();
 				modal = mount(UpdateDialog, { target });
+				const { downloads } = await import('/src/scripts/downloads.ts');
+				for (const [status, downloadEnabled, warns] of [
+					['retrying', true, true],
+					['retrying', false, false],
+					['idling', true, false],
+				]) {
+					downloads.set([{ status, downloadEnabled }]);
+					get(updates.updateDialog) || button('updates.review').click();
+					await settle();
+					assert(target.innerText.includes(get(t)('updates.transfers')) === warns, 'transfer warning for ' + status);
+				}
+				downloads.set([]);
+				updates.dismissUpdate();
+				await settle();
 				button('updates.review').click();
 				await settle();
 				button('updates.install').click();
