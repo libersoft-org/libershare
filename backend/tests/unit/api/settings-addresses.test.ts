@@ -42,6 +42,11 @@ for (const [path, value] of [
 	['network.mdnsInterval', '999'],
 	['network.mdnsInterval', 0],
 	['network.mdnsInterval', 999],
+	['network.peerExchange.enabled', 'false'],
+	['network.peerExchange.acceptPXThreshold', '2'],
+	['network.peerExchange.trustedPeerIds', 'peer'],
+	['network.peerExchange', { enabled: 'false' }],
+	['network.peerExchange', null],
 ] as const) {
 	it(`does not save ${path} = ${JSON.stringify(value)}, which is no limit, interval or flag`, async () => {
 		const before = settings.get(path);
@@ -57,6 +62,9 @@ for (const [path, value] of [
 	['network.mdnsInterval', 999],
 	['network.mdnsInterval', '999'],
 	['network.chunkWindowBytes', -1],
+	['network.peerExchange.enabled', 'false'],
+	['network.peerExchange.acceptPXThreshold', '2'],
+	['network.peerExchange.trustedPeerIds', [7]],
 	['network.announceAddresses', ['203.0.113.5']],
 ] as const) {
 	it(`an import leaves out ${path} = ${JSON.stringify(value)}, says so and saves the rest`, async () => {
@@ -72,6 +80,17 @@ for (const [path, value] of [
 		expect(settings.get('network.maxDownloadSpeed')).toBe(speed);
 	});
 }
+
+it('saves the other values of a group of which one is left out', async () => {
+	expect(
+		await settings.setMany([
+			{ path: 'network.peerExchange.enabled', value: 'false' },
+			{ path: 'network.peerExchange.acceptPXThreshold', value: 7 },
+			{ path: 'network.peerExchange.trustedPeerIds', value: ['peer'] },
+		])
+	).toEqual({ applied: 2, skipped: ['network.peerExchange.enabled'] });
+	expect(settings.get('network.peerExchange')).toMatchObject({ enabled: true, acceptPXThreshold: 7, trustedPeerIds: ['peer'] });
+});
 
 it('saves the smallest limit and interval', async () => {
 	await settings.set('network.maxUploadSpeed', 0);
