@@ -219,6 +219,58 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	for (const place of ['a folder', 'the folder above'] as const) {
+		it(`leaves the copy to an item added with its data in ${place} of it`, async () => {
+			const { moving, release } = await heldBeforeCommit();
+			const finalDir = join(base, 'moving');
+			try {
+				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+				if (place === 'a folder') {
+					await mkdir(join(finalDir, 'sub'));
+					await writeFile(join(finalDir, 'sub', 'own.bin'), PAYLOAD);
+					dataServer.add({ ...manifest, id: 'other' as never, files: [{ ...manifest.files![0]!, path: 'own.bin' }], directory: join(finalDir, 'sub') });
+				} else dataServer.add({ ...manifest, id: 'other' as never, files: [{ ...manifest.files![0]!, path: 'moving/payload.bin' }], directory: base });
+				release();
+				expect(await moving).toEqual({ success: false });
+			} finally {
+				release();
+				await moving.catch(() => {});
+				dataServer.delete('other' as never);
+			}
+			expect(await readFile(join(finalDir, place === 'a folder' ? 'sub/own.bin' : 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			// The files of the copy that the item does not have are gone.
+			expect(existsSync(join(finalDir, 'payload.bin'))).toBe(place !== 'a folder');
+		});
+	}
+
+	it('leaves the copy to an item added while the directories of the others are looked up', async () => {
+		dataServer.add({ ...manifest, id: 'bystander' as never, directory: join(temp, 'bystander') });
+		const { moving, release } = await heldBeforeCommit();
+		const finalDir = join(base, 'moving');
+		const getDatasetDirectories = dataServer.getDatasetDirectories.bind(dataServer);
+		let added = false;
+		const listing = spyOn(dataServer, 'getDatasetDirectories').mockImplementation(() => {
+			const listed = getDatasetDirectories();
+			// Stored right after the list was read, while the paths in it are being resolved.
+			if (!added) queueMicrotask(() => dataServer.add({ ...manifest, id: 'again' as never, directory: finalDir }));
+			added = true;
+			return listed;
+		});
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			release();
+			expect(await moving).toEqual({ success: false });
+		} finally {
+			release();
+			await moving.catch(() => {});
+			listing.mockRestore();
+			dataServer.delete('bystander' as never);
+			dataServer.delete('again' as never);
+		}
+		expect(added).toBe(true);
+		expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
+
 	it('finds the destination free after a requested move of the deleted LISH took its copy back', async () => {
 		const { moving, release } = await heldBeforeCommit(true);
 		try {
