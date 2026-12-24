@@ -8,7 +8,7 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, stat, access } from 'fs/promises';
+import { readdir, rm, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
@@ -341,6 +341,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		// 2. Export to .lish(.gz) file if requested
 		let resultLISHFile: string | undefined;
+		let takeFileBack = async (): Promise<void> => {};
 		if (p.lishFile) {
 			let lishFilePath = Utils.expandHome(p.lishFile);
 			// If the path is a directory, use [lish-id].lish(.gz) as filename
@@ -368,16 +369,25 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// An import tells a compressed file by its ending only.
 			const ending = compress ? compressionExtension(compressionAlgorithm) : '';
 			if (!lishFilePath.toLowerCase().endsWith(ending)) lishFilePath += ending;
+			const isNew = await access(lishFilePath).then(
+				() => false,
+				() => true
+			);
 			await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm);
 			resultLISHFile = lishFilePath;
+			// Without the LISH the file describes something nobody keeps. One written over has nothing to go back to.
+			if (isNew) takeFileBack = () => rm(lishFilePath, { force: true });
 		}
 		// 3. Save to data-server if requested (required for both sharing and downloading)
 		if (addToSharing || addToDownloading) {
 			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
-			await withLISHOwnership(stored.id, () => {
+			await withLISHOwnership(stored.id, async () => {
 				// The last moment a stop is still told as one: from here on the LISH is stored and shared.
-				if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+				if (ac.signal.aborted) {
+					await takeFileBack();
+					throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+				}
 				return addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true });
 			});
 		}

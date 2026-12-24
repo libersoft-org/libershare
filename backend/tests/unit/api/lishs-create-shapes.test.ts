@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -94,6 +95,7 @@ for (const when of ['once the data is hashed', 'once its file is written'] as co
 			writing.mockRestore();
 		}
 		expect(dataServer.list()).toEqual([]);
+		expect(existsSync(lishFile)).toBe(false);
 	});
 }
 
