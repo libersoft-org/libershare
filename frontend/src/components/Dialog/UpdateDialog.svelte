@@ -79,7 +79,7 @@
 			if (field?.isConnected && document.activeElement === document.body) field.focus();
 		});
 	});
-	let busy = $derived($transferStats.downloadPeers > 0 || $transferStats.uploadPeers > 0 || $downloads.some(d => ['downloading', 'uploading', 'downloading-uploading', 'moving', 'allocating', 'verifying'].includes(d.status)));
+	let busy = $derived($transferStats.downloadPeers > 0 || $transferStats.uploadPeers > 0 || $downloads.some(d => ['downloading', 'uploading', 'downloading-uploading', 'moving', 'allocating', 'verifying', 'retrying'].includes(d.status)));
 </script>
 
 <style>
