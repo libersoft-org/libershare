@@ -133,7 +133,23 @@ describe('overwrite import that downloads', () => {
 		await rm(join(base, 'hollow', 'empty.txt'));
 		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
 		expect(again.directory).toBe(join(base, 'hollow'));
+		expect(existsSync(join(base, 'hollow', 'empty.txt'))).toBe(true);
 		await until(() => !isBusy('hollow'));
+		await Bun.sleep(100);
+		expect(dataServer.getMissingChunks('hollow' as never)).toEqual([]);
+	});
+
+	it('downloads aside when a file of the unfinished download was shortened', async () => {
+		const lish = manifest('cut');
+		lish.files = [{ path: 'a.bin', size: 2048, checksums: [sha256(PAYLOAD), sha256(Buffer.alloc(1024, 8))] }];
+		await mkdir(join(temp, 'cut'));
+		await writeFile(join(temp, 'cut', 'a.bin'), PAYLOAD);
+		waiting(lish);
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(temp, 'cut (1)'));
+		await until(() => !isBusy('cut'));
+		expect(dataServer.getMissingChunks('cut' as never)).toHaveLength(2);
+		expect(await readFile(join(temp, 'cut', 'a.bin'))).toEqual(PAYLOAD);
 	});
 
 	it('repairs a shared LISH that lost one file in place, downloading only the chunks of that file', async () => {
