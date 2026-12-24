@@ -147,14 +147,12 @@ export class Downloader {
 	/** Recent reconnect attempts per peer, to give up on one whose connection keeps dying. */
 	private readonly reconnectAttempts = new Map<NodeID, number[]>();
 	private readonly reconnectTimers = new Map<ReturnType<typeof setTimeout>, NodeID>();
-	/** Peers a reconnect is dialing, with how many such dials run: one begun before a pause can still run next to that of the resume. */
-	private readonly reconnecting = new Map<NodeID, number>();
 	/** Peers a pause cut off, connected or about to be, that no resume has brought back yet. */
 	private readonly pausedPeers = new Set<NodeID>();
 	/** Peers that found every place of this download taken. The next one to come free is offered to them. */
 	private readonly turnedAway = new Set<NodeID>();
-	/** Peers being dialed since the last pause, for a free place or after a HAVE. Each holds its place until the dial ends. */
-	private offered = new Set<NodeID>();
+	/** Peers being dialed, for a free place or after a HAVE. Each holds its place until the dial ends, also when a pause comes meanwhile. */
+	private readonly offered = new Set<NodeID>();
 	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
 	private pauses = 0;
 	/** The last run threw. Read by a resume that waits for the run to end: a failed download is not started again. */
@@ -389,9 +387,8 @@ export class Downloader {
 	disable(): void {
 		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
 		for (const [peerID] of this.peerManager.snapshot()) this.pausedPeers.add(peerID);
-		for (const peerID of [...this.reconnectTimers.values(), ...this.reconnecting.keys(), ...this.turnedAway]) this.pausedPeers.add(peerID);
+		for (const peerID of [...this.reconnectTimers.values(), ...this.offered, ...this.turnedAway]) this.pausedPeers.add(peerID);
 		this.turnedAway.clear();
-		this.offered = new Set();
 		this.pauses++;
 		this.disabled = true;
 		this.clearRetryTimer();
@@ -1170,18 +1167,17 @@ export class Downloader {
 	 */
 	private offerFreePlaces(): void {
 		if (this.wantsNoPeers()) return;
-		const { offered } = this;
 		for (const peerID of this.turnedAway) {
-			if (offered.size >= this.peerManager.freePlaces()) return;
+			if (this.offered.size >= this.peerManager.freePlaces()) return;
 			// It announced itself again while it is dialed, and stays on the list in case that dial fails.
-			if (offered.has(peerID)) continue;
+			if (this.offered.has(peerID)) continue;
 			this.turnedAway.delete(peerID);
 			if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) continue;
-			offered.add(peerID);
+			this.offered.add(peerID);
 			this.reconnectPeer(peerID)
 				.catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`))
 				.finally(() => {
-					offered.delete(peerID);
+					this.offered.delete(peerID);
 					this.offerFreePlaces();
 				});
 		}
@@ -1196,7 +1192,6 @@ export class Downloader {
 		if (this.wantsNoPeers() || this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) return;
 		const have = this.seederHave.get(peerID);
 		const pauses = this.pauses;
-		this.reconnecting.set(peerID, (this.reconnecting.get(peerID) ?? 0) + 1);
 		try {
 			if (have) await this.connectToPeer(peerID, have.multiaddrs, have.chunks);
 			else {
@@ -1212,15 +1207,10 @@ export class Downloader {
 			}
 		} catch (err: any) {
 			console.debug(`[DL] reconnect ${peerID.slice(0, 12)} failed: ${err?.message?.slice(0, 80) ?? err}`);
-			// Says nothing about a peer that got here another way meanwhile, and a dial begun before a
-			// pause was replaced by the one its resume made: counted, a few of them drop a working peer.
+			// Says nothing about a peer that got here another way meanwhile, and after a pause the resume dials again.
 			if (this.peerManager.has(peerID) || this.pauses !== pauses) return;
 			this.onPeerConnectionLost(peerID);
 			return;
-		} finally {
-			const left = this.reconnecting.get(peerID)! - 1;
-			if (left > 0) this.reconnecting.set(peerID, left);
-			else this.reconnecting.delete(peerID);
 		}
 		if (this.wantsNoPeers() || !this.peerManager.has(peerID)) return;
 		console.log(`[DL] Peer ${peerID.slice(0, 12)} reconnected (total: ${this.peerManager.size()})`);
@@ -1327,21 +1317,20 @@ export class Downloader {
 			this.chunkDownloader?.notifyPeerHave(ann.peerID, ann.chunks);
 			return;
 		}
-		const { offered } = this;
 		// The dials under way hold places too, and one of them may be to this very peer: it is dialed again only if that one fails.
-		if (offered.has(ann.peerID) || offered.size >= this.peerManager.freePlaces()) {
+		if (this.offered.has(ann.peerID) || this.offered.size >= this.peerManager.freePlaces()) {
 			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
 			this.turnedAway.add(ann.peerID);
 			return;
 		}
-		offered.add(ann.peerID);
+		this.offered.add(ann.peerID);
 		try {
 			await this.connectToPeer(ann.peerID, ann.multiaddrs, ann.chunks);
 		} catch (err: any) {
 			console.debug(`[DL] connectToPeer failed: ${peerIDShort}: ${err.message?.slice(0, 80)}`);
 			return;
 		} finally {
-			offered.delete(ann.peerID);
+			this.offered.delete(ann.peerID);
 			this.offerFreePlaces();
 		}
 		if (this.destroyed) return;

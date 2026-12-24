@@ -204,6 +204,31 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			for (const end of fail) end();
 		});
 
+		for (const announced of [false, true]) {
+			it(`dials no second peer after quick pauses while the dial of ${announced ? 'an announced one' : 'the first one'} still runs`, async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				let open!: () => void;
+				s.net.gate = new Promise(resolve => (open = resolve));
+				(dl as any).transitionTo('downloading', 'test', true);
+				if (announced) void have(dl, 'peer-a');
+				else joined(dl, 'peer-a');
+				for (let round = 0; round < 4; round++) {
+					dl.disable();
+					(priv(dl)['pausedPeers'] as Set<string>).add('peer-b');
+					await dl.enable();
+					await settle(10);
+				}
+				expect(s.net.dials.length).toBe(1);
+				open();
+				await settle(20);
+				// What the dial brought serves the resumed download.
+				expect(peerManager(dl).has('peer-a')).toBe(true);
+				expect(s.net.dials.length).toBe(1);
+			});
+		}
+
 		it('goes on to the next peers when the dials of a resume fail', async () => {
 			useNetworkSettings(() => network(2));
 			const s = await setup(resumeDirectory());
@@ -292,7 +317,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(peerManager(dl).has('peer-probed')).toBe(true);
 	});
 
-	it('keeps a peer that is back when the dials of earlier resumes fail after it', async () => {
+	it('keeps a peer that is back when a dial begun before the last pause fails after it', async () => {
 		const s = await setup(resumeDirectory());
 		dl = s.dl;
 		(dl as any).transitionTo('downloading', 'test', true);
@@ -304,12 +329,16 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			await dl.enable();
 			await settle(10);
 		}
-		expect(failures.length).toBe(5);
-		// Two fail while the peer is still away, the others once it is connected again.
-		for (const fail of failures.splice(0, 2)) fail();
+		// The first dial still runs, so no resume makes another. When it fails, the last resume does.
+		expect(failures.length).toBe(1);
+		failures[0]!();
+		await settle(10);
+		expect(failures.length).toBe(2);
+		dl.disable();
+		await dl.enable();
 		await settle(10);
 		expect(joined(dl, 'peer-a')).toBe(true);
-		for (const fail of failures) fail();
+		failures[1]!();
 		await settle(10);
 		expect(peerManager(dl).has('peer-a')).toBe(true);
 		expect(peerManager(dl).isDropped('peer-a')).toBe(false);
