@@ -124,6 +124,20 @@ describe('overwrite import that downloads', () => {
 		await until(() => !isBusy('order'));
 	});
 
+	for (const listed of [true, false]) {
+		it(`goes on in place when only the ${listed ? 'stored' : 'new'} manifest lists the folder of a file`, async () => {
+			const lish = manifest('nested');
+			lish.files = [{ ...lish.files![0]!, path: 'sub/a.bin' }];
+			const withFolder = { ...lish, directories: [{ path: 'sub' }] };
+			await mkdir(join(base, 'nested', 'sub'), { recursive: true });
+			await writeFile(join(base, 'nested', 'sub', 'a.bin'), PAYLOAD);
+			await handlers.importManifest(listed ? withFolder : lish, base, share);
+			const again = await handlers.importManifest(listed ? lish : withFolder, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(join(base, 'nested'));
+			await until(() => !isBusy('nested'));
+		});
+	}
+
 	it('goes on in place when only an empty file is gone from the destination', async () => {
 		const lish = manifest('hollow');
 		lish.files = [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }];
@@ -155,6 +169,8 @@ describe('overwrite import that downloads', () => {
 			const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
 			expect(again.directory).toBe(join(base, 'closed'));
 			await until(() => !isBusy('closed'));
+			await Bun.sleep(100);
+			expect(dataServer.getMissingChunks('closed' as never)).toEqual([]);
 		} finally {
 			closed.mockRestore();
 		}

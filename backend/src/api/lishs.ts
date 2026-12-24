@@ -12,7 +12,7 @@ import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
-import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
+import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
@@ -561,8 +561,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					const size = (await dataset.statFile(file.path))?.size ?? (inPlace ? 0 : file.size);
 					if (size !== file.size) return undefined;
 				}
-				// The start of a download takes a missing empty file for lost data and downloads everything again.
-				// One that cannot be created is left to that start, which reports why.
+				// Made here where it can be: the start of the download makes it too, but takes a network for that.
 				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
 			} finally {
 				await dataset.close();
@@ -573,10 +572,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return root;
 	}
 
-	/** What a manifest says is on the disk, in a form two manifests can be compared by, whatever order they list it in. */
-	function contentOf({ chunkSize, checksumAlgo, files = [], directories = [] }: ILISH): string {
+	/** What a manifest says is on the disk, in a form two manifests can be compared by, whatever order they list it in and whether or not they list the folders of their files. */
+	function contentOf(lish: ILISH): string {
+		const { chunkSize, checksumAlgo, files = [] } = lish;
 		const listed = files.map(file => JSON.stringify([file.path, file.size, file.checksums])).sort();
-		return JSON.stringify([chunkSize, checksumAlgo, listed, directories.map(directory => directory.path).sort()]);
+		return JSON.stringify([chunkSize, checksumAlgo, listed, directoriesOf(lish).sort()]);
 	}
 
 	/** Import every manifest of one request, in order. */
