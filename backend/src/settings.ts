@@ -389,8 +389,8 @@ export class Settings {
 				[{ path, value }],
 				draft => {
 					Settings.checkChunkWindow(this.storage.list().network, draft.network);
-					Settings.checkAddresses(this.storage.list().network, draft.network);
-					Settings.checkLimits(this.storage.list().network, draft.network);
+					const [refused] = Settings.refusedChanges(this.storage.list().network, draft.network);
+					if (refused) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, refused.reason);
 					Settings.repairDraft(draft);
 				},
 				'throw'
@@ -404,11 +404,23 @@ export class Settings {
 	 * An import is a single user action and has to land as one: applied key by key without
 	 * the lock, a reset arriving mid-loop split the result between the two.
 	 *
-	 * Not all-or-nothing — a key the storage rejects is reported and the rest still lands.
+	 * Not all-or-nothing — a key the storage rejects, or a network value {@link set} would refuse, is reported and the rest still lands.
 	 * What the lock buys is that no other writer sees or extends the half-written document.
 	 */
 	async setMany(entries: ReadonlyArray<{ path: string; value: any }>): Promise<{ applied: number; skipped: string[] }> {
-		const prepared = await this.write('setMany', () => this.storage.prepare(entries, draft => Settings.repairDraft(draft)));
+		const prepared = await this.write('setMany', () => {
+			const refused = new Set<string>();
+			const change = this.storage.prepare(entries, draft => {
+				const before = this.storage.list().network;
+				for (const { key, reason } of Settings.refusedChanges(before, draft.network)) {
+					console.warn(`Skipped settings key 'network.${key}':`, reason);
+					Object.assign(draft.network, { [key]: structuredClone(before[key]) });
+					refused.add(`network.${key}`);
+				}
+				Settings.repairDraft(draft);
+			});
+			return { draft: change.draft, applied: change.applied.filter(path => !refused.has(path)), skipped: [...change.skipped, ...refused] };
+		});
 		return { applied: prepared.applied.length, skipped: prepared.skipped };
 	}
 
@@ -470,34 +482,36 @@ export class Settings {
 	}
 
 	/**
-	 * Refuse a port or an announced address that no node can be built from: once saved, it would
-	 * keep the backend from starting again.
+	 * Why a network value cannot be saved, or undefined when it can. A port or an announced address
+	 * no node can be built from would keep the backend from starting again, a limit below zero would be
+	 * taken for none at all, and an mDNS interval under a second would have the node ask the local
+	 * network without a pause.
 	 */
-	private static checkAddresses(before: SettingsData['network'], after: SettingsData['network']): void {
-		const port = after.incomingPort;
-		if (port !== before.incomingPort && !(Number.isInteger(port) && port >= 0 && port <= 65535)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'network.incomingPort takes a port, 0 to 65535');
-		const addresses: unknown = after.announceAddresses;
-		if (JSON.stringify(addresses) === JSON.stringify(before.announceAddresses)) return;
-		if (!Array.isArray(addresses)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'network.announceAddresses takes a list of multiaddrs');
-		for (const address of addresses) {
-			try {
-				multiaddr(address);
-			} catch {
-				throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`);
+	private static refusalOf(key: string, value: unknown): string | undefined {
+		if (key === 'incomingPort') return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 65535 ? undefined : 'network.incomingPort takes a port, 0 to 65535';
+		if (key === 'announceAddresses') {
+			if (!Array.isArray(value)) return 'network.announceAddresses takes a list of multiaddrs';
+			for (const address of value) {
+				try {
+					multiaddr(address);
+				} catch {
+					return `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`;
+				}
 			}
+			return undefined;
 		}
+		if (typeof value !== 'number') return undefined;
+		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;
+		return value >= least ? undefined : `network.${key} takes a number from ${least} up`;
 	}
 
-	/**
-	 * Refuse a network limit below zero, which would be taken for none at all, and an mDNS
-	 * interval under a second, which would have the node ask the local network without a pause.
-	 */
-	private static checkLimits(before: SettingsData['network'], after: SettingsData['network']): void {
-		for (const [key, value] of Object.entries(after)) {
-			if (typeof value !== 'number' || value === before[key as keyof typeof before]) continue;
-			const least = key === 'mdnsInterval' ? 1000 : 0;
-			if (!(value >= least)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.${key} takes a number from ${least} up`);
-		}
+	/** The network values a write changes to one that cannot be saved. A value that was there before is left alone. */
+	private static refusedChanges(before: SettingsData['network'], after: SettingsData['network']): { key: keyof SettingsData['network']; reason: string }[] {
+		return (Object.keys(after) as (keyof SettingsData['network'])[]).flatMap(key => {
+			if (JSON.stringify(after[key]) === JSON.stringify(before[key])) return [];
+			const reason = Settings.refusalOf(key, after[key]);
+			return reason === undefined ? [] : [{ key, reason }];
+		});
 	}
 
 	/**

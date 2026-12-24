@@ -46,6 +46,27 @@ for (const [path, value] of [
 	});
 }
 
+for (const [path, value] of [
+	['network.incomingPort', 65536],
+	['network.maxUploadSpeed', -5],
+	['network.mdnsInterval', 999],
+	['network.chunkWindowBytes', -1],
+	['network.announceAddresses', ['203.0.113.5']],
+] as const) {
+	it(`an import leaves out ${path} = ${JSON.stringify(value)}, says so and saves the rest`, async () => {
+		const before = structuredClone(settings.get(path));
+		const speed = settings.get('network.maxDownloadSpeed') + 1;
+		expect(
+			await settings.setMany([
+				{ path, value },
+				{ path: 'network.maxDownloadSpeed', value: speed },
+			])
+		).toEqual({ applied: 1, skipped: [path] });
+		expect(settings.get(path)).toEqual(before);
+		expect(settings.get('network.maxDownloadSpeed')).toBe(speed);
+	});
+}
+
 it('saves the smallest limit and interval', async () => {
 	await settings.set('network.maxUploadSpeed', 0);
 	await settings.set('network.mdnsInterval', 1000);

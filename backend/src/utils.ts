@@ -297,7 +297,8 @@ export class Utils {
 	 */
 	static async writeJSONToFile(data: unknown, filePath: string, minifyJSON: boolean = false, compress: boolean = false, compressionAlgorithm: CompressionAlgorithm = 'gzip'): Promise<void> {
 		const jsonContent = minifyJSON ? JSON.stringify(data) : JSON.stringify(data, null, '\t');
-		const algorithm = compress ? compressionAlgorithm : detectCompression(filePath);
+		// The ending comes first: it is all that a reader goes by.
+		const algorithm = detectCompression(filePath) ?? (compress ? compressionAlgorithm : null);
 		if (algorithm) await Bun.write(filePath, Utils.compress(Buffer.from(jsonContent, 'utf-8'), algorithm));
 		else await Bun.write(filePath, jsonContent);
 	}
