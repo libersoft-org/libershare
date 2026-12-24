@@ -615,10 +615,10 @@ it('download start --watch ends with the reason when the backend downloads nothi
 it('download start and resume say that no network is joined', async () => {
 	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishnets.infoAll': [], 'lishs.list': LIST, 'transfer.enableDownload': { success: false } });
 	const started = await server.run('download', 'start', 'archive.lish');
-	expect(started.err).toContain('No network is joined, so nothing is downloaded until one is');
+	expect(started.err).toContain('waits for a network: no network is joined');
 	expect(started.code).toBe(0);
 	const resumed = await server.run('download', 'resume', ARCHIVE.id);
-	expect(resumed.err).toContain('waits for a network: none is joined');
+	expect(resumed.err).toContain('waits for a network: no network is joined');
 	expect(resumed.code).toBe(1);
 });
 
@@ -1336,14 +1336,14 @@ for (const checks of [0, 2]) {
 			'lishnets.infoAll': [],
 		});
 		const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
-		expect(resumed.err).toContain('waits for a network: none is joined');
+		expect(resumed.err).toContain('waits for a network: no network is joined');
 		expect(resumed.code).toBe(1);
 	});
 }
 
 it('says that a resume with --overwrite waits for the network it was started in', async () => {
 	const changed = { ...WHOLE, diskFault: 'changed' };
-	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true, waitsForNetwork: true }, 'lishnets.infoAll': [{ networkID: 'other', name: 'Other', enabled: true }] });
+	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true, waitsForNetwork: true }, 'lishnets.infoAll': [{ networkID: 'other', name: 'Other', enabled: true, joined: true }] });
 	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
 	expect(resumed.err).toContain('waits for a network: the one it was started in is not joined');
 	expect(resumed.code).toBe(1);
@@ -1356,7 +1356,7 @@ for (const whole of [false, true]) {
 			'lishs.list': () => ({ ...LIST, items: [whole ? WHOLE : ARCHIVE], uploadEnabled: [], downloadEnabled: [whole ? WHOLE.id : ARCHIVE.id], verifying: ++listed < 4 ? (whole ? WHOLE.id : ARCHIVE.id) : null }),
 			'transfer.getActiveTransfers': [],
 			'transfer.enableDownload': () => (listed >= 4 && whole ? { success: true } : { success: false, waitsForNetwork: true }),
-			'lishnets.infoAll': [{ networkID: 'other', name: 'Other', enabled: true }],
+			'lishnets.infoAll': [{ networkID: 'other', name: 'Other', enabled: true, joined: true }],
 		});
 		const resumed = await server.run('download', 'resume', whole ? WHOLE.id : ARCHIVE.id);
 		expect(server.sent('transfer.enableDownload')).toHaveLength(2);
@@ -1377,6 +1377,19 @@ it('leaves a download paused that was paused while the resume waited for the end
 	expect(resumed.err).toContain('was paused while its data were verified');
 	expect(resumed.code).toBe(1);
 });
+
+it('says of a network that is enabled but not joined that the download waits for it', async () => {
+	server.answer({
+		'lishs.list': { ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id] },
+		'transfer.enableDownload': { success: false },
+		'lishnets.infoAll': [{ networkID: 'late', name: 'Late', enabled: true, joined: false }],
+	});
+	const [resumed, watched] = await Promise.all([server.run('download', 'resume', ARCHIVE.id), server.run('download', 'watch', ARCHIVE.id)]);
+	for (const { err, out, code } of [resumed, watched]) {
+		expect(err + out).toContain('the node has not joined the one that is enabled');
+		expect(code).toBe(1);
+	}
+}, 20_000);
 
 it('looks at the disk once when a download is turned on whose data are all here', async () => {
 	let whole = false;
