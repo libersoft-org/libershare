@@ -1173,6 +1173,8 @@ export class Downloader {
 		const { offered } = this;
 		for (const peerID of this.turnedAway) {
 			if (offered.size >= this.peerManager.freePlaces()) return;
+			// It announced itself again while it is dialed, and stays on the list in case that dial fails.
+			if (offered.has(peerID)) continue;
 			this.turnedAway.delete(peerID);
 			if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) continue;
 			offered.add(peerID);

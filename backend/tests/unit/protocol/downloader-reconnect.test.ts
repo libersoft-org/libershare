@@ -174,6 +174,36 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			expect(peerManager(dl).has('peer-1')).toBe(true);
 		});
 
+		it('dials a peer that announces itself again during its dial no second time when another dial fails', async () => {
+			useNetworkSettings(() => network(2));
+			const s = await setup();
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			let running = 0;
+			let most = 0;
+			const fail: (() => void)[] = [];
+			s.net.dialProtocol = async (): Promise<never> => {
+				most = Math.max(most, ++running);
+				await new Promise<void>(resolve => fail.push(resolve));
+				running--;
+				throw new Error('dial failed');
+			};
+			for (const peerID of ['peer-a', 'peer-b', 'peer-a', 'peer-c']) void have(dl, peerID);
+			await settle(20);
+			expect(fail.length).toBe(2);
+			fail[1]!();
+			await settle(20);
+			expect(fail.length).toBe(3);
+			expect(most).toBe(2);
+			fail[0]!();
+			await settle(20);
+			// The dial of peer-a is over, so what it announced meanwhile counts.
+			expect(fail.length).toBe(4);
+			expect(most).toBe(2);
+			dl.disable();
+			for (const end of fail) end();
+		});
+
 		it('goes on to the next peers when the dials of a resume fail', async () => {
 			useNetworkSettings(() => network(2));
 			const s = await setup(resumeDirectory());
