@@ -296,6 +296,10 @@ rem ─── Clean old output ────────────────�
 if exist "!SCRIPT_DIR!build\release\bundle" rmdir /s /q "!SCRIPT_DIR!build\release\bundle"
 if exist "!SCRIPT_DIR!icons" rmdir /s /q "!SCRIPT_DIR!icons"
 if exist "!ROOT_DIR!\frontend\build" rmdir /s /q "!ROOT_DIR!\frontend\build"
+if exist "!ROOT_DIR!\frontend\build\index.html" (
+    echo Error: Cannot delete the old frontend build.
+    exit /b 1
+)
 mkdir "!SCRIPT_DIR!build\release\bundle" 2>nul
 
 rem ─── Back up files that will be modified in-place ─────────────────────────
