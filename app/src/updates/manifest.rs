@@ -82,9 +82,10 @@ impl Target {
 	/// folder, DEB and RPM packages to the first of two folders that takes them, the rest next to the app.
 	pub fn room(&self, app: &Path, temp: &Path, cache: Option<&Path>, size: u64) -> Result<(), Failure> {
 		// An unpacked app takes about three times the size of its package. DEB and RPM put it next to the
-		// old one, and an NSIS installer unpacks it into the temporary folder first.
+		// old one, and an NSIS installer unpacks it into the temporary folder first. Windows keeps the old
+		// app and a copy of the MSI until the installation ends.
 		let times = |n: u64| size.saturating_mul(n);
-		space(app, times(match self.kind { "deb" | "rpm" => 5, "app" => 3, _ => 2 }))?;
+		space(app, times(match self.kind { "deb" | "rpm" => 5, "msi" => 4, "app" => 3, _ => 2 }))?;
 		match self.kind {
 			"nsis" | "msi" => {
 				tempfile::NamedTempFile::new_in(temp).map_err(|_| Failure::Storage)?;
@@ -728,7 +729,7 @@ mod tests {
 		}
 		// Room for the package and a copy of it is not enough where the format unpacks the app.
 		let size = fs2::available_space(app).unwrap() * 2 / 5;
-		for (kind, enough) in [("nsis", false), ("deb", false), ("rpm", false), ("app", false), ("msi", true), ("appimage", true)] {
+		for (kind, enough) in [("nsis", false), ("deb", false), ("rpm", false), ("app", false), ("msi", false), ("appimage", true)] {
 			assert_eq!(room(kind, app, None, size).is_ok(), enough, "{kind}");
 		}
 	}
