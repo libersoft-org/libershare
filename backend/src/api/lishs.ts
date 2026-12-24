@@ -384,8 +384,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					() => false,
 					() => true
 				);
-				refuseStopped();
-				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm);
+				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm, refuseStopped);
 				return isNew ? await fileVersion(lishFilePath) : undefined;
 			});
 			resultLISHFile = lishFilePath;
@@ -394,6 +393,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				lishFiles.runExclusive(async () => {
 					if (written !== undefined && (await fileVersion(lishFilePath)) === written) await rm(lishFilePath, { force: true });
 				});
+			if (ac.signal.aborted) {
+				await takeFileBack();
+				refuseStopped();
+			}
 		}
 		// 3. Save to data-server if requested (required for both sharing and downloading)
 		if (addToSharing || addToDownloading) {

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -172,7 +173,6 @@ it('leaves the file another creation writes right after its own', async () => {
 	expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
 });
 
-it('writes no file when it is stopped while it waits for another one to be written', async () => {
 for (const when of ['while the folder of its file is made', 'while its file is written'] as const) {
 	it(`keeps nothing of a creation for its file alone that is stopped ${when}`, async () => {
 		const source = await tempDir('lish-stopped-file-');
@@ -223,6 +223,7 @@ it('stores the whole path of a folder typed as relative', async () => {
 	expect(dataServer.get(lishID as never)?.directory).toBe(source);
 });
 
+it('writes no file when it is stopped while it waits for another one to be written', async () => {
 	const source = await tempDir('lish-stopped-wait-');
 	await writeFile(join(source, 'a.bin'), 'data');
 	const out = await tempDir('lish-stopped-wait-out-');
