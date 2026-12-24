@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { mkdir } from 'fs/promises';
 import { totalmem } from 'os';
 import { Mutex } from 'async-mutex';
+import { multiaddr } from '@multiformats/multiaddr';
 import { JSONStorage } from './storage.ts';
 import { Utils } from './utils.ts';
 import { productName, productEnvPrefix, minMessageSizeFor, DEFAULT_MAX_RELAY_RESERVATIONS, type CompressionAlgorithm, CodedError, ErrorCodes } from '@shared';
@@ -388,6 +389,8 @@ export class Settings {
 				[{ path, value }],
 				draft => {
 					Settings.checkChunkWindow(this.storage.list().network, draft.network);
+					Settings.checkAddresses(this.storage.list().network, draft.network);
+					Settings.checkLimits(this.storage.list().network, draft.network);
 					Settings.repairDraft(draft);
 				},
 				'throw'
@@ -464,6 +467,37 @@ export class Settings {
 		if (changed.length === 0) return;
 		for (const key of changed) if (!Number.isSafeInteger(after[key]) || after[key] <= 0) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.${key}`);
 		if (after.chunkWindowBytes > after.chunkInflightBudgetBytes) throw new CodedError(ErrorCodes.SETTINGS_CHUNK_WINDOW_EXCEEDS_BUDGET);
+	}
+
+	/**
+	 * Refuse a port or an announced address that no node can be built from: once saved, it would
+	 * keep the backend from starting again.
+	 */
+	private static checkAddresses(before: SettingsData['network'], after: SettingsData['network']): void {
+		const port = after.incomingPort;
+		if (port !== before.incomingPort && !(Number.isInteger(port) && port >= 0 && port <= 65535)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'network.incomingPort takes a port, 0 to 65535');
+		const addresses: unknown = after.announceAddresses;
+		if (JSON.stringify(addresses) === JSON.stringify(before.announceAddresses)) return;
+		if (!Array.isArray(addresses)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'network.announceAddresses takes a list of multiaddrs');
+		for (const address of addresses) {
+			try {
+				multiaddr(address);
+			} catch {
+				throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`);
+			}
+		}
+	}
+
+	/**
+	 * Refuse a network limit below zero, which would be taken for none at all, and an mDNS
+	 * interval under a second, which would have the node ask the local network without a pause.
+	 */
+	private static checkLimits(before: SettingsData['network'], after: SettingsData['network']): void {
+		for (const [key, value] of Object.entries(after)) {
+			if (typeof value !== 'number' || value === before[key as keyof typeof before]) continue;
+			const least = key === 'mdnsInterval' ? 1000 : 0;
+			if (!(value >= least)) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.${key} takes a number from ${least} up`);
+		}
 	}
 
 	/**
