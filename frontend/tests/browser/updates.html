@@ -44,6 +44,7 @@
 			let returns = 0;
 			let remote;
 			let onStatus;
+			let transfers;
 			const writes = [];
 			if (desktop) {
 				window.__BACKEND_IPC__ = true;
@@ -107,6 +108,7 @@
 				if (method === 'system.updateStatus' && lost && lost--) throw new Error('Request timed out');
 				if (method === 'system.updateStatus') return desktop ? (remote ?? { serverVersion: productVersion }) : web;
 				if (method === 'system.updateCheck') return { ...web, revision: 2 };
+				if (method === 'transfer.getActiveTransfers') return transfers();
 				return true;
 			};
 			api.settings.set = async path => writes.push(path);
@@ -268,7 +270,28 @@
 				keyboard.stop();
 				field.remove();
 				modal = mount(UpdateDialog, { target });
-				const { downloads } = await import('/src/scripts/downloads.ts');
+				const { downloads, initDownloads, transfersLoaded } = await import('/src/scripts/downloads.ts');
+				const warning = () => ['transfers', 'transfersUnknown'].filter(name => target.innerText.includes(get(t)('updates.' + name))).join();
+				api.lishs.list = async () => ({ items: [{ id: 'one' }], verifying: null, pendingVerification: [], moving: [] });
+				api.lishs.get = async id => ({ id, files: [], directories: [], links: [], totalSize: 0, totalChunks: 0, verifiedChunks: 0 });
+				let answer;
+				transfers = () => new Promise(resolve => (answer = resolve));
+				transfersLoaded.set(false);
+				const loading = initDownloads();
+				get(updates.updateDialog) || button('updates.review').click();
+				await waitFor(() => answer, 'the list loads before the transfers');
+				await settle();
+				assert(get(downloads).length === 1 && warning() === 'transfersUnknown', 'warn in general until the transfers are known');
+				answer([{ lishID: 'one', type: 'downloading', peers: 1, bytesPerSecond: 1 }]);
+				await loading;
+				await settle();
+				assert(warning() === 'transfers', 'name the transfers once they are known');
+				transfers = () => Promise.reject(new Error('Connection closed'));
+				transfersLoaded.set(false);
+				await initDownloads();
+				await settle();
+				assert(warning() === 'transfersUnknown', 'a failed request leaves the general warning');
+				transfersLoaded.set(true);
 				for (const [status, downloadEnabled, warns] of [
 					['retrying', true, true],
 					['retrying', false, false],
@@ -277,7 +300,7 @@
 					downloads.set([{ status, downloadEnabled }]);
 					get(updates.updateDialog) || button('updates.review').click();
 					await settle();
-					assert(target.innerText.includes(get(t)('updates.transfers')) === warns, 'transfer warning for ' + status);
+					assert(warning() === (warns ? 'transfers' : ''), 'transfer warning for ' + status);
 				}
 				downloads.set([]);
 				updates.dismissUpdate();

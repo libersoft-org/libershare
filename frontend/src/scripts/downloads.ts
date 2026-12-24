@@ -158,6 +158,8 @@ let handlersRegistered = false;
 let currentDetailLISHID: string | null = null;
 export const downloads = writable<DownloadData[]>([]);
 export const downloadsLoading = writable<boolean>(true);
+/** The running transfers of the current connection are in `downloads`. Until then the list can look idle. */
+export const transfersLoaded = writable<boolean>(false);
 export const peerDetails = writable<Map<string, PeerDetail[]>>(new Map());
 export const peerSnapshotReceived = writable<Map<string, boolean>>(new Map());
 export const transferStats = derived(downloads, $dl => {
@@ -204,6 +206,7 @@ export async function initDownloads(): Promise<void> {
 	let moving: string[] = [];
 	let ulEnabled: string[] = [];
 	let dlEnabled: string[] = [];
+	let listed = false;
 	try {
 		const { items: summaries, verifying: v, pendingVerification: pv, moving: mv, uploadEnabled: ue, downloadEnabled: de } = await api.lishs.list(undefined, 'desc');
 		verifying = v;
@@ -234,6 +237,7 @@ export async function initDownloads(): Promise<void> {
 					return entry;
 				})
 		);
+		listed = true;
 	} catch (err) {
 		console.error('Failed to load LISH list:', err);
 		downloads.set([]);
@@ -267,6 +271,7 @@ export async function initDownloads(): Promise<void> {
 				})
 			);
 		}
+		transfersLoaded.set(listed);
 	} catch {
 		/* transfer API may not exist on older backends */
 	}

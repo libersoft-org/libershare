@@ -877,6 +877,7 @@
 		"restart": "Po instalaci se aplikace znovu spustí.",
 		"manualStart": "Pokud instalaci v dotazu systému nepovolíte, spusťte pak aplikaci sami.",
 		"transfers": "Probíhající přenosy se přeruší.",
+		"transfersUnknown": "Případné probíhající přenosy se přeruší.",
 		"later": "Později",
 		"downloading": "Stahuji aktualizaci…",
 		"verifying": "Ověřuji podpis aktualizace…",

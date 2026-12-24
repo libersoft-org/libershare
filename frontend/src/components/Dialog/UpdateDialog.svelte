@@ -5,7 +5,7 @@
 	import { activateArea, activeArea } from '../../scripts/areas.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
-	import { downloads, transferStats } from '../../scripts/downloads.ts';
+	import { downloads, transfersLoaded, transferStats } from '../../scripts/downloads.ts';
 	import { formatSize } from '../../scripts/utils.ts';
 	import { connected } from '../../scripts/ws-client.ts';
 	import { productName, productVersion } from '@shared';
@@ -150,7 +150,7 @@
 						{#if update.notes}<div class="notes">{update.notes}</div>{/if}
 						<div>{$t('updates.restart')}</div>
 						{#if update.manualStart}<div>{$t('updates.manualStart')}</div>{/if}
-						{#if busy}<strong>{$t('updates.transfers')}</strong>{/if}
+						{#if busy}<strong>{$t('updates.transfers')}</strong>{:else if !$transfersLoaded}<strong>{$t('updates.transfersUnknown')}</strong>{/if}
 					{/if}
 					{#if $releaseAddress}<div class="address">{$t('updates.releaseAddress')} {$releaseAddress}</div>{/if}
 				</div>

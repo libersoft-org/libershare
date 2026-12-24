@@ -877,6 +877,7 @@
 		"restart": "The app will restart after installation.",
 		"manualStart": "If you decline the permission prompt of the system, start the app again yourself.",
 		"transfers": "Active transfers will be interrupted.",
+		"transfersUnknown": "Any active transfers will be interrupted.",
 		"later": "Later",
 		"downloading": "Downloading the update…",
 		"verifying": "Verifying the update signature…",
