@@ -10,7 +10,7 @@ it('lish list prints a table with the state of each LISH', async () => {
 	server.answer({ 'lishs.list': LIST });
 	const { code, out } = await server.run('lish', 'list');
 	expect(out.trimEnd().split('\n')).toEqual(['ID                                    NAME     SIZE    FILES  DONE  STATE', 'aaaa1111-0000-4000-8000-000000000001  Film     1.5 GB  3      100%  sharing', 'bbbb2222-0000-4000-8000-000000000002  Archive  20 MB   1      40%   downloading, sharing', 'bbbb3333-0000-4000-8000-000000000003           1 kB    2      0%    error IO_NOT_FOUND, paused']);
-	expect(server.sent('lishs.list')[0]!.params).toEqual({ checkDisk: true });
+	expect(server.sent('lishs.list')[0]!.params).toEqual({});
 	expect(code).toBe(0);
 });
 
@@ -38,10 +38,10 @@ it('lish list passes the order on to the backend', async () => {
 	server.answer({ 'lishs.list': LIST });
 	await server.run('lish', 'list', '--sort', 'size', '--desc');
 	await server.run('lish', 'list', '--sort', 'files');
-	await server.run('lish', 'list', '--desc');
+	await server.run('lish', 'list', '--desc', '--check-disk');
 	expect(server.sent('lishs.list').map(request => request.params)).toEqual([
-		{ sortBy: 'totalSize', sortOrder: 'desc', checkDisk: true },
-		{ sortBy: 'fileCount', sortOrder: 'asc', checkDisk: true },
+		{ sortBy: 'totalSize', sortOrder: 'desc' },
+		{ sortBy: 'fileCount', sortOrder: 'asc' },
 		{ sortOrder: 'desc', checkDisk: true },
 	]);
 });

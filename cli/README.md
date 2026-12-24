@@ -92,7 +92,7 @@ These options are taken before a command and after it:
 
 | Command                                | What it does                                                                | Options                                                             |
 | -------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `lish list`                            | List the LISHs with their progress and state                                | `--sort created\|name\|size\|files`, `--desc`                       |
+| `lish list`                            | List the LISHs with their progress and state                                | `--sort created\|name\|size\|files`, `--desc`, `--check-disk`       |
 | `lish show <lish>`                     | Show one LISH and how much of it is here                                    | `--files`                                                           |
 | `lish create --input <path>`           | Describe a file or a directory; needs `--output`, `--add-to-sharing` or both | see below                                                           |
 | `lish import <lish-file-or-url>`       | Add a LISH whose data is already on the disk                                | `--to`, `--share`, `--no-share`, `--overwrite`, `--accept-unverified` |
@@ -123,7 +123,7 @@ Options of `lish create`:
 | `download start <lish-file-or-url>` | Add a LISH and download it                                              | `--to`, `--share`, `--no-share`, `--overwrite`, `--accept-unverified`, `--watch` |
 | `download pause <lish>`             | Pause a download                                                        |                                                                                  |
 | `download resume <lish>`            | Resume a download                                                       | `--overwrite`                                                                    |
-| `download list`                     | List the downloads that have not ended, and what each is doing          |                                                                                  |
+| `download list`                     | List the downloads that have not ended, and what each is doing          | `--check-disk`                                                                   |
 | `download watch [lish]`             | Report one download, or all of them, until the data is in its place     |                                                                                  |
 
 Options of `download start` and `lish import`:
@@ -136,7 +136,9 @@ Options of `download start` and `lish import`:
 | `--accept-unverified`   | Add a LISH that is not signed or whose signature does not hold                                      |
 | `--watch`               | Only `download start`: stay and report as `download watch` does                                     |
 
-With `--overwrite`, files already in the directory are never written over with other content. When one of them differs from the LISH, the backend leaves it and downloads into the temporary directory.
+The lists say what the last verification found. With `--check-disk` the backend also looks whether the files are there in their size, and a LISH that lacks one shows as `incomplete`. That takes long with many files, above all on a hard disk or a network drive.
+
+With `--overwrite`, `download start` may go on in the directory that already holds the data and write over files that were changed there. Move away what you want to keep.
 
 `download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it. It is also refused when a file or a folder cannot be looked at. Move away what you want to keep, or give `--overwrite`: the backend then verifies the data and downloads what does not match. A file changed without changing its size is not noticed.
 
@@ -189,7 +191,7 @@ With `--overwrite`, files already in the directory are never written over with o
 
 ```sh
 # the IDs of the LISHs that are not whole
-libershare-cli --json lish list | jq -r '.items[] | select(.verifiedChunks < .totalChunks or .diskFault) | .id'
+libershare-cli --json lish list --check-disk | jq -r '.items[] | select(.verifiedChunks < .totalChunks or .diskFault) | .id'
 
 # tell somebody how one download ended; without a LISH only what still downloads is watched, not what failed before
 if libershare-cli download watch "$LISH_ID"; then notify-send "Download complete"; else notify-send "Download failed"; fi

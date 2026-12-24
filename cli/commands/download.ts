@@ -1,7 +1,7 @@
 import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
-import { busyWith, isRunningDownload, runningDownloads, ADD_OPTIONS, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -138,9 +138,9 @@ interface ILISHState {
 	readonly sets: ListSets;
 }
 
-/** What the backend has and does, asked in the order that shows a download which ends meanwhile as running, or with the error it ended with. With `only`, the disk is looked at for those LISHs alone. */
-async function stateNow(connection: Pick<Connection, 'api'>, only?: readonly string[]): Promise<ILISHState> {
-	return stateFrom(await runningDownloads(connection.api), await connection.api.lishs.list(undefined, undefined, only ?? true));
+/** What the backend has and does, asked in the order that shows a download which ends meanwhile as running, or with the error it ended with. The disk is looked at for the LISHs in `onDisk` alone: the files of a whole library take long to look at. */
+async function stateNow(connection: Pick<Connection, 'api'>, onDisk: readonly string[]): Promise<ILISHState> {
+	return stateFrom(await runningDownloads(connection.api), await connection.api.lishs.list(undefined, undefined, onDisk));
 }
 
 function stateFrom(running: ReadonlySet<string>, list: ILISHListResult): ILISHState {
@@ -179,6 +179,9 @@ function failureOf(data: Record<string, unknown>): string {
 	return [data['error'], data['errorDetail']].filter(part => typeof part === 'string' && part !== '').join(': ');
 }
 
+/** How the line of a download that no peer sends data for ends. */
+const WAITS_FOR_PEERS = 'waiting for peers';
+
 /** One line about a report, or nothing for a report that needs no line. */
 function lineOf(event: string, data: Record<string, unknown>): string | undefined {
 	switch (event.slice(event.indexOf(':') + 1)) {
@@ -188,7 +191,10 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 			// So it is told of a check after a file was gone; its numbers are those of the file being read.
 			if (data['filePath'] === '__verifying__') return 'verifying the data on the disk';
 			const peers = Number(data['peers'] ?? 0);
-			return `${percent(Number(data['downloadedChunks'] ?? 0), Number(data['totalChunks'] ?? 0))}, ${speed(Number(data['bytesPerSecond'] ?? 0))}, ${peers} ${peers === 1 ? 'peer' : 'peers'}`;
+			const downloaded = Number(data['downloadedChunks'] ?? 0);
+			const total = Number(data['totalChunks'] ?? 0);
+			if (peers === 0 && downloaded < total) return `${percent(downloaded, total)}, ${WAITS_FOR_PEERS}`;
+			return `${percent(downloaded, total)}, ${speed(Number(data['bytesPerSecond'] ?? 0))}, ${peers} ${peers === 1 ? 'peer' : 'peers'}`;
 		}
 		case 'complete':
 			return 'complete';
@@ -226,9 +232,10 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	// The last line told of each LISH, and when its progress was last told. The backend reports
 	// progress several times a second, and the same state over and over while a download waits for peers.
 	const told = new Map<string, { line: string; progressAt: number }>();
+	// No other progress follows while a download waits for peers, so that line is never held back.
 	const tell = (lishID: string, kind: string, line: string | undefined): void => {
 		const last = told.get(lishID);
-		if (line === undefined || (kind === 'progress' && last && (line === last.line || Date.now() - last.progressAt < PROGRESS_LINE_INTERVAL_MS))) return;
+		if (line === undefined || (kind === 'progress' && last && (line === last.line || (Date.now() - last.progressAt < PROGRESS_LINE_INTERVAL_MS && !line.endsWith(WAITS_FOR_PEERS))))) return;
 		told.set(lishID, { line, progressAt: kind === 'progress' ? Date.now() : -Infinity });
 		// The detail of an error is a path or a message the backend took from elsewhere, an address with the token included.
 		printLine(redact(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`));
@@ -273,7 +280,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	/** Those the last check found idle. Twice in a row means that no report about them is going to come. */
 	let idle = new Set<string>();
 	const checkState = async (): Promise<void> => {
-		const { running, items, sets } = await stateNow(connection, only);
+		// Only of those idle for the second time does it matter what the disk has.
+		const { running, items, sets } = await stateNow(connection, [...idle]);
 		const byID = new Map(items.map(lish => [lish.id, lish]));
 		const idleBefore = idle;
 		idle = new Set();
@@ -309,7 +317,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			if (only) break;
 			// Something may have begun without a word, such as the check of data that are here already. A
 			// download that begins shows in the state or has a report on the way before the answer about it.
-			if (!newsWait()) takeAll(await stateNow(connection));
+			if (!newsWait()) takeAll(await stateNow(connection, []));
 			if (following.size === 0 && !newsWait()) break;
 		}
 		if (Date.now() - checkedAt >= STATE_CHECK_MS) {
@@ -336,7 +344,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			}
 			if (!(kind === 'enabled' || (kind === 'progress' && !ended.has(lishID)))) continue;
 			// Both are also said of a download that is paused, and of data that has long been here.
-			const now = await stateNow(connection);
+			const now = await stateNow(connection, [lishID]);
 			const lish = now.items.find(item => item.id === lishID);
 			if (!lish || !goesOn(lish, now)) continue;
 			take(lishID, now, lish);
@@ -347,7 +355,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
 		if (kind === 'complete' || kind === 'enabled') {
-			const { running, items, sets } = await stateNow(connection, only);
+			const { running, items, sets } = await stateNow(connection, [lishID]);
 			const lish = items.find(item => item.id === lishID);
 			if (!lish) {
 				// Complete, and deleted right after. Its report may still be on the way, or have come before the run subscribed.
@@ -504,12 +512,13 @@ function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTrans
 const listDownloads: Command = {
 	name: 'list',
 	summary: 'List the downloads that have not ended, and what each is doing',
+	options: [CHECK_DISK],
 	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
-	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete" is one whose data were all here, but a file or a folder is now missing on the disk, or one with files there that are not as listed or cannot be looked at; "${TOOL_NAME} download watch" with its ID tells what it is and what to do.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
+	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete", told only with --check-disk, is one whose data were all here, but a file or a folder is now missing on the disk, or one with files there that are not as listed or cannot be looked at; "${TOOL_NAME} download watch" with its ID tells what it is and what to do.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
-		const list = await api.lishs.list(undefined, undefined, true);
+		const list = await api.lishs.list(undefined, undefined, invocation.has('--check-disk') || undefined);
 		const running = new Map(transfers.filter(isRunningDownload).map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
 		const state = { running: new Set(running.keys()), items: list.items, sets };
@@ -533,7 +542,7 @@ const watch: Command = {
 		const connection = await invocation.connect();
 		const reports = await listen(connection);
 		const typed = invocation.args[0];
-		if (typed === undefined) return await follow(connection, reports, await stateNow(connection), undefined, invocation.json);
+		if (typed === undefined) return await follow(connection, reports, await stateNow(connection, []), undefined, invocation.json);
 		const running = await runningDownloads(connection.api);
 		const { lish, list } = await findLISH(connection.api, typed, { checkDisk: true });
 		const state = stateFrom(running, list);

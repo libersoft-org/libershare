@@ -70,7 +70,7 @@ An argument that starts with a dash goes after
 .Sh COMMANDS
 .Ss LISHs
 .Bl -tag -width Ds
-.It Ic lish list Oo Fl -sort Ar field Oc Oo Fl -desc Oc
+.It Ic lish list Oo Fl -sort Ar field Oc Oo Fl -desc Oc Op Fl -check-disk
 List the LISHs the backend keeps, with their progress and state.
 .Bl -tag -width Ds
 .It Fl -sort Ar field
@@ -82,6 +82,9 @@ or
 .Cm files .
 .It Fl -desc
 Reverse the order: latest or largest first.
+.It Fl -check-disk
+Look whether the files are on the disk as listed.
+This takes long with many files.
 .El
 .It Ic lish show Ar lish Op Fl -files
 Show one LISH: what it holds and how much of it is here.
@@ -244,7 +247,7 @@ else has the name of a file or a folder, or when one cannot be looked at.
 Resume it all the same, which may write over what is there.
 The backend verifies the data first and downloads what does not match.
 .El
-.It Ic download list
+.It Ic download list Op Fl -check-disk
 List the downloads that have not ended, and what each is doing.
 The state
 .Dq downloading
@@ -255,7 +258,9 @@ is one whose data on the disk the backend looks at first.
 is one that is on but does not run yet, as while the LISH is verified.
 .Dq paused
 is one that is off, or waits for a network to be joined.
-.Dq incomplete
+.Dq incomplete ,
+told only with
+.Fl -check-disk ,
 is one whose data were all here, but a file or a folder is now missing on the
 disk, or one with files there that are not as listed or cannot be looked at;
 .Ic download watch
@@ -265,6 +270,11 @@ is one whose data are all here, but still in the temporary directory.
 When it also shows an error, the move failed;
 .Ic download resume
 tries it again.
+.Bl -tag -width Ds
+.It Fl -check-disk
+Look whether the files are on the disk as listed.
+This takes long with many files.
+.El
 .It Ic download watch Op Ar lish
 Report one download, or everything that downloads, until the data is in its
 place.

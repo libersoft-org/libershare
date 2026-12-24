@@ -225,13 +225,13 @@ it('takes a LISH without chunks as not complete while its folders are not on the
 	const watched = await server.run('download', 'watch', folders.id);
 	expect(watched.err).toContain(`${folders.id} is incomplete: a file or a folder is missing`);
 	expect(watched.code).toBe(1);
-	expect((await server.run('download', 'list')).out).toMatch(/eeee6666.*incomplete/);
-	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.*incomplete/);
+	expect((await server.run('download', 'list', '--check-disk')).out).toMatch(/eeee6666.*incomplete/);
+	expect((await server.run('lish', 'list', '--check-disk')).out).toMatch(/eeee6666.*incomplete/);
 });
 
 it('lists a LISH with all its data that lacks a folder on the disk, as a watch of it tells', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
-	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*incomplete/);
+	expect((await server.run('download', 'list', '--check-disk')).out).toMatch(/bbbb2222.*incomplete/);
 	expect((await server.run('download', 'watch', WHOLE.id)).code).toBe(1);
 	expect(server.sent('lishs.list').map(({ params }) => params)).toEqual([{ checkDisk: true }, { checkDisk: [WHOLE.id] }]);
 });
@@ -250,8 +250,8 @@ it('download watch does not end a LISH as complete when only its detail tells of
 it('tells of a LISH that lacks a folder as incomplete although its download was left on', async () => {
 	const lacking = { ...WHOLE, diskFault: 'missing' };
 	server.answer({ 'lishs.list': { ...LIST, items: [lacking], uploadEnabled: [], downloadEnabled: [WHOLE.id] }, 'lishs.get': lacking, 'transfer.getActiveTransfers': [] });
-	expect((await server.run('lish', 'list')).out).toMatch(/bbbb2222.*incomplete/);
-	expect((await server.run('download', 'list')).out).toMatch(/bbbb2222.*incomplete/);
+	expect((await server.run('lish', 'list', '--check-disk')).out).toMatch(/bbbb2222.*incomplete/);
+	expect((await server.run('download', 'list', '--check-disk')).out).toMatch(/bbbb2222.*incomplete/);
 	const { code, out } = await server.run('download', 'watch', WHOLE.id);
 	expect(out).toContain('incomplete: a file or a folder is missing on the disk');
 	expect(code).toBe(1);
@@ -297,7 +297,7 @@ it('download watch does not repeat a line that says nothing new', async () => {
 		}, 1_200);
 	});
 	const { out } = await server.run('download', 'watch', ARCHIVE.id);
-	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): 0%, 0 B/s, 0 peers', 'Archive (bbbb2222): complete']);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): 0%, waiting for peers', 'Archive (bbbb2222): complete']);
 });
 
 it('download watch without a LISH follows everything that downloads', async () => {
@@ -1226,6 +1226,23 @@ it('download resume fails when the download it started has already ended with an
 	expect(out).toBe('');
 	expect(code).toBe(1);
 });
+
+it('download watch says at once that a download waits for peers after its files were made', async () => {
+	server.answer({ 'lishs.list': LIST });
+	const progress = { lishID: ARCHIVE.id, downloadedChunks: 5, totalChunks: 20, peers: 0, bytesPerSecond: 0 };
+	emitAfterList(['transfer.download:progress', { ...progress, filePath: '__allocating__', fileDownloadedChunks: 100 }], ['transfer.download:progress', progress], ['transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' }]);
+	const { out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): allocating disk space, 100%', 'Archive (bbbb2222): 25%, waiting for peers', 'Archive (bbbb2222): error DOWNLOAD_ERROR']);
+});
+
+it('download watch without a LISH looks at the disk only for one that stopped, not for the whole library', async () => {
+	let asked = 0;
+	server.answer({ 'lishs.list': () => ({ ...LIST, items: [FILM, ARCHIVE], downloadEnabled: asked++ === 0 ? [ARCHIVE.id] : [] }) as never, 'transfer.getActiveTransfers': [] });
+	expect((await server.run('download', 'watch')).code).toBe(1);
+	const looked = server.sent('lishs.list').map(({ params }) => (params as { checkDisk: unknown }).checkDisk);
+	expect(looked.length).toBeGreaterThan(2);
+	expect(new Set(looked.flat())).toEqual(new Set([ARCHIVE.id]));
+}, 20_000);
 
 it('download watch tells the check after a file was gone from the progress of the download', async () => {
 	server.answer({ 'lishs.list': LIST });

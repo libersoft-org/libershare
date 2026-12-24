@@ -121,20 +121,20 @@ export function mustSucceed(response: { success?: boolean } | null | undefined, 
 	if (response?.success !== true) throw new Error(`The backend did not ${what}`);
 }
 
+/** Files that are gone or changed since the last verification show only when the disk is looked at. */
+export const CHECK_DISK: OptionSpec = { name: '--check-disk', summary: 'Look whether the files are on the disk as listed; takes long with many files' };
+
 const list: Command = {
 	name: 'list',
 	summary: 'List the LISHs the backend keeps',
-	options: [
-		{ name: '--sort', value: '<field>', summary: 'Order by created, name, size or files' },
-		{ name: '--desc', summary: 'Reverse the order: latest or largest first' },
-	],
+	options: [{ name: '--sort', value: '<field>', summary: 'Order by created, name, size or files' }, { name: '--desc', summary: 'Reverse the order: latest or largest first' }, CHECK_DISK],
 	run: async invocation => {
 		const sort = invocation.value('--sort');
 		const field = sort === undefined ? undefined : SORT_FIELDS.get(sort);
 		if (sort !== undefined && !field) throw new Refusal(`Invalid --sort ${sort}; give one of ${[...SORT_FIELDS.keys()].join(', ')}`, 'lish list');
 		const { api } = await invocation.connect();
 		const running = await runningDownloads(api);
-		const result = await api.lishs.list(field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined, true);
+		const result = await api.lishs.list(field, invocation.has('--desc') ? 'desc' : field ? 'asc' : undefined, invocation.has('--check-disk') || undefined);
 		invocation.show(result, result => {
 			if (result.items.length === 0) return 'No LISHs.';
 			const sets = setsOf(result);
