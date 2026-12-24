@@ -102,7 +102,7 @@ for (const when of ['once the data is hashed', 'once its file is written'] as co
 }
 
 for (const replaced of [false, true]) {
-	it(`stores nothing when it is stopped during the last look at the data${replaced ? ', and leaves the file another creation wrote' : ''}`, async () => {
+	it(`stores nothing when it is stopped during the last look at the data${replaced ? ', and leaves the file another program wrote' : ''}`, async () => {
 		const source = await tempDir('lish-stopped-late-');
 		await writeFile(join(source, 'a.bin'), 'data');
 		const lishFile = join(await tempDir('lish-stopped-late-out-'), 'out.lish');
@@ -117,7 +117,7 @@ for (const replaced of [false, true]) {
 		const prepare = SafeDataset.prototype.prepare;
 		const looking = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
 			await prepare.apply(this, args);
-			if (replaced) await handler.create({ dataPath: source, chunkSize: 1024, lishFile, name: 'other' }, {});
+			if (replaced) await writeFile(lishFile, '{"name":"other"}');
 			await handler.stopCreate(undefined, client);
 		});
 		try {
@@ -135,7 +135,7 @@ for (const replaced of [false, true]) {
 	});
 }
 
-it('leaves the file another creation writes right after its own', async () => {
+it('leaves the file to another creation that waited to write it', async () => {
 	const source = await tempDir('lish-stopped-race-');
 	await writeFile(join(source, 'a.bin'), 'data');
 	const lishFile = join(await tempDir('lish-stopped-race-out-'), 'out.lish');
@@ -157,7 +157,6 @@ it('leaves the file another creation writes right after its own', async () => {
 	const prepare = SafeDataset.prototype.prepare;
 	const looking = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
 		await prepare.apply(this, args);
-		await other;
 		await handler.stopCreate(undefined, client);
 	});
 	try {
@@ -166,6 +165,7 @@ it('leaves the file another creation writes right after its own', async () => {
 			error => error.code
 		);
 		expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		await other;
 	} finally {
 		looking.mockRestore();
 		writing.mockRestore();
@@ -256,6 +256,50 @@ for (const when of ['while its file is written', 'during the last look at the da
 		expect(await readFile(lishFile, 'utf8')).toBe('mine');
 	});
 }
+
+it('gives a file back what it had when two creations that write over it are stopped', async () => {
+	const lishFile = join(await tempDir('lish-stopped-both-out-'), 'out.lish');
+	await writeFile(lishFile, 'mine');
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const prepare = SafeDataset.prototype.prepare;
+	let release!: () => void;
+	const held = new Promise<void>(resolve => (release = resolve));
+	const holding = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+		await prepare.apply(this, args);
+		await held;
+	});
+	try {
+		const clients = [{}, {}];
+		const outcomes: Promise<string>[] = [];
+		for (const client of clients) {
+			const source = await tempDir('lish-stopped-both-');
+			await writeFile(join(source, 'a.bin'), `data ${outcomes.length}`);
+			const before = await readFile(lishFile, 'utf8');
+			outcomes.push(
+				handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+					() => 'created',
+					error => error.code
+				)
+			);
+			// The second one has to wait here for the end of the first.
+			for (const deadline = Date.now() + 500; (await readFile(lishFile, 'utf8')) === before && Date.now() < deadline;) await Bun.sleep(10);
+		}
+		expect(await readFile(lishFile, 'utf8')).not.toBe('mine');
+		for (const client of clients) await handler.stopCreate(undefined, client);
+		release();
+		expect(await Promise.all(outcomes)).toEqual([ErrorCodes.LISH_CREATE_CANCELLED, ErrorCodes.LISH_CREATE_CANCELLED]);
+	} finally {
+		release();
+		holding.mockRestore();
+	}
+	expect(await readFile(lishFile, 'utf8')).toBe('mine');
+});
 
 it('stores the whole path of a folder typed as relative', async () => {
 	const source = await mkdtemp(join(process.cwd(), '.lish-relative-'));
