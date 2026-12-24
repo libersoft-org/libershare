@@ -29,8 +29,11 @@
 	let shown = $derived([$updateDialog, $desktopUpdate?.error, $matchedBackend && $connected].join());
 	$effect.pre(() => {
 		void shown;
-		releaseAddress.set(null);
 		answerable = performance.now() + SETTLE_MS;
+	});
+	$effect.pre(() => {
+		void $updateDialog;
+		releaseAddress.set(null);
 	});
 	let overlay: HTMLElement | undefined = $state();
 	let field: HTMLInputElement | HTMLTextAreaElement | undefined;

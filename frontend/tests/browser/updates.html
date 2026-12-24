@@ -351,6 +351,7 @@
 				assert(target.querySelector('[role=dialog]').innerText.includes(productGithub + '/releases/tag/v' + latestVersion), 'the address is shown even when the system reports that the page opened');
 				connected.set(true);
 				await settle();
+				assert(target.querySelector('[role=dialog]').innerText.includes(productGithub + '/releases/tag/v' + latestVersion), 'the address stays when the server connects');
 				let confirmed = 0;
 				const leave = useArea('late-page', { confirmUp: () => confirmed++ }, { x: 0, y: 9 });
 				activateArea('late-page');
