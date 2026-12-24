@@ -778,11 +778,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				for (;;) {
 					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
 					// From here to the answer without an await, unless a directory is new: an item can be added during any.
-					const others = dataServer.getDatasets();
-					const unknown = others.map(other => other.directory!).filter(other => !realPaths.has(other));
+					const others = dataServer.getDatasets().map(({ files = [], directories = [], ...other }) => ({ directory: datasetRootPath(storedRoot(other as IStoredLISH)), entries: [...files, ...directories] }));
+					const unknown = others.map(other => other.directory).filter(other => !realPaths.has(other));
 					if (unknown.length === 0) {
 						// The item may lie in a folder of the copy, or have the copy as one of its own folders.
-						const used = others.some(({ directory, files }) => inCopy(realPaths.get(directory!)!) || files?.some(file => inCopy(join(realPaths.get(directory!)!, file.path))));
+						const used = others.some(({ directory, entries }) => inCopy(realPaths.get(directory)!) || entries.some(entry => inCopy(join(realPaths.get(directory)!, entry.path))));
 						move.takingBack = !used;
 						return used;
 					}
