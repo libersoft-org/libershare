@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { ErrorCodes, isDerivedLISHID, validateLISHStructure, type ILISH } from '@shared';
@@ -173,6 +173,56 @@ it('leaves the file another creation writes right after its own', async () => {
 });
 
 it('writes no file when it is stopped while it waits for another one to be written', async () => {
+for (const when of ['while the folder of its file is made', 'while its file is written'] as const) {
+	it(`keeps nothing of a creation for its file alone that is stopped ${when}`, async () => {
+		const source = await tempDir('lish-stopped-file-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-file-out-'), 'out.lish');
+		const before = when === 'while the folder of its file is made';
+		if (before) await writeFile(lishFile, 'mine');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const makeDirectory = fsPromises.mkdir;
+		const write = Utils.writeJSONToFile.bind(Utils);
+		const stopping = before
+			? spyOn(fsPromises, 'mkdir').mockImplementationOnce((async (...args: Parameters<typeof makeDirectory>) => {
+					const made = await makeDirectory(...args);
+					await handler.stopCreate(undefined, client);
+					return made;
+				}) as never)
+			: spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+					await write(...args);
+					await handler.stopCreate(undefined, client);
+				});
+		try {
+			const outcome = await handler.create({ dataPath: source, chunkSize: 1024, lishFile }, client).then(
+				() => 'created',
+				error => error.code
+			);
+			expect(stopping).toHaveBeenCalled();
+			expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		} finally {
+			stopping.mockRestore();
+		}
+		if (before) expect(await readFile(lishFile, 'utf8')).toBe('mine');
+		else expect(existsSync(lishFile)).toBe(false);
+	});
+}
+
+it('stores the whole path of a folder typed as relative', async () => {
+	const source = await mkdtemp(join(process.cwd(), '.lish-relative-'));
+	dirs.push(source);
+	await writeFile(join(source, 'a.bin'), 'data');
+	const { lishID } = await create(relative(process.cwd(), source), false);
+	expect(dataServer.get(lishID as never)?.directory).toBe(source);
+});
+
 	const source = await tempDir('lish-stopped-wait-');
 	await writeFile(join(source, 'a.bin'), 'data');
 	const out = await tempDir('lish-stopped-wait-out-');

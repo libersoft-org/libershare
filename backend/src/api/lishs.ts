@@ -397,10 +397,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 		// 3. Save to data-server if requested (required for both sharing and downloading)
 		if (addToSharing || addToDownloading) {
-			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
+			// Stored whole: a path typed as relative would name another place once the backend starts elsewhere.
+			lish.directory = resolve(dataPathStat.isFile() ? dirname(dataPath) : dataPath);
 			const stored = lish;
 			try {
-				await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal }));
+				await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: stored.directory! }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal }));
 			} catch (error) {
 				if (error instanceof CodedError && error.code === ErrorCodes.LISH_CREATE_CANCELLED) await takeFileBack();
 				throw error;
