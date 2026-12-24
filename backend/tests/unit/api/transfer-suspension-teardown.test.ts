@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
+import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { removeDownloadState, setNetworkSuspendedRef, setActiveDownloadersRef } from '../../../src/api/transfer.ts';
 
 /**
@@ -31,6 +32,20 @@ describe('removeDownloadState — suspended resume claim', () => {
 		await removeDownloadState('lish-deleted');
 
 		expect([...suspended.keys()]).toEqual(['lish-kept']);
+	});
+
+	it('tells in the list which downloads wait for a network', async () => {
+		const { list } = initLISHsHandlers(
+			{ listSummaries: () => [] } as any,
+			() => {},
+			() => {},
+			{} as any
+		);
+		suspended.set('lish-left', new Set(['net-a']));
+		suspended.set('lish-kept', new Set(['net-a']));
+		expect((await list({})).waitingForNetwork).toEqual(['lish-left', 'lish-kept']);
+		await removeDownloadState('lish-left');
+		expect((await list({})).waitingForNetwork).toEqual(['lish-kept']);
 	});
 
 	it('is a no-op for a LISH that was never suspended', async () => {
