@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, setSystemTime } from 'bun:test';
 import { AnnounceRateLimiter, PeerAnnounceManager } from '../../../src/protocol/peer-announce.ts';
 import { BootstrapStatusTracker } from '../../../src/protocol/bootstrap-status.ts';
 import { canonicalMultiaddr, destinationPeerIDOf } from '../../../src/protocol/multiaddr-utils.ts';
@@ -106,8 +106,14 @@ describe('limits — at the boundary and one past it', () => {
 		const outside = new BootstrapStatusTracker();
 		const TTL = 30 * 60_000;
 		const addr = addrN(7);
-		for (const t of [inside, outside]) t.recordOutcome(NET, addr, PEER, 'connected', null, PEER, 'discovered');
 		const answeredAt = Date.now();
+		// The clock stands still: the row and the window below have to start in the same millisecond.
+		setSystemTime(answeredAt);
+		try {
+			for (const t of [inside, outside]) t.recordOutcome(NET, addr, PEER, 'connected', null, PEER, 'discovered');
+		} finally {
+			setSystemTime();
+		}
 		inside.sweepStale(TTL, () => false, answeredAt + TTL - 1);
 		outside.sweepStale(TTL, () => false, answeredAt + TTL + 1);
 		expect(inside.getStatus(NET)?.peers ?? []).toHaveLength(1);

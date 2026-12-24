@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'bun:test';
+import { describe, it, expect, afterEach, beforeEach } from 'bun:test';
 import { tmpdir } from 'os';
 import { initTransferHandlers, initDownloadState, removeDownloadState } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
@@ -35,12 +35,16 @@ describe('enableDownload — withdrawn while starting', () => {
 		initDownloadState(new Set<string>(), () => {});
 	});
 
+	// A download left running reports its end into whichever test runs then.
+	afterEach(() => removeDownloadState(LISH_ID));
+
 	it('discards the downloader when the LISH is deleted mid-start', async () => {
 		let withdrawn = false;
 		const dataServer: any = {
 			clearError: (): void => {},
 			isVerifyPending: () => false,
 			setError: (): void => {},
+			getTransferStats: () => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 			// `directory: null` keeps the start on the no-pre-flight path, so the only
 			// thing between entry and registration is the downloader init below.
 			get: (): any => ({ id: LISH_ID, name: 'x', directory: null, files: [] }),
@@ -70,6 +74,7 @@ describe('enableDownload — withdrawn while starting', () => {
 			clearError: (): void => {},
 			isVerifyPending: () => false,
 			setError: (): void => {},
+			getTransferStats: () => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 			get: (): any => ({ id: LISH_ID, name: 'x', directory: null, files: [] }),
 			getDatasetRoot: (): null => null,
 			getAllChunkCount: (): number => 4,
