@@ -1,6 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { DiskFault, ILISHDetail, ILISHListResult, ILISHSummary } from '@shared';
+import type { DiskFault, ILISHDetail, ILISHListResult, ILISHSummary, IStoredLISH } from '@shared';
 import type { LISHEntries } from '../db/lishs.ts';
 import type { DataServer } from './data-server.ts';
 import { filesBeingAllocated } from './files-being-allocated.ts';
@@ -40,6 +40,30 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
 	const items: ILISHSummary[] = [];
 	for (const item of list.items) items.push(!starts || starts.some(start => item.id.startsWith(start)) ? await withDiskChecked(dataServer, item) : item);
 	return { ...list, items };
+}
+
+/**
+ * Take the chunks of files that are gone or have another size for not downloaded: a download fills such
+ * files with zeros first, whatever they hold.
+ *
+ * @param withdrawn whether the LISH may have been replaced while the disk was looked at: what was found then says nothing about the new one.
+ */
+export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLISH, withdrawn: () => boolean): Promise<void> {
+	const { directory, files = [] } = lish;
+	if (!directory) return;
+	const resized: number[] = [];
+	for (let start = 0; start < files.length; start += LOOKUPS) {
+		const kept = await Promise.all(
+			files.slice(start, start + LOOKUPS).map(({ path, size }) =>
+				lstat(join(directory, path)).then(
+					info => info.size === size,
+					error => error.code !== 'ENOENT' && error.code !== 'ENOTDIR'
+				)
+			)
+		);
+		for (const [offset, same] of kept.entries()) if (!same) resized.push(start + offset);
+	}
+	if (resized.length > 0 && !withdrawn()) dataServer.resetChunksOfFiles(lish.id, resized);
 }
 
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */

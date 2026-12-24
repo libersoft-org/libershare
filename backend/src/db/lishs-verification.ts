@@ -72,6 +72,16 @@ export function resetFileChunks(db: Database, fileInternalID: number): number {
 	return result.changes;
 }
 
+/** Reset have=FALSE for all chunks of many files, given by their positional order. The files are read once: a LISH can have tens of thousands. */
+export function resetChunksOfFiles(db: Database, lishID: LISHid, fileIndexes: readonly number[]): void {
+	const internalID = getInternalID(db, lishID);
+	if (internalID === null) return;
+	const files = db.query<{ id: number }, [number]>('SELECT id FROM lishs_files WHERE id_lishs = ? ORDER BY id').all(internalID);
+	db.transaction(() => {
+		for (const index of fileIndexes) if (files[index]) resetFileChunks(db, files[index].id);
+	})();
+}
+
 /** Get internal DB file ID by LISH ID and file index (positional order). */
 export function getFileInternalID(db: Database, lishID: LISHid, fileIndex: number): number | null {
 	const internalID = getInternalID(db, lishID);

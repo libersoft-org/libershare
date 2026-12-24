@@ -75,7 +75,7 @@ for (const batch of [false, true])
 			);
 			try {
 				if (batch) await handlers.restoreAll(new Set([id]));
-				else expect(await handlers.enableDownload({ lishID: id })).toEqual({ success: interruption === 'none' });
+				else expect(await handlers.enableDownload({ lishID: id })).toEqual({ success: interruption === 'none', ...(interruption === 'leave' ? { waitsForNetwork: true } : {}) });
 				await interrupted;
 				if (interruption === 'none') {
 					expect(start).toHaveBeenCalledTimes(1);

@@ -2,8 +2,10 @@ import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openDatabase } from '../../../src/db/database.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
 import { filesBeingAllocated } from '../../../src/lish/files-being-allocated.ts';
-import { findDiskFault } from '../../../src/lish/disk-check.ts';
+import { findDiskFault, forgetResizedFiles } from '../../../src/lish/disk-check.ts';
 
 const lish = {
 	files: [
@@ -85,3 +87,27 @@ it.skipIf(process.platform === 'win32')('does not take what cannot be looked at 
 	expect(await findDiskFault({ files: [...files, { path: 'gone', size: 1 }], directories: [], directory })).toBe('unreadable');
 	expect(await findDiskFault({ files: [...files, { path: 'data/a.bin', size: 1 }], directories: [], directory })).toBe('changed');
 });
+
+it('forgets the chunks of 10 000 lost files in one go', async () => {
+	const db = openDatabase(directory);
+	try {
+		const data = new DataServer(db);
+		const files = Array.from({ length: 10_000 }, (_, index) => ({ path: `lost/${index}`, size: 1, checksums: [`sum-${index}`] }));
+		data.add({ id: 'many', created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', directory, files: [{ path: 'data/a.bin', size: 4, checksums: ['kept'] }, ...files] });
+		db.run('UPDATE lishs_chunks SET have = TRUE');
+		const reset = data.resetChunksOfFiles.bind(data);
+		let took = Infinity;
+		data.resetChunksOfFiles = (...args): void => {
+			const started = performance.now();
+			reset(...args);
+			took = performance.now() - started;
+		};
+		await forgetResizedFiles(data, data.get('many' as never)!, () => false);
+		// Below 100 ms; with the list of files read again for each of them it is seconds.
+		expect(took).toBeLessThan(2000);
+		expect(data.getMissingChunks('many' as never).length).toBe(files.length);
+		expect(data.isChunkDownloaded('many' as never, 'kept' as never)).toBe(true);
+	} finally {
+		db.close();
+	}
+}, 60_000);

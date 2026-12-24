@@ -1,4 +1,4 @@
-import { expect, it, spyOn } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { IStoredLISH } from '@shared';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { listWithDiskChecked, withDiskChecked } from '../../../src/lish/disk-check.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { getBusyReason } from '../../../src/api/busy.ts';
@@ -247,4 +248,98 @@ it('real transfer restoration waits for verification and retains download intent
 		initDownloadState(new Set(), () => {});
 		await f.cleanup();
 	}
+});
+
+describe('a check of the files and folders on the disk', () => {
+	const content = Buffer.from('a');
+	const file = { path: 'a.bin', size: 1, checksums: [new Bun.CryptoHasher('sha256').update(content).digest('hex')] };
+	const empty = { path: 'empty.txt', size: 0, checksums: [] };
+	const folder = { path: 'folder' };
+	for (const [what, lists] of Object.entries({
+		'nothing but a folder and an empty file': { files: [empty], directories: [folder] },
+		'a folder and an empty file beside a file with content': { files: [file, empty], directories: [folder] },
+	})) {
+		it(`tells of a LISH of ${what} what the disk lacks, in the list and in its detail`, async () => {
+			const f = await fixture();
+			try {
+				const id = randomUUID();
+				f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: f.directory, ...lists, chunks: lists.files.flatMap(({ checksums }) => checksums) });
+				const fault = async (): Promise<string | undefined> => {
+					const listed = (await listWithDiskChecked(f.data, f.handlers.list())).items.find(item => item.id === id)!.diskFault;
+					expect((await withDiskChecked(f.data, f.handlers.get({ lishID: id })!)).diskFault).toBe(listed);
+					// Without being asked to, neither looks at the disk.
+					expect(f.handlers.list().items.find(item => item.id === id)).not.toHaveProperty('diskFault');
+					expect(f.handlers.get({ lishID: id })).not.toHaveProperty('diskFault');
+					return listed;
+				};
+				expect(await fault()).toBe('missing');
+				await mkdir(join(f.directory, 'folder'));
+				expect(await fault()).toBe('missing');
+				await writeFile(join(f.directory, 'empty.txt'), '');
+				expect(await fault()).toBeUndefined();
+				await writeFile(join(f.directory, 'empty.txt'), Buffer.alloc(5000));
+				expect(await fault()).toBe('changed');
+				await writeFile(join(f.directory, 'empty.txt'), '');
+				if (lists.files.length === 1) return;
+				await rm(join(f.directory, 'a.bin'));
+				expect(await fault()).toBe('missing');
+			} finally {
+				await f.cleanup();
+			}
+		});
+	}
+
+	it('says nothing about a LISH that lacks chunks or has no directory', async () => {
+		const f = await fixture();
+		try {
+			const lish = { created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256' as const };
+			f.data.add({ ...lish, id: randomUUID(), directory: f.directory, files: [file], directories: [folder] });
+			f.data.add({ ...lish, id: randomUUID(), files: [empty], directories: [folder] });
+			for (const item of (await listWithDiskChecked(f.data, f.handlers.list())).items) expect(item).not.toHaveProperty('diskFault');
+		} finally {
+			await f.cleanup();
+		}
+	});
+
+	it('tells of a changed file also when a verification found its chunks wrong', async () => {
+		const f = await fixture();
+		try {
+			const id = randomUUID();
+			f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: f.directory, files: [file] });
+			const listed = async () => (await listWithDiskChecked(f.data, f.handlers.list())).items.find(item => item.id === id)!;
+			expect(await listed()).toMatchObject({ verifiedChunks: 0, totalChunks: 1 });
+			expect(await listed()).not.toHaveProperty('diskFault');
+			await writeFile(join(f.directory, 'a.bin'), 'edited');
+			expect((await listed()).diskFault).toBe('changed');
+		} finally {
+			await f.cleanup();
+		}
+	});
+
+	it('looks only at the LISHs it is asked about', async () => {
+		const f = await fixture();
+		try {
+			const lish = { created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256' as const, directory: f.directory, directories: [folder] };
+			for (const id of ['aaaa-1', 'aaaa-2', 'bbbb-1']) f.data.add({ ...lish, id });
+			const look = spyOn(f.data, 'findDiskFault');
+			const { items } = await listWithDiskChecked(f.data, f.handlers.list(), ['bbbb']);
+			expect(look.mock.calls).toEqual([['bbbb-1']]);
+			expect(items.filter(item => item.diskFault).map(item => item.id)).toEqual(['bbbb-1']);
+		} finally {
+			await f.cleanup();
+		}
+	});
+
+	it('says nothing about data that were moved while it looked for them', async () => {
+		const f = await fixture();
+		try {
+			const id = randomUUID();
+			f.data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory: join(f.directory, 'before'), directories: [folder] });
+			const checking = withDiskChecked(f.data, f.handlers.get({ lishID: id })!);
+			f.data.relocateDataset(id, { kind: 'explicit', path: join(f.directory, 'after') });
+			expect(await checking).not.toHaveProperty('diskFault');
+		} finally {
+			await f.cleanup();
+		}
+	});
 });

@@ -819,11 +819,22 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		activeVerificationRuns.add(run);
 	}
 
+	/** Verify a LISH from the beginning, also when a verification runs: that one may be past what changed since. */
+	function restartVerification(lishID: string): void {
+		if (currentVerification?.lishID === lishID) {
+			currentVerification.ac.abort();
+			currentVerification = null;
+		}
+		const queued = verificationQueue.indexOf(lishID);
+		if (queued >= 0) verificationQueue.splice(queued, 1);
+		enqueueVerification(lishID);
+	}
+
 	function startVerification(lishID: string): void {
 		const leave = mutationAdmission.tryEnter();
 		if (!leave) return;
 		try {
-			enqueueVerification(lishID);
+			restartVerification(lishID);
 		} finally {
 			leave();
 		}
@@ -842,16 +853,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function verifyAdmitted(p: { lishID: string }): Promise<SuccessResponse> {
 		assert(p, ['lishID']);
-		// Cancel if currently running for this LISH
-		if (currentVerification?.lishID === p.lishID) {
-			currentVerification.ac.abort();
-			currentVerification = null;
-		}
-		// Remove from queue if pending
-		const qIDx = verificationQueue.indexOf(p.lishID);
-		if (qIDx >= 0) verificationQueue.splice(qIDx, 1);
 		broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, started: true });
-		enqueueVerification(p.lishID);
+		restartVerification(p.lishID);
 		return { success: true };
 	}
 

@@ -286,6 +286,11 @@ export class DataServer {
 		return dbResetFileChunks(this.db, fileInternalID);
 	}
 
+	/** Reset have=FALSE for all chunks of many files at once. */
+	resetChunksOfFiles(lishID: LISHid, fileIndexes: readonly number[]): void {
+		dbResetChunksOfFiles(this.db, lishID, fileIndexes);
+	}
+
 	// Chunk I/O
 
 	public getChunk(lishID: LISHid, chunkID: ChunkID): Promise<ChunkReadResult> {

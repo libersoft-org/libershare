@@ -53,6 +53,16 @@ async function appears(path: string): Promise<boolean> {
 	return existsSync(path);
 }
 
+test('a start that still looks at the disk is listed among the transfers', async () => {
+	const f = await fixture([]);
+	await mkdir(join(f.download, 'Saves'));
+	const types = (): string[] => f.handlers.getActiveTransfers().map(({ type }) => type);
+	const enabling = f.handlers.enableDownload({ lishID: f.id });
+	expect(types()).toContain('starting');
+	expect(await enabling).toEqual({ success: true });
+	expect(types()).toEqual(['download-enabled']);
+});
+
 test('a network restart creates a folder again that went missing from a complete LISH with folders only', async () => {
 	const f = await fixture([]);
 	await mkdir(join(f.download, 'Saves'));
