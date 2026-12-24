@@ -293,7 +293,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	/** Held while a LISH file is written or taken back, so that a creation can tell its own file from one written there since. */
+	/** Held while a LISH file is written, and by a creation until it is over, so that it can give back what it wrote over. */
 	const lishFiles = new Mutex();
 
 	/** What tells one written version of a file from the next; nothing for a file that is not there. */
@@ -354,7 +354,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		refuseStopped();
 		// 2. Export to .lish(.gz) file if requested
 		let resultLISHFile: string | undefined;
-		let takeFileBack = async (): Promise<void> => {};
+		// 3. Save to data-server if requested (required for both sharing and downloading)
+		const store = async (): Promise<void> => {
+			if (!addToSharing && !addToDownloading) return;
+			// Stored whole: a path typed as relative would name another place once the backend starts elsewhere.
+			lish.directory = resolve(dataPathStat.isFile() ? dirname(dataPath) : dataPath);
+			const stored = lish;
+			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: stored.directory! }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal }));
+		};
 		if (p.lishFile) {
 			let lishFilePath = Utils.expandHome(p.lishFile);
 			// If the path is a directory, use [lish-id].lish(.gz) as filename
@@ -379,38 +386,27 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} catch {
 				// Path doesn't exist yet — treat as a file path
 			}
-			const { before, written } = await lishFiles.runExclusive(async () => {
+			// Held until the LISH is stored or given up: a second creation of the same file would take this one's for what was there before.
+			await lishFiles.runExclusive(async () => {
 				const info = await stat(lishFilePath).catch(() => undefined);
 				const before = info?.isFile() ? await readFile(lishFilePath) : undefined;
 				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm, refuseStopped);
 				// A device has nothing to take back.
-				return { before, written: !info || before ? await fileVersion(lishFilePath) : undefined };
+				const written = !info || before ? await fileVersion(lishFilePath) : undefined;
+				try {
+					refuseStopped();
+					await store();
+				} catch (error) {
+					// Without the LISH the file describes something nobody keeps. One written over gets back what it had.
+					if (error instanceof CodedError && error.code === ErrorCodes.LISH_CREATE_CANCELLED && written !== undefined && (await fileVersion(lishFilePath)) === written) {
+						if (before) await writeFile(lishFilePath, before);
+						else await rm(lishFilePath, { force: true });
+					}
+					throw error;
+				}
 			});
 			resultLISHFile = lishFilePath;
-			// Without the LISH the file describes something nobody keeps. One written over gets back what it had.
-			takeFileBack = () =>
-				lishFiles.runExclusive(async () => {
-					if (written === undefined || (await fileVersion(lishFilePath)) !== written) return;
-					if (before) await writeFile(lishFilePath, before);
-					else await rm(lishFilePath, { force: true });
-				});
-			if (ac.signal.aborted) {
-				await takeFileBack();
-				refuseStopped();
-			}
-		}
-		// 3. Save to data-server if requested (required for both sharing and downloading)
-		if (addToSharing || addToDownloading) {
-			// Stored whole: a path typed as relative would name another place once the backend starts elsewhere.
-			lish.directory = resolve(dataPathStat.isFile() ? dirname(dataPath) : dataPath);
-			const stored = lish;
-			try {
-				await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: stored.directory! }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal }));
-			} catch (error) {
-				if (error instanceof CodedError && error.code === ErrorCodes.LISH_CREATE_CANCELLED) await takeFileBack();
-				throw error;
-			}
-		}
+		} else await store();
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}
 
