@@ -374,7 +374,7 @@ describe('download start — the lishnet window', () => {
 			net.announceLeave(NET_A);
 			release();
 
-			expect(await enabling).toEqual({ success: false });
+			expect(await enabling).toEqual({ success: false, waitsForNetwork: true });
 			expect(handlers.getActiveTransfers()).toEqual([]);
 
 			// The claim survived, so coming back resumes it.
@@ -418,7 +418,7 @@ describe('download start — the lishnet window', () => {
 
 			const result = await handlers.enableDownload({ lishID: LISH_ID });
 
-			expect(result).toEqual({ success: false });
+			expect(result).toEqual({ success: false, waitsForNetwork: true });
 			expect(events.filter(e => e.event === 'transfer.download:enabled')).toEqual([]);
 
 			// The claim survived, so coming back actually resumes the download.
@@ -472,7 +472,7 @@ describe('download start — the lishnet window', () => {
 		const result = await handlers.enableDownload({ lishID: LISH_ID });
 
 		expect(leftOnAnnounce).toBe(true);
-		expect(result).toEqual({ success: false });
+		expect(result).toEqual({ success: false, waitsForNetwork: true });
 		expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 	});
 
