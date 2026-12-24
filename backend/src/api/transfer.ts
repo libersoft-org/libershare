@@ -42,7 +42,7 @@ interface TransferHandlers {
 	download: (p: { networkID: string; lishPath: string; acceptUnverified?: boolean }, client: any) => Promise<DownloadResponse>;
 	disableDownload: (p: { lishID: string }) => { success: boolean };
 	/** `verify`: check the data on the disk first, so that chunks of files changed since are downloaded again. */
-	enableDownload: (p: { lishID: string; verify?: boolean }, client?: any) => Promise<{ success: boolean }>;
+	enableDownload: (p: { lishID: string; verify?: boolean }, client?: any) => Promise<{ success: boolean; waitsForNetwork?: true }>;
 	disableUpload: (p: { lishID: string }) => { success: boolean };
 	enableUpload: (p: { lishID: string }) => { success: boolean };
 	getActiveTransfers: () => ActiveTransfer[];
@@ -657,7 +657,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 * `recoveryAttempt` is set only by the error recovery restarting this download: its success
 	 * must not stop recovery, which would supersede the very attempt that is running.
 	 */
-	async function enableDownload(p: { lishID: string; verify?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
+	async function enableDownload(p: { lishID: string; verify?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean): Promise<{ success: boolean; waitsForNetwork?: true }> {
 		// A verification that failed before its end stays owed; only the user may start the download over it.
 		if (!manual && dataServer.isVerifyPending(p.lishID)) return { success: false };
 		const leave = transferAdmission.tryEnter();
@@ -672,12 +672,19 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				while (pendingDownloads.has(p.lishID)) await Bun.sleep(10);
 				if ((requestEpoch.get(p.lishID) ?? 0) !== asked) return { success: false };
 				const verified = enableOnceVerified(p.lishID, triggerVerification);
-				if (verified) return verified;
+				if (verified) return waitsForNetwork(p.lishID) ? { ...verified, waitsForNetwork: true } : verified;
 			}
-			return await enableDownloadAdmitted(p, client, recoveryAttempt);
+			const started = await enableDownloadAdmitted(p, client, recoveryAttempt);
+			return !started.success && waitsForNetwork(p.lishID) ? { ...started, waitsForNetwork: true } : started;
 		} finally {
 			leave();
 		}
+	}
+
+	/** Whether a download goes on only in lishnets of which none is joined now, whatever others are. */
+	function waitsForNetwork(lishID: string): boolean {
+		const bound = [...(networkSuspended.get(lishID) ?? activeDownloaders.get(lishID)?.getOriginalNetworkIDs?.() ?? [])];
+		return bound.length > 0 && !bound.some(id => networks.isJoined(id));
 	}
 
 	/** Turn a download on and have its data verified; the end of the verification starts it, also one that runs until then. Undefined when there is nothing to verify. */

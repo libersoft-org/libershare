@@ -20,6 +20,7 @@ let data: DataServer;
 let transfer: ReturnType<typeof initTransferHandlers>;
 let stop: () => Promise<unknown>;
 let joined: boolean;
+let events: string[];
 let leaveNetwork: () => void;
 /** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
 let downloaders: number;
@@ -34,13 +35,16 @@ beforeEach(async () => {
 	const lishs = initLISHsHandlers(
 		data,
 		() => {},
-		() => {},
+		(event, report) => {
+			if (event === 'lishs:verify' && report.started) events.push('started');
+		},
 		settings
 	);
 	downloaders = 0;
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
 	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined } as { onNetworkLeft?: (networkID: string) => void };
 	joined = true;
+	events = [];
 	leaveNetwork = (): void => {
 		joined = false;
 		networks.onNetworkLeft!('network-a');
@@ -178,6 +182,25 @@ it('verifies the data also when the download runs already', async () => {
 	expect(downloaders).toBe(1);
 });
 
+it('verifies from the beginning when that is asked for during a verification', async () => {
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	expect(data.isVerifyPending(ID as never)).toBe(true);
+	const started = events.filter(event => event === 'started').length;
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	expect(events.filter(event => event === 'started').length).toBe(started + 1);
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+for (const verify of [undefined, true]) {
+	it(`says that the download waits for the network it was started in${verify ? ', also when it verifies the data' : ''}`, async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		leaveNetwork();
+		expect(await transfer.enableDownload({ lishID: ID, ...(verify ? { verify } : {}) })).toEqual({ success: verify === true, waitsForNetwork: true });
+		await until(() => !data.isVerifyPending(ID as never));
+		expect(transfer.getActiveTransfers().some(({ type }) => type === 'downloading')).toBe(false);
+	});
+}
+
 it('stays off when the pause comes last, also after a verification that waited for its turn', async () => {
 	const first = transfer.enableDownload({ lishID: ID });
 	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
@@ -202,7 +225,7 @@ it('moves whole data to their place when the last network was left', async () =>
 	await until(() => transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === id));
 	leaveNetwork();
 	await writeFile(join(temp, '1.bin'), part(1));
-	expect(await transfer.enableDownload({ lishID: id, verify: true })).toEqual({ success: true });
+	expect(await transfer.enableDownload({ lishID: id, verify: true })).toMatchObject({ success: true });
 	await until(() => data.get(id as never)!.finalDirectory === undefined);
 	expect(await readFile(join(final, '1.bin'))).toEqual(Buffer.from(part(1)));
 });

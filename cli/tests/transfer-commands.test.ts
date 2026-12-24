@@ -1330,6 +1330,14 @@ for (const checks of [0, 2]) {
 	});
 }
 
+it('says that a resume with --overwrite waits for the network it was started in', async () => {
+	const changed = { ...WHOLE, diskFault: 'changed' };
+	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true, waitsForNetwork: true }, 'lishnets.infoAll': [{ networkID: 'other', name: 'Other', enabled: true }] });
+	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
+	expect(resumed.err).toContain('waits for a network: the one it was started in is not joined');
+	expect(resumed.code).toBe(1);
+});
+
 it('ends well without a network when the verification finds the data whole', async () => {
 	let asked = 0;
 	server.answer({

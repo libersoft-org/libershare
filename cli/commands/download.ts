@@ -490,11 +490,12 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			if (name === 'resume' && lish.diskFault && lish.diskFault !== 'missing' && !overwrite && !(await runningDownloads(api)).has(lish.id)) throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}`);
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
-			const response = await api.call<{ success: boolean }>(method, { lishID: lish.id, ...(overwrite ? { verify: true } : {}) });
+			const response = await api.call<{ success: boolean; waitsForNetwork?: true }>(method, { lishID: lish.id, ...(overwrite ? { verify: true } : {}) });
 			if (name === 'resume') {
 				const offline = !(await api.lishnets.infoAll()).some(network => network.enabled);
 				// Only the end of the verification tells whether anything has to be downloaded, which nothing does without a network.
-				if (overwrite && offline) await verified(api, lish.id);
+				const strands = offline || response?.waitsForNetwork === true;
+				if (overwrite && strands) await verified(api, lish.id);
 				const running = (await runningDownloads(api)).has(lish.id);
 				const now = await api.lishs.list(undefined, undefined, [lish.id]);
 				const sets = setsOf(now);
@@ -512,7 +513,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				// It clears an old error when it starts, so one that is there comes from this start.
 				if (reason && !running) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
 				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
-				if ((response?.success !== true || (overwrite && !running && !whole)) && offline) throw new Error(`The download of ${lish.id} waits for a network: none is joined; see "${TOOL_NAME} network --help"`);
+				if ((response?.success !== true || (overwrite && !running && !whole)) && strands) throw new Error(`The download of ${lish.id} waits for a network: ${offline ? 'none is joined' : 'the one it was started in is not joined'}; see "${TOOL_NAME} network --help"`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
 				if (!waits && !running && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
 			}
