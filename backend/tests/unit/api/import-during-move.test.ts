@@ -244,7 +244,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 	}
 
 	for (const listed of ['moving', 'MOVING/empty'])
-		it(`leaves the folder of the copy to an item added meanwhile that lists nothing but ${listed}`, async () => {
+		it(`leaves the folder of the copy to an item added meanwhile that lists nothing but ${listed}, where the disk takes that for the same folder`, async () => {
+			const oneFolder = listed === 'moving' || existsSync(base.toUpperCase());
 			const { moving, release } = await heldBeforeCommit();
 			try {
 				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
@@ -256,7 +257,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 				await moving.catch(() => {});
 				dataServer.delete('other' as never);
 			}
-			expect(existsSync(join(base, 'moving'))).toBe(true);
+			expect(existsSync(join(base, 'moving'))).toBe(oneFolder);
 		});
 
 	it('leaves the copy to an item added while the directories of the others are looked up', async () => {
