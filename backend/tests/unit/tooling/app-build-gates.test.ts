@@ -18,6 +18,8 @@ it('every app and helper compilation embeds both native workers', () => {
 			expect(command, path).toContain('src/system-network-corewlan-worker.js');
 			expect(command, path).toContain('LISH_NATIVE_WORKER_ENTRY=');
 			expect(command, path).toContain('LISH_COREWLAN_WORKER_ENTRY=');
+			// A server started by hand may keep its LISH_TOKEN only in the .env of the folder it starts in.
+			if (command.includes('src/app.ts')) expect(command, path).not.toContain('--no-compile-autoload-dotenv');
 		}
 	}
 });

@@ -771,7 +771,7 @@ if defined WINDOWS_CERTIFICATE_THUMBPRINT (
     "!SIGN_POWERSHELL!" -NoProfile -NonInteractive -File scripts\sign-windows-binary.ps1 -Path build\lish-network-launcher.exe -Thumbprint "!WINDOWS_CERTIFICATE_THUMBPRINT!"
     if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 )
-call bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --target !BUN_TGT! src/app.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define LISH_NATIVE_WORKER_ENTRY=\"./native/worker-runtime.ts\" --define LISH_COREWLAN_WORKER_ENTRY=\"./system-network-corewlan-worker.js\" --outfile build\lish-backend.exe --define LISH_NETWORK_HELPER_SHA256=\"!HELPER_HASH!\"
+call bun build --compile --target !BUN_TGT! src/app.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define LISH_NATIVE_WORKER_ENTRY=\"./native/worker-runtime.ts\" --define LISH_COREWLAN_WORKER_ENTRY=\"./system-network-corewlan-worker.js\" --outfile build\lish-backend.exe --define LISH_NETWORK_HELPER_SHA256=\"!HELPER_HASH!\"
 if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
 call bun scripts\set-windows-gui-subsystem.ts build\lish-backend.exe
 if not "!errorlevel!"=="0" ( endlocal & exit /b 1 )
