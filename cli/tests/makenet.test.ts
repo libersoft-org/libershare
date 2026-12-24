@@ -74,6 +74,17 @@ it('names the file without the characters a file name cannot hold', async () => 
 	expect(written(dir, left[0]!)['name']).toBe(name);
 });
 
+it('does not write over the file of a network whose name gives the same file', async () => {
+	const { dir } = await makenet('--name', 'A:B', '--bootstrap', PEER);
+	const output = join(dir, '[NAME].lishnet');
+	const other = await makenet('--name', 'A_B', '--bootstrap', PEER, '--output', output);
+	expect(other.code).toBe(1);
+	expect(other.output).toContain('is not of the network "A_B"');
+	expect(written(dir, 'A_B.lishnet')['name']).toBe('A:B');
+	const same = await makenet('--name', 'A:B', '--bootstrap', PEER, '--output', output);
+	expect(same.code).toBe(0);
+});
+
 it('leaves a path given in --output as it is', async () => {
 	const { code, dir, left } = await makenet('--name', 'Lab: one', '--bootstrap', PEER, '--output', 'nets/[NAME].lishnet');
 	expect(code).toBe(0);

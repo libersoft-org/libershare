@@ -7,6 +7,14 @@ import { refuseUnknown, valueOf } from './arguments';
  */
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
+/** The name of the network a file already there holds, or nothing when there is no such file. */
+async function networkNameIn(path: string): Promise<string | undefined> {
+	const file = Bun.file(path);
+	if (!(await file.exists())) return undefined;
+	const content = await file.json().catch(() => null);
+	return String(content?.name ?? '');
+}
+
 interface IArgs {
 	name?: string;
 	description?: string;
@@ -117,6 +125,9 @@ async function main(): Promise<void> {
 		process.exit(1);
 	}
 	try {
+		// Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab".
+		const taken = outputTemplate.includes('[NAME]') ? await networkNameIn(outputFile) : undefined;
+		if (taken !== undefined && taken !== name) throw new Error(`${outputFile} is already there and is not of the network "${name}"; choose another file with --output`);
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
