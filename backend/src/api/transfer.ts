@@ -2,10 +2,10 @@ import { destroyAllDownloaders, TransferTeardownError } from './transfer-teardow
 export { destroyAllDownloaders, TransferTeardownError } from './transfer-teardown.ts';
 import { type Networks } from '../lishnet/lishnets.ts';
 import { type DataServer } from '../lish/data-server.ts';
-import { type DownloadResponse, CodedError, ErrorCodes, isMetadataOnly, type IStoredLISH } from '@shared';
+import { type DownloadResponse, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { Downloader } from '../protocol/downloader.ts';
 import { conservativeDatasetRoot } from '../lish/dataset-root.ts';
-import { storedDatasetFilesPresent, storedDatasetStamp, storedDatasetStructurePresent } from '../lish/stored-dataset.ts';
+import { storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
 import { getActiveUploads, disableUpload, enableUpload, getEnabledUploads, setUploadRecoveryHooks, clearAllUploads } from '../protocol/lish-protocol.ts';
 import { join, dirname } from 'path';
 import { access, constants } from 'fs/promises';
@@ -118,13 +118,6 @@ export function markDownloadEnabled(lishID: string): void {
 	downloadEnabledLishs.add(lishID);
 	persistDownloadEnabled?.(lishID, true);
 }
-
-/** Turn a download on as the last word of the user, whom a start that began earlier must neither overrule nor answer. */
-export function requestDownload(lishID: string): void {
-	_lastManualIntent?.set(lishID, true);
-	revokeScheduledStarts(lishID);
-	markDownloadEnabled(lishID);
-}
 let _activeDownloaders: Map<string, any> | null = null;
 // Same indirection for the suspended-by-leave map: it lives in the handler closure,
 // but LISH deletion happens outside it and must be able to forget the LISH.
@@ -170,18 +163,6 @@ export async function forceDisableDownload(lishID: string): Promise<void> {
 	persistDownloadEnabled?.(lishID, false);
 	await destroyActiveDownloader(lishID);
 }
-
-/** Turn a download off because its directory is gone, and have it go on once the directory is back. */
-export async function suspendUntilDirectoryReturns(lishID: string): Promise<void> {
-	downloadEnabledLishs.delete(lishID);
-	_networkSuspended?.delete(lishID);
-	revokeScheduledStarts(lishID);
-	persistDownloadEnabled?.(lishID, false);
-	await destroyActiveDownloader(lishID);
-	_startRecoveryFn?.(lishID, ErrorCodes.IO_NOT_FOUND);
-}
-
-let _startRecoveryFn: ((lishID: string, errorCode: string) => void) | null = null;
 
 /** Destroy and remove active downloader WITHOUT changing DB flags. */
 export async function destroyActiveDownloader(lishID: string): Promise<void> {
@@ -277,10 +258,9 @@ let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
 }
-/** @returns once the download has started, or could not. */
-export async function restartDownloadIfEnabled(lishID: string): Promise<void> {
+export function restartDownloadIfEnabled(lishID: string): void {
 	if (downloadEnabledLishs.has(lishID) && _enableDownloadFn) {
-		await _enableDownloadFn({ lishID }).catch((err: any) => {
+		_enableDownloadFn({ lishID }).catch((err: any) => {
 			console.error(`[Transfer] restartDownloadIfEnabled(${lishID.slice(0, 8)}) failed:`, err?.message ?? err);
 		});
 	}
@@ -368,27 +348,7 @@ export function handleLeftDownloader(deps: LeftDownloaderDeps, networkID: string
 	return cleanup;
 }
 
-/** Data an overwrite import kept in the destination, which may be the user's own. */
-export interface KeptData {
-	/** Whether a download must not write among the data of a LISH. */
-	readonly isUnproven: (lishID: string) => boolean;
-	/** Whether a verification has just found all of the content, so that the start decides. */
-	readonly isVerified: (lishID: string) => boolean;
-	/** Whether a verification has ended and the disk is being looked at, after which the download goes on by itself. */
-	readonly isSettling: (lishID: string) => boolean;
-	/** Whether the data were once found whole. They stay the user's: a download that would write among them asks for a verification instead. */
-	readonly isKept: (lishID: string) => boolean;
-	/** Whether `stamp` is that of the data as they were found whole, so that no file was written to since. */
-	readonly areFoundWhole: (lishID: string, stamp: string) => boolean;
-	/** Create the folders and the empty files that whole data lack, as long as `isWanted` says so. */
-	readonly createStructure: (lishID: string, isWanted: () => boolean) => Promise<void>;
-	/** Have the data verified, to find out whether to download aside. */
-	readonly hold: (lishID: string) => void;
-	/** The verified data are whole and on the disk. Returns false when they are to be verified again, as after a pause. */
-	readonly settle: (lishID: string) => boolean;
-}
-
-export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, keptData?: KeptData): TransferHandlers {
+export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>): TransferHandlers {
 	const activeDownloaders = new Map<string, Downloader>();
 	const transferAdmission = new TransferAdmissionGate();
 	const pendingDownloaderCleanups = new Set<Promise<void>>();
@@ -504,7 +464,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		checkAccess: async (path): Promise<void> => {
 			await access(path, constants.R_OK | constants.W_OK);
 		},
-		isProtected: lishID => isProtected(lishID),
 	});
 
 	function startRecoveryIfEnabled(lishID: string, errorCode: string, prev: { downloadEnabled: boolean; uploadEnabled: boolean }): void {
@@ -530,7 +489,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		try {
 			await downloader.init(p.lishPath, p.acceptUnverified === true);
 			claim = await withLISHOwnership(downloader.getLISHID(), async () => {
-				if (isProtected(downloader.getLISHID())) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, 'The data of this LISH in the destination are kept; resume its download instead');
 				await downloader.prepareLocalDownload();
 				return claimActiveDownloader(activeDownloaders, downloader.getLISHID(), downloader);
 			});
@@ -569,7 +527,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 * so it drops the suspension claim — and if the attempt it did not wait for then
 	 * fails, nothing is left to resume the download from.
 	 */
-	const pendingDownloads = new Map<string, { attempt: Promise<{ success: boolean }>; scheduledAt: number }>();
+	const pendingDownloads = new Map<string, Promise<{ success: boolean }>>();
 	/**
 	 * The last state the USER asked for, kept apart from whatever attempt is in flight.
 	 *
@@ -600,27 +558,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 	type PreparedStoredDownloader = { downloader: Downloader; scheduledAt: number; requireEnabled: boolean; destroy(): Promise<void> };
 
-	/** Whether the data of a LISH are the user's own, so that no download may write among them. */
-	function isProtected(lishID: string): boolean {
-		return keptData !== undefined && (keptData.isUnproven(lishID) || keptData.isKept(lishID));
-	}
-
-	/** Leave it to a verification where to download. The download is on meanwhile, and whoever asked for it is told so. */
-	function verifyFirst(lishID: string): { success: boolean } {
-		keptData!.hold(lishID);
-		broadcast?.('transfer.download:enabled', { lishID });
-		return { success: true };
-	}
-
-	/** Whether protected data are still what a verification found whole, with every folder and empty file there. */
-	async function isUntouched(lish: IStoredLISH): Promise<boolean> {
-		const stamp = await storedDatasetStamp(dataServer, lish);
-		return stamp !== undefined && keptData!.areFoundWhole(lish.id, stamp) && (await storedDatasetFilesPresent(dataServer, lish)) && (await storedDatasetStructurePresent(dataServer, lish));
-	}
-
 	function storedStartRefusal(lishID: string, prepared: PreparedStoredDownloader, disabled: boolean): string | undefined {
-		// Every download of a stored LISH passes here, whatever asked for it.
-		if (isProtected(lishID)) return "the data in the destination are the user's";
 		// Withdrawal takes precedence over suspension, which would otherwise revive a deleted download.
 		if ((requestEpoch.get(lishID) ?? 0) !== prepared.scheduledAt || (prepared.requireEnabled && !downloadEnabledLishs.has(lishID))) return 'download withdrawn while starting';
 		if (disabled) return undefined;
@@ -735,11 +673,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		assert(p, ['lishID']);
 		const inFlight = pendingDownloads.get(p.lishID);
 		if (inFlight) {
-			const outcome = await inFlight.attempt;
-			// Paused, added again or deleted since that attempt was scheduled: even its success is about
-			// what was stored then, and says nothing about the download asked for now.
-			const isOutdated = (requestEpoch.get(p.lishID) ?? 0) !== inFlight.scheduledAt;
-			const shared = isOutdated ? { success: false } : outcome;
+			const shared = await inFlight;
 			// A shared FAILURE is only an answer about the state that attempt saw. The
 			// commonest way to land here is a rejoin arriving while the previous attempt is
 			// tearing itself down for the very lishnet that just came back: taking its
@@ -751,7 +685,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// flag: the suspending branch drops the flag on purpose and leaves the claim as
 			// the record that the user wants this download as soon as a bound lishnet is back.
 			if (shared.success) return settleManualIntent(p.lishID, shared);
-			if (pendingDownloads.has(p.lishID)) return isOutdated ? enableDownloadAdmitted(p, client, recoveryAttempt) : shared;
+			if (pendingDownloads.has(p.lishID)) return shared;
 			const bound = networkSuspended.get(p.lishID);
 			// A manual "off" is the last word and ends it here, whatever else still says on.
 			if (lastManualIntent.get(p.lishID) === false) return shared;
@@ -778,7 +712,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// it belongs to a request nobody is waiting for any more.
 		const scheduledAt = requestEpoch.get(p.lishID) ?? 0;
 		const attempt = Promise.resolve().then(() => ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt ? { success: false } : startEnableDownload(p, client, scheduledAt, recoveryAttempt)));
-		pendingDownloads.set(p.lishID, { attempt, scheduledAt });
+		pendingDownloads.set(p.lishID, attempt);
 		try {
 			return settleManualIntent(p.lishID, await attempt);
 		} finally {
@@ -852,11 +786,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		return result;
 	}
 
-	/** Whether the item stored now has the data of `lish`, in the same directory and with no chunk missing. */
-	function isStillWhole(lish: IStoredLISH): boolean {
-		return dataServer.get(lish.id)?.directory === lish.directory && dataServer.getMissingChunks(lish.id).length === 0;
-	}
-
 	/**
 	 * The body of {@link enableDownload}: everything from the busy check to starting
 	 * the downloader. Split out so the caller can own the in-flight bookkeeping.
@@ -869,17 +798,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// `true`, so an unchecked start writes the older request over the newer one.
 		if (lastManualIntent.get(p.lishID) === false) return { success: false };
 		if (isBusy(p.lishID)) return { success: false };
-		// Paused, added again or deleted meanwhile: the later request decides, and what this start came to says nothing about it.
-		const isSuperseded = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
-		const unproven = keptData?.isUnproven(p.lishID) === true;
-		if (unproven && !keptData?.isVerified(p.lishID)) {
-			// What lies there may be the user's own: the verification decides where to download.
-			dataServer.clearError(p.lishID);
-			markDownloadEnabled(p.lishID);
-			triggerVerification?.(p.lishID);
-			broadcast?.('transfer.download:enabled', { lishID: p.lishID });
-			return { success: true };
-		}
 		dataServer.clearError(p.lishID);
 		downloadEnabledLishs.add(p.lishID);
 		persistDownloadEnabled?.(p.lishID, true);
@@ -904,7 +822,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			} else {
 				await dl.enable();
 				if (dl.getError()) {
-					if (isSuperseded()) return { success: false };
 					const err = dl.getError()!;
 					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
 					dataServer.setError(p.lishID, err.code, err.detail);
@@ -929,10 +846,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					return { success: false };
 				}
 				const send = broadcast ?? (() => {});
-				if (!isSuperseded()) {
-					networkSuspended.delete(p.lishID);
-					if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
-				}
+				networkSuspended.delete(p.lishID);
+				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
 				send('transfer.download:enabled', { lishID: p.lishID });
 				return { success: true };
 			}
@@ -950,47 +865,21 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (missing.length === 0 && (dataServer.getAllChunkCount(p.lishID) > 0 || !isMetadataOnly(lish))) {
 				// DB says complete — but verify files and folders actually exist on disk
 				if (lish.directory) {
-					let diskOk = true;
-					let structureOk = true;
-					let created = false;
-					if (keptData && isProtected(p.lishID)) {
-						const untouched = await isUntouched(lish);
-						if (isSuperseded()) return { success: false };
-						// The user changed the data after the verification ended. Another one finds out what is there.
-						if (!untouched) return verifyFirst(p.lishID);
-						// What the verification found no longer decides, as after a pause and a resume in between.
-						if (unproven && !keptData.settle(p.lishID)) return downloadEnabledLishs.has(p.lishID) ? verifyFirst(p.lishID) : { success: false };
-						// Said to be whole from here on, so nothing on the disk is asked for any more.
-					} else {
-						diskOk = await storedDatasetFilesPresent(dataServer, lish);
-						structureOk = diskOk && (await storedDatasetStructurePresent(dataServer, lish));
-						if (diskOk && !structureOk && keptData) {
-							// Only a folder or an empty file is gone, which takes no download and no write access to the other files.
-							await keptData.createStructure(p.lishID, () => !isSuperseded());
-							created = structureOk = await storedDatasetStructurePresent(dataServer, lish);
-						}
-						// Whole data need nothing more, and the last word of the user is then told from the success.
-						// Those of an item added again elsewhere meanwhile are not the ones looked at here.
-						if (isSuperseded() && (!structureOk || !isStillWhole(lish))) return { success: false };
-					}
+					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, resetting for re-download`);
 						dataServer.resetVerification(p.lishID);
 						// Fall through to start download — verify in ENOENT recovery will set accurate per-file state
-					} else if (!structureOk) {
-						// Only a folder or an empty file is gone: fall through, the download creates it again and the other files keep their state.
-						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but a folder or an empty file is missing on disk, creating it again`);
+					} else if (!(await storedDatasetFoldersPresent(dataServer, lish))) {
+						// Only a folder is gone: fall through, the download creates it again and the files keep their state.
+						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but a folder is missing on disk, creating it again`);
 					} else {
 						const send = broadcast ?? (() => {});
-						// Nothing waits for a lishnet any more; a claim left behind would start a download at the next restore.
-						networkSuspended.delete(p.lishID);
 						send('transfer.download:enabled', { lishID: p.lishID });
-						// Whole, but still where they were downloaded: only the end of the download is missing.
-						// One added again meanwhile is moved once its own verification is over.
-						const finalizes = lish.finalDirectory && finalizeDownloadAdmitted && !(isSuperseded() && dataServer.isVerifyPending(p.lishID));
-						if (created || finalizes) send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
-						if (finalizes) {
+						// Whole, yet still in the temporary directory: no download will run to end with the move.
+						if (lish.finalDirectory && finalizeDownloadAdmitted) {
+							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
 							trackDownloadLifecycle(
 								finalizeDownloadAdmitted(p.lishID).then(
 									() => {},
@@ -1006,8 +895,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					return { success: true };
 				}
 			}
-			// A verification found other content there, or did not get to the end.
-			if (isProtected(p.lishID)) return verifyFirst(p.lishID);
 			let joinedNetworks = getJoinedEnabledNetworkIDs(networks);
 			let originalNetworkIDs = joinedNetworks;
 			const suspendedNetworkIDs = networkSuspended.get(p.lishID);
@@ -1049,7 +936,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				try {
 					await access(checkPath, constants.R_OK | constants.W_OK);
 				} catch (err: any) {
-					if (isSuperseded()) return { success: false };
 					const code = err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.IO_NOT_FOUND;
 					console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: download dir inaccessible (${code}): ${downloadDir}`);
 					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
@@ -1086,8 +972,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				console.log(`[Transfer] ${err.message}`);
 				return { success: false };
 			}
-			if (isSuperseded()) return { success: false };
-			const code = err instanceof CodedError ? err.code : err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.DOWNLOAD_ERROR;
+			const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
 			const detail = err instanceof CodedError ? err.detail : err.message;
 			console.error(`[Transfer] ${p.lishID.slice(0, 8)}: enableDownload failed (${code}): ${detail}`);
 			dataServer.setError(p.lishID, code, detail);
@@ -1103,7 +988,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	// Register enableDownload for module-level restartDownloadIfEnabled
 	setEnableDownloadFn(enableDownload);
 	setStopRecoveryFn(lishID => recovery.stop(lishID));
-	_startRecoveryFn = (lishID, errorCode) => startRecoveryIfEnabled(lishID, errorCode, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
 	// Hook upload I/O errors into download recovery
 	setUploadRecoveryHooks(
 		(lishID, errorCode, prev) => startRecoveryIfEnabled(lishID, errorCode, prev),
@@ -1203,7 +1087,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	// Auto-resume downloads that were enabled before restart (skip errored)
 	setTimeout(() => {
 		for (const lishID of downloadEnabledLishs) {
-			if (!activeDownloaders.has(lishID) && !isBusy(lishID) && !keptData?.isSettling(lishID)) {
+			if (!activeDownloaders.has(lishID) && !isBusy(lishID)) {
 				console.log(`[Auto-resume] Resuming download for ${lishID.slice(0, 8)}...`);
 				enableDownload({ lishID }, undefined, false).catch(err => {
 					console.error(`[Auto-resume] Failed for ${lishID.slice(0, 8)}:`, err.message);
@@ -1306,9 +1190,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		clearAllUploads();
 	}
 
-	/** A verification running now, or one that failed or was stopped and is still owed: the download waits for it either way. */
+	/** A verification running now, or one that failed and is still owed: the download waits for it either way. */
 	function verificationOwed(lishID: string): boolean {
-		return getBusyReason(lishID) === 'verifying' || dataServer.isVerifyPending(lishID) || keptData?.isUnproven(lishID) === true;
+		return getBusyReason(lishID) === 'verifying' || dataServer.isVerifyPending(lishID);
 	}
 
 	/** Restore a batch without rewriting saved intent; retain bindings from its snapshot. */
@@ -1319,18 +1203,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			plan: async lishID => {
 				const state = snapshot.get(lishID);
 				if (verificationOwed(lishID)) return { kind: 'suspend', networkIDs: state ? (state.originalNetworkIDs.length > 0 ? state.originalNetworkIDs : state.networkIDs) : getJoinedEnabledNetworkIDs(networks) };
-				const lish = dataServer.get(lishID);
-				// Asked before what the download was bound to: into data of the user nothing is downloaded, on any lishnet.
-				if (keptData && lish && isProtected(lishID)) {
-					if (isStoredComplete(lishID) && (await isUntouched(lish).catch(() => false))) return { kind: 'complete' };
-					keptData.hold(lishID);
-					return { kind: 'suspend', networkIDs: state?.originalNetworkIDs ?? getJoinedEnabledNetworkIDs(networks) };
-				}
 				if (state) {
 					const restore = planDownloadRestore(state, isJoined);
 					if (restore.kind === 'suspend') return { kind: 'suspend', networkIDs: restore.networkIDs };
 					return { kind: 'resume', networkIDs: restore.networkIDs, originalNetworkIDs: state.originalNetworkIDs.length > 0 ? state.originalNetworkIDs : state.networkIDs };
 				}
+				const lish = dataServer.get(lishID);
 				if (!lish) throw new Error(`Cannot restore download ${lishID}: LISH is missing`);
 				if (isStoredComplete(lishID)) {
 					// Complete on record: only a copy that is really on disk needs nothing more.
@@ -1338,14 +1216,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					if (lish.files && lish.directory) {
 						for (const file of lish.files) {
 							const f = Bun.file(join(lish.directory, file.path));
-							if ((file.size > 0 && !(await f.exists())) || f.size !== file.size) {
+							if (!(await f.exists()) || f.size !== file.size) {
 								onDisk = false;
 								break;
 							}
 						}
 					}
-					// A missing folder or empty file leaves the other files as they are: the resumed download only creates it again.
-					if (onDisk && (!lish.directory || (await storedDatasetStructurePresent(dataServer, lish).catch(() => false)))) return { kind: 'complete' };
+					// A missing folder alone leaves the files as they are: the resumed download only creates it again.
+					if (onDisk && (!lish.directory || (await storedDatasetFoldersPresent(dataServer, lish).catch(() => false)))) return { kind: 'complete' };
 					if (!onDisk) dataServer.resetVerification(lishID);
 				}
 				const joined = getJoinedEnabledNetworkIDs(networks);
@@ -1381,7 +1259,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				networkSuspended.set(lishID, new Set(networkIDs));
 			},
 			complete: lishID => {
-				networkSuspended.delete(lishID);
 				downloadEnabledLishs.add(lishID);
 				broadcast?.('transfer.download:enabled', { lishID });
 			},

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, symlink, readFile, rm } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataServer } from '../../../src/lish/data-server.ts';
-import { storedDatasetFilesPresent, storedDatasetStructurePresent } from '../../../src/lish/stored-dataset.ts';
+import { storedDatasetFilesPresent } from '../../../src/lish/stored-dataset.ts';
 import { createTestDB, createTestLISH, TEST_LISH_ID } from '../helpers/fixtures.ts';
 
 const directories: string[] = [];
@@ -34,19 +34,6 @@ it('checks complete data on disk and reports missing or short files', async () =
 	expect(await storedDatasetFilesPresent(server, lish)).toBe(true);
 	await writeFile(join(directory, 'file.txt'), 'x');
 	expect(await storedDatasetFilesPresent(server, lish)).toBe(false);
-});
-
-it('tells a missing empty file apart from missing content', async () => {
-	const { directory, server, lish } = await fixture();
-	const both = { ...lish, files: [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }] };
-	await writeFile(join(directory, 'file.txt'), 'data');
-	expect(await storedDatasetFilesPresent(server, both)).toBe(true);
-	expect(await storedDatasetStructurePresent(server, both)).toBe(false);
-	await writeFile(join(directory, 'empty.txt'), 'not empty');
-	expect(await storedDatasetFilesPresent(server, both)).toBe(false);
-	await writeFile(join(directory, 'empty.txt'), '');
-	expect(await storedDatasetFilesPresent(server, both)).toBe(true);
-	expect(await storedDatasetStructurePresent(server, both)).toBe(true);
 });
 
 it('refuses a substituted dataset root even when the outside file has the right size', async () => {

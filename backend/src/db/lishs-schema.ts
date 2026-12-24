@@ -16,8 +16,6 @@ const LISHS_ADDED_COLUMNS: ReadonlyArray<readonly [string, string]> = [
 	['version', 'INTEGER DEFAULT NULL'],
 	['nonce', 'TEXT DEFAULT NULL'],
 	['signature_checks', 'INTEGER DEFAULT NULL'],
-	['unproven', 'BOOL NOT NULL DEFAULT FALSE'],
-	['kept_stamp', 'TEXT DEFAULT NULL'],
 ];
 
 /**

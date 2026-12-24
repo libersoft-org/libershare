@@ -1,22 +1,20 @@
 import { type DataServer } from '../lish/data-server.ts';
 import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
-import { isSameDirectory, datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
+import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
 import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, requestDownload, stopRecoveryForLISH, forceDisableDownload, suspendUntilDirectoryReturns, type KeptData } from './transfer.ts';
-import { readdir, stat, access, rmdir } from 'fs/promises';
+import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
-import type { DatasetEntryInfo } from '../lish/safe-dataset-types.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
-import { datasetStamp, holdsDatasetFiles, storedDatasetStamp, storedDatasetFilesPresent, storedDatasetStructurePresent } from '../lish/stored-dataset.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -113,10 +111,6 @@ interface LISHsHandlers {
 	stopAllCreates: () => Promise<SuccessResponse>;
 	move: (p: MoveParams) => Promise<SuccessResponse>;
 	startVerification: (lishID: string) => void;
-	/** Whether a download must not write where the data of a LISH lie, as they may be the user's own. */
-	isUnproven: (lishID: string) => boolean;
-	/** The same data as the start of a download sees them. */
-	keptData: KeptData;
 	/** Re-queue the verifications a stop or crash interrupted; called once at startup. */
 	resumePendingVerifications: () => void;
 	finalizeDownload: (lishID: string) => Promise<SuccessResponse>; // Move from temp to final directory after download completes
@@ -236,8 +230,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return {
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
-			// One whose data are still being looked at on the disk has not ended for whoever waits for it.
-			pendingVerification: [...new Set([...verificationQueue, ...settling.keys()])],
+			pendingVerification: [...verificationQueue],
 			moving: [...movingLISHs],
 			uploadEnabled: [...getEnabledUploads()],
 			downloadEnabled: [...getDownloadEnabledLishs()],
@@ -423,7 +416,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				throw error;
 			}
 			dataServer.resetVerification(p.lishID);
-			dataServer.setDataProtection(p.lishID, 'none');
 			// Transition directly from 'deleting' to 'verifying' — no busy gap
 			setBusy(p.lishID, 'verifying');
 			enqueueVerification(p.lishID);
@@ -437,19 +429,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * broadcasts, applies sharing/downloading flags, and starts verification.
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; unproven?: boolean }): Promise<void> {
-		// A LISH made here comes without checks, and its data are the very files of the user.
-		const unproven = opts.unproven ?? opts.checks === undefined;
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
 		try {
-			// Data of the user are only read until their check ends; what differs from them is then downloaded aside.
-			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading && !unproven });
+			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading });
 		} finally {
 			await dataset.close();
 		}
-		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, unproven, ...(opts.checks ? { checks: opts.checks } : {}) });
+		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
@@ -461,9 +450,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Set enabled flags BEFORE verification — verify sets busy which blocks triggerEnableDownload.
 		// After verify completes, restartDownloadIfEnabled picks up the enabled flag automatically.
 		if (opts.enableSharing) enableUpload(lish.id);
-		if (opts.enableDownloading) requestDownload(lish.id);
-		// One started while the item was being replaced works with what was stored before.
-		if (currentVerification?.lishID === lish.id) currentVerification.ac.abort();
+		if (opts.enableDownloading) markDownloadEnabled(lish.id);
 		enqueueVerification(lish.id);
 	}
 
@@ -507,15 +494,28 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const destinationBase = await openDataset({ kind: 'explicit', path: finalRoot.base }, true);
 		await destinationBase.close();
 		let root: DatasetRoot = finalRoot;
-		const kept = enableDownloading && existing ? await keptDataset(existing, lish, finalRoot) : undefined;
+		const kept = enableDownloading && existing ? await keptRoot(existing, lish, finalRoot) : undefined;
 		if (kept) root = kept;
-		else if (enableDownloading) root = await createTempRoot(dirName);
-		else {
+		else if (enableDownloading) {
+			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
+			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
+			await tempBase.close();
+			for (let suffix = 0; ; suffix++) {
+				root = { kind: 'derived', base, component: suffix ? `${dirName} (${suffix})` : dirName };
+				try {
+					const created = await createDataset(root);
+					await created.close();
+					break;
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+				}
+			}
+		} else {
 			const created = await openDataset(root, true);
 			await created.close();
 		}
 		const directory = datasetRootPath(root);
-		const moves = enableDownloading && !(await isSameDirectory(directory, datasetRootPath(finalRoot)));
+		const moves = enableDownloading && directory !== datasetRootPath(finalRoot);
 		// Construct local state explicitly; imported root choices never grant authority.
 		const storedLISH: IStoredLISH = {
 			...(lish.version !== undefined ? { version: lish.version } : {}),
@@ -536,83 +536,39 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		const unproven = !moves && (kept !== undefined || (await isOfUser(existing, lish, root)));
-		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, unproven });
+		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
 		return { lishID: lish.id, directory };
 	}
 
 	/**
-	 * Whether a LISH added without a download finds data of the user in its directory: those protected
-	 * so far, or any that lie there. Nothing is known about the latter, even when they were verified in
-	 * this very directory, as the user may have changed them since; the LISH may have been removed meanwhile.
+	 * The directory an overwrite goes on downloading into: that of the stored item, when the manifest
+	 * lists the same content for the same destination. A second copy could never be moved over a
+	 * destination that exists. Undefined means a new temporary directory, also for a destination that
+	 * lacks a file or has one of another size.
 	 */
-	async function isOfUser(existing: IStoredLISH | null, lish: ILISH, root: DatasetRoot): Promise<boolean> {
-		const directory = datasetRootPath(root);
-		if (existing?.directory && (dataServer.isUnproven(lish.id) || dataServer.isKept(lish.id)) && (await isSameDirectory(existing.directory, directory))) return true;
-		return holdsDatasetFiles(root, lish);
-	}
-
-	/** Where downloads are kept until they are whole. */
-	function tempBasePath(): string {
-		return resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
-	}
-
-	/** Create a directory of its own for one download in the temporary directory. */
-	async function createTempRoot(name: string): Promise<DatasetRoot> {
-		const base = tempBasePath();
-		const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
-		await tempBase.close();
-		for (let suffix = 0; ; suffix++) {
-			const root: DatasetRoot = { kind: 'derived', base, component: suffix ? `${name} (${suffix})` : name };
-			try {
-				const created = await createDataset(root);
-				await created.close();
-				return root;
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-			}
-		}
-	}
-
-	/**
-	 * The dataset an overwrite goes on downloading into instead of a new temporary directory: the one
-	 * the stored item already has for the same destination, when the manifest describes the very same
-	 * content. A download writes over every file its manifest names, so a destination is kept only
-	 * while every file named is there, except for empty ones, which are created again as folders are.
-	 * Until its content is verified nothing is downloaded into it (see {@link isUnproven}). Any doubt
-	 * means a new temporary directory. Only a destination that cannot be read now refuses the import:
-	 * it may hold all of the data, and nothing could be moved there afterwards.
-	 */
-	async function keptDataset(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
+	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
 		const destination = datasetRootPath(finalRoot);
-		const directory = resolve(existing.directory);
-		const inPlace = await isSameDirectory(directory, destination);
-		// A temporary directory the settings no longer name may be on the disk the user is leaving.
-		if (!inPlace && (!existing.finalDirectory || !(await isSameDirectory(existing.finalDirectory, destination)) || dirname(directory) !== tempBasePath())) return undefined;
+		const inPlace = resolve(existing.directory) === destination;
+		if (!inPlace && (!existing.finalDirectory || resolve(existing.finalDirectory) !== destination)) return undefined;
 		const root = storedRoot(existing);
 		try {
 			const dataset = await openDataset(root);
 			try {
-				await dataset.prepare(lish, { reserve: false, writable: !inPlace });
-				if (inPlace) for (const file of lish.files ?? []) if (((await dataset.statFile(file.path))?.size ?? 0) !== file.size) return undefined;
+				await dataset.prepare(lish, { reserve: false, writable: true });
+				if (inPlace) for (const file of lish.files ?? []) if ((await dataset.statFile(file.path))?.size !== file.size) return undefined;
 			} finally {
 				await dataset.close();
 			}
-		} catch (error) {
-			const { code: cause, message } = error as NodeJS.ErrnoException;
-			// Gone, not a safe place, or a temporary one not to be written to: the import goes on without it.
-			if (!inPlace || error instanceof CodedError || cause === 'ENOENT' || cause === 'ENOTDIR') return undefined;
-			throw new CodedError(cause === 'EACCES' || cause === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.DOWNLOAD_ERROR, message);
+		} catch {
+			return undefined;
 		}
 		return root;
 	}
 
-	/** What a manifest says is on the disk, in a form two manifests can be compared by. The order in which it lists files and folders says nothing about the disk; the order of the checksums of a file does. */
-	function contentOf(lish: ILISH): string {
-		const files = new Map((lish.files ?? []).map(file => [file.path, [file.size, file.checksums]]));
-		const directories = (lish.directories ?? []).map(directory => directory.path);
-		return JSON.stringify([lish.chunkSize, lish.checksumAlgo, [...files.keys()].sort().map(path => [path, files.get(path)]), directories.sort()]);
+	/** What a manifest says is on the disk, in a form two manifests can be compared by. */
+	function contentOf({ chunkSize, checksumAlgo, files = [], directories = [] }: ILISH): string {
+		return JSON.stringify([chunkSize, checksumAlgo, files.map(file => [file.path, file.size, file.checksums]), directories.map(directory => directory.path)]);
 	}
 
 	/** Import every manifest of one request, in order. */
@@ -771,56 +727,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const movingLISHs = new Set<string>();
 	const moveRecoveryTokens = new Map<string, object>();
 
-	/**
-	 * Verified items whose files are looked for on the disk, until their download has started or turned
-	 * out to be needless; with the `stamp` of the files once all of the content was found. Whatever
-	 * asks for another verification takes the item out.
-	 */
-	const settling = new Map<string, { stamp?: string }>();
-	/** How many times in a row the files of an item were other ones right after a verification than while it read them. */
-	const rechecks = new Map<string, number>();
-	const MAX_RECHECKS = 5;
-
-	/** Verify an item once more because its files changed meanwhile, unless they never stop changing. */
-	function recheck(lishID: string): void {
-		const count = (rechecks.get(lishID) ?? 0) + 1;
-		if (count < MAX_RECHECKS) {
-			rechecks.set(lishID, count);
-			return enqueueVerification(lishID);
-		}
-		rechecks.delete(lishID);
-		settling.delete(lishID);
-		void failDownload(lishID, new CodedError(ErrorCodes.DOWNLOAD_ERROR, 'The files keep changing while they are verified'));
-	}
-	const keptData: KeptData = {
-		isUnproven,
-		isVerified: lishID => settling.get(lishID)?.stamp !== undefined,
-		isSettling: lishID => settling.has(lishID),
-		isKept: lishID => dataServer.isKept(lishID),
-		createStructure,
-		areFoundWhole: (lishID, stamp) => stamp === (settling.get(lishID)?.stamp ?? dataServer.getKeptStamp(lishID)),
-		hold: lishID => {
-			dataServer.setDataProtection(lishID, 'unproven');
-			if (settling.get(lishID)?.stamp !== undefined) recheck(lishID);
-			else startVerification(lishID);
-		},
-		settle: lishID => {
-			// Another verification asked for since, or a pause: what this one found no longer decides.
-			const stamp = settling.get(lishID)?.stamp;
-			if (stamp === undefined || !getDownloadEnabledLishs().has(lishID)) return false;
-			settling.delete(lishID);
-			rechecks.delete(lishID);
-			dataServer.setDataProtection(lishID, { kept: stamp });
-			// A list read meanwhile showed the item as waiting for its verification.
-			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
-			return true;
-		},
-	};
-
 	function enqueueVerification(lishID: string): void {
-		settling.delete(lishID);
-		// One that was stopped decides nothing any more, however long it takes to end.
-		if (currentVerification?.lishID === lishID && !currentVerification.ac.signal.aborted) return;
+		if (currentVerification?.lishID === lishID) return;
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
 		dataServer.setVerifyPending(lishID, true);
@@ -838,16 +746,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		setBusy(lishID, 'verifying');
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, started: true });
 		let unsafe = false;
-		let failure: { error: unknown } | undefined;
-		const seen = new Map<string, DatasetEntryInfo>();
+		let failed = false;
 		// What the sink holds leaves when the run ends, before the "done" an interrupted run is closed with below.
-		run.promise = withProgress(verifyProgress(), progress => runVerification(dataServer, lishID, progress, ac.signal, seen))
+		run.promise = withProgress(verifyProgress(), progress => runVerification(dataServer, lishID, progress, ac.signal))
 			.catch(async error => {
 				if (currentVerification !== run || ac.signal.aborted) return;
 				console.error(`[Verify] ${lishID.slice(0, 8)} failed:`, error);
 				// An unsafe path is final; any other failure (permissions, disk) may be gone by the next start.
 				if (!(error instanceof CodedError && error.code === ErrorCodes.LISH_UNSAFE_PATH)) {
-					failure = { error };
+					failed = true;
 				} else {
 					unsafe = true;
 					dataServer.setError(lishID, error.code, error.detail);
@@ -865,176 +772,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (isOwner) {
 					// Only a run that reached its end settles the LISH; an aborted or failed one is
 					// finished by the next start.
-					if (!ac.signal.aborted && !failure && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
+					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
 					if (!verificationQueue.includes(lishID)) {
 						clearBusy(lishID);
 						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
 					}
 					currentVerification = null;
 				}
-				if (isOwner && !unsafe && !ac.signal.aborted && !mutationAdmission.isClosed) {
-					// Nothing is known about data that could not be read to the end: they are left as they are.
-					if (failure) void failProtected(lishID, failure.error);
-					else void settleVerified(lishID, seen);
-				}
+				// Resume download if enabled — no-op if download not enabled or LISH deleted.
+				if (isOwner && !unsafe && !failed && !ac.signal.aborted && !mutationAdmission.isClosed) restartDownloadIfEnabled(lishID);
 				if (!mutationAdmission.isClosed) processVerificationQueue();
 			});
 		activeVerificationRuns.add(run);
-	}
-
-	/** Go on with the download of a LISH whose verification reached its end; `seen` are its files as that verification found them. */
-	async function settleVerified(lishID: string, seen: ReadonlyMap<string, DatasetEntryInfo>): Promise<void> {
-		// Kept data may have been changed since they were found whole: decided the same way as the first time.
-		if (dataServer.isKept(lishID) && getDownloadEnabledLishs().has(lishID)) dataServer.setDataProtection(lishID, 'unproven');
-		// Resume download if enabled — no-op if download not enabled or LISH deleted.
-		if (!isUnproven(lishID)) return void restartDownloadIfEnabled(lishID);
-		// The user can change the data for as long as the download is off. They stay held, and turning it on asks for another verification.
-		if (!getDownloadEnabledLishs().has(lishID)) return;
-		const verification: { stamp?: string } = {};
-		settling.set(lishID, verification);
-		// Reading the disk takes a while. What this verification found holds only while no later one was asked for, even one that has ended since.
-		const isLast = (): boolean => settling.get(lishID) === verification;
-		let whole = false;
-		let stamp: string | undefined;
-		let failure: { error: unknown } | undefined;
-		try {
-			whole = await isWhole(lishID);
-			if (whole && isLast()) {
-				await createStructure(lishID, isLast);
-				whole = await isWhole(lishID);
-				const lish = dataServer.get(lishID);
-				// A file written to while the others were being read: only its content tells whether it is still the expected one.
-				if (whole && lish) stamp = datasetStamp(lish, seen);
-				if (whole && lish && (await storedDatasetStamp(dataServer, lish)) !== stamp) stamp = undefined;
-			}
-		} catch (error) {
-			failure = { error };
-		}
-		if (!isLast()) return;
-		// While changes are paused nothing is decided: resumeMutations() has the item verified again.
-		const decides = !mutationAdmission.isClosed && !getBusyReason(lishID) && goesAside(lishID);
-		if (decides && !failure && whole) {
-			if (stamp === undefined) return recheck(lishID);
-			// The start looks at the files once more: it either has nothing to write among them, or asks for another verification.
-			verification.stamp = stamp;
-			await restartDownloadIfEnabled(lishID);
-			if (!isLast()) return;
-		}
-		settling.delete(lishID);
-		// A list read meanwhile showed the item as waiting for its verification.
-		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0 });
-		if (!decides) return;
-		if (failure) return failProtected(lishID, failure.error);
-		if (whole) return;
-		// A disk that is away says nothing about the data on it.
-		const directory = dataServer.get(lishID)?.directory;
-		const gone = directory
-			? await stat(directory).then(
-					() => undefined,
-					error => ({ error })
-				)
-			: undefined;
-		if (gone) return failProtected(lishID, gone.error);
-		downloadAside(lishID);
-	}
-
-	/** End the download of an item whose protected data could not be read. They stay protected; those whose directory is gone are waited for. */
-	async function failProtected(lishID: string, error: unknown): Promise<void> {
-		const directory = dataServer.get(lishID)?.directory;
-		if (dataServer.isKept(lishID)) dataServer.setDataProtection(lishID, 'unproven');
-		if (!goesAside(lishID) || isVerifying(lishID)) return;
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return failDownload(lishID, error);
-		dataServer.setError(lishID, ErrorCodes.IO_NOT_FOUND, directory);
-		broadcast('transfer.download:error', { lishID, error: ErrorCodes.IO_NOT_FOUND, errorDetail: directory });
-		await suspendUntilDirectoryReturns(lishID);
-	}
-
-	/** Whether a verification of the item runs or waits to. */
-	function isVerifying(lishID: string): boolean {
-		return verificationQueue.includes(lishID) || (currentVerification?.lishID === lishID && !currentVerification.ac.signal.aborted);
-	}
-
-	/**
-	 * Create the folders and the empty files that whole data lack, without touching what is there. Done
-	 * before the data are said to be whole, so that no download has a reason to write among them.
-	 */
-	async function createStructure(lishID: string, isLast: () => boolean): Promise<void> {
-		await runMutation(() =>
-			withLISHOwnership(lishID, async () => {
-				const lish = dataServer.get(lishID);
-				if (!lish || !isLast() || (await storedDatasetStructurePresent(dataServer, lish))) return;
-				const dataset = await openDataset(storedRoot(lish));
-				try {
-					await dataset.prepare(lish, { reserve: 'missing', writable: false });
-				} finally {
-					await dataset.close();
-				}
-			})
-		);
-	}
-
-	/** Turn the download of a LISH off with the reason it cannot go on. */
-	async function failDownload(lishID: string, error: unknown): Promise<void> {
-		const { code: cause, message } = error as NodeJS.ErrnoException;
-		const code = error instanceof CodedError ? error.code : cause === 'EACCES' || cause === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.DOWNLOAD_ERROR;
-		const detail = error instanceof CodedError ? error.detail : message;
-		dataServer.setError(lishID, code, detail);
-		await forceDisableDownload(lishID);
-		broadcast('transfer.download:error', { lishID, error: code, errorDetail: detail });
-	}
-
-	/** Whether the content of every file is on the disk. Folders and missing empty files have none. */
-	async function isWhole(lishID: string): Promise<boolean> {
-		const lish = dataServer.get(lishID);
-		return lish !== null && dataServer.getMissingChunks(lishID).length === 0 && (await storedDatasetFilesPresent(dataServer, lish));
-	}
-
-	/**
-	 * Whether a download must not write where the data of a LISH lie, as they may be the user's own.
-	 * An overwrite that downloads finds them in the destination, and a verification decides about them:
-	 * whole, they are kept and there is nothing to download; otherwise the download goes aside.
-	 * Stored with the item, for a restart in between.
-	 */
-	function isUnproven(lishID: string): boolean {
-		return dataServer.isUnproven(lishID);
-	}
-
-	/** Whether the item is to be taken off its data now. A move settles it with the verification that follows, and a pause leaves everything as it is. */
-	function goesAside(lishID: string): boolean {
-		return isUnproven(lishID) && getDownloadEnabledLishs().has(lishID) && !movingLISHs.has(lishID);
-	}
-
-	/** Leave data that are not proven to be the expected ones to the user, and download into a temporary directory. */
-	function downloadAside(lishID: string): void {
-		if (!goesAside(lishID)) return;
-		runMutation(() =>
-			withLISHOwnership(lishID, async () => {
-				// Added or to be verified again since: that verification decides, not the one that led here.
-				if (!goesAside(lishID) || isVerifying(lishID)) return;
-				rechecks.delete(lishID);
-				try {
-					const root = await createTempRoot(datasetRootName(dataServer.get(lishID)!));
-					if (isVerifying(lishID)) return void (await rmdir(datasetRootPath(root)).catch(() => {}));
-					await stopDatasetWork(lishID);
-					// The rest runs without a wait: a pause or a move made until now stands.
-					if (!goesAside(lishID)) {
-						if (getBusyReason(lishID) === 'verifying') enqueueVerification(lishID);
-						return void (await rmdir(datasetRootPath(root)).catch(() => {}));
-					}
-					const { chunks: _chunks, ...lish } = dataServer.get(lishID)!;
-					const place = storedRoot(lish);
-					console.warn(`[Verify] ${lishID.slice(0, 8)}: the data in ${lish.directory} are not the expected ones, downloading aside`);
-					dataServer.addDataset({ ...lish, directory: datasetRootPath(root), finalDirectory: datasetRootPath(place) }, root, place, { checks: dataServer.getDetail(lishID)!.checks });
-					broadcast('lishs:add', dataServer.getDetail(lishID));
-					// Whoever shows the item starts it anew with both off.
-					broadcast('transfer.download:enabled', { lishID });
-					if (getEnabledUploads().has(lishID)) broadcast('transfer.upload:enabled', { lishID });
-					enqueueVerification(lishID);
-				} catch (error) {
-					await failDownload(lishID, error);
-				}
-			})
-		).catch(error => console.error(`[Verify] ${lishID.slice(0, 8)}: downloading aside failed`, error));
 	}
 
 	function startVerification(lishID: string): void {
@@ -1048,8 +797,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	function resumePendingVerifications(): void {
-		// One that ended may have been cut off before it settled where to download.
-		for (const lishID of new Set([...dataServer.getVerifyPendingLishs(), ...dataServer.getUnprovenDownloads()])) {
+		for (const lishID of dataServer.getVerifyPendingLishs()) {
 			console.log(`[Verify] ${lishID.slice(0, 8)}: resuming verification interrupted before restart`);
 			startVerification(lishID);
 		}
@@ -1107,7 +855,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			verificationQueue.splice(qIDx, 1);
 			broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, done: true });
 		}
-		downloadAside(p.lishID);
 		return { success: true };
 	}
 
@@ -1138,9 +885,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Cleared before the wait for running verifications: one requested during that wait marks
 		// itself afterwards and must keep its mark.
 		dataServer.clearAllVerifyPending();
-		const stopped = await stopVerifyAll();
-		for (const lishID of dataServer.getUnprovenDownloads()) downloadAside(lishID);
-		return stopped;
+		return stopVerifyAll();
 	}
 
 	async function stopCreate(_p?: unknown, client?: unknown): Promise<SuccessResponse> {
@@ -1172,7 +917,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {
-		settling.delete(lishID);
 		const runs = [...activeVerificationRuns].filter(run => run.lishID === lishID);
 		for (const run of runs) run.ac.abort();
 		const index = verificationQueue.indexOf(lishID);
@@ -1224,10 +968,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			assertOwner();
 			setBusy(p.lishID, 'moving');
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: true });
-			const commit = (found = false): void => {
+			const commit = (): void => {
 				assertOwner();
-				// Whole data, and those found there, are where the user wants them now, and no longer on the way to where their download would have put them.
-				dataServer.relocateDataset(p.lishID, root, found || (p.moveData === true && !isMetadataOnly(lish) && dataServer.getMissingChunks(p.lishID).length === 0));
+				dataServer.relocateDataset(p.lishID, root);
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
@@ -1240,13 +983,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				} finally {
 					await target.close();
 				}
-				const elsewhere = !lish.directory || !(await isSameDirectory(lish.directory, newDir));
-				const holdsFiles = await holdsDatasetFiles(root, lish);
-				commit(elsewhere && holdsFiles);
-				// The protected data stay where they were. Those found in the new directory may be the user's as well,
-				// and so may those in the one it has, unless a download still has to move them from there.
-				if (!holdsFiles) dataServer.setDataProtection(p.lishID, 'none');
-				else if (elsewhere || !lish.finalDirectory) dataServer.setDataProtection(p.lishID, 'unproven');
+				commit();
 			}
 			broadcast('lishs:move', { lishID: p.lishID, directory: newDir });
 		} catch (error) {
@@ -1353,10 +1090,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function resumeMutations(): void {
 		mutationAdmission.open();
-		// A verification that ended as the changes were being paused could not decide where to download.
-		for (const lishID of dataServer.getUnprovenDownloads()) if (!movingLISHs.has(lishID)) enqueueVerification(lishID);
 		processVerificationQueue();
 	}
 
-	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, keptData, isUnproven, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
+	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
 }

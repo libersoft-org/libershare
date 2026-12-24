@@ -11,8 +11,7 @@ export interface DatasetNamespace {
 export interface DatasetPreparation {
 	exclusive?: boolean;
 	writable?: boolean;
-	/** What to create: every entry, opening those present for writing; the directories only; or just what is missing, which asks nothing of the files present. */
-	reserve?: boolean | 'directories' | 'missing';
+	reserve?: boolean | 'directories';
 	signal?: AbortSignal;
 }
 
@@ -249,7 +248,7 @@ export class SafeDataset {
 		this.active();
 		this.writePrepared = false;
 		const forWrite = options.writable ?? true;
-		if (options.reserve && options.reserve !== 'missing' && !forWrite) unsafe('Read-only preparation cannot reserve files');
+		if (options.reserve && !forWrite) unsafe('Read-only preparation cannot reserve files');
 		if (options.exclusive && !options.reserve) unsafe('Exclusive preparation must reserve files');
 		const { files, sortedDirs } = namespace(manifest);
 		try {
@@ -282,7 +281,6 @@ export class SafeDataset {
 				}
 				for (const path of options.reserve === 'directories' ? [] : files) {
 					abort(options.signal);
-					if (options.reserve === 'missing' && this.entries.has(path)) continue;
 					let file: DatasetFileHandle;
 					if (options.exclusive) {
 						file = await this.file(path, 'create', false);

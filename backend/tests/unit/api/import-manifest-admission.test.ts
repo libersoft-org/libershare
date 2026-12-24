@@ -15,7 +15,7 @@ import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 
 function createHandlers(): ReturnType<typeof initLISHsHandlers> {
 	return initLISHsHandlers(
-		{ getUnprovenDownloads: () => [] } as never,
+		{} as never,
 		() => {},
 		() => {},
 		{} as never
