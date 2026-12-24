@@ -468,7 +468,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		broadcast: (event, data): void => {
 			broadcast?.(event, data);
 		},
-		getLISH: (lishID): any => dataServer.get(lishID) ?? (undefined as any),
+		getLISH: lishID => {
+			if (!dataServer.get(lishID)) return null;
+			const directory = dataServer.getDataPath(lishID);
+			return { id: lishID, ...(directory ? { directory } : {}) };
+		},
 		checkAccess: async (path): Promise<void> => {
 			await access(path, constants.R_OK | constants.W_OK);
 		},
@@ -594,8 +598,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	async function prepareStoredDownloader(lishID: string, networkIDs: string[], originalNetworkIDs: string[], disabled: boolean, requireEnabled = false, scheduledAt = requestEpoch.get(lishID) ?? 0): Promise<PreparedStoredDownloader> {
 		const lish = dataServer.get(lishID);
 		if (!lish) throw new Error(`Cannot restore download ${lishID}: LISH is missing`);
-		const downloadDir = lish.directory ?? join(dataDir, 'downloads', Date.now().toString());
-		if (lish.directory) {
+		const stored = dataServer.getDataPath(lishID);
+		const downloadDir = stored ?? join(dataDir, 'downloads', Date.now().toString());
+		if (stored) {
 			const hasChunks = dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length;
 			await access(hasChunks ? downloadDir : dirname(downloadDir), constants.R_OK | constants.W_OK);
 		}
@@ -1001,9 +1006,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				claimSuspension(p.lishID, joinedNetworks, scheduledAt);
 				return { success: false };
 			}
-			const downloadDir = lish.directory ?? join(dataDir, 'downloads', Date.now().toString());
+			// Where the data are, not the directory as it was typed: a relative one names another place once the backend runs elsewhere.
+			const stored = dataServer.getDataPath(p.lishID);
+			const downloadDir = stored ?? join(dataDir, 'downloads', Date.now().toString());
 			// Pre-validate download directory (check dir itself for resume, parent for fresh)
-			if (lish.directory) {
+			if (stored) {
 				const hasChunks = dataServer.getAllChunkCount(p.lishID) > dataServer.getMissingChunks(p.lishID).length;
 				const checkPath = hasChunks ? downloadDir : dirname(downloadDir);
 				try {
@@ -1290,9 +1297,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (isStoredComplete(lishID)) {
 					// Complete on record: only a copy that is really on disk needs nothing more.
 					let onDisk = true;
-					if (lish.files && lish.directory) {
+					const stored = dataServer.getDataPath(lishID);
+					if (lish.files && stored) {
 						for (const file of lish.files) {
-							const f = Bun.file(join(lish.directory, file.path));
+							const f = Bun.file(join(stored, file.path));
 							if (!(await f.exists()) || f.size !== file.size) {
 								onDisk = false;
 								break;
