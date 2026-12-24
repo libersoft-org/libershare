@@ -230,6 +230,11 @@ function storagePath(envName: string, defaultRelative: string, fallback: string)
 	return `${root.replace(/[\\/]+$/, '')}/${defaultRelative}/`;
 }
 
+/** Whether a value of the settings is a group of others, not a list or a single value. */
+function isGroup(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 const DEFAULT_SETTINGS: SettingsData = {
 	language: '',
 	ui: {
@@ -412,10 +417,10 @@ export class Settings {
 			const refused = new Set<string>();
 			const change = this.storage.prepare(entries, draft => {
 				const before = this.storage.list().network;
-				for (const { key, reason } of Settings.refusedChanges(before, draft.network)) {
-					console.warn(`Skipped settings key 'network.${key}':`, reason);
-					Object.assign(draft.network, { [key]: structuredClone(before[key]) });
-					refused.add(`network.${key}`);
+				for (const { path, reason, putBack } of Settings.refusedChanges(before, draft.network)) {
+					console.warn(`Skipped settings key '${path}':`, reason);
+					putBack();
+					refused.add(path);
 				}
 				Settings.repairDraft(draft);
 			});
@@ -487,7 +492,7 @@ export class Settings {
 	 * taken for none at all, and an mDNS interval under a second would have the node ask the local
 	 * network without a pause. A number or a flag given as text would pass for one without being checked as one.
 	 */
-	private static refusalOf(key: string, value: unknown): string | undefined {
+	private static refusalOf(key: string, value: unknown, usual: unknown): string | undefined {
 		if (key === 'incomingPort') return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 65535 ? undefined : 'network.incomingPort takes a port, 0 to 65535';
 		if (key === 'announceAddresses') {
 			if (!Array.isArray(value)) return 'network.announceAddresses takes a list of multiaddrs';
@@ -500,7 +505,9 @@ export class Settings {
 			}
 			return undefined;
 		}
-		const kind = typeof (DEFAULT_SETTINGS.network as unknown as Record<string, unknown>)[key];
+		if (Array.isArray(usual)) return Array.isArray(value) && value.every(item => typeof item === 'string') ? undefined : `network.${key} takes a list of texts`;
+		if (isGroup(usual)) return `network.${key} takes a group of settings`;
+		const kind = typeof usual;
 		if (kind === 'boolean' && typeof value !== 'boolean') return `network.${key} takes true or false`;
 		if (kind !== 'number' && typeof value !== 'number') return undefined;
 		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;
@@ -508,12 +515,16 @@ export class Settings {
 	}
 
 	/** The network values a write changes to one that cannot be saved. A value that was there before is left alone. */
-	private static refusedChanges(before: SettingsData['network'], after: SettingsData['network']): { key: keyof SettingsData['network']; reason: string }[] {
-		return (Object.keys(after) as (keyof SettingsData['network'])[]).flatMap(key => {
-			if (JSON.stringify(after[key]) === JSON.stringify(before[key])) return [];
-			const reason = Settings.refusalOf(key, after[key]);
-			return reason === undefined ? [] : [{ key, reason }];
-		});
+	private static refusedChanges(before: SettingsData['network'], after: SettingsData['network']): { path: string; reason: string; putBack: () => void }[] {
+		const changesIn = (before: Record<string, unknown>, after: Record<string, unknown>, usual: Record<string, unknown>, group: string): ReturnType<typeof Settings.refusedChanges> =>
+			Object.keys(after).flatMap(name => {
+				if (JSON.stringify(after[name]) === JSON.stringify(before[name])) return [];
+				const [value, usually, key] = [after[name], usual[name], group + name];
+				if (isGroup(value) && isGroup(usually)) return changesIn(isGroup(before[name]) ? before[name] : {}, value, usually, `${key}.`);
+				const reason = Settings.refusalOf(key, value, usually);
+				return reason === undefined ? [] : [{ path: `network.${key}`, reason, putBack: () => void (after[name] = structuredClone(before[name])) }];
+			});
+		return changesIn({ ...before }, after as unknown as Record<string, unknown>, { ...DEFAULT_SETTINGS.network }, '');
 	}
 
 	/**
