@@ -941,6 +941,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					},
 					networkID => joinedNetworks.includes(networkID)
 				);
+						// Whole, yet still in the temporary directory: no download will run to end with the move.
+						if (lish.finalDirectory && finalizeDownloadAdmitted) {
+							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
+							trackDownloadLifecycle(
+								finalizeDownloadAdmitted(p.lishID).then(
+									() => {},
+									err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err)
+								)
+							);
+						}
 				if (restorePlan.kind === 'suspend') {
 					downloadEnabledLishs.delete(p.lishID);
 					return { success: false };
