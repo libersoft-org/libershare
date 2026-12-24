@@ -20,6 +20,48 @@ use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 #[cfg(target_os = "macos")]
 const UPDATE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Set by an AppImage for the app inside it and inherited by everything that app starts.
+#[cfg(target_os = "linux")]
+const APPIMAGE_ENV: [&str; 14] = [
+	"LD_LIBRARY_PATH",
+	"LD_PRELOAD",
+	"GDK_PIXBUF_MODULEDIR",
+	"GDK_PIXBUF_MODULE_FILE",
+	"GSETTINGS_SCHEMA_DIR",
+	"GTK_PATH",
+	"GTK_EXE_PREFIX",
+	"GTK_DATA_PREFIX",
+	"GTK_IM_MODULE_FILE",
+	"GIO_MODULE_DIR",
+	"APPDIR",
+	"APPIMAGE",
+	"OWD",
+	"ARGV0",
+];
+
+#[cfg(target_os = "linux")]
+fn inside(exe: &std::path::Path, appdir: &std::path::Path) -> bool {
+	matches!((exe.canonicalize(), appdir.canonicalize()), (Ok(exe), Ok(appdir)) if exe.starts_with(&appdir))
+}
+
+/// Tauri restarts and replaces the file in APPIMAGE. When another AppImage started this app, for example
+/// a terminal, that file is the other program. Has to run before any other thread starts.
+#[cfg(target_os = "linux")]
+fn forget_foreign_appimage() {
+	if std::env::var_os("APPIMAGE").is_none() {
+		return;
+	}
+	let own = std::env::current_exe().is_ok_and(|exe| std::env::var_os("APPDIR").is_some_and(|dir| inside(&exe, dir.as_ref())));
+	if !own {
+		if let Some(path) = std::env::var_os("APPIMAGE_ORIGINAL_PATH") {
+			std::env::set_var("PATH", path);
+		}
+		for key in APPIMAGE_ENV {
+			std::env::remove_var(key);
+		}
+	}
+}
+
 // While an update replaces the app, closing only decides that it stays closed.
 fn quit(app: &tauri::AppHandle) -> Result<(), String> {
 	let lifecycle = app.state::<Lifecycle>();
@@ -168,6 +210,8 @@ fn request_location_access() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+	#[cfg(target_os = "linux")]
+	forget_foreign_appimage();
 	let debug_mode = std::env::args().any(|a| a == "--debug" || a == "/debug");
 
 	let app = tauri::Builder::default()
@@ -291,22 +335,7 @@ pub fn run() {
 			#[cfg(target_os = "linux")]
 			if std::env::var("APPIMAGE").is_ok() {
 				// Remove all AppImage-injected environment variables
-				for key in &[
-					"LD_LIBRARY_PATH",
-					"LD_PRELOAD",
-					"GDK_PIXBUF_MODULEDIR",
-					"GDK_PIXBUF_MODULE_FILE",
-					"GSETTINGS_SCHEMA_DIR",
-					"GTK_PATH",
-					"GTK_EXE_PREFIX",
-					"GTK_DATA_PREFIX",
-					"GTK_IM_MODULE_FILE",
-					"GIO_MODULE_DIR",
-					"APPDIR",
-					"APPIMAGE",
-					"OWD",
-					"ARGV0",
-				] {
+				for key in APPIMAGE_ENV {
 					cmd.env_remove(key);
 				}
 				// Restore original PATH if AppImage saved it
@@ -393,4 +422,24 @@ pub fn run() {
 	// Wry 2.11 discards RequestExit's code. Use the completed backend result captured
 	// before Tauri cleanup, which has now run; no Tauri API is called after cleanup.
 	std::process::exit(final_exit.get().unwrap_or(runtime_exit));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+	#[test]
+	fn an_appimage_is_ours_only_when_the_app_runs_from_it() {
+		let tmp = tempfile::tempdir().unwrap();
+		let mount = tmp.path().join(".mount_Liber");
+		let exe = mount.join("usr/bin/libershare");
+		std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+		std::fs::write(&exe, "").unwrap();
+		let foreign = tmp.path().join(".mount_Editor");
+		std::fs::create_dir(&foreign).unwrap();
+		let link = tmp.path().join("link");
+		std::os::unix::fs::symlink(&mount, &link).unwrap();
+		assert!(super::inside(&exe, &mount));
+		assert!(super::inside(&exe, &link), "the temporary folder may be a symlink");
+		assert!(!super::inside(&exe, &foreign));
+		assert!(!super::inside(&exe, &tmp.path().join("gone")));
+	}
 }
