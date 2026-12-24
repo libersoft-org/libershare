@@ -874,7 +874,8 @@ export class ChunkDownloader {
 						}
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed() || this.deps.isDisabled()) break;
 						// Asked for once, but had from now on in every place that lacked it.
-						downloadedCount += dupTargets.get(chunk.chunkID)?.filter(slot => dataServer.isSlotMissing(slot.rowID)).length ?? 1;
+						const places = dupTargets.get(chunk.chunkID)?.filter(slot => dataServer.isSlotMissing(slot.rowID)) ?? [chunk];
+						downloadedCount += places.length;
 						dataServer.markChunkDownloaded(lishID, chunk.chunkID);
 						dataServer.incrementDownloadedBytes(lishID, data.length);
 						recordDownloadBytes(lishID, peerID, data.length, lish.files?.[chunk.fileIndex]?.path);
@@ -884,7 +885,12 @@ export class ChunkDownloader {
 						// retained write recovered and must not reset its shared retry budget.
 						if (!pauseController.writePaused && this.writeRetryCount > 0) this.writeRetryCount = 0;
 						const fIdx = chunk.fileIndex;
-						progressReporter.recordChunk(data.length, fIdx, lish.files?.[fIdx]?.path);
+						progressReporter.recordChunk(
+							data.length,
+							fIdx,
+							lish.files?.[fIdx]?.path,
+							places.map(place => place.fileIndex)
+						);
 						if (downloadedCount % 50 === 0 || downloadedCount === totalChunks) {
 							const bytesPerSecond = progressReporter.bytesPerSecond();
 							console.log(`[DL] ${downloadedCount}/${totalChunks} verified, ${peerManager.size()} peers, ${Math.round(bytesPerSecond / 1024)}KB/s`);

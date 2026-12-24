@@ -55,6 +55,8 @@ async function loseSecond(first: Buffer[], second: Buffer[]): Promise<string[]> 
 	await new ChunkDownloader(deps).run();
 	expect(data.getMissingChunks(ID)).toEqual([]);
 	expect(progress).toEqual([first.length + second.length, first.length + second.length]);
+	// Read from inside: the counts of the files go out once a second only, which this download does not last.
+	expect((progressReporter as unknown as { fileChunks: Map<number, number> }).fileChunks.get(1)).toBe(second.length);
 	expect(await readFile(join(dir, '1.bin'))).toEqual(Buffer.concat(second));
 	return asked;
 }
