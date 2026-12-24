@@ -9,7 +9,7 @@ import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
-import { join, dirname, resolve, sep } from 'path';
+import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
@@ -773,7 +773,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// when none did, imports wait from here on until the copy is gone.
 			isCopyUsed: async directory => {
 				const copy = await realpath(directory).catch(() => directory);
-				const inCopy = (path: string): boolean => path === copy || path.startsWith(copy + sep);
+				const inCopy = (path: string): boolean => path === copy || path.startsWith(join(copy, '/'));
 				const realPaths = new Map<string, string>();
 				for (;;) {
 					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
