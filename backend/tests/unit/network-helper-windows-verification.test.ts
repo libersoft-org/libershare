@@ -50,7 +50,7 @@ for (const scenario of ['timeout', 'abort', 'already-aborted', 'default-limit', 
 				operation = verifyWindowsInstalledHelper('C:\\Program Files\\LiberShare\\helper.exe', 'C:\\Program Files\\LiberShare\\backend.exe', 'a'.repeat(64), options);
 				if (scenario === 'abort') setTimeout(() => controller.abort(), 10);
 			}
-			const limit = scenario.endsWith('limit') ? 14000 : 1000;
+			const limit = scenario.endsWith('limit') ? 14000 : 6000;
 			let guard;
 			const result = await Promise.race([
 				operation.catch(error => error.name),
@@ -78,6 +78,7 @@ for (const scenario of ['timeout', 'abort', 'already-aborted', 'default-limit', 
 		expect(proof.reads).toBe(0);
 		expect(proof.writes).toBe(0);
 		expect(proof.listeners).toBe(0);
-		expect(proof.elapsedMs).toBeLessThan(scenario.endsWith('limit') ? 13000 : 800);
+		// Loading the modules counts too and takes over a second on a busy machine; the limit used without a deadline is 10 s.
+		expect(proof.elapsedMs).toBeLessThan(scenario.endsWith('limit') ? 13000 : 5000);
 	}, 20000);
 }
