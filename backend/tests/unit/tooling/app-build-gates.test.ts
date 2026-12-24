@@ -91,7 +91,7 @@ printf 'archive' > "$3"`
 	const env = { ...process.env, APPLE_SIGNING_IDENTITY: '', FAIL_STAGE: failure, PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
 	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), '--docker-inner', '--inner-os', 'macos', '--inner-arch', 'aarch64', '--format', 'zip'], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
 	const results = join(root, 'app/build/release/bundle/.build-results-macos-aarch64');
-	return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
+	return { code: result.exitCode ?? -1, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
 }
 
 for (const stage of ['compile', 'sign', 'copy', 'zip']) {

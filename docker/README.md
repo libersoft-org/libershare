@@ -376,7 +376,7 @@ to 1 MiB; beyond that the client is closed with 1011 as well.
 Run project checks inside Docker/Bun instead of relying on host Node/Bun:
 
 ```sh
-docker run --rm -v "$PWD/..:/src" -w /src/frontend oven/bun:1.3.13-debian \
+docker run --rm -v "$PWD/..:/src" -w /src/frontend oven/bun:1.4.5-debian \
   sh -lc "bun install --frozen-lockfile && bun test tests/api-url.test.ts && bun --bun run check && bun --bun run build"
 ```
 
