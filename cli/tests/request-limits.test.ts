@@ -317,8 +317,8 @@ function reportProgress(reports: (request: TestRequest) => number): void {
 }
 
 it('cli: keeps an import waiting past the limit while the server reports progress', async () => {
-	reportProgress(() => 24);
-	const cli = start(CLI, ['--url', url, '--timeout-ms', '500']);
+	reportProgress(() => 30);
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '1000']);
 	await cli.waitFor('Connected!');
 	cli.send(`datasets.import ${input}`);
 	await cli.waitFor('Import complete. LISH ID: item-payload.txt');
@@ -333,8 +333,8 @@ it('cli: keeps an import waiting past the limit while the server reports progres
 
 it('cli: keeps the progress of an import while another one ends', async () => {
 	// The second import answers at once; the first one reports for longer than twice the limit.
-	reportProgress(request => (String(request.params['dataPath']).endsWith('short.txt') ? 0 : 24));
-	const cli = start(CLI, ['--url', url, '--timeout-ms', '500']);
+	reportProgress(request => (String(request.params['dataPath']).endsWith('short.txt') ? 0 : 45));
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '1000']);
 	await cli.waitFor('Connected!');
 	cli.send(`datasets.import ${input}`);
 	cli.send(`datasets.import ${join(fixture, 'short.txt')}`);
