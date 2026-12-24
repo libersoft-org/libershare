@@ -59,10 +59,17 @@ fn forget_foreign_appimage() {
 		for key in APPIMAGE_ENV {
 			std::env::remove_var(key);
 		}
-	} else if std::env::var_os("APPDIR").is_some_and(|dir| dir.to_string_lossy().contains("/appimage_extracted_")) {
-		// Without FUSE the user starts it with --appimage-extract-and-run, which a restart would not repeat.
-		std::env::set_var("APPIMAGE_EXTRACT_AND_RUN", "1");
 	}
+}
+
+/// The AppImage runtime removes this switch from the arguments. Without FUSE the app cannot start again
+/// without it. It has to come first, because the runtime reads only the first switch.
+#[cfg(target_os = "linux")]
+fn keep_extracting(mut env: tauri::Env) -> tauri::Env {
+	if env.appdir.as_ref().is_some_and(|dir| dir.to_string_lossy().contains("/appimage_extracted_")) {
+		env.args_os.insert(1.min(env.args_os.len()), "--appimage-extract-and-run".into());
+	}
+	env
 }
 
 // While an update replaces the app, closing only decides that it stays closed.
@@ -410,6 +417,8 @@ pub fn run() {
 			recorded_exit.set(exit_code);
 			if relaunch {
 				let env = handle.env();
+				#[cfg(target_os = "linux")]
+				let env = keep_extracting(env);
 				handle.cleanup_before_exit();
 				tauri::process::restart(&env);
 			}
@@ -444,5 +453,20 @@ mod tests {
 		assert!(super::inside(&exe, &link), "the temporary folder may be a symlink");
 		assert!(!super::inside(&exe, &foreign));
 		assert!(!super::inside(&exe, &tmp.path().join("gone")));
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_restart_repeats_the_switch_of_an_extracted_appimage() {
+		for (appdir, expected) in [
+			(Some("/tmp/appimage_extracted_0a1b"), vec!["app", "--appimage-extract-and-run", "--debug"]),
+			(Some("/tmp/.mount_Liber"), vec!["app", "--debug"]),
+			(None, vec!["app", "--debug"]),
+		] {
+			let mut env = tauri::Env::default();
+			env.appdir = appdir.map(Into::into);
+			env.args_os = vec!["app".into(), "--debug".into()];
+			assert_eq!(super::keep_extracting(env).args_os, expected);
+		}
 	}
 }
