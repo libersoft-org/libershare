@@ -797,7 +797,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (arrived.size === 0) return;
 		const place = await realPathOf(destination);
 		for (const lishID of arrived) {
-			const directory = dataServer.getDirectory(lishID);
+		const directories = new Map(dataServer.getDatasetDirectories().map(item => [item.lishID as string, item]));
+			const { directory } = directories.get(lishID) ?? {};
 			if (!directory || !mayOverlap(await realPathOf(directory), place)) continue;
 			// One that moves is verified at the end of its own move.
 			if (movingLISHs.has(lishID) || (!dataServer.isVerifyPending(lishID) && dataServer.getMissingChunks(lishID).length === 0)) continue;
@@ -858,7 +859,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function removeData(lish: IStoredLISH, forget: () => void): Promise<void> {
 		// One at a time: two items with the same files, deleted at once, would each leave them to the other.
 		await removing.runExclusive(async () => {
-			const { isUsed, end } = await startRemoval(lish.id, itemVersions.get(lish.id), lish, lish.directory!);
+			const { isUsed, end } = await startRemoval(lish.id, itemVersions.get(lish.id), lish, datasetRootPath(storedRoot(lish)));
 			try {
 				await deleteDatasetData(lish, storedRoot(lish), isUsed);
 				forget();

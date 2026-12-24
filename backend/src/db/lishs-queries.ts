@@ -279,7 +279,7 @@ export function listAllStoredLISHs(db: Database): IStoredLISH[] {
 	return rows.map(r => buildStoredLISH(db, r));
 }
 
-/** The directory of every item that has one, without reading any manifest. */
+/** The directory of every item that has one, as it was given, without reading any manifest. */
 export function getDatasetDirectories(db: Database): { lishID: LISHid; directory: string }[] {
 	return db.query<{ lishID: LISHid; directory: string }, []>('SELECT lish_id AS lishID, directory FROM lishs WHERE directory IS NOT NULL').all();
 }

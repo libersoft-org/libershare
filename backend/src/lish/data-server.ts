@@ -1,6 +1,7 @@
 import { type Database } from 'bun:sqlite';
 import { openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
-import { conservativeDatasetRoot } from './dataset-root.ts';
+import { resolve } from 'node:path';
+import { conservativeDatasetRoot, datasetRootPath } from './dataset-root.ts';
 import { getDatasetDirectories as dbGetDatasetDirectories } from '../db/lishs.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
@@ -87,9 +88,12 @@ export class DataServer {
 		return getLISHMeta(this.db, lishID)?.directory;
 	}
 
-	/** The directory of every item that has one, without reading any manifest. */
+	/** The full path of the directory of every item that has one, without reading any manifest. */
 	getDatasetDirectories(): { lishID: LISHid; directory: string }[] {
-		return dbGetDatasetDirectories(this.db);
+		return dbGetDatasetDirectories(this.db).map(({ lishID, directory }) => {
+			const root = this.getDatasetRoot(lishID);
+			return { lishID, directory: root ? datasetRootPath(root) : resolve(directory) };
+		});
 	}
 
 	list(): IStoredLISH[] {

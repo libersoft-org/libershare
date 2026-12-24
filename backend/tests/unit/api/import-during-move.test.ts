@@ -701,6 +701,19 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(existsSync(join(temp, 'moving'))).toBe(false);
 	});
 
+	it('leaves the files another item stored under a relative path when the backend runs in another folder', async () => {
+		const place = join(base, 'data', 'shared');
+		await mkdir(place, { recursive: true });
+		await writeFile(join(place, 'payload.bin'), PAYLOAD);
+		const chunks = manifest.files![0]!.checksums;
+		dataServer.addDataset({ ...manifest, id: 'leaving', directory: place, chunks }, { kind: 'explicit', path: place });
+		dataServer.addDataset({ ...manifest, id: 'staying', directory: join('data', 'shared'), chunks }, { kind: 'explicit', path: place });
+		await handlers.delete({ lishID: 'leaving', deleteLISH: true, deleteData: true });
+		expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		await handlers.delete({ lishID: 'staying', deleteLISH: true, deleteData: true });
+		expect(existsSync(join(place, 'payload.bin'))).toBe(false);
+	});
+
 	it('started first, keeps its item free of the old move even when both name the same directories', async () => {
 		const tempDir = join(temp, 'moving');
 		const finalDir = join(base, 'moving');
