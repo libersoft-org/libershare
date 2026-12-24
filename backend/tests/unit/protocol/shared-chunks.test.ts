@@ -46,11 +46,15 @@ async function loseSecond(first: Buffer[], second: Buffer[]): Promise<string[]> 
 	const asked: string[] = [];
 	const peerManager = new PeerManager();
 	const never = (): boolean => false;
-	const deps = { lishID: ID, downloadDir: dir, abortSignal: new AbortController().signal, dataServer: data, peerManager, pauseController: new PauseController(never, never), progressReporter: new ProgressReporter(), fileAllocator: allocator, inflightBudget: new ByteBudget(() => 1024 * 1024), getLish: () => lish, isDestroyed: never, isDisabled: never, onSetError: () => {}, emitAllocProgress: () => {} } satisfies ChunkDownloaderDeps;
+	const progressReporter = new ProgressReporter();
+	let progress: number[] = [];
+	progressReporter.setCallback(({ downloadedChunks, totalChunks }) => (progress = [downloadedChunks, totalChunks]));
+	const deps = { lishID: ID, downloadDir: dir, abortSignal: new AbortController().signal, dataServer: data, peerManager, pauseController: new PauseController(never, never), progressReporter, fileAllocator: allocator, inflightBudget: new ByteBudget(() => 1024 * 1024), getLish: () => lish, isDestroyed: never, isDisabled: never, onSetError: () => {}, emitAllocProgress: () => {} } satisfies ChunkDownloaderDeps;
 	const peer = { requestChunk: async (_lish: string, chunk: string) => (asked.push(chunk), content.get(chunk)), close: async () => {}, abort: () => {} };
 	peerManager.tryAdd('peer', peer as never, 'DIRECT');
 	await new ChunkDownloader(deps).run();
 	expect(data.getMissingChunks(ID)).toEqual([]);
+	expect(progress).toEqual([first.length + second.length, first.length + second.length]);
 	expect(await readFile(join(dir, '1.bin'))).toEqual(Buffer.concat(second));
 	return asked;
 }

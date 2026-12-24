@@ -873,11 +873,12 @@ export class ChunkDownloader {
 							}
 						}
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed() || this.deps.isDisabled()) break;
+						// Asked for once, but had from now on in every place that lacked it.
+						downloadedCount += dupTargets.get(chunk.chunkID)?.filter(slot => dataServer.isSlotMissing(slot.rowID)).length ?? 1;
 						dataServer.markChunkDownloaded(lishID, chunk.chunkID);
 						dataServer.incrementDownloadedBytes(lishID, data.length);
 						recordDownloadBytes(lishID, peerID, data.length, lish.files?.[chunk.fileIndex]?.path);
 						this.deps.onChunkVerified?.(peerID);
-						downloadedCount++;
 						// A write that started before another peer acquired the recovery pause may
 						// finish while that peer is still retrying. It does not prove the active
 						// retained write recovered and must not reset its shared retry budget.
