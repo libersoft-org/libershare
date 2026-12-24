@@ -176,7 +176,7 @@ function orchestrate(args: string[], options: { inner?: string; uid?: number; en
 	}
 	const env = { ...process.env, ...options.env, HOME: join(root, 'home').replaceAll('\\', '/'), PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
 	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), ...args], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
-	return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString(), runs: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
+	return { code: result.exitCode ?? -1, output: result.stdout.toString() + result.stderr.toString(), runs: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
 }
 
 it('builds only the systems that a requested format belongs to', () => {

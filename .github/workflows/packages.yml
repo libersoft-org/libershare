@@ -82,10 +82,14 @@ jobs:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Read the Bun version
+        id: bun
+        shell: bash
+        run: echo "version=$(tr -d '[:space:]' < .bun-version)" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
-          bun-download-url: ${{ matrix.target.runner == 'windows-11-arm' && 'https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-aarch64.zip' || '' }}
+          bun-version: ${{ steps.bun.outputs.version }}
+          bun-download-url: ${{ matrix.target.runner == 'windows-11-arm' && format('https://github.com/oven-sh/bun/releases/download/bun-v{0}/bun-windows-aarch64.zip', steps.bun.outputs.version) || '' }}
       - name: Check release origin before using platform certificates
         if: inputs.mode == 'release'
         env:
@@ -249,7 +253,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - if: inputs.mode != 'off'
         run: bun scripts/release/version.ts stamp
       - name: Build and start both Compose services in isolation
@@ -282,7 +286,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
+          bun-version-file: .bun-version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ${{ inputs.label }}-${{ inputs.sha }}-${{ inputs.attempt }}-*

@@ -10,15 +10,17 @@ it('.bun-version names one release', () => {
 	expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
 });
 
-it('CI installs Bun from .bun-version, apart from the Windows ARM64 minimum', () => {
-	const ci = read('.github/workflows/ci.yml');
-	const setups = ci.match(/uses: oven-sh\/setup-bun@/g) ?? [];
-	const fromFile = ci.match(/^ {10}bun-version-file: \.bun-version$/gm) ?? [];
-	const fromStep = ci.match(/^ {10}bun-version: \$\{\{ steps\.bun\.outputs\.version \}\}$/gm) ?? [];
-	expect(setups.length).toBeGreaterThan(0);
-	expect(fromFile.length + fromStep.length).toBe(setups.length);
-	expect(ci).toContain('bun: ["1.4.0", "pinned"]');
-	expect(ci.match(/bun-version: \d/g) ?? []).toEqual([]);
+it('every workflow installs Bun from .bun-version, apart from the Windows ARM64 minimum', () => {
+	for (const name of ['ci', 'packages', 'release']) {
+		const workflow = read(`.github/workflows/${name}.yml`);
+		const setups = workflow.match(/uses: oven-sh\/setup-bun@/g) ?? [];
+		const fromFile = workflow.match(/^ {10}bun-version-file: \.bun-version$/gm) ?? [];
+		const fromStep = workflow.match(/^ {10}bun-version: \$\{\{ steps\.bun\.outputs\.version \}\}$/gm) ?? [];
+		expect(setups.length, name).toBeGreaterThan(0);
+		expect(fromFile.length + fromStep.length, name).toBe(setups.length);
+		expect(workflow.match(/bun-version: \d|bun-v\d/g) ?? [], name).toEqual([]);
+	}
+	expect(read('.github/workflows/ci.yml')).toContain('bun: ["1.4.0", "pinned"]');
 });
 
 it('every Dockerfile builds on the pinned Bun', () => {
