@@ -151,7 +151,7 @@ export class Downloader {
 	private readonly pausedPeers = new Set<NodeID>();
 	/** Peers that found every place of this download taken. The next one to come free is offered to them. */
 	private readonly turnedAway = new Set<NodeID>();
-	/** Peers being dialed, for a free place or after a HAVE. Each holds its place until the dial ends, also when a pause comes meanwhile. */
+	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends, also when a pause comes meanwhile. */
 	private readonly offered = new Set<NodeID>();
 	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
 	private pauses = 0;
@@ -1019,6 +1019,16 @@ export class Downloader {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: dropped`);
 				continue;
 			}
+			// A dial under way holds its place here too; whoever has the data answers the WANT and is remembered.
+			if (this.offered.has(peerID)) {
+				trace(`[DL] probe skip ${peerID.slice(0, 12)}: dialed already`);
+				continue;
+			}
+			if (this.offered.size >= this.peerManager.freePlaces()) {
+				trace(`[DL] probe skip: the dials under way hold the free places`);
+				break;
+			}
+			this.offered.add(peerID);
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
 				let manifest: import('@shared').IStoredLISH | null = null;
@@ -1076,6 +1086,9 @@ export class Downloader {
 				console.debug(`[DL] probe: ${peerID.slice(0, 12)} connected [${connectionType}] (total: ${this.peerManager.size()})`);
 			} catch (err: any) {
 				console.debug(`[DL] probe ${peerID.slice(0, 12)} unreachable: ${err.message?.slice(0, 80)}`);
+			} finally {
+				this.offered.delete(peerID);
+				this.offerFreePlaces();
 			}
 		}
 		if (foundNew && !this.downloadActive && !this.destroyed) {

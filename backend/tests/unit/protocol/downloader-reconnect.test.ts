@@ -229,6 +229,37 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			});
 		}
 
+		for (const first of ['resume', 'search'] as const) {
+			it(`dials one peer at a time when a search for peers ${first === 'resume' ? 'comes during the dial of a resume' : 'is under way and others announce themselves'}`, async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				let open!: () => void;
+				s.net.gate = new Promise(resolve => (open = resolve));
+				s.net.failDials = true;
+				s.net.getTopicPeers = (): string[] => ['peer-a', 'peer-b'];
+				(dl as any).transitionTo('downloading', 'test', true);
+				if (first === 'resume') {
+					joined(dl, 'peer-a');
+					dl.disable();
+					await dl.enable();
+					await settle(10);
+				}
+				for (let i = 0; i < 3; i++) dl.triggerPeerDiscovery();
+				await settle(20);
+				const announced = Promise.all([have(dl, 'peer-a'), have(dl, 'peer-b')]);
+				await settle(20);
+				expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-a' }]);
+				s.net.gate = undefined;
+				s.net.failDials = false;
+				open();
+				await announced;
+				await settle(50);
+				// Whoever was put off meanwhile gets the place.
+				expect(['peer-a', 'peer-b'].filter(peerID => peerManager(dl!).has(peerID)).length).toBe(1);
+			});
+		}
+
 		it('goes on to the next peers when the dials of a resume fail', async () => {
 			useNetworkSettings(() => network(2));
 			const s = await setup(resumeDirectory());
