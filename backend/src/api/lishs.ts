@@ -491,7 +491,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		enqueueVerification(lish.id);
 	}
 
-	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
+	/** @param owned whether the caller owns the ID already, see {@link withLISHOwnership}. */
+	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}, owned = false): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
@@ -507,7 +508,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		};
 		// Owning the ID from there on: the stored state is re-read and a conflicting publisher refused
 		// before any existing work is stopped or any directory prepared.
-		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading)), refuseStored);
+		const store = (checks: LISHChecks): Promise<ImportLISHResponse> => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading);
+		return admission.admit(lish, opts.acceptUnverified === true, checks => (owned ? store(checks) : withLISHOwnership(lish.id, () => store(checks))), refuseStored);
 	}
 
 	/**
@@ -575,15 +577,43 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Import every manifest of one request, in order. */
-	async function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
-		const opts = importOptions(p);
-		// Taken out of the request here: what waits for the answer must not keep `p`, which for an
-		// import from JSON carries the whole text next to the manifests parsed from it.
-		const { downloadPath } = p;
-		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+	function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
+		// What waits for the answer must not keep `p`, which for an import from JSON carries the whole
+		// text next to the manifests parsed from it. It gets a function without `p` in its scope: a
+		// closure can keep a variable it does not name.
+		return importAdmitted(lishs, p.downloadPath, importOptions(p));
+	}
+
+	async function importAdmitted(lishs: ILISH[], downloadPath: string, opts: ImportManifestOptions): Promise<ImportLISHResponse> {
+		// Several are owned together: another import could otherwise store a later one after the check below.
+		const importAll = (each: ImportManifestOptions): Promise<ImportLISHResponse> =>
+			lishs.length > 1
+				? withLISHOwnership(
+						lishs.map(({ id }) => id),
+						() => importInTurn(each)
+					)
+				: importInTurn(each);
+		const importInTurn = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+			// One of several that would be refused later is found now, before the others are added.
+			if (lishs.length > 1 && !each.overwrite) {
+				const taken = lishs.find((lish, index) => dataServer.getNamedPublisher(lish.id) !== undefined || lishs.findIndex(other => other.id === lish.id) !== index);
+				if (taken) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, taken.id);
+			}
 			let lastResponse!: ImportLISHResponse;
-			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
-			return lastResponse;
+			const lishIDs = new Set<string>();
+			for (const lish of lishs) {
+				try {
+					lastResponse = await importCommon(lish, downloadPath, each, lishs.length > 1);
+				} catch (error) {
+					// The ones before it stay added, and nobody else says so.
+					if (lishIDs.size === 0) throw error;
+					const code = error instanceof CodedError ? error.code : ErrorCodes.INTERNAL_ERROR;
+					const reason = error instanceof CodedError ? error.detail : (error as Error).message;
+					throw new CodedError(code, `${reason ?? lish.id}; added before it: ${[...lishIDs].join(', ')}`);
+				}
+				lishIDs.add(lish.id);
+			}
+			return lastResponse && { ...lastResponse, lishIDs: [...lishIDs] };
 		};
 		if (lishs.length <= 1) return importAll(opts);
 		// With several in a request nothing is added before the user answers, and one question stands
