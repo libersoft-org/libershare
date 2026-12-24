@@ -7,20 +7,19 @@ for (const scenario of ['timeout', 'abort', 'already-aborted', 'default-limit', 
 			import { mock } from 'bun:test';
 			import { getEventListeners } from 'node:events';
 			const os = await import('node:os');
-			// Bun reports os.uptime() on Linux in whole seconds, rounded up, so the 0.2 s launcher
-			// deadline could pass between the two reads. The test and the launcher share one finer clock.
+			// The uptime stands still, so the launcher always gets its whole 0.2 s, however long it takes to load.
 			const startUptime = os.uptime();
-			const startedAt = performance.now();
-			const uptime = () => startUptime + (performance.now() - startedAt) / 1000;
+			const uptime = () => startUptime;
 			mock.module('node:os', () => ({ ...os, uptime }));
 			const fs = await import('node:fs');
 			const createReadStream = fs.createReadStream;
 			const promises = await import('node:fs/promises');
 			const scenario = ${JSON.stringify(scenario)};
-			let paths = 0, reads = 0, writes = 0;
+			let paths = 0, reads = 0, writes = 0, started = 0;
 			const pending = [];
 			mock.module('node:fs/promises', () => ({ ...promises, realpath: path => {
-				paths++;
+				// Measured from the first path lookup, which leaves out the loading of the modules.
+				if (paths++ === 0) started = performance.now();
 				return new Promise(resolve => pending.push(() => resolve(path)));
 			} }));
 			mock.module('node:fs', () => ({ ...fs,
@@ -31,7 +30,7 @@ for (const scenario of ['timeout', 'abort', 'already-aborted', 'default-limit', 
 			if (scenario === 'already-aborted') controller.abort();
 			const { verifyWindowsInstalledHelper } = await import('./src/network-helper-windows.ts');
 			let operation;
-			const started = performance.now();
+			started = performance.now();
 			if (scenario === 'launcher') {
 				globalThis.LISH_NETWORK_HELPER_SHA256 = 'a'.repeat(64);
 				const { encodeNetworkHelperRequest } = await import('./src/network-helper-protocol.ts');
@@ -50,11 +49,10 @@ for (const scenario of ['timeout', 'abort', 'already-aborted', 'default-limit', 
 				operation = verifyWindowsInstalledHelper('C:\\Program Files\\LiberShare\\helper.exe', 'C:\\Program Files\\LiberShare\\backend.exe', 'a'.repeat(64), options);
 				if (scenario === 'abort') setTimeout(() => controller.abort(), 10);
 			}
-			const limit = scenario.endsWith('limit') ? 14000 : 6000;
 			let guard;
 			const result = await Promise.race([
 				operation.catch(error => error.name),
-				new Promise(resolve => { guard = setTimeout(() => resolve('still pending'), limit); }),
+				new Promise(resolve => { guard = setTimeout(() => resolve('still pending'), 14000); }),
 			]);
 			clearTimeout(guard);
 			const elapsedMs = performance.now() - started;
@@ -78,7 +76,7 @@ for (const scenario of ['timeout', 'abort', 'already-aborted', 'default-limit', 
 		expect(proof.reads).toBe(0);
 		expect(proof.writes).toBe(0);
 		expect(proof.listeners).toBe(0);
-		// Loading the modules counts too and takes over a second on a busy machine; the limit used without a deadline is 10 s.
+		// Without a deadline the limit is 10 s, so a run that ignores its own deadline does not fit in 5 s.
 		expect(proof.elapsedMs).toBeLessThan(scenario.endsWith('limit') ? 13000 : 5000);
 	}, 20000);
 }
