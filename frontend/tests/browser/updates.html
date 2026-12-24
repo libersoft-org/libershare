@@ -249,6 +249,9 @@
 				assert(target.textContent.includes(offer.notes), 'release notes are plain text');
 				assert(!target.innerText.includes(get(t)('updates.manualStart')), 'most packages start the app again by themselves');
 				assert(document.activeElement !== field, 'the dialog takes the keys from a text field');
+				const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+				document.activeElement.dispatchEvent(tab);
+				assert(tab.defaultPrevented, 'Tab does not move to a field below the dialog');
 				press(' ');
 				press('Enter');
 				await settle();

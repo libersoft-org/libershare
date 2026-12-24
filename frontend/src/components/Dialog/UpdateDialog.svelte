@@ -44,6 +44,10 @@
 		event.preventDefault();
 		event.stopImmediatePropagation();
 	}
+	// The buttons are not tab stops, so Tab would only reach the covered fields below.
+	function keepFocus(event: KeyboardEvent): void {
+		if (event.key === 'Tab') event.preventDefault();
+	}
 	onMount(() => {
 		const focused = document.activeElement;
 		// Anything below that kept the focus would still answer keys, for example a switch to Enter. A
@@ -114,6 +118,8 @@
 		accent-color: var(--primary-foreground);
 	}
 </style>
+
+<svelte:window onkeydowncapture={keepFocus} />
 
 {#if $desktopUpdate}
 	{@const update = $desktopUpdate}
