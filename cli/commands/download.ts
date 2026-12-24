@@ -119,8 +119,8 @@ function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'e
  * `partial` when the place does not hold all of it, as after the LISH was added again elsewhere; `gone` when the
  * LISH was deleted since it was listed.
  */
-async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string): Promise<'temp' | 'place' | 'partial' | 'gone'> {
-	const detail = await api.lishs.get(lishID, true);
+async function whereIs({ api }: Pick<Connection, 'api'>, lishID: string, onDisk = true): Promise<'temp' | 'place' | 'partial' | 'gone'> {
+	const detail = await api.lishs.get(lishID, onDisk);
 	if (!detail) return 'gone';
 	if (detail.finalDirectory) return 'temp';
 	return isComplete(detail) ? 'place' : 'partial';
@@ -157,10 +157,17 @@ function isWorkedOn(lishID: string, { running, sets }: ILISHState): boolean {
 	return sets.moving.has(lishID) || running.has(lishID) || (sets.downloadEnabled.has(lishID) && isChecked(lishID, sets));
 }
 
-/** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. A report that waits to be read may say otherwise. */
+/** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. The state is one the disk was looked at for. A report that waits to be read may say otherwise. */
 async function isSettled(connection: Connection, reports: Reports, lishID: string, { running, items, sets }: ILISHState): Promise<boolean> {
 	if (!items.some(lish => lish.id === lishID && isComplete(lish)) || sets.moving.has(lishID) || isChecked(lishID, sets) || running.has(lishID)) return false;
-	return (await whereIs(connection, lishID)) === 'place' && !reports.has(lishID);
+	return (await whereIs(connection, lishID, false)) === 'place' && !reports.has(lishID);
+}
+
+/** Why no download can run for want of a network, or nothing once the node is in one. A network that is enabled is not joined before the node runs. */
+async function withoutNetwork(api: Connection['api']): Promise<string | undefined> {
+	const networks = await api.lishnets.infoAll();
+	if (networks.some(network => network.joined)) return undefined;
+	return networks.some(network => network.enabled) ? `the node has not joined the one that is enabled; see "${TOOL_NAME} network list"` : `no network is joined; join one with "${TOOL_NAME} network enable" or "${TOOL_NAME} network import"`;
 }
 
 /** Why the backend does not download a LISH that is not complete. */
@@ -295,7 +302,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 				continue;
 			}
 			const lish = byID.get(lishID);
-			const where = lish && isComplete(lish) ? await whereIs(connection, lishID) : undefined;
+			const where = lish && isComplete(lish) ? await whereIs(connection, lishID, false) : undefined;
 			// One that came while the tool asked.
 			if (reports.has(lishID)) continue;
 			if (lish && where === 'place') {
@@ -377,7 +384,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
 		if (kind === 'complete' || kind === 'enabled') {
-			const { running, items, sets } = await stateNow(connection, [lishID]);
+			const { running, items, sets } = await stateNow(connection, []);
 			const lish = items.find(item => item.id === lishID);
 			if (!lish) {
 				// Complete, and deleted right after. Its report may still be on the way, or have come before the run subscribed.
@@ -391,7 +398,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			// Not over yet, or over with an error: the report of its end follows, or the check of the state tells.
 			if (whole && (running.has(lishID) || isChecked(lishID, sets) || whole.errorCode)) continue;
 			// Whole but in the temporary directory, it is about to be moved, or stays there: the check of the state tells. So it does of one deleted since.
-			if (whole && !sets.moving.has(lishID) && !reports.has(lishID, MOVE_EVENTS) && (await whereIs(connection, lishID)) !== 'place') continue;
+			const settled = whole && !sets.moving.has(lishID) && !reports.has(lishID, MOVE_EVENTS) ? await whereIs(connection, lishID) : undefined;
+			if (settled && settled !== 'place') continue;
 			if (whole && reports.has(lishID, [...FAILURE_EVENTS, 'transfer.download:disabled'])) continue;
 			if (whole) tellComplete(whole, asJSON, connection);
 			if (kind === 'complete' || whole) {
@@ -400,7 +408,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 				if (sets.moving.has(lishID) || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
 				else {
 					// A move that has to wait shows in neither, only the data are not in their place yet.
-					const where = await whereIs(connection, lishID);
+					const where = settled ?? (await whereIs(connection, lishID));
 					if (where === 'temp' || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
 					else if (where === 'place') complete = true;
 				}

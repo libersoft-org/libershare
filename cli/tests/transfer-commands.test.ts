@@ -1366,6 +1366,25 @@ for (const whole of [false, true]) {
 	});
 }
 
+it('looks at the disk once when a download is turned on whose data are all here', async () => {
+	let whole = false;
+	let looks = 0;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [whole ? WHOLE : ARCHIVE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id] }),
+		'transfer.getActiveTransfers': () => (whole ? [] : [{ lishID: ARCHIVE.id, type: 'downloading', peers: 1, bytesPerSecond: 1 }]),
+	});
+	server.afterRequest(({ method, params }) => {
+		if (whole && (params?.['checkDisk'] === true || (params?.['checkDisk'] as string[] | undefined)?.length)) looks++;
+		if (whole || method !== 'lishs.list' || server.sent('lishs.list').length < 2) return;
+		whole = true;
+		server.emit('transfer.download:enabled', { lishID: ARCHIVE.id });
+	});
+	const watched = await server.run('download', 'watch', ARCHIVE.id);
+	expect(watched.out).toContain('complete');
+	expect(watched.code).toBe(0);
+	expect(looks).toBe(1);
+}, 20_000);
+
 it('ends well without a network when the verification finds the data whole', async () => {
 	let asked = 0;
 	server.answer({
