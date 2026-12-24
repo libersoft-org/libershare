@@ -1,4 +1,41 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
+import { refuseUnknown, valueOf } from './arguments';
+
+/**
+ * Characters a file name cannot hold on at least one of the systems a network file travels
+ * between. On Windows a colon would write into a stream of another, empty-looking file.
+ */
+const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
+
+/** The name of the network a file already there holds, or nothing when there is no such file. */
+async function networkNameIn(path: string): Promise<string | undefined> {
+	const file = Bun.file(path);
+	if (!(await file.exists())) return undefined;
+	const content = await file.json().catch(() => null);
+	return String(content?.name ?? '');
+}
+
+/** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
+async function refuseOther(path: string, name: string): Promise<void> {
+	const taken = await networkNameIn(path);
+	if (taken !== undefined && taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
+}
+
+/** Write a file named after its network. It is created only when it is not there, so that of two runs at once the later one sees the file of the other. */
+async function writeNamed(path: string, name: string, content: string | Uint8Array): Promise<void> {
+	// The write says why when the directory cannot be made.
+	await mkdir(dirname(resolve(path)), { recursive: true }).catch(() => {});
+	try {
+		await writeFile(path, content, { flag: 'wx' });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+		await refuseOther(path, name);
+		await writeFile(path, content);
+	}
+}
+
 interface IArgs {
 	name?: string;
 	description?: string;
@@ -16,8 +53,9 @@ function showHelp(): void {
 	console.log('  --output <path>          Output network file (optional, default: [NAME].lishnet)');
 	console.log('                           Supports placeholders: [UUID], [NAME]');
 	console.log('                           [UUID] will be replaced with network UUID');
-	console.log('                           [NAME] will be replaced with network name');
-	console.log('  --help                   Show this help message');
+	console.log('                           [NAME] will be replaced with network name,');
+	console.log('                           with _ for each character a file name cannot hold');
+	console.log('  -h, --help               Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
 	console.log('  /ip4/192.168.0.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N');
@@ -34,16 +72,19 @@ function parseArgs(args: string[]): IArgs {
 	const parsed: IArgs = {
 		bootstrap: [],
 	};
-	const argMap: Record<string, keyof IArgs> = {
-		'--name': 'name',
-		'--description': 'description',
-		'--output': 'output',
-	};
+	// A map: "constructor" is a name every plain object answers to.
+	const argMap = new Map<string, keyof IArgs>([
+		['--name', 'name'],
+		['--description', 'description'],
+		['--output', 'output'],
+	]);
+	const options = new Set([...argMap.keys(), '--bootstrap', '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
-		const key = argMap[arg];
-		if (key && i + 1 < args.length) (parsed as any)[key] = args[++i];
-		else if (arg === '--bootstrap' && i + 1 < args.length) parsed.bootstrap!.push(args[++i]!);
+		const key = argMap.get(arg);
+		if (key) (parsed as any)[key] = valueOf(args, i++, options);
+		else if (arg === '--bootstrap') parsed.bootstrap!.push(valueOf(args, i++, options));
+		else if (arg !== '--help' && arg !== '-h') refuseUnknown(arg);
 	}
 	return parsed;
 }
@@ -67,7 +108,7 @@ async function main(): Promise<void> {
 	console.log('=========================');
 	console.log('');
 	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help')) {
+	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
 		showHelp();
 		process.exit(0);
 	}
@@ -87,6 +128,8 @@ async function main(): Promise<void> {
 	for (const peer of args.bootstrap) {
 		if (!validateMultiaddr(peer)) {
 			console.error('Error: Invalid multiaddr format: ' + peer);
+			// Git Bash on Windows turns an argument that starts with a slash into a path under its own directory.
+			if (/^[A-Za-z]:[\\/].*\/p2p\//.test(peer)) console.error('The shell turned the address into a path. In Git Bash, start the command with MSYS_NO_PATHCONV=1.');
 			console.error('Expected format: /ip4/<address>/tcp/<port>/p2p/<peerID>');
 			console.error('See --help for examples');
 			process.exit(1);
@@ -96,12 +139,15 @@ async function main(): Promise<void> {
 	const defaultOutput = '[NAME].lishnet';
 	const outputTemplate = args.output || defaultOutput;
 	const networkID = globalThis.crypto.randomUUID();
-	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, name);
+	// A function, not the name itself: as a replacement text, "$&" and its like in a name are commands.
+	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, () => name.replace(NOT_IN_FILE_NAME, '_'));
 	if (outputTemplate.includes('[NAME]') && !name) {
 		console.error('Error: --output contains [NAME] placeholder but --name parameter is not provided');
 		process.exit(1);
 	}
 	try {
+		const named = outputTemplate.includes('[NAME]');
+		if (named) await refuseOther(outputFile, name);
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
@@ -122,7 +168,9 @@ async function main(): Promise<void> {
 		}
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
-		await Bun.write(outputFile, JSON.stringify(network, null, '\t'));
+		const content = JSON.stringify(network, null, '\t');
+		if (named) await writeNamed(outputFile, name, content);
+		else await Bun.write(outputFile, content);
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
 		const networkFile = Bun.file(outputFile);
@@ -132,7 +180,8 @@ async function main(): Promise<void> {
 		console.log('');
 		console.log('\x1b[32mNetwork definition created successfully!\x1b[0m');
 	} catch (error) {
-		console.error('Error:', error);
+		// The message alone: printing the error itself adds source lines and a stack to it.
+		console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
 		process.exit(1);
 	}
 }

@@ -1,0 +1,153 @@
+import { afterAll, expect, it } from 'bun:test';
+import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+
+/** makenet as a real process: it talks to no backend and leaves one file behind. */
+
+const MAKENET = join(import.meta.dir, '..', 'makenet.ts');
+const PEER = '/ip4/192.0.2.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
+const OTHER_PEER = '/dns4/bootstrap.example.com/tcp/7070/p2p/QmU3vQnXwYp7zRfKjLmN9BcDeTpRsWxYvZqNmLkJhGfTxP';
+const CREATED = 'Network definition created successfully!';
+const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'libershare-makenet-')));
+afterAll(() => rmSync(fixture, { recursive: true }));
+
+let runs = 0;
+/** Run makenet in an empty directory of its own and list what it left there. */
+async function makenet(...args: string[]): Promise<{ code: number; output: string; dir: string; left: string[] }> {
+	const dir = join(fixture, `run-${++runs}`);
+	mkdirSync(dir);
+	const proc = Bun.spawn([process.execPath, MAKENET, ...args], { cwd: dir, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+	return { code, output: out + err, dir, left: readdirSync(dir) };
+}
+
+function written(dir: string, file: string): Record<string, unknown> {
+	return JSON.parse(readFileSync(join(dir, file), 'utf8')) as Record<string, unknown>;
+}
+
+it('writes the network into a file named after it', async () => {
+	const { code, output, dir, left } = await makenet('--name', 'Lab network', '--bootstrap', PEER, '--bootstrap', OTHER_PEER, '--description', 'For tests');
+	expect(output).toContain(CREATED);
+	expect(code).toBe(0);
+	expect(left).toEqual(['Lab network.lishnet']);
+	const network = written(dir, 'Lab network.lishnet');
+	expect(network['name']).toBe('Lab network');
+	expect(network['description']).toBe('For tests');
+	expect(network['bootstrapPeers']).toEqual([PEER, OTHER_PEER]);
+	expect(String(network['networkID'])).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+	expect(Number.isNaN(Date.parse(String(network['created'])))).toBe(false);
+	expect(Object.keys(network).sort()).toEqual(['bootstrapPeers', 'created', 'description', 'name', 'networkID']);
+});
+
+it('leaves the description out when none is given', async () => {
+	const { code, dir } = await makenet('--name', 'Plain', '--bootstrap', PEER);
+	expect(code).toBe(0);
+	expect(Object.keys(written(dir, 'Plain.lishnet')).sort()).toEqual(['bootstrapPeers', 'created', 'name', 'networkID']);
+});
+
+it('fills the ID and the name of the network into --output', async () => {
+	const { code, dir, left } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', 'net-[UUID]-[NAME]-[NAME].lishnet');
+	expect(code).toBe(0);
+	expect(left.length).toBe(1);
+	const id = String(written(dir, left[0]!)['networkID']);
+	expect(left[0]).toBe(`net-${id}-Lab-Lab.lishnet`);
+});
+
+it('takes a dollar sign in the name as it is', async () => {
+	// The name goes into the file name by a replacement, which reads "$&" and its like as commands.
+	const name = 'Cash $& and $$ club';
+	const { code, dir, left } = await makenet('--name', name, '--bootstrap', PEER);
+	expect(code).toBe(0);
+	expect(left).toEqual([`${name}.lishnet`]);
+	expect(written(dir, left[0]!)['name']).toBe(name);
+});
+
+it('names the file without the characters a file name cannot hold', async () => {
+	// As typed, "/" would start a directory, "?" stops the write on Windows, and ":" writes
+	// there into a stream of a file called "Lab" that shows up empty. A tab stands for the control characters.
+	const name = 'Lab: one/two\\three? <a|b> "c" *\tend';
+	const { code, output, dir, left } = await makenet('--name', name, '--bootstrap', PEER);
+	expect(output).toContain(CREATED);
+	expect(code).toBe(0);
+	expect(left).toEqual(['Lab_ one_two_three_ _a_b_ _c_ __end.lishnet']);
+	expect(written(dir, left[0]!)['name']).toBe(name);
+});
+
+it('does not write over the file of a network whose name gives the same file', async () => {
+	const { dir } = await makenet('--name', 'A:B', '--bootstrap', PEER);
+	const output = join(dir, '[NAME].lishnet');
+	const other = await makenet('--name', 'A_B', '--bootstrap', PEER, '--output', output);
+	expect(other.code).toBe(1);
+	expect(other.output).toContain('is not of the network "A_B"');
+	expect(written(dir, 'A_B.lishnet')['name']).toBe('A:B');
+	const same = await makenet('--name', 'A:B', '--bootstrap', PEER, '--output', output);
+	expect(same.code).toBe(0);
+});
+
+it('lets only one of two networks with the same file name write it when they run at once', async () => {
+	for (let round = 0; round < 5; round++) {
+		const output = join(fixture, `at-once-${round}`, '[NAME].lishnet');
+		const names = ['A:B', 'A_B', 'A?B', 'A*B'];
+		const runs = await Promise.all(names.map(name => makenet('--name', name, '--bootstrap', PEER, '--output', output)));
+		const created = names.filter((_, index) => runs[index]!.code === 0);
+		expect(created).toHaveLength(1);
+		expect(written(join(fixture, `at-once-${round}`), 'A_B.lishnet')['name']).toBe(created[0]);
+	}
+}, 60_000);
+
+it('leaves a path given in --output as it is', async () => {
+	const { code, dir, left } = await makenet('--name', 'Lab: one', '--bootstrap', PEER, '--output', 'nets/[NAME].lishnet');
+	expect(code).toBe(0);
+	expect(left).toEqual(['nets']);
+	expect(readdirSync(join(dir, 'nets'))).toEqual(['Lab_ one.lishnet']);
+});
+
+it('refuses to run without a name or without a bootstrap peer', async () => {
+	const unnamed = await makenet('--bootstrap', PEER);
+	expect(unnamed.output).toContain('Error: --name parameter is required');
+	expect(unnamed.code).toBe(1);
+	expect(unnamed.left).toEqual([]);
+	const alone = await makenet('--name', 'Lab');
+	expect(alone.output).toContain('Error: At least one --bootstrap parameter is required');
+	expect(alone.code).toBe(1);
+	expect(alone.left).toEqual([]);
+});
+
+it('refuses a bootstrap address that is not a multiaddr', async () => {
+	for (const address of ['192.0.2.10:9090', '/ip4/192.0.2.10/tcp/9090', '/ip4/192.0.2.10/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N/x/y']) {
+		const { code, output, left } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--bootstrap', address);
+		expect(output).toContain(`Error: Invalid multiaddr format: ${address}`);
+		expect(output).not.toContain('MSYS_NO_PATHCONV');
+		expect(code).toBe(1);
+		expect(left).toEqual([]);
+	}
+});
+
+it('says so when the shell turned the address into a path', async () => {
+	// What Git Bash on Windows hands over for an argument that starts with a slash.
+	const { code, output, left } = await makenet('--name', 'Lab', '--bootstrap', `C:/Program Files/Git${PEER}`);
+	expect(output).toContain(`Error: Invalid multiaddr format: C:/Program Files/Git${PEER}`);
+	expect(output).toContain('MSYS_NO_PATHCONV=1');
+	expect(code).toBe(1);
+	expect(left).toEqual([]);
+});
+
+it('says in one line that the file could not be written', async () => {
+	const taken = join(fixture, 'taken');
+	writeFileSync(taken, 'a file where a directory is asked for');
+	const { code, output } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(taken, 'net.lishnet'));
+	expect(code).toBe(1);
+	expect(output).toContain('Error: ');
+	expect(output).not.toContain(CREATED);
+	// Neither source lines nor a stack.
+	expect(output).not.toContain('makenet.ts');
+	expect(output).not.toContain('await Bun.write');
+});
+
+it('prints its help and writes nothing', async () => {
+	const { code, output, left } = await makenet('--help');
+	expect(output).toContain('Usage: ./makenet.sh --name <network-name> --bootstrap <multiaddr> [options]');
+	expect(code).toBe(0);
+	expect(left).toEqual([]);
+});
