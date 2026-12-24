@@ -51,8 +51,17 @@ impl Target {
 	fn packaged() -> Option<Self> {
 		let bundle = std::hint::black_box(tauri::utils::platform::bundle_type());
 		let target = Self::new(std::env::consts::OS, std::env::consts::ARCH, bundle)?;
-		let managed = std::env::args_os().any(|a| a == "--no-self-update");
+		let managed = std::env::args_os().any(|a| a == "--no-self-update")
+			|| (matches!(target.kind, "deb" | "rpm") && Self::read_only_system());
 		Self::allowed(env!("LISH_UPDATE_MODE"), managed).then_some(target)
+	}
+
+	/// Image-based systems, for example with rpm-ostree, keep the installed apps read-only even for the
+	/// administrator. An ordinary system refuses the user for a different reason.
+	fn read_only_system() -> bool {
+		std::env::current_exe().ok().as_deref().and_then(Path::parent).is_some_and(|dir| {
+			tempfile::NamedTempFile::new_in(dir).is_err_and(|error| error.kind() == std::io::ErrorKind::ReadOnlyFilesystem)
+		})
 	}
 
 	fn in_place(&self, app: &AppHandle) -> bool {
@@ -327,19 +336,26 @@ impl PackageManager {
 
 	fn run(&self, pkexec: &Path, package: &Path, bytes: &[u8]) -> Result<(), String> {
 		use sha2::Digest;
+		use std::io::{Read, Seek};
 
+		// Files instead of pipes: dpkg gives up in the middle when it cannot write after the app has ended,
+		// and a program that a package leaves running would keep a pipe open for ever.
+		let mut errors = package.parent().ok_or("No folder for the package".to_owned())
+			.and_then(|dir| tempfile::tempfile_in(dir).map_err(|error| error.to_string()))?;
+		let stderr = errors.try_clone().map_err(|error| error.to_string())?;
 		let sum: String = sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
 		// Without its own agent, pkexec cannot wait for a password in a terminal the user does not watch.
-		let output = std::process::Command::new(pkexec).arg("--disable-internal-agent")
+		let status = std::process::Command::new(pkexec).arg("--disable-internal-agent")
 			.args(["/bin/sh", "-c", INSTALL_COPY, "sh"]).arg(package).args([&sum, self.filename]).args(self.command)
 			.stdin(std::process::Stdio::null())
-			// Not a pipe: dpkg gives up in the middle when it cannot write there after the app has ended.
-			.stdout(std::process::Stdio::null()).output().map_err(|error| format!("pkexec: {error}"))?;
-		if output.status.success() {
+			.stdout(std::process::Stdio::null()).stderr(stderr).status().map_err(|error| format!("pkexec: {error}"))?;
+		if status.success() {
 			return Ok(());
 		}
-		let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-		Err(if said.is_empty() { output.status.to_string() } else { said })
+		let mut said = Vec::new();
+		let _ = errors.rewind().and_then(|()| errors.read_to_end(&mut said));
+		let said = String::from_utf8_lossy(&said).trim().to_owned();
+		Err(if said.is_empty() { status.to_string() } else { said })
 	}
 }
 
@@ -719,13 +735,17 @@ mod tests {
 				("exit 0", Ok(())),
 				("echo progress; echo 'Request dismissed' >&2; exit 126", Err("Request dismissed".to_owned())),
 				("exit 1", Err("exit status: 1".to_owned())),
+				// A service started by the package keeps the output open.
+				("sleep 20 & exit 0", Ok(())),
 			] {
 				let script = format!("#!/bin/sh\necho \"$1 $2 $3 $(cat \"$6\")\" >>'{}'\nshift 6\necho \"$*\" >>'{}'\n{end}\n", log.display(), log.display());
 				std::fs::write(&pkexec, script).unwrap();
 				std::fs::set_permissions(&pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
 				// The first folder cannot take the package.
 				let missing = tmp.path().join("missing");
+				let started = std::time::Instant::now();
 				let result = manager.install(b"bytes", &pkexec, [missing.as_path(), tmp.path()].into_iter());
+				assert!(started.elapsed().as_secs() < 15, "only the installer itself is waited for");
 				assert_eq!(result, expected);
 				let calls = std::fs::read_to_string(&log).unwrap();
 				assert_eq!(calls, format!("--disable-internal-agent /bin/sh -c bytes\n{digest} {} {command}\n", manager.filename));
