@@ -243,6 +243,21 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	it('leaves the folder of the copy to an item added meanwhile that lists nothing but the folder', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			dataServer.add({ ...manifest, id: 'other' as never, files: [], directories: [{ path: 'moving' }], directory: base });
+			release();
+			expect(await moving).toEqual({ success: false });
+		} finally {
+			release();
+			await moving.catch(() => {});
+			dataServer.delete('other' as never);
+		}
+		expect(existsSync(join(base, 'moving'))).toBe(true);
+	});
+
 	it('leaves the copy to an item added while the directories of the others are looked up', async () => {
 		dataServer.add({ ...manifest, id: 'bystander' as never, directory: join(temp, 'bystander') });
 		const { moving, release } = await heldBeforeCommit();
