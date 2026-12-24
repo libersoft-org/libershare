@@ -111,6 +111,18 @@ describe('overwrite import that downloads', () => {
 		expect(readdirSync(temp)).toEqual([]);
 	});
 
+	it('goes on in place when the manifest lists the same files in another order', async () => {
+		const lish = manifest('order');
+		lish.files = ['a.bin', 'b.bin'].map(path => ({ ...lish.files![0]!, path }));
+		lish.directories = [{ path: 'one' }, { path: 'two' }];
+		for (const directory of ['one', 'two']) await mkdir(join(base, 'order', directory), { recursive: true });
+		for (const path of ['a.bin', 'b.bin']) await writeFile(join(base, 'order', path), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		const again = await handlers.importManifest({ ...lish, files: lish.files.toReversed(), directories: lish.directories.toReversed() }, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'order'));
+		await until(() => !isBusy('order'));
+	});
+
 	it('repairs a shared LISH that lost one file in place, downloading only the chunks of that file', async () => {
 		const lish = manifest('shared');
 		lish.files = Array.from({ length: 20 }, (_, i) => ({ path: `${i}.bin`, size: 1024, checksums: [sha256(Buffer.alloc(1024, i))] }));

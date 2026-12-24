@@ -566,9 +566,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return root;
 	}
 
-	/** What a manifest says is on the disk, in a form two manifests can be compared by. */
+	/** What a manifest says is on the disk, in a form two manifests can be compared by, whatever order they list it in. */
 	function contentOf({ chunkSize, checksumAlgo, files = [], directories = [] }: ILISH): string {
-		return JSON.stringify([chunkSize, checksumAlgo, files.map(file => [file.path, file.size, file.checksums]), directories.map(directory => directory.path)]);
+		const listed = files.map(file => JSON.stringify([file.path, file.size, file.checksums])).sort();
+		return JSON.stringify([chunkSize, checksumAlgo, listed, directories.map(directory => directory.path).sort()]);
 	}
 
 	/** Import every manifest of one request, in order. */
