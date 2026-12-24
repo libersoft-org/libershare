@@ -233,7 +233,7 @@ it('lists a LISH with all its data that lacks a folder on the disk, as a watch o
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('download', 'list', '--check-disk')).out).toMatch(/bbbb2222.*incomplete/);
 	expect((await server.run('download', 'watch', WHOLE.id)).code).toBe(1);
-	expect(server.sent('lishs.list').map(({ params }) => params)).toEqual([{ checkDisk: true }, { checkDisk: [WHOLE.id] }]);
+	expect(server.sent('lishs.list').map(({ params }) => params)).toEqual([{ checkDisk: true }, {}, { checkDisk: [WHOLE.id] }]);
 });
 
 it('download watch does not end a LISH as complete when only its detail tells of a missing folder', async () => {
@@ -1279,7 +1279,7 @@ it('download watch tells the check after a file was gone from the progress of th
 
 it('does not advise a resume over a file that was changed, and resumes it only with --overwrite', async () => {
 	const changed = { ...WHOLE, diskFault: 'changed' };
-	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
+	server.answer({ 'lishs.list': () => ({ ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: server.sent('transfer.enableDownload').map(() => WHOLE.id) }), 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
 	const watched = await server.run('download', 'watch', WHOLE.id);
 	expect(watched.code).toBe(1);
 	expect(watched.err).toContain('move away what you want to keep');
@@ -1304,7 +1304,7 @@ it('refuses a resume over a changed file whose chunks a verification found wrong
 	expect(refused.code).toBe(1);
 	expect(refused.err).toContain('Nothing was resumed');
 	expect(server.sent('transfer.enableDownload')).toEqual([]);
-	for (const { params } of server.sent('lishs.list')) expect(params).toEqual({ checkDisk: [WHOLE.id] });
+	expect(server.sent('lishs.list').map(({ params }) => params)).toEqual([{}, { checkDisk: [WHOLE.id] }, { checkDisk: [WHOLE.id] }]);
 }, 20_000);
 
 it('does not take a LISH for complete when its files cannot be looked at', async () => {
@@ -1345,7 +1345,7 @@ it('says that a resume with --overwrite waits for the network it was started in'
 	const changed = { ...WHOLE, diskFault: 'changed' };
 	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true, waitsForNetwork: true }, 'lishnets.infoAll': [{ networkID: 'other', name: 'Other', enabled: true, joined: true }] });
 	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
-	expect(resumed.err).toContain('waits for a network: the one it was started in is not joined');
+	expect(resumed.err).toContain('waits for a network: the network it was started in is not joined');
 	expect(resumed.code).toBe(1);
 });
 
@@ -1361,7 +1361,7 @@ for (const whole of [false, true]) {
 		const resumed = await server.run('download', 'resume', whole ? WHOLE.id : ARCHIVE.id);
 		expect(server.sent('transfer.enableDownload')).toHaveLength(2);
 		if (whole) expect(resumed.out).toContain('Nothing to download');
-		else expect(resumed.err).toContain('waits for a network: the one it was started in is not joined');
+		else expect(resumed.err).toContain('waits for a network: the network it was started in is not joined');
 		expect(resumed.code).toBe(whole ? 0 : 1);
 	});
 }
@@ -1376,6 +1376,41 @@ it('leaves a download paused that was paused while the resume waited for the end
 	expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([{ lishID: ARCHIVE.id }, { lishID: ARCHIVE.id, unlessPaused: true }]);
 	expect(resumed.err).toContain('was paused while its data were verified');
 	expect(resumed.code).toBe(1);
+});
+
+for (const offline of [false, true]) {
+	it(`says that a resume with --overwrite was paused during the verification${offline ? ' without a network' : ''}`, async () => {
+		let listed = 0;
+		server.answer({
+			'lishs.list': () => ({ ...LIST, items: [{ ...WHOLE, diskFault: 'changed' }], uploadEnabled: [], downloadEnabled: [], verifying: ++listed > 1 && listed < 4 ? WHOLE.id : null }),
+			'transfer.enableDownload': ({ unlessPaused }: Record<string, unknown>) => (unlessPaused ? { success: false, paused: true } : { success: true }),
+			...(offline ? { 'lishnets.infoAll': [] } : {}),
+		});
+		const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
+		expect(resumed.err).toContain('was paused while its data were verified');
+		expect(resumed.code).toBe(1);
+	});
+}
+
+it('advises no resume of a download that waits for the network it was started in', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [ARCHIVE], downloadEnabled: [], waitingForNetwork: [ARCHIVE.id] } });
+	const watched = await server.run('download', 'watch', ARCHIVE.id);
+	expect(watched.err).toContain('not downloading: the network it was started in is not joined');
+	expect(watched.err).not.toContain('resume');
+	expect(watched.code).toBe(1);
+});
+
+it('follows a download without looking at the disk, and says that one without a manifest waits for peers', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...ARCHIVE, totalChunks: 0, verifiedChunks: 0, fileCount: 0, directoryCount: 0 }], downloadEnabled: [ARCHIVE.id] } });
+	server.afterRequest(({ method }) => {
+		if (method !== 'lishs.list') return;
+		for (const peers of [0, 1]) server.emit('transfer.download:progress', { lishID: ARCHIVE.id, downloadedChunks: 0, totalChunks: 0, peers, bytesPerSecond: 0 });
+		server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DOWNLOAD_ERROR' });
+	});
+	const { out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out).toContain('Archive (bbbb2222): waiting for peers');
+	expect(out).not.toContain('0 B/s');
+	expect(server.sent('lishs.list').map(({ params }) => params['checkDisk'] ?? [])).toEqual([[]]);
 });
 
 it('says of a network that is enabled but not joined that the download waits for it', async () => {

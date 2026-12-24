@@ -58,11 +58,12 @@ export interface ListSets {
 	readonly moving: ReadonlySet<string>;
 	readonly uploadEnabled: ReadonlySet<string>;
 	readonly downloadEnabled: ReadonlySet<string>;
+	readonly waitingForNetwork: ReadonlySet<string>;
 }
 
 /** The lists of IDs of a list as sets: a node can keep thousands of LISHs, and each is looked up in every one. */
 export function setsOf(list: ILISHListResult): ListSets {
-	return { verifying: list.verifying, pendingVerification: new Set(list.pendingVerification), moving: new Set(list.moving), uploadEnabled: new Set(list.uploadEnabled), downloadEnabled: new Set(list.downloadEnabled) };
+	return { verifying: list.verifying, pendingVerification: new Set(list.pendingVerification), moving: new Set(list.moving), uploadEnabled: new Set(list.uploadEnabled), downloadEnabled: new Set(list.downloadEnabled), waitingForNetwork: new Set(list.waitingForNetwork) };
 }
 
 /** Whether a transfer is a download that runs or is about to. */
