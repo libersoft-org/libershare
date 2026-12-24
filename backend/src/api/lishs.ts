@@ -1,3 +1,4 @@
+import { Mutex } from 'async-mutex';
 import { type DataServer } from '../lish/data-server.ts';
 import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
@@ -175,8 +176,6 @@ interface DatasetMove {
 	version: object | undefined;
 	/** Settles once the move no longer touches the disk. */
 	ended: Promise<void>;
-	/** The real path of the directory it is about to remove its files from: the old one, or the copy when it failed. */
-	removing?: { place: string; over: Promise<void>; end: () => void } | undefined;
 	/** Items added or pointed anywhere since it began: those in its destination were verified before all files were there. */
 	readonly arrived: Set<string>;
 }
@@ -420,8 +419,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
 			clearBusy(p.lishID);
-			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
-			const deleted = dataServer.delete(p.lishID);
+			let deleted = false;
+			const forget = (): void => void (deleted = dataServer.delete(p.lishID));
+			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => removeData(lish, forget));
+			else forget();
 			if (deleted) {
 				itemVersions.delete(p.lishID);
 				console.log(`✓ LISH deleted: ${p.lishID}`);
@@ -434,7 +435,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'deleting');
 			try {
-				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+				await withChunkFilesClosed(p.lishID, () => removeData(lish, () => {}));
 			} catch (error) {
 				clearBusy(p.lishID);
 				throw error;
@@ -755,6 +756,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const importsRunning = new Map<string, Set<Promise<unknown>>>();
 	/** Imports that have begun to store their item; a move waits for them before it removes files they may be about to use. */
 	const storing = new Set<Promise<unknown>>();
+	/** Places files are being removed from, by a move or a deletion. */
+	const removals = new Set<{ readonly place: string; readonly over: Promise<void> }>();
+	const removing = new Mutex();
 	/** Creations in progress with the path they read; a move waits for those that read the files it is to remove. */
 	const creating = new Set<{ readonly path: string; readonly ended: Promise<unknown> }>();
 
@@ -776,10 +780,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return [...new Set(moves.filter(({ lishID, version }) => version === itemVersions.get(lishID) && dataServer.getDirectory(lishID) !== undefined).map(({ lishID }) => lishID))];
 	}
 
-	/** Wait for every move that is removing files in a directory an item is about to be given. */
+	/** Wait for everything that is removing files in a directory an item is about to be given. */
 	async function untilRemoved(directory: string): Promise<void> {
 		const place = await realPathOf(directory);
-		for (let leaving; (leaving = [...movingLISHs.values()].find(({ removing }) => removing && mayOverlap(removing.place, place))?.removing);) await leaving.over;
+		for (let leaving; (leaving = [...removals].find(removal => mayOverlap(removal.place, place)));) await leaving.over;
 	}
 
 	/** Tell the running moves of an item that was given a directory. */
@@ -801,59 +805,84 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
+	/**
+	 * Tell which files of `lish` in `directory` have to stay when those of the item are removed, and
+	 * register the removal until its `end` is called. An item added, created or pointed there
+	 * meanwhile may have found its data in them, and those stay. One that is to be given the
+	 * directory later waits from here on until the others are gone.
+	 */
+	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<{ isUsed: DatasetUse; end: () => void }> {
+		const place = await realPathOf(directory);
+		const usage = new DatasetUsage(place, lish);
+		const ended = new Set<object>();
+		// The items looked at. Every look takes time in which another one can come.
+		const passed = new Map<string, { directory: string; version: object | undefined }>();
+		for (;;) {
+			const arriving = [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed').map(({ ended }) => ended)];
+			if (arriving.length > 0) {
+				await Promise.allSettled(arriving);
+				continue;
+			}
+			const creation = [...creating].find(one => !ended.has(one));
+			if (creation) {
+				if (mayOverlap(await realPathOf(creation.path), place)) await Promise.allSettled([creation.ended]);
+				ended.add(creation);
+				continue;
+			}
+			const items = dataServer
+				.getDatasetDirectories()
+				.map(item => ({ ...item, version: itemVersions.get(item.lishID) }))
+				.filter(item => item.lishID !== lishID || item.version !== version);
+			const unknown = items.filter(item => passed.get(item.lishID)?.directory !== item.directory || passed.get(item.lishID)?.version !== item.version);
+			if (unknown.length === 0) {
+				const { promise: over, resolve } = Promise.withResolvers<void>();
+				const removal = { place, over };
+				removals.add(removal);
+				const end = (): void => {
+					removals.delete(removal);
+					resolve();
+				};
+				return { isUsed: usage.isUsed, end };
+			}
+			for (const item of unknown) {
+				const root = await realPathOf(item.directory);
+				const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
+				if (other) await usage.add(root, other);
+				passed.set(item.lishID, item);
+			}
+		}
+	}
+
+	/** Remove the files of an item but those another one uses, and then run `forget`. */
+	async function removeData(lish: IStoredLISH, forget: () => void): Promise<void> {
+		// One at a time: two items with the same files, deleted at once, would each leave them to the other.
+		await removing.runExclusive(async () => {
+			const { isUsed, end } = await startRemoval(lish.id, itemVersions.get(lish.id), lish, lish.directory!);
+			try {
+				await deleteDatasetData(lish, storedRoot(lish), isUsed);
+				forget();
+			} finally {
+				end();
+			}
+		});
+	}
+
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
 	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, ended: promise, arrived: new Set() };
-		const endRemoval = (): void => {
-			move.removing?.end();
-			move.removing = undefined;
-		};
+		let endRemoval = (): void => {};
 		movingLISHs.set(lishID, move);
 		return {
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
-			// Asked before the files of `lish` in `directory` are removed. An item added, created or pointed
-			// there meanwhile may have found its data in them, and those stay. One that is to be given
-			// the directory later waits from here on until the others are gone.
 			findUsed: async (lish, directory) => {
 				// A move that failed goes on to its copy; what waited for the source may be what it now waits for.
 				endRemoval();
-				const place = await realPathOf(directory);
-				const usage = new DatasetUsage(place, lish);
-				const ended = new Set<object>();
-				// The items looked at. Every look takes time in which another one can come.
-				const passed = new Map<string, { directory: string; version: object | undefined }>();
-				for (;;) {
-					const arriving = [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed').map(({ ended }) => ended)];
-					if (arriving.length > 0) {
-						await Promise.allSettled(arriving);
-						continue;
-					}
-					const creation = [...creating].find(one => !ended.has(one));
-					if (creation) {
-						if (mayOverlap(await realPathOf(creation.path), place)) await Promise.allSettled([creation.ended]);
-						ended.add(creation);
-						continue;
-					}
-					const items = dataServer
-						.getDatasetDirectories()
-						.map(item => ({ ...item, version: itemVersions.get(item.lishID) }))
-						.filter(item => item.lishID !== lishID || item.version !== version);
-					const unknown = items.filter(item => passed.get(item.lishID)?.directory !== item.directory || passed.get(item.lishID)?.version !== item.version);
-					if (unknown.length === 0) {
-						const { promise: over, resolve: end } = Promise.withResolvers<void>();
-						move.removing = { place, over, end };
-						return usage.isUsed;
-					}
-					for (const item of unknown) {
-						const root = await realPathOf(item.directory);
-						const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
-						if (other) await usage.add(root, other);
-						passed.set(item.lishID, item);
-					}
-				}
+				const removal = await startRemoval(lishID, version, lish, directory);
+				endRemoval = removal.end;
+				return removal.isUsed;
 			},
 			end: () => {
 				movingLISHs.delete(lishID);

@@ -592,6 +592,31 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
 
+	for (const deleteLISH of [true, false]) {
+		it(`${deleteLISH ? 'an item deleted with its data' : 'the data of an item, deleted alone,'} leaves the files another item has`, async () => {
+			const place = join(base, 'shared');
+			const entry = manifest.files![0]!;
+			const own = { ...entry, path: 'own/only.bin' };
+			await mkdir(join(place, 'own'), { recursive: true });
+			for (const { path } of [entry, own]) await writeFile(join(place, path), PAYLOAD);
+			dataServer.add({ ...manifest, id: 'leaving', files: [entry, own], directory: place, chunks: entry.checksums });
+			dataServer.add({ ...manifest, id: 'staying', directory: place, chunks: entry.checksums });
+			await handlers.delete({ lishID: 'leaving', deleteLISH, deleteData: true });
+			expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			expect(existsSync(join(place, 'own'))).toBe(false);
+			expect(dataServer.get('leaving' as never) === null).toBe(deleteLISH);
+		});
+	}
+
+	it('removes the files of two items that are deleted at once', async () => {
+		const place = join(base, 'shared');
+		await mkdir(place);
+		await writeFile(join(place, 'payload.bin'), PAYLOAD);
+		for (const id of ['one', 'two']) dataServer.add({ ...manifest, id, directory: place, chunks: manifest.files![0]!.checksums });
+		await Promise.all(['one', 'two'].map(lishID => handlers.delete({ lishID, deleteLISH: true, deleteData: true })));
+		expect(existsSync(join(place, 'payload.bin'))).toBe(false);
+	});
+
 	it('reads no manifest of the items stored elsewhere', async () => {
 		for (let i = 0; i < 20; i++) dataServer.add({ ...manifest, id: `far-${i}`, name: `far-${i}`, directory: join(base, `far-${i}`) });
 		await mkdir(join(temp, 'moving'));
