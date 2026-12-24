@@ -247,7 +247,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 		const listing = spyOn(dataServer, 'getDatasets').mockImplementation(() => {
 			const listed = getDatasets();
 			// Stored right after the list was read, while the paths in it are being resolved.
-			if (!added) queueMicrotask(() => dataServer.add({ ...manifest, directory: finalDir }));
+			if (!added) queueMicrotask(() => dataServer.add({ ...manifest, id: 'again' as never, directory: finalDir }));
 			added = true;
 			return listed;
 		});
@@ -260,6 +260,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 			await moving.catch(() => {});
 			listing.mockRestore();
 			dataServer.delete('bystander' as never);
+			dataServer.delete('again' as never);
 		}
 		expect(added).toBe(true);
 		expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
