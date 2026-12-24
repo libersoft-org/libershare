@@ -16,7 +16,7 @@ base64 = "0.23"
 fs2 = "0.4"
 futures-util = "0.3"
 minisign-verify = "0.3"
-open = { version = "5", features = ["shellexecute-on-windows"] }
+open = "5"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"

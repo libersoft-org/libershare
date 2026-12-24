@@ -20,6 +20,7 @@ const DAY: Duration = Duration::from_secs(86_400);
 const RETRY: Duration = Duration::from_secs(3600);
 const MANUAL_LIMIT: Duration = Duration::from_secs(60);
 const SAVE_TIMEOUT: Duration = Duration::from_secs(5);
+const OPEN_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -364,7 +365,7 @@ async fn check(app: &AppHandle, manual: bool) -> Result<Status, String> {
 }
 
 #[tauri::command]
-pub fn app_update_open(window: WebviewWindow, updates: State<'_, Updates>) -> Result<(), String> {
+pub async fn app_update_open(window: WebviewWindow, updates: State<'_, Updates>) -> Result<(), String> {
 	require_main(&window)?;
 	let status = updates.status();
 	let version = if status.recovery == Some("failed") {
@@ -376,7 +377,10 @@ pub fn app_update_open(window: WebviewWindow, updates: State<'_, Updates>) -> Re
 	let product: serde_json::Value = serde_json::from_str(include_str!("../../shared/src/product.json"))
 		.map_err(|_| "UPDATE_UNAVAILABLE")?;
 	let repo = product["github"].as_str().ok_or("UPDATE_UNAVAILABLE")?;
-	open::that_detached(format!("{repo}/releases/tag/v{version}")).map_err(|_| "UPDATE_UNAVAILABLE".into())
+	let url = format!("{repo}/releases/tag/v{version}");
+	// On Windows the opener is a PowerShell, which takes a while to say that no browser opens the page.
+	tauri::async_runtime::spawn_blocking(move || open::that_detached_with_timeout(url, OPEN_WAIT)).await
+		.ok().and_then(Result::ok).ok_or_else(|| "UPDATE_UNAVAILABLE".into())
 }
 
 #[tauri::command]
