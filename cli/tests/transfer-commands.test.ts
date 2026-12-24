@@ -632,6 +632,21 @@ it('download watch keeps waiting for a download that runs without a word', async
 	expect(code).toBe(0);
 }, 20_000);
 
+for (const asJSON of [false, true]) {
+	it(`download watch says once that a download waits for peers when the backend said so before${asJSON ? ', with --json' : ''}`, async () => {
+		server.answer({ 'lishs.list': LIST, 'transfer.getActiveTransfers': [{ lishID: ARCHIVE.id, type: 'downloading', peers: 0, bytesPerSecond: 0 }] });
+		server.afterRequest(request => {
+			if (request.method === 'lishs.list' && server.sent('lishs.list').length === 1) setTimeout(() => server.emit('transfer.download:complete', { lishID: ARCHIVE.id }), 12_000);
+		});
+		const { code, out } = await server.run('download', 'watch', ARCHIVE.id, ...(asJSON ? ['--json'] : []));
+		const lines = out.trimEnd().split('\n');
+		expect(lines).toHaveLength(2);
+		if (asJSON) expect(JSON.parse(lines[0]!)).toEqual({ event: 'transfer.download:progress', data: { lishID: ARCHIVE.id, downloadedChunks: ARCHIVE.verifiedChunks, totalChunks: ARCHIVE.totalChunks, peers: 0, bytesPerSecond: 0 } });
+		else expect(lines[0]).toContain('waiting for peers');
+		expect(code).toBe(0);
+	}, 25_000);
+}
+
 it('download watch does not call data in the temporary directory finished', async () => {
 	server.answer({ 'lishs.get': { id: FILM.id, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' }, 'lishs.list': LIST });
 	emitAfterList(['lishs:move:status', { lishID: FILM.id, moving: true }]);

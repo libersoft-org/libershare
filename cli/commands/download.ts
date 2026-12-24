@@ -241,6 +241,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		printLine(redact(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`));
 	};
 	const following = new Set<string>();
+	/** Those a line was printed about. */
+	const heard = new Set<string>();
 	// Those whose download is complete and whose data the backend is moving to its place.
 	const placing = new Set<string>();
 	// Those that ended while followed, and whether complete. The backend reports progress at
@@ -311,6 +313,22 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			stop(lishID, !lish || where === 'gone' ? 'deleted' : where === 'temp' ? 'complete, but still in the temporary directory' : await whyIdle(connection, lish));
 		}
 	};
+	/** Say that a download waits for peers when nothing was reported of it: the backend said so before this run and does not repeat it. */
+	const tellWaiting = async (): Promise<void> => {
+		const silent = [...following].filter(lishID => !heard.has(lishID));
+		if (silent.length === 0) return;
+		const transfers = await connection.api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
+		const waiting = silent.filter(lishID => transfers.some(transfer => transfer.lishID === lishID && transfer.type === 'downloading' && transfer.peers === 0));
+		if (waiting.length === 0) return;
+		const { items } = await connection.api.lishs.list();
+		for (const lish of items) {
+			if (!waiting.includes(lish.id) || isComplete(lish) || reports.has(lish.id)) continue;
+			heard.add(lish.id);
+			const report = { event: 'transfer.download:progress', data: { lishID: lish.id, downloadedChunks: lish.verifiedChunks, totalChunks: lish.totalChunks, peers: 0, bytesPerSecond: 0 } };
+			if (asJSON) printLine(json(report, undefined, redact));
+			else tell(lish.id, 'progress', lineOf(report.event, report.data));
+		}
+	};
 	let checkedAt = Date.now();
 	for (;;) {
 		if (following.size === 0) {
@@ -322,6 +340,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		}
 		if (Date.now() - checkedAt >= STATE_CHECK_MS) {
 			await checkState();
+			await tellWaiting();
 			checkedAt = Date.now();
 			continue;
 		}
@@ -351,6 +370,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		}
 		// Of a download that is complete only its move is news, and a move is news of nothing else. A deletion ends either.
 		if (report.event !== REMOVE_EVENT && placing.has(lishID) !== MOVE_EVENTS.includes(report.event)) continue;
+		heard.add(lishID);
 		if (asJSON) printLine(json(report, undefined, redact));
 		else tell(lishID, kind, lineOf(report.event, report.data));
 		let complete: boolean | undefined;
