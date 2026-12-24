@@ -102,6 +102,7 @@ describe('restoreAll through the real transfer handlers', () => {
 			isCompleteLISH: () => false,
 			getMissingChunks: () => ['chunk-0'],
 			getDatasetRoot: (): null => null,
+			getDataPath: (): undefined => undefined,
 			resetVerification: () => {},
 		} as unknown as DataServer;
 		const events: string[] = [];
