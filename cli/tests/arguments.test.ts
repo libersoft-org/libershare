@@ -13,9 +13,7 @@ async function run(entry: string, ...args: string[]): Promise<{ code: number; ou
 	return { code, out, err };
 }
 
-it.each([
-	['makenet', MAKENET, ['--name', 'Lab', '--bootstrap', PEER, '--descripton', 'x'], '--descripton'],
-])('%s: refuses an option it does not know', async (_program, entry, args, option) => {
+it.each([['makenet', MAKENET, ['--name', 'Lab', '--bootstrap', PEER, '--descripton', 'x'], '--descripton']])('%s: refuses an option it does not know', async (_program, entry, args, option) => {
 	const { code, out, err } = await run(entry, ...args);
 	expect(err).toContain(`Unknown option ${option}`);
 	expect(out).not.toContain('created successfully');
@@ -32,18 +30,14 @@ it.each([
 	expect(code).toBe(1);
 });
 
-it.each([
-	['makenet', MAKENET],
-])('%s: shows the help for -h', async (_program, entry) => {
+it.each([['makenet', MAKENET]])('%s: shows the help for -h', async (_program, entry) => {
 	const { code, out, err } = await run(entry, '-h');
 	expect(out).toContain('Usage:');
 	expect(err).toBe('');
 	expect(code).toBe(0);
 });
 
-it.each([
-	['makenet', MAKENET, ['--name', 'My', 'constructor', 'kit', '--bootstrap', PEER]],
-])('%s: takes no inherited name for an option', async (_program, entry, args) => {
+it.each([['makenet', MAKENET, ['--name', 'My', 'constructor', 'kit', '--bootstrap', PEER]]])('%s: takes no inherited name for an option', async (_program, entry, args) => {
 	const { code, out, err } = await run(entry, ...args);
 	expect(err).toContain('An argument that belongs to no option');
 	expect(out).not.toContain('created successfully');
