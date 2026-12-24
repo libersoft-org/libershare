@@ -33,7 +33,8 @@ export interface DatasetMoveProgress {
 	files?: { path: string; size: number }[];
 }
 
-function directoriesOf(manifest: ILISH): string[] {
+/** The directories a dataset consists of, those only its files name included, the deepest first. */
+export function directoriesOf(manifest: ILISH): string[] {
 	const paths = new Set<string>((manifest.directories ?? []).map(entry => entry.path));
 	for (const entry of [...(manifest.files ?? []), ...(manifest.directories ?? [])]) {
 		const parts = entry.path.split('/');
@@ -60,15 +61,20 @@ async function snapshot(dataset: SafeDataset, manifest: ILISH): Promise<Map<stri
 	return identities;
 }
 
-async function removeContents(dataset: SafeDataset, manifest: ILISH, identities: Map<string, string>, removeRoot: boolean, guards?: ReadonlyMap<string, DatasetContentGuard>): Promise<boolean> {
+/** Whether an entry of a dataset, `''` for its root, is one that has to stay for another item. */
+export type DatasetUse = (path: string) => boolean;
+
+/** Remove the files and folders of a dataset but those used by others. Tells whether a folder stays because something else is in it. */
+async function removeContents(dataset: SafeDataset, manifest: ILISH, identities: Map<string, string>, removeRoot: boolean, guards?: ReadonlyMap<string, DatasetContentGuard>, isUsed: DatasetUse = () => false): Promise<boolean> {
 	let retained = false;
 	for (const file of manifest.files ?? []) {
+		if (isUsed(file.path)) continue;
 		const identity = identities.get(file.path);
 		if (identity) await dataset.removeFile(file.path, identity, guards?.get(file.path));
 	}
 	for (const path of [...directoriesOf(manifest), ...(removeRoot ? [''] : [])]) {
 		const identity = identities.get(path);
-		if (!identity) continue;
+		if (!identity || isUsed(path)) continue;
 		try {
 			await dataset.removeDirectory(path, identity);
 		} catch (error) {
@@ -79,7 +85,8 @@ async function removeContents(dataset: SafeDataset, manifest: ILISH, identities:
 	return retained;
 }
 
-export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot): Promise<void> {
+/** Remove the files and folders of a dataset but those used by others. */
+export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot, isUsed?: DatasetUse): Promise<void> {
 	let dataset: SafeDataset;
 	try {
 		dataset = await openDataset(root);
@@ -91,7 +98,7 @@ export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot): Pro
 		await dataset.prepare(manifest, { reserve: false, writable: false });
 		const identities = await snapshot(dataset, manifest);
 		await dataset.assertPathBinding();
-		await removeContents(dataset, manifest, identities, root.kind === 'derived');
+		await removeContents(dataset, manifest, identities, root.kind === 'derived', undefined, isUsed);
 	} finally {
 		await dataset.close();
 	}
@@ -180,10 +187,11 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
 /**
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
- * while a `commit` that fails leaves both copies, since its outcome is not known. A copy that
- * `isCopyUsed` finds in use by then stays as well.
+ * while a `commit` that fails leaves both copies, since its outcome is not known. `findUsed` is asked
+ * about the directory whose files are to be removed: the source before the commit, or the copy when
+ * there is none. What other items use there stays.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetUse>): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const files = manifest.files ?? [];
 	const source = await openDataset(sourceRoot);
@@ -197,9 +205,64 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let failed = false;
 	const result: DatasetMoveResult = { cleanupWarnings: [] };
 	let targetIdentities = new Map<string, string>();
+	let sourceIdentities = new Map<string, string>();
+	const linkedVersions = new Map<string, DatasetEntryInfo>();
+	/** Whether a linked file still has its name in the source, so that the new one can go without the content going too. */
+	const hasBothNames = async (target: SafeDataset, path: string): Promise<boolean> => {
+		const identity = (await source.statFile(path))?.identity;
+		return identity !== undefined && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity;
+	};
+	/** Make copies of the linked files that stay for another item: a file with two names cannot be written to, and every later move would copy it whole. */
+	const separate = async (target: SafeDataset, isUsed: DatasetUse): Promise<void> => {
+		const shared = new Set(files.filter(file => isUsed(file.path)).map(file => sourceIdentities.get(file.path)));
+		const copied: typeof files = [];
+		let bytes = 0n;
+		await target.prepare({ files: [] }, { reserve: false, writable: false });
+		for (const file of files) {
+			if (!linkedPaths.has(file.path) || !shared.has(sourceIdentities.get(file.path)) || !(await hasBothNames(target, file.path))) continue;
+			copied.push(file);
+			bytes += BigInt((await source.statFile(file.path))!.size);
+		}
+		if (copied.length === 0) return;
+		await checkDatasetCopySpace(datasetRootPath(targetRoot), bytes);
+		for (const file of copied) {
+			const identity = sourceIdentities.get(file.path)!;
+			await target.prepare({ files: [file] }, { reserve: false, writable: false });
+			await target.removeFile(file.path, identity);
+			linkedPaths.delete(file.path);
+			const version = linkedVersions.get(file.path);
+			linkedVersions.delete(file.path);
+			let created: string | undefined;
+			try {
+				await target.prepare({ files: [file] }, { reserve: false, writable: true });
+				const input = await source.openFile(file.path, 'read');
+				try {
+					const output = await target.openFile(file.path, 'create');
+					try {
+						created = (await output.stat()).identity;
+						targetIdentities.set(file.path, created);
+						await copyFile(input, output, file, manifest, verification, () => {});
+					} finally {
+						await output.close();
+					}
+				} finally {
+					await input.close();
+				}
+			} catch (error) {
+				// The item that uses it gets the content back as it was.
+				await target.prepare({ files: [file] }, { reserve: false, writable: false });
+				if (created) await target.removeFile(file.path, created);
+				await source.linkFileTo(file.path, target, identity);
+				linkedPaths.add(file.path);
+				targetIdentities.set(file.path, identity);
+				if (version) linkedVersions.set(file.path, version);
+				throw error;
+			}
+		}
+	};
 	try {
 		await source.prepare(manifest, { reserve: false, writable: false });
-		const sourceIdentities = await snapshot(source, manifest);
+		sourceIdentities = await snapshot(source, manifest);
 		const sizes = new Map<string, number>();
 		const sourceGuards = new Map<string, DatasetContentGuard>();
 		const sourceDevices = new Set<string>();
@@ -270,7 +333,6 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		let completedBytes = 0;
 		progress({ type: 'file-list', totalFiles, completedFiles, totalBytes, completedBytes, files: files.map(({ path }) => ({ path, size: sizes.get(path)! })) });
 		let linkPhase = false;
-		const linkedVersions = new Map<string, DatasetEntryInfo>();
 		for (const file of files) {
 			if (linkedMove) {
 				if (!linkPhase) {
@@ -323,6 +385,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			completedFiles++;
 			progress({ type: 'file', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes });
 		}
+		const isUsed = await findUsed?.(datasetRootPath(sourceRoot));
+		if (isUsed) await separate(target, isUsed);
 		await target.prepare(manifest, { reserve: false, writable: !linkedMove });
 		if (!linkedMove) {
 			const guardsByIdentity = new Map<string, DatasetContentGuard>();
@@ -349,16 +413,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			if (!current || current.size !== version.size || current.modified !== version.modified || current.changed !== version.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 		}
 		await target.assertPathBinding();
-		try {
-			assertCurrent?.();
-		} catch (error) {
-			// Nothing failed: each linked file that still has its name in the source can lose the new one.
-			for (const path of linkedPaths) {
-				const identity = (await source.statFile(path))?.identity;
-				if (identity && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity) linkedPaths.delete(path);
-			}
-			throw error;
-		}
+		assertCurrent?.();
 		commitStarted = true;
 		commit();
 		committed = true;
@@ -367,17 +422,20 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			if (linkedMove) {
 				for (const path of linkedPaths) if ((await target.statFile(path))?.identity !== sourceIdentities.get(path)) throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Linked destination was replaced');
 			}
-			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards)) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
+			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards, isUsed)) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
 		} catch (error) {
 			result.cleanupWarnings.push(cleanupWarning('source-cleanup', error));
 		}
 	} catch (error) {
-		if (target && !commitStarted && !(await isCopyUsed?.())) {
+		if (target && !commitStarted) {
 			try {
+				const isUsed = await findUsed?.(datasetRootPath(targetRoot));
+				if (isUsed) await separate(target, isUsed).catch(error => console.warn('A file another item uses stays linked to its old copy:', error));
+				await target.prepare({ files: [] }, { reserve: false, writable: false });
 				const rollbackIdentities = new Map(targetIdentities);
-				// Failed link moves retain both names rather than risk removing the last surviving one.
-				for (const path of linkedPaths) rollbackIdentities.delete(path);
-				await removeContents(target, manifest, rollbackIdentities, targetCreated);
+				// The only name a file is left with is never removed.
+				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);
+				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, isUsed);
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);
 			}

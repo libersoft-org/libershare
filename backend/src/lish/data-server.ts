@@ -4,7 +4,7 @@ import { conservativeDatasetRoot } from './dataset-root.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
-import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
+import { getDatasetDirectories as dbGetDatasetDirectories, getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
 import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
@@ -84,6 +84,11 @@ export class DataServer {
 	/** The directory a stored LISH has its data in (null when it has none), or undefined when the LISH is not stored. Reads one row. */
 	getDirectory(lishID: LISHid): string | null | undefined {
 		return getLISHMeta(this.db, lishID)?.directory;
+	}
+
+	/** The full path of the directory of every item that has one, without reading any manifest. */
+	getDatasetDirectories(): { lishID: LISHid; directory: string }[] {
+		return dbGetDatasetDirectories(this.db);
 	}
 
 	list(): IStoredLISH[] {

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile, open } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, rm, stat, writeFile, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
@@ -8,6 +8,43 @@ import type { ILISH } from '@shared';
 import { openDataset } from '../../../src/lish/safe-dataset-files.ts';
 
 const crossFilesystem = process.platform === 'linux' && existsSync('/dev/shm') && statSync(tmpdir()).dev !== statSync('/dev/shm').dev;
+
+test.skipIf(process.platform === 'win32')('a file with a second name is moved as a copy, unless a program writes to it through that name', async () => {
+	const base = await mkdtemp(join(tmpdir(), 'lish-second-name-'));
+	const source = join(base, 'source');
+	await mkdir(source);
+	await writeFile(join(source, 'data.bin'), 'abcd');
+	const second = join(base, 'second.bin');
+	await link(join(source, 'data.bin'), second);
+	const manifest: ILISH = { id: 'second-name', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'data.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('abcd').digest('hex')] }] };
+	const move = () =>
+		moveDatasetData(
+			manifest,
+			{ kind: 'derived', base, component: 'source' },
+			{ kind: 'derived', base, component: 'target' },
+			() => {},
+			() => {}
+		);
+	try {
+		if (process.platform === 'linux') {
+			const writer = await open(second, 'r+');
+			try {
+				await expect(move()).rejects.toMatchObject({ code: 'FS_BUSY' });
+			} finally {
+				await writer.close();
+			}
+			expect(await readFile(join(source, 'data.bin'), 'utf8')).toBe('abcd');
+		}
+		expect((await move()).cleanupWarnings).toEqual([]);
+		await expect(stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
+		for (const path of [second, join(base, 'target', 'data.bin')]) {
+			expect(await readFile(path, 'utf8')).toBe('abcd');
+			expect((await stat(path)).nlink).toBe(1);
+		}
+	} finally {
+		await rm(base, { recursive: true, force: true });
+	}
+});
 
 for (const writerOpen of [false, true])
 	test.skipIf(!crossFilesystem)(`cross-filesystem move with existing writer=${writerOpen}`, async () => {

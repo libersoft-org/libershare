@@ -1,3 +1,4 @@
+import { Mutex } from 'async-mutex';
 import { type DataServer } from '../lish/data-server.ts';
 import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
@@ -16,7 +17,8 @@ import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type Data
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
-import { realpath } from 'node:fs/promises';
+import type { DatasetUse } from '../lish/dataset-transfer.ts';
+import { DatasetUsage, mayOverlap, realPathOf } from '../lish/dataset-usage.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -169,14 +171,14 @@ export type ManifestSigner = (lish: ILISH) => Promise<ILISH>;
 
 /** A move of a dataset that is running. */
 interface DatasetMove {
-	/** Asked for by the user, or the last step of a download. */
-	kind: 'requested' | 'final';
+	/** Asked for by the user, with the data or only pointing the item to another directory, or the last step of a download. */
+	kind: 'requested' | 'pointed' | 'final';
 	/** The stored item it began with. */
 	version: object | undefined;
 	/** Settles once the move no longer touches the disk. */
 	ended: Promise<void>;
-	/** It failed and is removing the copy it made. */
-	takingBack?: boolean;
+	/** Items added or pointed anywhere since it began: those in its destination were verified before all files were there. */
+	readonly arrived: Set<string>;
 }
 
 /**
@@ -299,16 +301,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const owner = client ?? null;
 		activeCreations.add(ac);
 		currentCreation.set(owner, ac);
+		let creation: { path: string; ended: Promise<unknown> } | undefined;
 		try {
-			return await createWithController(p, client, ac);
+			assert(p, ['dataPath']);
+			const path = resolve(Utils.expandHome(p.dataPath));
+			const ended = createWithController(p, client, ac);
+			creating.add((creation = { path, ended }));
+			return await ended;
 		} finally {
+			if (creation) creating.delete(creation);
 			activeCreations.delete(ac);
 			if (currentCreation.get(owner) === ac) currentCreation.delete(owner);
 		}
 	}
 
 	async function createWithController(p: CreateLISHParams, client: any, ac: AbortController): Promise<CreateLISHResponse> {
-		assert(p, ['dataPath']);
 		if (p.sign !== undefined && typeof p.sign !== 'boolean') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'sign must be a boolean');
 		const addToSharing = p.addToSharing ?? false;
 		const addToDownloading = p.addToDownloading ?? false;
@@ -327,6 +334,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const compressionAlgorithm = p.compressionAlgorithm ?? 'gzip';
 		// TODO: check that dataPath is not already in datasets.
 		const dataPath = Utils.expandHome(p.dataPath);
+		await untilRemoved(dataPath);
 		// Check that the path exists and is not an empty directory
 		const dataPathStat = await stat(dataPath);
 		// A stop arriving during that stat used to be noticed only further down, after this
@@ -412,8 +420,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
 			clearBusy(p.lishID);
-			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
-			const deleted = dataServer.delete(p.lishID);
+			let deleted = false;
+			const forget = (): void => void (deleted = dataServer.delete(p.lishID));
+			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => removeData(lish, forget));
+			else forget();
 			if (deleted) {
 				itemVersions.delete(p.lishID);
 				console.log(`✓ LISH deleted: ${p.lishID}`);
@@ -426,7 +436,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'deleting');
 			try {
-				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+				await withChunkFilesClosed(p.lishID, () => removeData(lish, () => {}));
 			} catch (error) {
 				clearBusy(p.lishID);
 				throw error;
@@ -456,6 +466,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
 		itemVersions.set(lish.id, {});
+		tellMoves(lish.id);
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
@@ -504,13 +515,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
-		// The copy being removed may lie in the very directory this item is to have its data in.
-		for (let leaving; (leaving = [...movingLISHs.values()].find(move => move.takingBack));) await leaving.ended;
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		if (existing) refuseDuringFinalMove(lish.id);
 		// Registered before the first await, so a move that ends a download meanwhile waits for it.
-		return trackImport(lish.id, storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading));
+		const run = storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading);
+		storing.add(run);
+		const stored = (): void => void storing.delete(run);
+		run.then(stored, stored);
+		return trackImport(lish.id, run);
 	}
 
 	/** Refuse to replace an item whose finished data are being moved to their place: they would end up with no item. */
@@ -522,6 +535,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		assertStoredPublisher(lish, checks);
 		const dirName = datasetRootName(lish);
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
+		if (!enableDownloading) await untilRemoved(datasetRootPath(finalRoot));
 		const destinationBase = await openDataset({ kind: 'explicit', path: finalRoot.base }, true);
 		await destinationBase.close();
 		let root = finalRoot;
@@ -741,6 +755,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
 	const importsRunning = new Map<string, Set<Promise<unknown>>>();
+	/** Imports that have begun to store their item; a move waits for them before it removes files they may be about to use. */
+	const storing = new Set<Promise<unknown>>();
+	/** Places files are being removed from, by a move or a deletion. */
+	const removals = new Set<{ readonly place: string; readonly over: Promise<void> }>();
+	/** Held by a deletion or a move from the moment it asks who else uses the files until they are removed. */
+	const removing = new Mutex();
+	/** Creations in progress with the path they read; a move waits for those that read the files it is to remove. */
+	const creating = new Set<{ readonly path: string; readonly ended: Promise<unknown> }>();
 
 	function trackImport<T>(lishID: string, run: Promise<T>): Promise<T> {
 		let runs = importsRunning.get(lishID);
@@ -760,40 +782,124 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return [...new Set(moves.filter(({ lishID, version }) => version === itemVersions.get(lishID) && dataServer.getDirectory(lishID) !== undefined).map(({ lishID }) => lishID))];
 	}
 
-	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; end: () => void } {
+	/** Wait for everything that is removing files in a directory an item is about to be given. */
+	async function untilRemoved(directory: string): Promise<void> {
+		const place = await realPathOf(directory);
+		for (let leaving; (leaving = [...removals].find(removal => mayOverlap(removal.place, place)));) await leaving.over;
+	}
+
+	/** Tell the running moves of an item that was given a directory. */
+	function tellMoves(lishID: string): void {
+		for (const move of movingLISHs.values()) move.arrived.add(lishID);
+	}
+
+	/** Verify the items that were given `destination` while a move was still writing there, unless they were found whole anyway. */
+	async function verifyArrived({ arrived }: DatasetMove, destination: string): Promise<void> {
+		if (arrived.size === 0) return;
+		const place = await realPathOf(destination);
+		const directories = new Map(dataServer.getDatasetDirectories().map(item => [item.lishID as string, item]));
+		for (const lishID of arrived) {
+			const { directory } = directories.get(lishID) ?? {};
+			if (!directory || !mayOverlap(await realPathOf(directory), place)) continue;
+			// One that moves is verified at the end of its own move.
+			if (movingLISHs.has(lishID) || (!dataServer.isVerifyPending(lishID) && dataServer.getMissingChunks(lishID).length === 0)) continue;
+			// Waits in the queue while the network restarts, and is owed to the next start when the backend ends.
+			await verifyAdmitted({ lishID });
+		}
+	}
+
+	/**
+	 * Tell which files of `lish` in `directory` have to stay when those of the item are removed, and
+	 * register the removal until its `end` is called. An item added, created or pointed there
+	 * meanwhile may have found its data in them, and those stay. One that is to be given the
+	 * directory later waits from here on until the others are gone.
+	 */
+	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<{ isUsed: DatasetUse; end: () => void }> {
+		const place = await realPathOf(directory);
+		const usage = new DatasetUsage(place, lish);
+		const ended = new Set<object>();
+		// The items looked at. Every look takes time in which another one can come.
+		const passed = new Map<string, { directory: string; version: object | undefined }>();
+		for (;;) {
+			const arriving = [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed').map(({ ended }) => ended)];
+			if (arriving.length > 0) {
+				await Promise.allSettled(arriving);
+				continue;
+			}
+			const creation = [...creating].find(one => !ended.has(one));
+			if (creation) {
+				if (mayOverlap(await realPathOf(creation.path), place)) await Promise.allSettled([creation.ended]);
+				ended.add(creation);
+				continue;
+			}
+			const items = dataServer
+				.getDatasetDirectories()
+				.map(item => ({ ...item, version: itemVersions.get(item.lishID) }))
+				.filter(item => item.lishID !== lishID || item.version !== version);
+			const unknown = items.filter(item => passed.get(item.lishID)?.directory !== item.directory || passed.get(item.lishID)?.version !== item.version);
+			if (unknown.length === 0) {
+				const { promise: over, resolve } = Promise.withResolvers<void>();
+				const removal = { place, over };
+				removals.add(removal);
+				const end = (): void => {
+					removals.delete(removal);
+					resolve();
+				};
+				return { isUsed: usage.isUsed, end };
+			}
+			for (const item of unknown) {
+				const root = await realPathOf(item.directory);
+				const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
+				if (other) await usage.add(root, other);
+				passed.set(item.lishID, item);
+			}
+		}
+	}
+
+	/** Remove the files of an item but those another one uses, and then run `forget`. */
+	async function removeData(lish: IStoredLISH, forget: () => void): Promise<void> {
+		// One at a time: two items with the same files, removed at once, would each leave them to the other.
+		await removing.runExclusive(async () => {
+			const { isUsed, end } = await startRemoval(lish.id, itemVersions.get(lish.id), lish, datasetRootPath(storedRoot(lish)));
+			try {
+				await deleteDatasetData(lish, storedRoot(lish), isUsed);
+				forget();
+			} finally {
+				end();
+			}
+		});
+	}
+
+	/** Register a move of the item stored now to `destination`, until its `end` is called. */
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
-		const move: DatasetMove = { kind, version, ended: promise };
+		const move: DatasetMove = { kind, version, ended: promise, arrived: new Set() };
+		let endRemoval = (): void => {};
 		movingLISHs.set(lishID, move);
 		return {
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
-			// Asked by a move that failed. An item added meanwhile may have found its data in the copy;
-			// when none did, imports wait from here on until the copy is gone.
-			isCopyUsed: async directory => {
-				// A disk may take names that differ only in case or Unicode form for one. When in doubt the copy stays.
-				const comparable = (path: string): string => path.normalize('NFC').toLowerCase();
-				const copy = comparable(await realpath(directory).catch(() => directory));
-				const inCopy = (path: string): boolean => comparable(path) === copy || comparable(path).startsWith(join(copy, '/'));
-				const realPaths = new Map<string, string>();
-				for (;;) {
-					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
-					// From here to the answer without an await, unless a directory is new: an item can be added during any.
-					const others = dataServer.getDatasets().map(({ files = [], directories = [], ...other }) => ({ directory: datasetRootPath(storedRoot(other as IStoredLISH)), entries: [...files, ...directories] }));
-					const unknown = others.map(other => other.directory).filter(other => !realPaths.has(other));
-					if (unknown.length === 0) {
-						// The item may lie in a folder of the copy, or have the copy as one of its own folders.
-						const used = others.some(({ directory, entries }) => inCopy(realPaths.get(directory)!) || entries.some(entry => inCopy(join(realPaths.get(directory)!, entry.path))));
-						move.takingBack = !used;
-						return used;
-					}
-					for (const other of unknown) realPaths.set(other, await realpath(other).catch(() => other));
-				}
+			findUsed: async (lish, directory) => {
+				// A move that failed goes on to its copy; what waited for the source may be what it now waits for.
+				endRemoval();
+				// No other removal until this one is over: it would leave the files to an item that is about to leave them itself.
+				const release = await removing.acquire();
+				endRemoval = release;
+				const removal = await startRemoval(lishID, version, lish, directory);
+				endRemoval = () => {
+					removal.end();
+					release();
+				};
+				return removal.isUsed;
 			},
 			end: () => {
 				movingLISHs.delete(lishID);
+				endRemoval();
 				ended();
+				// The item that moved is verified by whoever moved it; another one with its ID came meanwhile.
+				if (itemVersions.get(lishID) === version) move.arrived.delete(lishID);
+				verifyArrived(move, destination).catch(error => console.error('[Verify] items added during a move:', error));
 			},
 		};
 	}
@@ -1030,11 +1136,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		let recover = false;
 		let verifyMovedData = false;
 		moveRecoveryTokens.set(p.lishID, recoveryToken);
-		const currentMove = startMove(p.lishID, 'requested');
+		const currentMove = startMove(p.lishID, p.moveData && lish.directory ? 'requested' : 'pointed', newDir);
 		const assertOwner = (): void => {
 			if (moveRecoveryTokens.get(p.lishID) !== recoveryToken || dataServer.get(p.lishID)?.directory !== lish.directory) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 		};
 		try {
+			if (!p.moveData || !lish.directory) await untilRemoved(newDir);
 			await stopDatasetWork(p.lishID);
 			stopped = true;
 			assertOwner();
@@ -1046,7 +1153,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir))));
+				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, directory => currentMove.findUsed(lish, directory))));
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -1059,6 +1166,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			}
 			// Deleted while the old copy was removed, and maybe added again: what is there now did not move.
 			if (currentMove.isCurrent()) broadcast('lishs:move', { lishID: p.lishID, directory: newDir });
+			tellMoves(p.lishID);
 		} catch (error) {
 			if (!committed && stopped && moveRecoveryTokens.get(p.lishID) === recoveryToken && dataServer.get(p.lishID)?.directory === lish.directory) {
 				if (error instanceof CodedError && error.code === ErrorCodes.LISH_UNSAFE_PATH) {
@@ -1114,7 +1222,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (movingLISHs.has(lishID)) return { success: false };
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
-		const currentMove = startMove(lishID, 'final');
+		const currentMove = startMove(lishID, 'final', finalDir);
 		setBusy(lishID, 'moving');
 		broadcast('lishs:move:status', { lishID, moving: true });
 		try {
@@ -1132,7 +1240,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						() => {
 							if (!isDownloaded()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 						},
-						() => currentMove.isCopyUsed(finalDir)
+						place => currentMove.findUsed(lish, place)
 					)
 				)
 			);
