@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { resolve } from 'node:path';
-import { getDatasetRoot, setDatasetRoot, relocateDataset, addDataset } from '../../../src/db/lishs-roots.ts';
+import { getDatasetDirectories, getDatasetRoot, setDatasetRoot, relocateDataset, addDataset } from '../../../src/db/lishs-roots.ts';
 import { addLISH, deleteLISH, getLISH } from '../../../src/db/lishs.ts';
 import { createTestDB, createTestLISH, TEST_LISH_ID } from '../helpers/fixtures.ts';
 
@@ -32,6 +32,18 @@ describe('local dataset roots', () => {
 		expect(getDatasetRoot(db, TEST_LISH_ID)).toEqual(root);
 		deleteLISH(db, TEST_LISH_ID);
 		expect(getDatasetRoot(db, TEST_LISH_ID)).toBeNull();
+	});
+
+	it('finds the directories of all items with one query', () => {
+		const db = fixture();
+		const root = { kind: 'explicit' as const, path: resolve('kept') };
+		for (const id of ['a', 'b', 'c']) addDataset(db, { ...createTestLISH(id as never), directory: `typed-${id}` }, root);
+		addLISH(db, { ...createTestLISH('rootless' as never), directory: 'rootless' });
+		const query = spyOn(db, 'query');
+		const found = getDatasetDirectories(db).filter(({ lishID }) => lishID !== TEST_LISH_ID);
+		expect(query).toHaveBeenCalledTimes(1);
+		query.mockRestore();
+		expect(found.map(({ directory }) => directory).sort()).toEqual([root.path, root.path, root.path, resolve('rootless')].sort());
 	});
 
 	it('rejects unsafe local roots and corrupt persisted choices', () => {

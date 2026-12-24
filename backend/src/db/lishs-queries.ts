@@ -279,11 +279,6 @@ export function listAllStoredLISHs(db: Database): IStoredLISH[] {
 	return rows.map(r => buildStoredLISH(db, r));
 }
 
-/** The directory of every item that has one, as it was given, without reading any manifest. */
-export function getDatasetDirectories(db: Database): { lishID: LISHid; directory: string }[] {
-	return db.query<{ lishID: LISHid; directory: string }, []>('SELECT lish_id AS lishID, directory FROM lishs WHERE directory IS NOT NULL').all();
-}
-
 /** Returns LISHs that have a non-null directory (i.e. are bound to a local dataset path). */
 export function getDatasets(db: Database): IStoredLISH[] {
 	const rows = db.query<{ id: number; lish_id: string; name: string | null; description: string | null; created: string | null; chunk_size: number; checksum_algo: string; directory: string | null; final_directory: string | null; publisher: string | null; signature: string | null; version: number | null; nonce: string | null }, []>('SELECT id, lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, publisher, signature, version, nonce FROM lishs WHERE directory IS NOT NULL ORDER BY added ASC').all();

@@ -1,12 +1,10 @@
 import { type Database } from 'bun:sqlite';
 import { openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
-import { resolve } from 'node:path';
-import { conservativeDatasetRoot, datasetRootPath } from './dataset-root.ts';
-import { getDatasetDirectories as dbGetDatasetDirectories } from '../db/lishs.ts';
+import { conservativeDatasetRoot } from './dataset-root.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
-import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
+import { getDatasetDirectories as dbGetDatasetDirectories, getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
 import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
@@ -90,10 +88,7 @@ export class DataServer {
 
 	/** The full path of the directory of every item that has one, without reading any manifest. */
 	getDatasetDirectories(): { lishID: LISHid; directory: string }[] {
-		return dbGetDatasetDirectories(this.db).map(({ lishID, directory }) => {
-			const root = this.getDatasetRoot(lishID);
-			return { lishID, directory: root ? datasetRootPath(root) : resolve(directory) };
-		});
+		return dbGetDatasetDirectories(this.db);
 	}
 
 	list(): IStoredLISH[] {

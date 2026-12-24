@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
-import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
+import { CodedError, ErrorCodes, type IStoredLISH, type LISHid } from '@shared';
 import type { DatasetRoot } from '../lish/safe-dataset-files.ts';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { datasetRootPath } from '../lish/dataset-root.ts';
 import { addLISH, type AddLISHOptions } from './lishs.ts';
 
@@ -28,12 +28,23 @@ export function setDatasetRoot(db: Database, lishID: string, root: DatasetRoot |
 
 export function getDatasetRoot(db: Database, lishID: string, final = false): DatasetRoot | null {
 	const row = db.query<{ root: string }, [string, number]>('SELECT root FROM lishs_roots WHERE lish_id = ? AND is_final = ?').get(lishID, Number(final));
-	if (!row) return null;
+	return row && parsedRoot(row.root);
+}
+
+function parsedRoot(stored: string): DatasetRoot {
 	try {
-		return validatedRoot(JSON.parse(row.root));
+		return validatedRoot(JSON.parse(stored));
 	} catch {
 		throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Invalid stored dataset root');
 	}
+}
+
+/** The directory of every item that has one, as a whole path, in one query and without reading any manifest. */
+export function getDatasetDirectories(db: Database): { lishID: LISHid; directory: string }[] {
+	return db
+		.query<{ lishID: LISHid; directory: string; root: string | null }, []>('SELECT l.lish_id AS lishID, l.directory, r.root FROM lishs l LEFT JOIN lishs_roots r ON r.lish_id = l.lish_id AND r.is_final = 0 WHERE l.directory IS NOT NULL')
+		.all()
+		.map(({ lishID, directory, root }) => ({ lishID, directory: root === null ? resolve(directory) : datasetRootPath(parsedRoot(root)) }));
 }
 
 export function addDataset(db: Database, lish: IStoredLISH, root: DatasetRoot, finalRoot?: DatasetRoot, options: AddLISHOptions = {}): void {
