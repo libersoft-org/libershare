@@ -222,6 +222,40 @@ it('keeps whole data whose folder is not there at a start that is not of the use
 	await until(() => missing() === 4);
 });
 
+for (const [start, begin] of [
+	['a resume', () => transfer.enableDownload({ lishID: ID })],
+	['a start that is not of the user', async () => triggerEnableDownload(ID)],
+	['the start of the backend', () => transfer.restoreAll(new Set([ID]))],
+] as const) {
+	it(`goes on from the files that are left at ${start} when their directory was typed as relative and the backend runs elsewhere now`, async () => {
+		const own = join(dir, 'typed');
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		await mkdir(own);
+		await writeFile(join(own, 'film.bin'), content);
+		const other = Buffer.alloc(CHUNK, 7);
+		const files = [stored.files![0]!, { path: 'gone.bin', size: CHUNK, checksums: [new Bun.CryptoHasher('sha256').update(other).digest('hex') as never] }];
+		data.addDataset({ ...stored, files, directory: 'typed-as-relative' }, { kind: 'explicit', path: own });
+		for (const checksum of files[0]!.checksums) data.markChunkDownloaded(ID as never, checksum);
+		await begin();
+		await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+		expect(missing()).toBe(1);
+		expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
+		expect(await readFile(join(own, 'film.bin'))).toEqual(content);
+		await until(async () => (await stat(join(own, 'gone.bin')).catch(() => null))?.size === CHUNK);
+	});
+}
+
+it('goes on after an error in the directory of the data, also when it was typed as relative', async () => {
+	const own = join(dir, 'typed');
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	data.addDataset({ ...stored, directory: 'typed-as-relative' }, { kind: 'explicit', path: own });
+	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum);
+	triggerEnableDownload(ID);
+	await until(() => data.listSummaries()[0]!.errorDetail === own);
+});
+
 it('moves whole data that waited in the temporary directory to their place', async () => {
 	const stored = data.get(ID as never)!;
 	await removeDownloadState(ID);
