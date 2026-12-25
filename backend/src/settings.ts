@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { mkdir } from 'fs/promises';
 import { totalmem } from 'os';
 import { Mutex } from 'async-mutex';
+import { multiaddr } from '@multiformats/multiaddr';
 import { JSONStorage } from './storage.ts';
 import { Utils } from './utils.ts';
 import { productName, productEnvPrefix, minMessageSizeFor, DEFAULT_MAX_RELAY_RESERVATIONS, type CompressionAlgorithm, CodedError, ErrorCodes } from '@shared';
@@ -229,6 +230,14 @@ function storagePath(envName: string, defaultRelative: string, fallback: string)
 	return `${root.replace(/[\\/]+$/, '')}/${defaultRelative}/`;
 }
 
+/** The network values that count bytes; half a byte is none. */
+const WHOLE_BYTES: ReadonlySet<string> = new Set(['maxChunkSize', 'maxMessageSize', 'chunkWindowBytes', 'chunkInflightBudgetBytes']);
+
+/** Whether a value of the settings is a group of others, not a list or a single value. */
+function isGroup(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 const DEFAULT_SETTINGS: SettingsData = {
 	language: '',
 	ui: {
@@ -388,6 +397,8 @@ export class Settings {
 				[{ path, value }],
 				draft => {
 					Settings.checkChunkWindow(this.storage.list().network, draft.network);
+					const [refused] = Settings.refusedChanges(this.storage.list().network, draft.network);
+					if (refused) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, refused.reason);
 					Settings.repairDraft(draft);
 				},
 				'throw'
@@ -401,11 +412,23 @@ export class Settings {
 	 * An import is a single user action and has to land as one: applied key by key without
 	 * the lock, a reset arriving mid-loop split the result between the two.
 	 *
-	 * Not all-or-nothing — a key the storage rejects is reported and the rest still lands.
+	 * Not all-or-nothing — a key the storage rejects, or a network value {@link set} would refuse, is reported and the rest still lands.
 	 * What the lock buys is that no other writer sees or extends the half-written document.
 	 */
 	async setMany(entries: ReadonlyArray<{ path: string; value: any }>): Promise<{ applied: number; skipped: string[] }> {
-		const prepared = await this.write('setMany', () => this.storage.prepare(entries, draft => Settings.repairDraft(draft)));
+		const prepared = await this.write('setMany', () => {
+			const refused = new Set<string>();
+			const change = this.storage.prepare(entries, draft => {
+				const before = this.storage.list().network;
+				for (const { path, reason, putBack } of Settings.refusedChanges(before, draft.network)) {
+					console.warn(`Skipped settings key '${path}':`, reason);
+					putBack();
+					refused.add(path);
+				}
+				Settings.repairDraft(draft);
+			});
+			return { draft: change.draft, applied: change.applied.filter(path => !refused.has(path)), skipped: [...change.skipped, ...refused] };
+		});
 		return { applied: prepared.applied.length, skipped: prepared.skipped };
 	}
 
@@ -464,6 +487,48 @@ export class Settings {
 		if (changed.length === 0) return;
 		for (const key of changed) if (!Number.isSafeInteger(after[key]) || after[key] <= 0) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, `network.${key}`);
 		if (after.chunkWindowBytes > after.chunkInflightBudgetBytes) throw new CodedError(ErrorCodes.SETTINGS_CHUNK_WINDOW_EXCEEDS_BUDGET);
+	}
+
+	/**
+	 * Why a network value cannot be saved, or undefined when it can. A port or an announced address
+	 * no node can be built from would keep the backend from starting again, a limit below zero would be
+	 * taken for none at all, and an mDNS interval under a second would have the node ask the local
+	 * network without a pause. A number or a flag given as text would pass for one without being checked as one.
+	 */
+	private static refusalOf(key: string, value: unknown, usual: unknown): string | undefined {
+		if (key === 'incomingPort') return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 65535 ? undefined : 'network.incomingPort takes a port, 0 to 65535';
+		if (key === 'announceAddresses') {
+			if (!Array.isArray(value)) return 'network.announceAddresses takes a list of multiaddrs';
+			for (const address of value) {
+				try {
+					multiaddr(address);
+				} catch {
+					return `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`;
+				}
+			}
+			return undefined;
+		}
+		if (Array.isArray(usual)) return Array.isArray(value) && value.every(item => typeof item === 'string') ? undefined : `network.${key} takes a list of texts`;
+		if (isGroup(usual)) return `network.${key} takes a group of settings`;
+		const kind = typeof usual;
+		if (kind === 'boolean' && typeof value !== 'boolean') return `network.${key} takes true or false`;
+		if (kind !== 'number' && typeof value !== 'number') return undefined;
+		if (WHOLE_BYTES.has(key) && !Number.isSafeInteger(value)) return `network.${key} takes a whole number of bytes`;
+		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;
+		return Number.isFinite(value) && (value as number) >= least ? undefined : `network.${key} takes a number from ${least} up`;
+	}
+
+	/** The network values a write changes to one that cannot be saved. A value that was there before is left alone. */
+	private static refusedChanges(before: SettingsData['network'], after: SettingsData['network']): { path: string; reason: string; putBack: () => void }[] {
+		const changesIn = (before: Record<string, unknown>, after: Record<string, unknown>, usual: Record<string, unknown>, group: string): ReturnType<typeof Settings.refusedChanges> =>
+			Object.keys(after).flatMap(name => {
+				if (JSON.stringify(after[name]) === JSON.stringify(before[name])) return [];
+				const [value, usually, key] = [after[name], usual[name], group + name];
+				if (isGroup(value) && isGroup(usually)) return changesIn(isGroup(before[name]) ? before[name] : {}, value, usually, `${key}.`);
+				const reason = Settings.refusalOf(key, value, usually);
+				return reason === undefined ? [] : [{ path: `network.${key}`, reason, putBack: () => void (after[name] = structuredClone(before[name])) }];
+			});
+		return changesIn({ ...before }, after as unknown as Record<string, unknown>, { ...DEFAULT_SETTINGS.network }, '');
 	}
 
 	/**

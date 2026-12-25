@@ -236,6 +236,8 @@ export interface LISHNetworkConfig extends LISHNetworkDefinition {
 
 // Combined network info (config + runtime)
 export interface NetworkInfo extends LISHNetworkConfig {
+	/** Whether the running node is in the network now; one that is enabled need not be. */
+	joined?: boolean;
 	// Runtime (only present if enabled)
 	peerID?: string;
 	addresses?: string[];
@@ -419,8 +421,11 @@ export interface CreateLISHResponse {
 }
 
 export interface ImportLISHResponse {
+	/** The LISH added; the last one of a source that holds several. */
 	lishID: string;
 	directory: string;
+	/** Every LISH an import from a file, a text or an address added. */
+	lishIDs?: string[] | undefined;
 }
 
 export interface DownloadResponse {

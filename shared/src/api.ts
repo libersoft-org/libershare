@@ -452,12 +452,14 @@ class LISHsAPI {
 		this.client = client;
 	}
 
-	list(sortBy?: LISHSortField, sortOrder?: SortOrder): Promise<ILISHListResult> {
-		return this.client.call<ILISHListResult>('lishs.list', { sortBy, sortOrder });
+	/** @param checkDisk also look at the disk and set `diskFault`, which takes longer: of every LISH, or of those whose ID starts with one of the given texts. */
+	list(sortBy?: LISHSortField, sortOrder?: SortOrder, checkDisk?: boolean | readonly string[]): Promise<ILISHListResult> {
+		return this.client.call<ILISHListResult>('lishs.list', { sortBy, sortOrder, checkDisk });
 	}
 
-	get(lishID: string): Promise<ILISHDetail | null> {
-		return this.client.call<ILISHDetail | null>('lishs.get', { lishID });
+	/** @param checkDisk also look at the disk and set `diskFault`. */
+	get(lishID: string, checkDisk?: boolean): Promise<ILISHDetail | null> {
+		return this.client.call<ILISHDetail | null>('lishs.get', { lishID, checkDisk });
 	}
 
 	exportToFile(lishID: string, filePath: string, minifyJSON?: boolean, compress?: boolean, compressionAlgorithm?: CompressionAlgorithm): Promise<SuccessResponse> {
