@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
+import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
 import { forceDisableDownload, getDownloadEnabledLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 
@@ -255,6 +256,40 @@ it('goes on after an error in the directory of the data, also when it was typed 
 	triggerEnableDownload(ID);
 	await until(() => data.listSummaries()[0]!.errorDetail === own);
 });
+
+for (const whole of [false, true]) {
+	it(`waits for the directory of ${whole ? 'whole' : 'half'} data to come back and downloads nothing again`, async () => {
+		const own = join(dir, 'disk', 'data');
+		const away = join(dir, 'away');
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		await mkdir(own, { recursive: true });
+		await writeFile(join(own, 'film.bin'), whole ? content : await readFile(film));
+		data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
+		for (const checksum of stored.files![0]!.checksums.slice(0, whole ? 4 : 2)) data.markChunkDownloaded(ID as never, checksum);
+		const left = whole ? 0 : 2;
+		expect(missing()).toBe(left);
+		await rename(own, away);
+		// The waits between the attempts, 7 s and more, take a fiftieth of their time.
+		const wait = globalThis.setTimeout;
+		const attempts = spyOn(ErrorRecovery.prototype as unknown as { attempt(): Promise<void> }, 'attempt');
+		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+		try {
+			triggerEnableDownload(ID);
+			await until(() => attempts.mock.calls.length >= 2);
+			await Bun.sleep(50);
+			expect(await stat(own).catch(() => undefined)).toBeUndefined();
+			expect(missing()).toBe(left);
+			await rename(away, own);
+			await until(() => data.listSummaries()[0]!.errorCode === undefined);
+			if (!whole) await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+		} finally {
+			sooner.mockRestore();
+			attempts.mockRestore();
+		}
+		expect(missing()).toBe(left);
+	}, 15_000);
+}
 
 it('moves whole data that waited in the temporary directory to their place', async () => {
 	const stored = data.get(ID as never)!;
