@@ -1408,6 +1408,24 @@ for (const ended of [false, true]) {
 	}
 }
 
+for (const seen of [true, false]) {
+	for (const lacking of [false, true]) {
+		it(`resumes ${lacking ? 'a download' : 'whole data'} refused during the verification of another resume${seen ? '' : ' that began after the first look'}, once that is over`, async () => {
+			let asked = 0;
+			const item = lacking ? ARCHIVE : WHOLE;
+			server.answer({
+				'lishs.list': () => ({ ...LIST, items: [item], uploadEnabled: [], downloadEnabled: [item.id], verifying: seen && asked === 0 ? item.id : null }),
+				'transfer.getActiveTransfers': () => (lacking && asked > 0 ? TRANSFERS : []),
+				'transfer.enableDownload': () => ({ success: ++asked > 1 }),
+			});
+			const resumed = await server.run('download', 'resume', item.id);
+			expect(resumed.err).toBe('');
+			expect(resumed.code).toBe(0);
+			expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([{ lishID: item.id }, { lishID: item.id, unlessPaused: true }]);
+		});
+	}
+}
+
 it('looks at no disk for a download that runs, started with --watch or come while everything is followed', async () => {
 	const running = { ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id] };
 	const looks = (): unknown[] => server.sent('lishs.list').flatMap(({ params }) => params['checkDisk'] ?? []);

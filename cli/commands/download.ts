@@ -554,10 +554,12 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				if (reason && !running) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
 				// Until the data are verified, nobody knows whether they are whole. A pause may have come meanwhile, which whole data do not show.
 				const unproven = isChecked(lish.id, sets);
-				if (!strands && !running && !sets.downloadEnabled.has(lish.id) && !sets.moving.has(lish.id) && (overwrite || unproven || isChecked(lish.id, setsOf(list)))) {
+				// A resume refused during a verification that is over by now is asked for again too.
+				const refused = response?.success !== true;
+				if (!strands && !sets.moving.has(lish.id) && (refused || (!running && !sets.downloadEnabled.has(lish.id) && (overwrite || unproven || isChecked(lish.id, setsOf(list)))))) {
 					const again = await askAgain();
 					// Of whole data that were taken over already, the second answer has nothing to add.
-					if (!whole || unproven || response?.success !== true) response = again;
+					if (!whole || unproven || refused) response = again;
 				}
 				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
 				if ((response?.success !== true || (overwrite && !running && !whole)) && strands) throw new Error(`The download of ${lish.id} waits for a network: ${offline ?? OWN_NETWORK}`);
