@@ -202,6 +202,8 @@ function failureReason(code: string, detail?: string): string {
 
 /** Backend events that keep `downloads` and `peerDetails` up to date. */
 const EVENTS = ['lishs:add', 'lishs:remove', 'lishs:verify', 'lishs:move', 'lishs:move:cleanup', 'lishs:move:status', 'lishs:move:progress', 'transfer.download:progress', 'transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:complete', 'transfer.download:error', 'transfer.upload:progress', 'transfer.upload:disabled', 'transfer.upload:enabled', 'transfer.upload:stopped', 'transfer.upload:error', 'transfer.recovery:scheduled', 'transfer.recovery:attempting', 'transfer.recovery:recovered', 'transfer.download:retrying', 'transfer.download:resumed', 'transfer.peers'] as const;
+/** How long the list waits for the confirmation of the events. */
+const SUBSCRIBE_TIMEOUT_MS = 5000;
 /** Changes that arrived after the list was read and before it was stored; `null` when none is being read. */
 let held: (() => void)[] | null = null;
 
@@ -783,8 +785,9 @@ export async function initDownloads(): Promise<void> {
 	}
 	const loadedFor = connection;
 	// Subscribe on every connect (backend has fresh subscribedEvents after reconnect), and before the
-	// list is read: a change made between the two would otherwise never arrive.
-	const subscribed = (await Promise.allSettled(EVENTS.map(event => api.subscribe(event)))).every(result => result.status === 'fulfilled');
+	// list is read: a change made between the two would otherwise never arrive. Without a confirmation
+	// the list still loads, only the transfers in it stay unconfirmed.
+	const subscribed = await api.call<boolean>('events.subscribe', { events: [...EVENTS] }, SUBSCRIBE_TIMEOUT_MS).catch(() => false);
 	// Reload data on every connect
 	downloadsLoading.set(true);
 	let verifying: string | null = null;

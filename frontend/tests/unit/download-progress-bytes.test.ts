@@ -38,9 +38,8 @@ const fakeApi = {
 		get: async (id: string) => details.find(d => d.id === id) ?? null,
 		delete: async () => true,
 	},
-	call: async () => [],
+	call: async (_method: string, _params?: Record<string, any>, _timeoutMs?: number): Promise<any> => [],
 	on: (event: string, handler: EventHandler) => handlers.set(event, handler),
-	subscribe: () => undefined,
 };
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
@@ -75,17 +74,16 @@ test('a LISH that lists only folders shows as complete, a placeholder without a 
 });
 
 /** Run `action` with a server that sends an event only to those who have subscribed to it. */
-async function withServer(overrides: { subscribe?: (event: string) => Promise<boolean>; get?: (id: string) => Promise<any>; call?: () => Promise<any> }, action: (emit: EventHandler, subscribed: Set<string>) => Promise<void>): Promise<void> {
+async function withServer(overrides: { subscribe?: (timeoutMs?: number) => Promise<boolean>; get?: (id: string) => Promise<any>; call?: () => Promise<any> }, action: (emit: EventHandler, subscribed: Set<string>) => Promise<void>): Promise<void> {
 	const original = { ...fakeApi, lishs: { ...fakeApi.lishs } };
 	const subscribed = new Set<string>();
 	Object.assign(fakeApi, {
-		subscribe:
-			overrides.subscribe ??
-			(async (event: string) => {
-				subscribed.add(event);
-				return true;
-			}),
-		call: overrides.call ?? original.call,
+		call: async (method: string, params?: { events: string[] }, timeoutMs?: number) => {
+			if (method !== 'events.subscribe') return overrides.call ? overrides.call() : [];
+			if (overrides.subscribe) return overrides.subscribe(timeoutMs);
+			for (const event of params!.events) subscribed.add(event);
+			return true;
+		},
 	});
 	fakeApi.lishs.get = overrides.get ?? original.lishs.get;
 	try {
@@ -143,13 +141,11 @@ for (const step of ['details', 'transfers'] as const) {
 	});
 }
 
-test('the transfers stay unknown when the server refuses to report their changes', async () => {
+test('the list loads and the transfers stay unknown when the server does not confirm the events', async () => {
 	await withServer(
 		{
-			subscribe: async event => {
-				if (event === 'transfer.download:progress') throw new Error('refused');
-				return true;
-			},
+			// Like the client: a request without a limit would wait for ever.
+			subscribe: timeoutMs => new Promise((_resolve, reject) => timeoutMs && setTimeout(() => reject(new Error('REQUEST_TIMEOUT')), Math.min(timeoutMs, 20))),
 		},
 		async () => {
 			await initDownloads();
