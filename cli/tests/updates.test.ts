@@ -42,16 +42,29 @@ test('a late check and an unanswered subscription release their pending requests
 	}
 });
 
-test('a manual check leaves the limit to the client and still ends when the server says nothing', async () => {
+test('a manual check leaves the limit to the client, and the client gives an unanswered one up completely', async () => {
+	const silent = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: (req, s) => (s.upgrade(req) ? undefined : new Response('Expected WebSocket', { status: 400 })), websocket: { message() {} } });
+	const client = new APIClient('ws://127.0.0.1:' + silent.port);
+	const wait = globalThis.setTimeout;
+	const limits: number[] = [];
 	const printed: string[] = [];
 	const log = spyOn(console, 'log').mockImplementation((...parts) => void printed.push(parts.join(' ')));
 	try {
-		const limits: (number | undefined)[] = [];
-		const api = { call: (_method: string, _params?: object, timeoutMs?: number) => (limits.push(timeoutMs), new Promise<never>(() => {})), on: () => {}, off: () => {} };
-		await printUpdateStatus(api as any, 30);
-		expect(limits).toEqual([undefined]);
+		await client.connect();
+		const call = spyOn(client, 'call');
+		const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms: number) => (limits.push(ms), wait(run, Math.min(ms, 20)))) as any);
+		try {
+			await printUpdateStatus(new API(client));
+		} finally {
+			timer.mockRestore();
+		}
+		expect(call.mock.calls[0]).toEqual(['system.updateCheck', {}, undefined]);
+		expect(limits.filter(ms => ms >= 20000).length).toBe(1);
+		expect(client['pending'].size).toBe(0);
 		expect(printed.at(-1)).toBe('Update information unavailable.');
 	} finally {
+		client.close();
+		await silent.stop(true);
 		log.mockRestore();
 	}
 });

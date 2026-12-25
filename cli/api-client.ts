@@ -4,6 +4,7 @@
  */
 
 import { CodedError, ErrorCodes } from '@shared';
+import { CHECK_TIMEOUT_MS } from '@shared/watch-updates.ts';
 
 interface Request {
 	id: string;
@@ -77,6 +78,9 @@ export function displayURL(url: string): string {
 	return parsed.toString();
 }
 
+/** Limits of the requests that have one of their own. The others may take as long as the work they start. */
+const DEFAULT_TIMEOUTS_MS: ReadonlyMap<string, number> = new Map([['system.updateCheck', CHECK_TIMEOUT_MS]]);
+
 export class APIClient {
 	private readonly url: string;
 	private readonly envToken = process.env['LISH_TOKEN'];
@@ -135,7 +139,7 @@ export class APIClient {
 		return new Error(redactTokens(message, this.url, this.envToken));
 	}
 
-	async call<T = any>(method: string, params?: Record<string, any>, timeoutMs?: number): Promise<T> {
+	async call<T = any>(method: string, params?: Record<string, any>, timeoutMs: number | undefined = DEFAULT_TIMEOUTS_MS.get(method)): Promise<T> {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) throw new Error('Not connected');
 		const id = crypto.randomUUID();
 		const request: Request = { id, method, params };

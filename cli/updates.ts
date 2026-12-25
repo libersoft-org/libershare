@@ -2,7 +2,7 @@ import type { Interface } from 'node:readline';
 import { productGithub, productVersion } from '@shared';
 import type { IRpcClient } from '@shared/api.ts';
 import { productRelease, type UpdateStatus } from '@shared/updates.ts';
-import { CHECK_TIMEOUT_MS, readUpdateStatus, updateTargets, watchUpdates } from '@shared/watch-updates.ts';
+import { readUpdateStatus, updateTargets, watchUpdates } from '@shared/watch-updates.ts';
 
 const current = productRelease ? productVersion : null;
 
@@ -36,20 +36,11 @@ export function startUpdateNotices(api: IRpcClient, rl: Interface): () => void {
 	return () => stop(false);
 }
 
-/**
- * Print the installed versions and the result of a fresh check.
- *
- * The request itself carries no limit, because one given here would replace the limit the user has
- * set for the client. `limitMs` only ends the wait for a server that says nothing at all.
- */
-export async function printUpdateStatus(api: IRpcClient, limitMs: number = CHECK_TIMEOUT_MS): Promise<void> {
+/** Print the installed versions and the result of a fresh check. The client decides how long to wait, so a limit set by the user applies here too. */
+export async function printUpdateStatus(api: IRpcClient): Promise<void> {
 	console.log('CLI version:', productVersion);
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const silent = new Promise<never>((_resolve, reject) => {
-			timer = setTimeout(() => reject(new Error('The server did not answer')), limitMs);
-		});
-		const status = readUpdateStatus(await Promise.race([api.call<UpdateStatus>('system.updateCheck', {}), silent]));
+		const status = readUpdateStatus(await api.call<UpdateStatus>('system.updateCheck', {}));
 		console.log('Server version:', status.serverVersion);
 		if (!status.available || status.state !== 'ok' || !status.latestVersion) {
 			console.log('Update information unavailable.');
@@ -59,7 +50,5 @@ export async function printUpdateStatus(api: IRpcClient, limitMs: number = CHECK
 		for (const text of notices(status)) console.log(text);
 	} catch {
 		console.log('Update information unavailable.');
-	} finally {
-		clearTimeout(timer);
 	}
 }
