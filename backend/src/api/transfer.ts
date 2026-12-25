@@ -471,7 +471,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		getLISH: lishID => {
 			if (!dataServer.get(lishID)) return null;
 			const directory = dataServer.getDataPath(lishID);
-			return { id: lishID, ...(directory ? { directory } : {}) };
+			return { id: lishID, hasData: dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length, ...(directory ? { directory } : {}) };
 		},
 		checkAccess: async (path): Promise<void> => {
 			await access(path, constants.R_OK | constants.W_OK);
