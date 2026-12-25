@@ -301,6 +301,45 @@ it('gives a file back what it had when two creations that write over it are stop
 	expect(await readFile(lishFile, 'utf8')).toBe('mine');
 });
 
+for (const stopped of [true, false]) {
+	for (const failing of ['the last look at the data', 'the writing of the file'] as const) {
+		for (const before of ['mine', undefined]) {
+			it(`${before ? 'gives a file back what it had' : 'leaves no file'} when ${failing} fails${stopped ? ' while the creation is stopped' : ''}`, async () => {
+				const source = await tempDir('lish-failed-');
+				await writeFile(join(source, 'a.bin'), 'data');
+				const lishFile = join(await tempDir('lish-failed-out-'), 'out.lish');
+				if (before) await writeFile(lishFile, before);
+				const client = {};
+				const handler = initLISHsHandlers(
+					dataServer,
+					() => {},
+					() => {},
+					settings
+				);
+				handlers.push(handler);
+				const fail = async (): Promise<never> => {
+					if (stopped) await handler.stopCreate(undefined, client);
+					throw new Error('read or write failed');
+				};
+				const failingCall =
+					failing === 'the last look at the data'
+						? spyOn(SafeDataset.prototype, 'prepare').mockImplementation(fail)
+						: spyOn(Utils, 'writeJSONToFile').mockImplementation(async (_data, path) => {
+								await writeFile(path, '{"id":');
+								await fail();
+							});
+				try {
+					await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client)).rejects.toThrow('read or write failed');
+				} finally {
+					failingCall.mockRestore();
+				}
+				expect(dataServer.list()).toEqual([]);
+				expect(await readFile(lishFile, 'utf8').catch(() => undefined)).toBe(before);
+			});
+		}
+	}
+}
+
 it('stores the whole path of a folder typed as relative', async () => {
 	const source = await mkdtemp(join(process.cwd(), '.lish-relative-'));
 	dirs.push(source);

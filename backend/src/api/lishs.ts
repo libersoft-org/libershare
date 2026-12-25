@@ -390,18 +390,20 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await lishFiles.runExclusive(async () => {
 				const info = await stat(lishFilePath).catch(() => undefined);
 				const before = info?.isFile() ? await readFile(lishFilePath) : undefined;
-				await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm, refuseStopped);
-				// A device has nothing to take back.
-				const written = !info || before ? await fileVersion(lishFilePath) : undefined;
+				let began = false;
+				let written: string | undefined;
 				try {
+					await exportLISHToFile(lish, lishFilePath, minifyJSON, compress, compressionAlgorithm, () => {
+						refuseStopped();
+						began = true;
+					});
+					written = await fileVersion(lishFilePath);
 					refuseStopped();
 					await store();
 				} catch (error) {
-					// Without the LISH the file describes something nobody keeps. One written over gets back what it had.
-					if (error instanceof CodedError && error.code === ErrorCodes.LISH_CREATE_CANCELLED && written !== undefined && (await fileVersion(lishFilePath)) === written) {
-						if (before) await writeFile(lishFilePath, before);
-						else await rm(lishFilePath, { force: true });
-					}
+					// Without the LISH the file describes something nobody keeps. One written over gets back what it had; a device has nothing to take back.
+					const ours = began && (!info || before) && !dataServer.get(lish.id) && (written === undefined || (await fileVersion(lishFilePath)) === written);
+					if (ours) await (before ? writeFile(lishFilePath, before) : rm(lishFilePath, { force: true })).catch(failure => console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;
 				}
 			});
