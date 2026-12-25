@@ -481,8 +481,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// The last moment a stop is still told as one: from here on the LISH is stored and shared.
 		if (opts.signal?.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
-		opts.onStored?.();
 		moveRecoveryTokens.delete(lish.id);
+		opts.onStored?.();
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);
 		dataServer.setDownloadEnabled(lish.id, false);
