@@ -1,10 +1,22 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { join } from 'path';
-import { APIClient, withToken, redactTokens, displayURL } from './api-client';
-import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
+import { APIClient, failureText, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
+import { refuseUnknown, valueOf } from './arguments';
+import { resolvePath } from './path-utils';
+import { API, DEFAULT_API_URL, ErrorCodes, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
+const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
+/** What a shell reports for a program ended by Ctrl+C. */
+const INTERRUPTED_EXIT_CODE = 130;
+
+/**
+ * An argument without the one pair of quotes that wraps all of it: a path copied from a file
+ * manager or dropped into a terminal arrives that way. Quotes anywhere else belong to the name.
+ */
+function unquoted(argument: string): string {
+	return /^"[^"]*"$|^'[^']*'$/.test(argument) ? argument.slice(1, -1) : argument;
+}
 
 /** One line saying why a LISH is not verified. */
 function unverifiedReason(unverified: UnverifiedLISH & { code: UnverifiedLISHCode }): string {
@@ -34,7 +46,7 @@ Commands:
 
   datasets.list                     List all datasets
   datasets.get <id>                 Get dataset details
-  datasets.import <path>            Import file/directory as dataset
+  datasets.import <path>            Import file/directory as dataset and share it
 
   fs.info                           Show filesystem info
   fs.list [path]                    List directory contents
@@ -46,16 +58,27 @@ Commands:
                                    Download from .lish file; the flag says you agree to
                                    download a LISH that is unsigned or fails a signature check
   help                              Show this help
-  quit                              Exit
+  quit                              Exit once the running commands have ended
+
+An argument is all the text after the command, spaces included. One pair of quotes around
+the whole of it is dropped.
 `;
 
+const OPTIONS: ReadonlySet<string> = new Set(['--url', '-u', '--timeout-ms', '--help', '-h']);
 const args = process.argv.slice(2);
 let serverURL = DEFAULT_API_URL;
+let requestTimeoutMs: number | undefined;
 
 for (let i = 0; i < args.length; i++) {
-	if ((args[i] === '--url' || args[i] === '-u') && i + 1 < args.length) {
-		serverURL = args[i + 1]!;
-		i++;
+	if (args[i] === '--url' || args[i] === '-u') {
+		serverURL = valueOf(args, i++, OPTIONS);
+	} else if (args[i] === '--timeout-ms') {
+		try {
+			requestTimeoutMs = parseTimeoutMs(args[++i]);
+		} catch (error: any) {
+			console.error(error.message);
+			process.exit(1);
+		}
 	} else if (args[i] === '--help' || args[i] === '-h') {
 		console.log(`
 CLI - Connect to a running server
@@ -63,22 +86,15 @@ CLI - Connect to a running server
 Usage: bun cli.ts [options]
 
 Options:
-  -u, --url <url>   Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
-  -h, --help        Show this help message
+  -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
+      --timeout-ms <ms>  Give up on a command the server has not answered for this long
+                         (default: ${REQUEST_TIMEOUT_MS}; for datasets.import ${CREATE_TIMEOUT_MS} since its last
+                         progress). The server is asked to stop an import and nothing else, so
+                         check what it did before repeating another command.
+  -h, --help             Show this help message
 ${HELP}`);
 		process.exit(0);
-	}
-}
-
-function expandHome(p: string): string {
-	if (p.startsWith('~')) return p.replace('~', process.env['HOME'] || '/');
-	return p;
-}
-
-function resolvePath(x: string): string {
-	x = expandHome(x);
-	if (!x.startsWith('/')) x = join(process.cwd(), x);
-	return x;
+	} else refuseUnknown(args[i]!);
 }
 
 /** One line about a network write: done, saved but not applied, or nothing saved. */
@@ -103,11 +119,12 @@ async function main(): Promise<void> {
 		process.exit(1);
 	}
 	console.log(`Connecting to ${displayURL(serverURL)}...`);
-	const client = new APIClient(connectURL);
+	const client = new APIClient(connectURL, { requestTimeoutMs });
 	try {
 		await client.connect();
 	} catch (error: any) {
 		console.error(`Failed to connect: ${redactTokens(String(error?.message ?? error), connectURL, process.env['LISH_TOKEN'])}`);
+		console.error(CONNECT_HINT);
 		process.exit(1);
 	}
 	console.log('Connected!\n');
@@ -123,19 +140,84 @@ async function main(): Promise<void> {
 		return enabled[0]!.networkID;
 	}
 
+	/** Imports that have not ended yet. Commands overlap, so the progress subscription is shared between them. */
+	let importsRunning = 0;
+	let progressSubscribed: Promise<unknown> | undefined;
+	/** Ends when the import typed last has ended: they run in the order they were typed. */
+	let importTail: Promise<unknown> = Promise.resolve();
+	let leaving = false;
+	/** Whether an import ended without a word of the server while the console was being left. */
+	let endUnknown = false;
+
+	/**
+	 * Create a LISH from a path and have the server keep and share it; without that the server
+	 * hashes the data and keeps nothing. Progress is asked for only so that the limit of the request
+	 * counts from the server's last sign of life, as it does in makelish; none of it is shown.
+	 */
+	async function importDataset(dataPath: string): Promise<string> {
+		await (progressSubscribed ??= api.subscribe(CREATE_PROGRESS_EVENT).catch(error => {
+			// The next import in line asks again.
+			progressSubscribed = undefined;
+			throw error;
+		}));
+		if (leaving) throw new Error('Not imported: the console is being left');
+		return (await api.lishs.create(dataPath, undefined, true)).lishID;
+	}
+
+	/**
+	 * The path to import as the server is to read it. Windows completes a path that starts with a
+	 * separator with the drive of this machine; a server that has another disk gets it as typed.
+	 */
+	async function serverPath(typed: string): Promise<string> {
+		const resolved = resolvePath(typed);
+		if (resolved === typed || !/^[\\/]/.test(typed)) return resolved;
+		const info = await api.fs.info().catch(() => undefined);
+		return info?.localFilesystem === false ? typed : resolved;
+	}
+
+	/**
+	 * Leave at once. An import still running would be finished and shared for somebody who has just
+	 * left it, so the server is asked to stop it. A stop can come too late: the server confirms it
+	 * all the same, and only the end of the import, which is printed, tells what became of the data.
+	 */
+	async function leaveNow(): Promise<void> {
+		const exit = (): void => {
+			if (importsRunning > 0 || endUnknown) console.error('The server did not confirm the stop and may still import and share the data.');
+			process.exit(INTERRUPTED_EXIT_CODE);
+		};
+		if (leaving || importsRunning === 0) exit();
+		leaving = true;
+		setTimeout(exit, Math.min(STOP_TIMEOUT_MS, requestTimeoutMs ?? STOP_TIMEOUT_MS));
+		client.stopCreation().catch(exit);
+		await importTail;
+		exit();
+	}
+	process.on('SIGINT', () => void leaveNow());
+
 	const rl = readline.createInterface({
 		input: process.stdin,
 		output: process.stdout,
 		terminal: true,
 	});
 
+	// While it reads the terminal, readline takes the key itself and no signal is raised; without
+	// this it would close the input and wait for every import still in line.
+	rl.on('SIGINT', () => void leaveNow());
+
 	console.log('Type "help" for commands\n');
 
-	rl.on('line', async (line: string) => {
-		const parts = line.trim().split(/\s+/);
+	/** Commands that have not ended yet. Whoever ends the session waits for them, so that commands from a pipe get their answers. */
+	const running = new Set<Promise<void>>();
+	let saidQuit = false;
+
+	async function run(line: string): Promise<void> {
+		const text = line.trim();
+		const parts = text.split(/\s+/);
 		const command = parts[0];
-		const arg = parts.slice(1).join(' ');
 		if (!command) return;
+		// The text after the command, not its words joined back: a path may hold several spaces in a row.
+		const typed = text.slice(command.length).trimStart();
+		const arg = unquoted(typed);
 		try {
 			switch (command) {
 				// ============ Networks ============
@@ -343,10 +425,24 @@ async function main(): Promise<void> {
 						console.log('Usage: datasets.import <path>');
 						break;
 					}
-					const resolvedArg = resolvePath(arg);
-					console.log(`Importing: ${resolvedArg}`);
-					const result = await api.lishs.create(resolvedArg);
-					console.log(`✓ Import complete. LISH ID: ${result.lishID}`);
+					importsRunning++;
+					// Its end is told within its turn, so that whoever waits for the turn has it on the screen.
+					importTail = importTail.then(async () => {
+						try {
+							const path = await serverPath(arg);
+							console.log(`Importing: ${path}`);
+							console.log(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
+						} catch (error) {
+							console.log(`✗ Error: ${failureText(error)}`);
+							endUnknown ||= leaving && (client.connectionLost || (error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT);
+						}
+						if (--importsRunning === 0) {
+							progressSubscribed = undefined;
+							// Not awaited: the import has ended either way, and a silent server would hold the command for one more limit.
+							void api.unsubscribe(CREATE_PROGRESS_EVENT).catch(() => {});
+						}
+					});
+					await importTail;
 					break;
 				}
 
@@ -409,7 +505,7 @@ async function main(): Promise<void> {
 				// ============ Top-level ============
 				case 'download': {
 					const acceptUnverified = parts[1] === ACCEPT_UNVERIFIED;
-					const lishPath = acceptUnverified ? parts.slice(2).join(' ') : arg;
+					const lishPath = acceptUnverified ? unquoted(typed.slice(ACCEPT_UNVERIFIED.length).trimStart()) : arg;
 					if (!lishPath) {
 						console.log(`Usage: download [${ACCEPT_UNVERIFIED}] <lishPath>`);
 						break;
@@ -439,10 +535,8 @@ async function main(): Promise<void> {
 				case 'quit':
 				case 'exit':
 				case 'q': {
-					console.log('Bye!');
-					client.close();
+					saidQuit = true;
 					rl.close();
-					process.exit(0);
 					break;
 				}
 
@@ -450,11 +544,24 @@ async function main(): Promise<void> {
 					console.log(`Unknown command: ${command}. Type "help" for commands.`);
 			}
 		} catch (error: any) {
-			console.log(`✗ Error: ${error.message}`);
+			console.log(`✗ Error: ${failureText(error)}`);
 		}
+	}
+
+	rl.on('line', (line: string) => {
+		const command = run(line);
+		running.add(command);
+		void command.finally(() => running.delete(command));
 	});
 
-	rl.on('close', () => {
+	rl.on('close', async () => {
+		// Every command has a limit, so this wait ends. A quick answer needs no notice.
+		const notice = setTimeout(() => console.error(`Waiting for ${running.size} running command${running.size === 1 ? '' : 's'}; press Ctrl+C to ${importsRunning > 0 ? 'stop the import and ' : ''}leave now.`), 1_000);
+		await Promise.allSettled([...running]);
+		clearTimeout(notice);
+		// Interrupted meanwhile: leaveNow() ends the program, with the exit code of an interrupt.
+		if (leaving) return;
+		if (saidQuit) console.log('Bye!');
 		client.close();
 		process.exit(0);
 	});

@@ -32,7 +32,7 @@ afterAll(() => {
 
 async function runMakelish(extra: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 	requests.length = 0;
-	const proc = Bun.spawn([process.execPath, MAKELISH, '--url', `ws://127.0.0.1:${server.port}`, '--input', input, ...extra], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+	const proc = Bun.spawn([process.execPath, MAKELISH, '--url', `ws://127.0.0.1:${server.port}`, '--input', input, '--add-to-sharing', ...extra], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 	const timer = setTimeout(() => proc.kill(), 15_000);
 	const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
 	clearTimeout(timer);
