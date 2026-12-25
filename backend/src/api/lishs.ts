@@ -355,12 +355,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// 2. Export to .lish(.gz) file if requested
 		let resultLISHFile: string | undefined;
 		// 3. Save to data-server if requested (required for both sharing and downloading)
+		let kept = false;
 		const store = async (): Promise<void> => {
 			if (!addToSharing && !addToDownloading) return;
 			// Stored whole: a path typed as relative would name another place once the backend starts elsewhere.
 			lish.directory = resolve(dataPathStat.isFile() ? dirname(dataPath) : dataPath);
 			const stored = lish;
-			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: stored.directory! }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal }));
+			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: stored.directory! }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal, onStored: () => (kept = true) }));
 		};
 		if (p.lishFile) {
 			let lishFilePath = Utils.expandHome(p.lishFile);
@@ -401,8 +402,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					refuseStopped();
 					await store();
 				} catch (error) {
-					// Without the LISH the file describes something nobody keeps. One written over gets back what it had; a device has nothing to take back.
-					const ours = began && (!info || before) && !dataServer.get(lish.id) && (written === undefined || (await fileVersion(lishFilePath)) === written);
+					// Without its LISH the creation leaves no file, also when another client has added the LISH from it meanwhile. One written over gets back what it had; a device has nothing to take back.
+					const ours = began && (!info || before) && !kept && (written === undefined || (await fileVersion(lishFilePath)) === written);
 					if (ours) await (before ? writeFile(lishFilePath, before) : rm(lishFilePath, { force: true })).catch(failure => console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;
 				}
@@ -464,7 +465,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * broadcasts, applies sharing/downloading flags, and starts verification.
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; signal?: AbortSignal }): Promise<void> {
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; signal?: AbortSignal; onStored?: () => void }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
@@ -476,6 +477,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// The last moment a stop is still told as one: from here on the LISH is stored and shared.
 		if (opts.signal?.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
+		opts.onStored?.();
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
 		dataServer.setUploadEnabled(lish.id, false);

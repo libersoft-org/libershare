@@ -340,6 +340,55 @@ for (const stopped of [true, false]) {
 	}
 }
 
+for (const addToSharing of [true, false]) {
+	for (const before of ['mine', undefined]) {
+		it(`${before ? 'gives a file back what it had' : 'leaves no file'} when another client adds the LISH from it before the creation${addToSharing ? '' : ' for the file alone'} is stopped`, async () => {
+			const source = await tempDir('lish-taken-');
+			await writeFile(join(source, 'a.bin'), 'data');
+			const lishFile = join(await tempDir('lish-taken-out-'), 'out.lish');
+			if (before) await writeFile(lishFile, before);
+			const client = {};
+			const handler = initLISHsHandlers(
+				dataServer,
+				() => {},
+				() => {},
+				settings
+			);
+			handlers.push(handler);
+			const write = Utils.writeJSONToFile.bind(Utils);
+			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementation(async (...args) => {
+				await write(...args);
+				dataServer.add({ ...JSON.parse(await readFile(lishFile, 'utf8')), directory: source });
+				await handler.stopCreate(undefined, client);
+			});
+			try {
+				await expect(handler.create({ dataPath: source, addToSharing, chunkSize: 1024, lishFile }, client)).rejects.toMatchObject({ code: ErrorCodes.LISH_CREATE_CANCELLED });
+			} finally {
+				writing.mockRestore();
+			}
+			expect(await readFile(lishFile, 'utf8').catch(() => undefined)).toBe(before);
+			expect(dataServer.list()).toHaveLength(1);
+		});
+	}
+}
+
+it('keeps the file of a LISH that is stored already when a later step fails', async () => {
+	const source = await tempDir('lish-kept-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const lishFile = join(await tempDir('lish-kept-out-'), 'out.lish');
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		event => {
+			if (event === 'lishs:add') throw new Error('report failed');
+		},
+		settings
+	);
+	handlers.push(handler);
+	await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, {})).rejects.toThrow('report failed');
+	expect(JSON.parse(await readFile(lishFile, 'utf8')).id).toBe(dataServer.list()[0]!.id);
+});
+
 it('stores the whole path of a folder typed as relative', async () => {
 	const source = await mkdtemp(join(process.cwd(), '.lish-relative-'));
 	dirs.push(source);
