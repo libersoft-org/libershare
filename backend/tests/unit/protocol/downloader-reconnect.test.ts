@@ -15,6 +15,8 @@ import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv } from
 class DialingNetwork extends MockNetwork {
 	dials: Array<{ kind: 'addrs' | 'id'; target: string }> = [];
 	failDials = false;
+	/** The one peer no dial gets to. */
+	unreachable: string | undefined;
 	/** When set, every dial waits for it — a dial still in flight while the test changes the download. */
 	gate: Promise<void> | undefined;
 	aborted = 0;
@@ -34,7 +36,7 @@ class DialingNetwork extends MockNetwork {
 	override async dialProtocolByPeerId(peerID: string): Promise<never> {
 		this.dials.push({ kind: 'id', target: peerID });
 		await this.gate;
-		if (this.failDials) throw new Error('dial failed');
+		if (this.failDials || peerID === this.unreachable) throw new Error('dial failed');
 		return { stream: this.stream(), connectionType: 'DIRECT' } as never;
 	}
 }
@@ -257,6 +259,35 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 				await settle(50);
 				// Whoever was put off meanwhile gets the place.
 				expect(['peer-a', 'peer-b'].filter(peerID => peerManager(dl!).has(peerID)).length).toBe(1);
+			});
+		}
+
+		for (const paused of [false, true]) {
+			it(`dials a peer found while the only place was held once that dial fails${paused ? ', also after a pause' : ''}`, async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				let open!: () => void;
+				s.net.gate = new Promise(resolve => (open = resolve));
+				s.net.unreachable = 'peer-a';
+				s.net.getTopicPeers = (): string[] => ['peer-b'];
+				(dl as any).requestPeerManifest = async (): Promise<unknown> => makeLISH();
+				(dl as any).transitionTo('downloading', 'test', true);
+				joined(dl, 'peer-a');
+				dl.disable();
+				await dl.enable();
+				await settle(10);
+				dl.triggerPeerDiscovery();
+				await settle(20);
+				expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-a' }]);
+				if (paused) {
+					dl.disable();
+					await dl.enable();
+				}
+				s.net.gate = undefined;
+				open();
+				await settle(80);
+				expect(peerManager(dl).has('peer-b')).toBe(true);
 			});
 		}
 

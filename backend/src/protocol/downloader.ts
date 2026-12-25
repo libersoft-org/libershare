@@ -153,6 +153,9 @@ export class Downloader {
 	private readonly turnedAway = new Set<NodeID>();
 	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends, also when a pause comes meanwhile. */
 	private readonly offered = new Set<NodeID>();
+	/** Peers found by a discovery round were passed over, because dials under way held every place. Another round looks at them once a place is free. */
+	private probeOwed = false;
+	private probesRunning = 0;
 	/** Counts pauses, so work begun before one can tell it was interrupted even after a resume. */
 	private pauses = 0;
 	/** The last run threw. Read by a resume that waits for the run to end: a failed download is not started again. */
@@ -990,7 +993,14 @@ export class Downloader {
 	}
 
 	private probeTopicPeers(): Promise<void> {
-		return this.trackManifestDiscovery(() => this.probeTopicPeersInternal());
+		this.probeOwed = false;
+		this.probesRunning++;
+		return this.trackManifestDiscovery(() =>
+			this.probeTopicPeersInternal().finally(() => {
+				this.probesRunning--;
+				this.offerFreePlaces();
+			})
+		);
 	}
 
 	private async probeTopicPeersInternal(): Promise<void> {
@@ -1026,6 +1036,7 @@ export class Downloader {
 			}
 			if (this.offered.size >= this.peerManager.freePlaces()) {
 				trace(`[DL] probe skip: the dials under way hold the free places`);
+				this.probeOwed = true;
 				break;
 			}
 			this.offered.add(peerID);
@@ -1194,6 +1205,8 @@ export class Downloader {
 					this.offerFreePlaces();
 				});
 		}
+		// One round at a time: the one that runs goes on to its next peer by itself.
+		if (this.probeOwed && this.probesRunning === 0 && this.offered.size < this.peerManager.freePlaces()) this.probeTopicPeers().catch(e => trace(`[DL] owed probe error: ${e?.message ?? e}`));
 	}
 
 	private reconnectPeer(peerID: NodeID): Promise<void> {
