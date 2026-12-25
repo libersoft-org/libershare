@@ -1,15 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { ErrorCodes, isDerivedLISHID, validateLISHStructure, type ILISH } from '@shared';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
+import { Utils } from '../../../src/utils.ts';
 import { VERIFIED } from '../helpers/signing.ts';
 import { signManifestAs } from '../../../src/lish/manifest-signature.ts';
 
@@ -60,6 +64,371 @@ function create(dataPath: string, sign: boolean) {
 	handlers.push(handler);
 	return handler.create({ dataPath, addToSharing: true, chunkSize: 1024, sign } as never, undefined as never);
 }
+
+for (const when of ['once the data is hashed', 'once its file is written'] as const) {
+	it(`stores nothing when it is stopped ${when}`, async () => {
+		const source = await tempDir('lish-stopped-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-out-'), 'out.lish');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			(_client, _event, data) => {
+				// What is held back of the progress is reported right after the hashing has ended.
+				if (when === 'once the data is hashed' && [data].flat().some((one: { type: string }) => one.type === 'file')) void handler.stopCreate(undefined, client);
+			},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const write = Utils.writeJSONToFile.bind(Utils);
+		const writing = spyOn(Utils, 'writeJSONToFile').mockImplementation(async (...args) => {
+			await write(...args);
+			void handler.stopCreate(undefined, client);
+		});
+		try {
+			const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+				() => 'created',
+				error => error.code
+			);
+			expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+			expect(writing).toHaveBeenCalledTimes(when === 'once the data is hashed' ? 0 : 1);
+		} finally {
+			writing.mockRestore();
+		}
+		expect(dataServer.list()).toEqual([]);
+		expect(existsSync(lishFile)).toBe(false);
+	});
+}
+
+for (const replaced of [false, true]) {
+	it(`stores nothing when it is stopped during the last look at the data${replaced ? ', and leaves the file another program wrote' : ''}`, async () => {
+		const source = await tempDir('lish-stopped-late-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-late-out-'), 'out.lish');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const prepare = SafeDataset.prototype.prepare;
+		const looking = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+			await prepare.apply(this, args);
+			if (replaced) await writeFile(lishFile, '{"name":"other"}');
+			await handler.stopCreate(undefined, client);
+		});
+		try {
+			const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+				() => 'created',
+				error => error.code
+			);
+			expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		} finally {
+			looking.mockRestore();
+		}
+		expect(dataServer.list()).toEqual([]);
+		expect(existsSync(lishFile)).toBe(replaced);
+		if (replaced) expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
+	});
+}
+
+it('leaves the file to another creation that waited to write it', async () => {
+	const source = await tempDir('lish-stopped-race-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const lishFile = join(await tempDir('lish-stopped-race-out-'), 'out.lish');
+	const client = {};
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	let other: Promise<unknown> | undefined;
+	const write = Utils.writeJSONToFile.bind(Utils);
+	const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+		await write(...args);
+		other = handler.create({ dataPath: source, chunkSize: 1024, lishFile, name: 'other' }, {});
+		await Promise.race([other, Bun.sleep(300)]);
+	});
+	const prepare = SafeDataset.prototype.prepare;
+	const looking = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+		await prepare.apply(this, args);
+		await handler.stopCreate(undefined, client);
+	});
+	try {
+		const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+			() => 'created',
+			error => error.code
+		);
+		expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		await other;
+	} finally {
+		looking.mockRestore();
+		writing.mockRestore();
+	}
+	expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
+});
+
+for (const when of ['while the folder of its file is made', 'while its file is written'] as const) {
+	it(`keeps nothing of a creation for its file alone that is stopped ${when}`, async () => {
+		const source = await tempDir('lish-stopped-file-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-file-out-'), 'out.lish');
+		const before = when === 'while the folder of its file is made';
+		if (before) await writeFile(lishFile, 'mine');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const makeDirectory = fsPromises.mkdir;
+		const write = Utils.writeJSONToFile.bind(Utils);
+		const stopping = before
+			? spyOn(fsPromises, 'mkdir').mockImplementationOnce((async (...args: Parameters<typeof makeDirectory>) => {
+					const made = await makeDirectory(...args);
+					await handler.stopCreate(undefined, client);
+					return made;
+				}) as never)
+			: spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+					await write(...args);
+					await handler.stopCreate(undefined, client);
+				});
+		try {
+			const outcome = await handler.create({ dataPath: source, chunkSize: 1024, lishFile }, client).then(
+				() => 'created',
+				error => error.code
+			);
+			expect(stopping).toHaveBeenCalled();
+			expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		} finally {
+			stopping.mockRestore();
+		}
+		if (before) expect(await readFile(lishFile, 'utf8')).toBe('mine');
+		else expect(existsSync(lishFile)).toBe(false);
+	});
+}
+
+for (const when of ['while its file is written', 'during the last look at the data'] as const) {
+	it(`gives a file written over what it had when it is stopped ${when}`, async () => {
+		const source = await tempDir('lish-stopped-over-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-over-out-'), 'out.lish');
+		await writeFile(lishFile, 'mine');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const write = Utils.writeJSONToFile.bind(Utils);
+		const prepare = SafeDataset.prototype.prepare;
+		const stopping =
+			when === 'while its file is written'
+				? spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+						await write(...args);
+						await handler.stopCreate(undefined, client);
+					})
+				: spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+						await prepare.apply(this, args);
+						expect(await readFile(lishFile, 'utf8')).not.toBe('mine');
+						await handler.stopCreate(undefined, client);
+					});
+		try {
+			const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+				() => 'created',
+				error => error.code
+			);
+			expect(stopping).toHaveBeenCalled();
+			expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		} finally {
+			stopping.mockRestore();
+		}
+		expect(dataServer.list()).toEqual([]);
+		expect(await readFile(lishFile, 'utf8')).toBe('mine');
+	});
+}
+
+it('gives a file back what it had when two creations that write over it are stopped', async () => {
+	const lishFile = join(await tempDir('lish-stopped-both-out-'), 'out.lish');
+	await writeFile(lishFile, 'mine');
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const prepare = SafeDataset.prototype.prepare;
+	let release!: () => void;
+	const held = new Promise<void>(resolve => (release = resolve));
+	const holding = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+		await prepare.apply(this, args);
+		await held;
+	});
+	try {
+		const clients = [{}, {}];
+		const outcomes: Promise<string>[] = [];
+		for (const client of clients) {
+			const source = await tempDir('lish-stopped-both-');
+			await writeFile(join(source, 'a.bin'), `data ${outcomes.length}`);
+			const before = await readFile(lishFile, 'utf8');
+			outcomes.push(
+				handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+					() => 'created',
+					error => error.code
+				)
+			);
+			// The second one has to wait here for the end of the first.
+			for (const deadline = Date.now() + 500; (await readFile(lishFile, 'utf8')) === before && Date.now() < deadline;) await Bun.sleep(10);
+		}
+		expect(await readFile(lishFile, 'utf8')).not.toBe('mine');
+		for (const client of clients) await handler.stopCreate(undefined, client);
+		release();
+		expect(await Promise.all(outcomes)).toEqual([ErrorCodes.LISH_CREATE_CANCELLED, ErrorCodes.LISH_CREATE_CANCELLED]);
+	} finally {
+		release();
+		holding.mockRestore();
+	}
+	expect(await readFile(lishFile, 'utf8')).toBe('mine');
+});
+
+for (const stopped of [true, false]) {
+	for (const failing of ['the last look at the data', 'the writing of the file'] as const) {
+		for (const before of ['mine', undefined]) {
+			it(`${before ? 'gives a file back what it had' : 'leaves no file'} when ${failing} fails${stopped ? ' while the creation is stopped' : ''}`, async () => {
+				const source = await tempDir('lish-failed-');
+				await writeFile(join(source, 'a.bin'), 'data');
+				const lishFile = join(await tempDir('lish-failed-out-'), 'out.lish');
+				if (before) await writeFile(lishFile, before);
+				const client = {};
+				const handler = initLISHsHandlers(
+					dataServer,
+					() => {},
+					() => {},
+					settings
+				);
+				handlers.push(handler);
+				const fail = async (): Promise<never> => {
+					if (stopped) await handler.stopCreate(undefined, client);
+					throw new Error('read or write failed');
+				};
+				const failingCall =
+					failing === 'the last look at the data'
+						? spyOn(SafeDataset.prototype, 'prepare').mockImplementation(fail)
+						: spyOn(Utils, 'writeJSONToFile').mockImplementation(async (_data, path) => {
+								await writeFile(path, '{"id":');
+								await fail();
+							});
+				try {
+					await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client)).rejects.toThrow('read or write failed');
+				} finally {
+					failingCall.mockRestore();
+				}
+				expect(dataServer.list()).toEqual([]);
+				expect(await readFile(lishFile, 'utf8').catch(() => undefined)).toBe(before);
+			});
+		}
+	}
+}
+
+for (const addToSharing of [true, false]) {
+	for (const before of ['mine', undefined]) {
+		it(`${before ? 'gives a file back what it had' : 'leaves no file'} when another client adds the LISH from it before the creation${addToSharing ? '' : ' for the file alone'} is stopped`, async () => {
+			const source = await tempDir('lish-taken-');
+			await writeFile(join(source, 'a.bin'), 'data');
+			const lishFile = join(await tempDir('lish-taken-out-'), 'out.lish');
+			if (before) await writeFile(lishFile, before);
+			const client = {};
+			const handler = initLISHsHandlers(
+				dataServer,
+				() => {},
+				() => {},
+				settings
+			);
+			handlers.push(handler);
+			const write = Utils.writeJSONToFile.bind(Utils);
+			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementation(async (...args) => {
+				await write(...args);
+				dataServer.add({ ...JSON.parse(await readFile(lishFile, 'utf8')), directory: source });
+				await handler.stopCreate(undefined, client);
+			});
+			try {
+				await expect(handler.create({ dataPath: source, addToSharing, chunkSize: 1024, lishFile }, client)).rejects.toMatchObject({ code: ErrorCodes.LISH_CREATE_CANCELLED });
+			} finally {
+				writing.mockRestore();
+			}
+			expect(await readFile(lishFile, 'utf8').catch(() => undefined)).toBe(before);
+			expect(dataServer.list()).toHaveLength(1);
+		});
+	}
+}
+
+it('keeps the file of a LISH that is stored already when a later step fails', async () => {
+	const source = await tempDir('lish-kept-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const lishFile = join(await tempDir('lish-kept-out-'), 'out.lish');
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		event => {
+			if (event === 'lishs:add') throw new Error('report failed');
+		},
+		settings
+	);
+	handlers.push(handler);
+	await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, {})).rejects.toThrow('report failed');
+	expect(JSON.parse(await readFile(lishFile, 'utf8')).id).toBe(dataServer.list()[0]!.id);
+});
+
+it('stores the whole path of a folder typed as relative', async () => {
+	const source = await mkdtemp(join(process.cwd(), '.lish-relative-'));
+	dirs.push(source);
+	await writeFile(join(source, 'a.bin'), 'data');
+	const { lishID } = await create(relative(process.cwd(), source), false);
+	expect(dataServer.get(lishID as never)?.directory).toBe(source);
+});
+
+it('writes no file when it is stopped while it waits for another one to be written', async () => {
+	const source = await tempDir('lish-stopped-wait-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const out = await tempDir('lish-stopped-wait-out-');
+	const client = {};
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const write = Utils.writeJSONToFile.bind(Utils);
+	let stopped: Promise<string> | undefined;
+	const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+		stopped = handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, 'stopped.lish') }, client).then(
+			() => 'created',
+			error => error.code
+		);
+		await Bun.sleep(300);
+		await handler.stopCreate(undefined, client);
+		await write(...args);
+	});
+	try {
+		await handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, 'first.lish') }, {});
+		expect(await stopped).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+	} finally {
+		writing.mockRestore();
+	}
+	expect(existsSync(join(out, 'first.lish'))).toBe(true);
+	expect(existsSync(join(out, 'stopped.lish'))).toBe(false);
+});
 
 for (const sign of [false, true]) {
 	describe(`create ${sign ? 'signed' : 'unsigned'}`, () => {
