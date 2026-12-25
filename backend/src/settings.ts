@@ -230,6 +230,9 @@ function storagePath(envName: string, defaultRelative: string, fallback: string)
 	return `${root.replace(/[\\/]+$/, '')}/${defaultRelative}/`;
 }
 
+/** The network values that count bytes; half a byte is none. */
+const WHOLE_BYTES: ReadonlySet<string> = new Set(['maxChunkSize', 'maxMessageSize', 'chunkWindowBytes', 'chunkInflightBudgetBytes']);
+
 /** Whether a value of the settings is a group of others, not a list or a single value. */
 function isGroup(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -510,6 +513,7 @@ export class Settings {
 		const kind = typeof usual;
 		if (kind === 'boolean' && typeof value !== 'boolean') return `network.${key} takes true or false`;
 		if (kind !== 'number' && typeof value !== 'number') return undefined;
+		if (WHOLE_BYTES.has(key) && !Number.isSafeInteger(value)) return `network.${key} takes a whole number of bytes`;
 		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;
 		return Number.isFinite(value) && (value as number) >= least ? undefined : `network.${key} takes a number from ${least} up`;
 	}
