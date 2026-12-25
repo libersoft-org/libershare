@@ -11,7 +11,7 @@
 	import { cursorVisible } from '../scripts/input/mouse.ts';
 	import { cursorSize, cursorSizes, footerVisible, loadSettings } from '../scripts/settings.ts';
 	import { connected, apiURL, backendConnectionStatus, setBackendToken } from '../scripts/ws-client.ts';
-	import { initDownloads, transfersLoaded } from '../scripts/downloads.ts';
+	import { forgetTransfers, initDownloads } from '../scripts/downloads.ts';
 	import { initSystemStats } from '../scripts/systemStats.ts';
 	import { initNetworkState } from '../scripts/networkState.ts';
 	import { initRelayStats } from '../scripts/relayStats.ts';
@@ -106,7 +106,7 @@
 		// Call onConnected when backend connects
 		const stopUpdates = startUpdates();
 		const unsubscribe = connected.subscribe(isConnected => {
-			transfersLoaded.set(false);
+			forgetTransfers();
 			if (isConnected) onConnected();
 		});
 		return () => {

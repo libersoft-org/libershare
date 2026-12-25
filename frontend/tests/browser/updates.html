@@ -270,13 +270,14 @@
 				keyboard.stop();
 				field.remove();
 				modal = mount(UpdateDialog, { target });
-				const { downloads, initDownloads, transfersLoaded } = await import('/src/scripts/downloads.ts');
+				const { downloads, forgetTransfers, initDownloads, transfersLoaded } = await import('/src/scripts/downloads.ts');
 				const warning = () => ['transfers', 'transfersUnknown'].filter(name => target.innerText.includes(get(t)('updates.' + name))).join();
 				api.lishs.list = async () => ({ items: [{ id: 'one' }], verifying: null, pendingVerification: [], moving: [] });
 				api.lishs.get = async id => ({ id, files: [], directories: [], links: [], totalSize: 0, totalChunks: 0, verifiedChunks: 0 });
+				api.subscribe = async () => true;
 				let answer;
 				transfers = () => new Promise(resolve => (answer = resolve));
-				transfersLoaded.set(false);
+				forgetTransfers();
 				const loading = initDownloads();
 				get(updates.updateDialog) || button('updates.review').click();
 				await waitFor(() => answer, 'the list loads before the transfers');
@@ -287,7 +288,7 @@
 				await settle();
 				assert(warning() === 'transfers', 'name the transfers once they are known');
 				transfers = () => Promise.reject(new Error('Connection closed'));
-				transfersLoaded.set(false);
+				forgetTransfers();
 				await initDownloads();
 				await settle();
 				assert(warning() === 'transfersUnknown', 'a failed request leaves the general warning');
