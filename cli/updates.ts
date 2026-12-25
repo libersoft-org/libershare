@@ -2,7 +2,7 @@ import type { Interface } from 'node:readline';
 import { productGithub, productVersion } from '@shared';
 import type { IRpcClient } from '@shared/api.ts';
 import { productRelease, type UpdateStatus } from '@shared/updates.ts';
-import { checkForUpdates, updateTargets, watchUpdates } from '@shared/watch-updates.ts';
+import { CHECK_TIMEOUT_MS, readUpdateStatus, updateTargets, watchUpdates } from '@shared/watch-updates.ts';
 
 const current = productRelease ? productVersion : null;
 
@@ -15,7 +15,7 @@ function notices(status: UpdateStatus): string[] {
 }
 
 /** Report new versions on stderr during an interactive session, each one once. Scripts and pipes get nothing. A half-typed command is finished first. */
-export function startUpdateNotices(api: IRpcClient, rl: Interface, requestTimeoutMs?: number): () => void {
+export function startUpdateNotices(api: IRpcClient, rl: Interface): () => void {
 	if (process.stdin.isTTY !== true || process.stdout.isTTY !== true || process.stderr.isTTY !== true) return () => {};
 	const seen = new Set<string>();
 	const stop = watchUpdates(
@@ -31,17 +31,25 @@ export function startUpdateNotices(api: IRpcClient, rl: Interface, requestTimeou
 				else write();
 			}
 		},
-		() => {},
-		requestTimeoutMs
+		() => {}
 	);
 	return () => stop(false);
 }
 
-/** Print the installed versions and the result of a fresh check. */
-export async function printUpdateStatus(api: IRpcClient, requestTimeoutMs?: number): Promise<void> {
+/**
+ * Print the installed versions and the result of a fresh check.
+ *
+ * The request itself carries no limit, because one given here would replace the limit the user has
+ * set for the client. `limitMs` only ends the wait for a server that says nothing at all.
+ */
+export async function printUpdateStatus(api: IRpcClient, limitMs: number = CHECK_TIMEOUT_MS): Promise<void> {
 	console.log('CLI version:', productVersion);
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const status = await checkForUpdates(api, requestTimeoutMs);
+		const silent = new Promise<never>((_resolve, reject) => {
+			timer = setTimeout(() => reject(new Error('The server did not answer')), limitMs);
+		});
+		const status = readUpdateStatus(await Promise.race([api.call<UpdateStatus>('system.updateCheck', {}), silent]));
 		console.log('Server version:', status.serverVersion);
 		if (!status.available || status.state !== 'ok' || !status.latestVersion) {
 			console.log('Update information unavailable.');
@@ -51,5 +59,7 @@ export async function printUpdateStatus(api: IRpcClient, requestTimeoutMs?: numb
 		for (const text of notices(status)) console.log(text);
 	} catch {
 		console.log('Update information unavailable.');
+	} finally {
+		clearTimeout(timer);
 	}
 }

@@ -1,8 +1,9 @@
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { API } from '@shared';
 import { checkForUpdates } from '@shared/watch-updates.ts';
 import { APIClient } from '../api-client';
+import { printUpdateStatus } from '../updates';
 
 const requests: string[] = [];
 const status = { available: true, enabled: false, state: 'ok', revision: 1, checkedAt: '2026-12-17T22:00:00Z', latestVersion: '1.10.0', serverVersion: '1.9.9' };
@@ -38,6 +39,20 @@ test('a late check and an unanswered subscription release their pending requests
 		expect(await api.call('lishnets.list', {}, 500)).toEqual([]);
 	} finally {
 		client.close();
+	}
+});
+
+test('a manual check leaves the limit to the client and still ends when the server says nothing', async () => {
+	const printed: string[] = [];
+	const log = spyOn(console, 'log').mockImplementation((...parts) => void printed.push(parts.join(' ')));
+	try {
+		const limits: (number | undefined)[] = [];
+		const api = { call: (_method: string, _params?: object, timeoutMs?: number) => (limits.push(timeoutMs), new Promise<never>(() => {})), on: () => {}, off: () => {} };
+		await printUpdateStatus(api as any, 30);
+		expect(limits).toEqual([undefined]);
+		expect(printed.at(-1)).toBe('Update information unavailable.');
+	} finally {
+		log.mockRestore();
 	}
 });
 

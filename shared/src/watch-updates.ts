@@ -5,7 +5,8 @@ import { isNewerVersion, isReleaseVersion, type UpdateStatus } from './updates.t
 const EVENT = 'system:updateStatus';
 const PARAMS = { events: [EVENT] };
 const STATUS_TIMEOUT_MS = 5000;
-const CHECK_TIMEOUT_MS = 20000; // The server can spend up to 15 seconds fetching the manifest.
+/** How long a check may take. The server can spend up to 15 seconds fetching the manifest. */
+export const CHECK_TIMEOUT_MS = 20000;
 
 /** Check a status that came from another version of the program. Throws when it is malformed. */
 export function readUpdateStatus(value: UpdateStatus): UpdateStatus {
