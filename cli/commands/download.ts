@@ -527,12 +527,13 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				// Only the end of the verification tells whether anything has to be downloaded, which nothing does without a network.
 				let strands = offline !== undefined || response?.waitsForNetwork === true;
 				// One refused because of the verification of another resume is asked for again.
-				const askAgain = async (): Promise<void> => {
-					response = await ask({ unlessPaused: true });
-					if (response?.paused) throw new Error(`The download of ${lish.id} was paused while its data were verified`);
+				const askAgain = async (): ReturnType<typeof ask> => {
+					const again = await ask({ unlessPaused: true });
+					if (again?.paused) throw new Error(`The download of ${lish.id} was paused while its data were verified`);
+					return again;
 				};
 				if (strands && ((await verified(api, lish.id)) || overwrite)) {
-					await askAgain();
+					response = await askAgain();
 					strands = offline !== undefined || response?.waitsForNetwork === true;
 				}
 				const running = (await runningDownloads(api)).has(lish.id);
@@ -551,9 +552,13 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				}
 				// It clears an old error when it starts, so one that is there comes from this start.
 				if (reason && !running) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
-				// A pause may have come while the data are verified. Until that is over, nobody knows whether they are whole.
+				// Until the data are verified, nobody knows whether they are whole. A pause may have come meanwhile, which whole data do not show.
 				const unproven = isChecked(lish.id, sets);
-				if (!strands && !running && !sets.downloadEnabled.has(lish.id) && (unproven || (overwrite && !whole))) await askAgain();
+				if (!strands && !running && !sets.downloadEnabled.has(lish.id) && !sets.moving.has(lish.id) && (overwrite || unproven || isChecked(lish.id, setsOf(list)))) {
+					const again = await askAgain();
+					// Of whole data that were taken over already, the second answer has nothing to add.
+					if (!whole || unproven || response?.success !== true) response = again;
+				}
 				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
 				if ((response?.success !== true || (overwrite && !running && !whole)) && strands) throw new Error(`The download of ${lish.id} waits for a network: ${offline ?? OWN_NETWORK}`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.

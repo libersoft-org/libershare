@@ -1392,17 +1392,21 @@ for (const offline of [false, true]) {
 	});
 }
 
-it('does not call data complete whose verification was paused before its end', async () => {
-	let asked = false;
-	server.answer({
-		'lishs.list': () => ({ ...LIST, items: [WHOLE], uploadEnabled: [], downloadEnabled: [], verifying: asked ? WHOLE.id : null }),
-		'transfer.enableDownload': ({ unlessPaused }: Record<string, unknown>) => ((asked = true), unlessPaused ? { success: false, paused: true } : { success: true }),
-	});
-	const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
-	expect(resumed.out).not.toContain('complete');
-	expect(resumed.err).toContain('was paused while its data were verified');
-	expect(resumed.code).toBe(1);
-});
+for (const ended of [false, true]) {
+	for (const overwrite of [true, false]) {
+		it(`tells the pause of a verification of whole data${ended ? ' also when that has ended by the time it looks' : ''}${overwrite ? '' : ', which was under way before the resume'}`, async () => {
+			let asked = false;
+			server.answer({
+				'lishs.list': () => ({ ...LIST, items: [WHOLE], uploadEnabled: [], downloadEnabled: [], verifying: (asked ? !ended : !overwrite) ? WHOLE.id : null }),
+				'transfer.enableDownload': ({ unlessPaused }: Record<string, unknown>) => ((asked = true), unlessPaused ? { success: false, paused: true } : { success: true }),
+			});
+			const resumed = await server.run('download', 'resume', WHOLE.id, ...(overwrite ? ['--overwrite'] : []));
+			expect(resumed.out).not.toContain('complete');
+			expect(resumed.err).toContain('was paused while its data were verified');
+			expect(resumed.code).toBe(1);
+		});
+	}
+}
 
 it('looks at no disk for a download that runs, started with --watch or come while everything is followed', async () => {
 	const running = { ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id] };
