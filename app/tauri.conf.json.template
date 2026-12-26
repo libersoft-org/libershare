@@ -3,6 +3,14 @@
 	"productName": "{{PRODUCT_NAME}}",
 	"version": "{{PRODUCT_VERSION}}",
 	"identifier": "{{PRODUCT_IDENTIFIER}}",
+	"plugins": {
+		"updater": {
+			"pubkey": "{{UPDATER_PUBLIC_KEY}}",
+			"endpoints": {{UPDATER_ENDPOINTS}},
+			"requireSignedVersion": true,
+			"windows": { "installMode": "passive" }
+		}
+	},
 	"build": {
 		"frontendDist": "../frontend/build"
 	},

@@ -1,5 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
-import { eachProgress, type ILISHDetail, type LISHChecks } from '@shared';
+import { eachProgress, type ILISHDetail, type ILISHSummary, type LISHChecks } from '@shared';
 import { api } from './api.ts';
 import { formatSize } from './utils.ts';
 import { navigateBack } from './navigation.ts';
@@ -88,7 +88,7 @@ function overallProgress(doneChunks: number, totalChunks: number, entries: numbe
 }
 
 //Convert a backend ILISHDetail to frontend DownloadData.
-function detailToDownload(detail: ILISHDetail): DownloadData {
+function detailToDownload(detail: Omit<ILISHDetail, 'checksumAlgo' | 'checks'> & { checks?: LISHChecks | undefined }): DownloadData {
 	let nextID = 0;
 	const files: DownloadFileData[] = detail.files.map(f => {
 		const totalChunks = f.totalChunks > 0 ? f.totalChunks : Math.ceil(f.size / detail.chunkSize);
@@ -140,6 +140,24 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 	};
 }
 
+/** The row of a LISH from the list alone. What only the detail carries stays as it was `known`, until the detail comes. */
+function summaryToDownload(summary: ILISHSummary, known: DownloadData | undefined): DownloadData {
+	return {
+		...detailToDownload({ ...summary, chunkSize: known?.chunkSize ?? 0, directory: known?.directory, checks: known?.checks, files: [], directories: [] }),
+		progress: overallProgress(summary.verifiedChunks, summary.totalChunks, summary.fileCount + summary.directoryCount),
+		files: known?.files ?? [],
+	};
+}
+
+/** Add the detail to a row that the events may have changed since the list: what they say about the activity stays. */
+function withDetail(row: DownloadData, detail: ILISHDetail): DownloadData {
+	const { status, downloadEnabled, uploadEnabled, downloadPeers, uploadPeers, downloadSpeed, rawDownloadSpeed, uploadSpeed, rawUploadSpeed } = row;
+	const merged = { ...row, ...detailToDownload(detail), status, downloadEnabled, uploadEnabled, downloadPeers, uploadPeers, downloadSpeed, rawDownloadSpeed, uploadSpeed, rawUploadSpeed };
+	// During these two it is the progress of the move or of the allocation.
+	if (status === 'moving' || status === 'allocating') merged.progress = row.progress;
+	return merged;
+}
+
 // Stores
 // Statuses that should not be overridden by transfer events
 function isStatusLocked(status: DownloadStatus): boolean {
@@ -158,6 +176,15 @@ let handlersRegistered = false;
 let currentDetailLISHID: string | null = null;
 export const downloads = writable<DownloadData[]>([]);
 export const downloadsLoading = writable<boolean>(true);
+/** The running transfers of the current connection are in `downloads`. Until then the list can look idle. */
+export const transfersLoaded = writable<boolean>(false);
+let connection = 0;
+
+/** Call on every change of the connection: what is known about the transfers belongs to the previous one. */
+export function forgetTransfers(): void {
+	connection++;
+	transfersLoaded.set(false);
+}
 export const peerDetails = writable<Map<string, PeerDetail[]>>(new Map());
 export const peerSnapshotReceived = writable<Map<string, boolean>>(new Map());
 export const transferStats = derived(downloads, $dl => {
@@ -191,86 +218,49 @@ function failureReason(code: string, detail?: string): string {
 	return code === 'DOWNLOAD_ERROR' ? detail || code : translateErrorCode(code, detail);
 }
 
+/** Backend events that keep `downloads` and `peerDetails` up to date. */
+const EVENTS = ['lishs:add', 'lishs:remove', 'lishs:verify', 'lishs:move', 'lishs:move:cleanup', 'lishs:move:status', 'lishs:move:progress', 'transfer.download:progress', 'transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:complete', 'transfer.download:error', 'transfer.upload:progress', 'transfer.upload:disabled', 'transfer.upload:enabled', 'transfer.upload:stopped', 'transfer.upload:error', 'transfer.recovery:scheduled', 'transfer.recovery:attempting', 'transfer.recovery:recovered', 'transfer.download:retrying', 'transfer.download:resumed', 'transfer.peers'] as const;
+/** How long the list waits for the confirmation of the events. */
+const SUBSCRIBE_TIMEOUT_MS = 5000;
+/** How long one request for a detail waits for its answer. */
+const DETAIL_TIMEOUT_MS = 60_000;
+/** How long the page waits for the details. Those that come later are added to the rows it already shows. */
+const DETAILS_WAIT_MS = 10_000;
+
+/** LISHs whose detail is on its way and will be newer than any event before it. */
+let awaitedDetails = new Set<string>();
+
+/** Load the details into the rows of the list. One that fails is asked for once more. */
+async function loadDetails(lishIDs: string[]): Promise<void> {
+	const loadedFor = connection;
+	const awaited = (awaitedDetails = new Set(lishIDs));
+	let missing = lishIDs;
+	for (let attempt = 0; attempt < 2 && missing.length > 0 && loadedFor === connection; attempt++) {
+		const failed: string[] = [];
+		await Promise.all(
+			missing.map(async id => {
+				try {
+					const detail = await api.call<ILISHDetail | null>('lishs.get', { lishID: id }, DETAIL_TIMEOUT_MS);
+					if (loadedFor !== connection) return;
+					awaited.delete(id);
+					downloads.update(list => (detail ? list.map(d => (d.id === id ? withDetail(d, detail) : d)) : list.filter(d => d.id !== id)));
+				} catch {
+					failed.push(id);
+				}
+			})
+		);
+		missing = failed;
+	}
+	awaited.clear();
+	if (missing.length > 0 && loadedFor === connection) console.error('Failed to load LISH details:', missing);
+}
+
 /**
- * Initialize download state: load all details from backend, subscribe to events.
+ * Initialize download state: subscribe to events, load all details from backend.
  * Called from onConnected — may be called multiple times on reconnect.
  * Event handlers are registered once, subscriptions are sent on every connect.
  */
 export async function initDownloads(): Promise<void> {
-	// Reload data on every connect
-	downloadsLoading.set(true);
-	let verifying: string | null = null;
-	let pendingVerification: string[] = [];
-	let moving: string[] = [];
-	let ulEnabled: string[] = [];
-	let dlEnabled: string[] = [];
-	try {
-		const { items: summaries, verifying: v, pendingVerification: pv, moving: mv, uploadEnabled: ue, downloadEnabled: de } = await api.lishs.list(undefined, 'desc');
-		verifying = v;
-		pendingVerification = pv;
-		moving = mv;
-		ulEnabled = ue ?? [];
-		dlEnabled = de ?? [];
-		const ulSet = new Set(ulEnabled);
-		const dlSet = new Set(dlEnabled);
-		const summaryMap = new Map(summaries.map(s => [s.id, s]));
-		const details = await Promise.all(summaries.map(s => api.lishs.get(s.id)));
-		downloads.set(
-			details
-				.filter((d): d is ILISHDetail => d !== null)
-				.map(d => {
-					const entry = detailToDownload(d);
-					entry.uploadEnabled = ulSet.has(d.id);
-					entry.downloadEnabled = dlSet.has(d.id);
-					if (moving.includes(d.id)) entry.status = 'moving';
-					else if (d.id === verifying) entry.status = 'verifying';
-					else if (pendingVerification.includes(d.id)) entry.status = 'pending-verification';
-					const summary = summaryMap.get(d.id);
-					if (summary?.errorCode) {
-						entry.status = 'error';
-						entry.errorCode = summary.errorCode;
-						entry.errorMessage = summary.errorDetail;
-					}
-					return entry;
-				})
-		);
-	} catch (err) {
-		console.error('Failed to load LISH list:', err);
-		downloads.set([]);
-	} finally {
-		downloadsLoading.set(false);
-	}
-
-	// Restore transfer states after F5/reconnect
-	// Status = actual activity (peers > 0 only), enabled flags already set from lishs.list()
-	try {
-		const transfers = (await api.call('transfer.getActiveTransfers', {})) as { lishID: string; type: string; peers: number; bytesPerSecond: number }[];
-		if (transfers?.length) {
-			downloads.update(list =>
-				list.map(d => {
-					const mine = transfers.filter(t => t.lishID === d.id);
-					const ul = mine.find(t => t.type === 'uploading');
-					const dl = mine.find(t => t.type === 'downloading');
-					// A download still zero-filling files reports 'allocating' (no peers yet) — surface it
-					// directly so a reconnect during allocation shows "allocating", not idle.
-					const isAllocating = mine.some(t => t.type === 'allocating');
-					// Only show as active when peers are actually connected
-					const isActiveDown = !!dl && dl.peers > 0;
-					const isActiveUp = !!ul && ul.peers > 0;
-					const status: DownloadStatus = isAllocating ? 'allocating' : computeStatus(isActiveDown, isActiveUp);
-					return {
-						...d,
-						...(status !== 'idling' && !isStatusLocked(d.status) ? { status } : {}),
-						...(dl ? { downloadPeers: dl.peers, downloadSpeed: dl.bytesPerSecond ? formatSize(dl.bytesPerSecond) + '/s' : d.downloadSpeed, rawDownloadSpeed: dl.bytesPerSecond ?? 0 } : {}),
-						...(ul ? { uploadPeers: ul.peers, uploadSpeed: formatSize(ul.bytesPerSecond) + '/s', rawUploadSpeed: ul.bytesPerSecond ?? 0 } : {}),
-					};
-				})
-			);
-		}
-	} catch {
-		/* transfer API may not exist on older backends */
-	}
-
 	// Register event handlers only once (they persist across reconnects)
 	if (!handlersRegistered) {
 		handlersRegistered = true;
@@ -541,7 +531,7 @@ export async function initDownloads(): Promise<void> {
 			if (data.peers === 0) {
 				const entry = get(downloads).find(d => d.id === data.lishID);
 				const rowSum = entry?.files.reduce((s, f) => s + (f.type === 'file' ? f.verifiedChunks : 0), 0);
-				if (entry && !isStatusLocked(entry.status) && rowSum !== data.downloadedChunks) {
+				if (entry && !awaitedDetails.has(entry.id) && !isStatusLocked(entry.status) && rowSum !== data.downloadedChunks) {
 					api.lishs.get(data.lishID).then(detail => {
 						if (!detail) return;
 						const fresh = detailToDownload(detail);
@@ -833,30 +823,77 @@ export async function initDownloads(): Promise<void> {
 			);
 		});
 	}
-	// Subscribe on every connect (backend has fresh subscribedEvents after reconnect)
-	api.subscribe('lishs:add');
-	api.subscribe('lishs:remove');
-	api.subscribe('lishs:verify');
-	api.subscribe('lishs:move');
-	api.subscribe('lishs:move:cleanup');
-	api.subscribe('lishs:move:status');
-	api.subscribe('lishs:move:progress');
-	api.subscribe('transfer.download:progress');
-	api.subscribe('transfer.download:disabled');
-	api.subscribe('transfer.download:enabled');
-	api.subscribe('transfer.download:complete');
-	api.subscribe('transfer.download:error');
-	api.subscribe('transfer.upload:progress');
-	api.subscribe('transfer.upload:disabled');
-	api.subscribe('transfer.upload:enabled');
-	api.subscribe('transfer.upload:stopped');
-	api.subscribe('transfer.upload:error');
-	api.subscribe('transfer.recovery:scheduled');
-	api.subscribe('transfer.recovery:attempting');
-	api.subscribe('transfer.recovery:recovered');
-	api.subscribe('transfer.download:retrying');
-	api.subscribe('transfer.download:resumed');
-	api.subscribe('transfer.peers');
+	const loadedFor = connection;
+	// Subscribe on every connect (backend has fresh subscribedEvents after reconnect), and before the
+	// list is read: a change made between the two would otherwise never arrive. Without a confirmation
+	// the list still loads, only the transfers in it stay unconfirmed.
+	const subscribed = await api.call<boolean>('events.subscribe', { events: [...EVENTS] }, SUBSCRIBE_TIMEOUT_MS).catch(() => false);
+	// Reload data on every connect
+	downloadsLoading.set(true);
+	let listed = false;
+	try {
+		const { items: summaries, verifying, pendingVerification, moving, uploadEnabled, downloadEnabled } = await api.lishs.list(undefined, 'desc');
+		const ulSet = new Set(uploadEnabled);
+		const dlSet = new Set(downloadEnabled);
+		const known = new Map(get(downloads).map(d => [d.id, d]));
+		// Stored before anything else is awaited, so every event after the list finds the row it changes.
+		downloads.set(
+			summaries.map(summary => {
+				const entry = summaryToDownload(summary, known.get(summary.id));
+				entry.uploadEnabled = ulSet.has(summary.id);
+				entry.downloadEnabled = dlSet.has(summary.id);
+				if (moving.includes(summary.id)) entry.status = 'moving';
+				else if (summary.id === verifying) entry.status = 'verifying';
+				else if (pendingVerification.includes(summary.id)) entry.status = 'pending-verification';
+				if (summary.errorCode) {
+					entry.status = 'error';
+					entry.errorCode = summary.errorCode;
+					entry.errorMessage = summary.errorDetail;
+				}
+				return entry;
+			})
+		);
+		listed = true;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([loadDetails(summaries.map(summary => summary.id)), new Promise<void>(resolve => (timer = setTimeout(resolve, DETAILS_WAIT_MS)))]);
+		clearTimeout(timer);
+	} catch (err) {
+		console.error('Failed to load LISH list:', err);
+		downloads.set([]);
+	} finally {
+		downloadsLoading.set(false);
+	}
+
+	// Restore transfer states after F5/reconnect
+	// Status = actual activity (peers > 0 only), enabled flags already set from lishs.list()
+	try {
+		const transfers = (await api.call('transfer.getActiveTransfers', {})) as { lishID: string; type: string; peers: number; bytesPerSecond: number }[];
+		if (transfers?.length) {
+			downloads.update(list =>
+				list.map(d => {
+					const mine = transfers.filter(t => t.lishID === d.id);
+					const ul = mine.find(t => t.type === 'uploading');
+					const dl = mine.find(t => t.type === 'downloading');
+					// A download still zero-filling files reports 'allocating' (no peers yet) — surface it
+					// directly so a reconnect during allocation shows "allocating", not idle.
+					const isAllocating = mine.some(t => t.type === 'allocating');
+					// Only show as active when peers are actually connected
+					const isActiveDown = !!dl && dl.peers > 0;
+					const isActiveUp = !!ul && ul.peers > 0;
+					const status: DownloadStatus = isAllocating ? 'allocating' : computeStatus(isActiveDown, isActiveUp);
+					return {
+						...d,
+						...(status !== 'idling' && !isStatusLocked(d.status) ? { status } : {}),
+						...(dl ? { downloadPeers: dl.peers, downloadSpeed: dl.bytesPerSecond ? formatSize(dl.bytesPerSecond) + '/s' : d.downloadSpeed, rawDownloadSpeed: dl.bytesPerSecond ?? 0 } : {}),
+						...(ul ? { uploadPeers: ul.peers, uploadSpeed: formatSize(ul.bytesPerSecond) + '/s', rawUploadSpeed: ul.bytesPerSecond ?? 0 } : {}),
+					};
+				})
+			);
+		}
+		if (loadedFor === connection) transfersLoaded.set(listed && subscribed);
+	} catch {
+		/* transfer API may not exist on older backends */
+	}
 }
 
 /** Reset verify state for a LISH in the downloads store (set all to 0, status to pending-verification). Skips if actively downloading. */

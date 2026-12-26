@@ -1,0 +1,545 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<title>Update controls</title>
+	<pre id="results">Running...</pre>
+	<div id="app"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import { productGithub, productName, productVersion } from '@shared';
+		import { isNewerVersion, productRelease } from '@shared/updates.ts';
+
+		const results = document.querySelector('#results');
+		const target = document.querySelector('#app');
+		const assert = (ok, message) => {
+			if (!ok) throw new Error(message);
+		};
+		const settle = async () => {
+			await new Promise(resolve => setTimeout(resolve, 0));
+			await tick();
+		};
+		// The dialog ignores answers for half a second after it opens or moves to another step.
+		const pause = () => new Promise(resolve => setTimeout(resolve, 600));
+		async function waitFor(fn, name) {
+			const deadline = Date.now() + 12000;
+			while (!fn()) {
+				assert(Date.now() < deadline, name);
+				await new Promise(resolve => setTimeout(resolve, 25));
+			}
+		}
+
+		async function run(mode) {
+			const desktop = mode !== 'web';
+			const cached = mode === 'cached';
+			const calls = [];
+			const latestVersion = isNewerVersion('0.0.2', productVersion) ? '0.0.2' : '255.255.65535';
+			const initial = { state: 'disabled', latestVersion: cached ? latestVersion : null, checkedAt: cached ? Date.now() - 60000 : null, revision: 0, mode: 'install', offerId: null, recovery: null, error: null };
+			const offer = { ...initial, state: 'ok', latestVersion, checkedAt: Date.now(), revision: 2, offerId: 'approved', notes: '<strong>Release notes</strong>' };
+			let receive;
+			let saved;
+			let late = false;
+			let lost = 0;
+			let returns = 0;
+			let remote;
+			let onStatus;
+			let transfers;
+			const writes = [];
+			if (desktop) {
+				window.__BACKEND_IPC__ = true;
+				window.__TAURI__ = {
+					event: {
+						listen: async (name, fn) => {
+							calls.push(name);
+							receive = fn;
+							return () => (receive = null);
+						},
+					},
+					core: {
+						invoke: async (cmd, args) => {
+							calls.push(cmd);
+							if (cmd === 'backend_open') return 1;
+							if (cmd === 'app_update_status') return initial;
+							if (cmd === 'app_update_configure') {
+								calls.push('configured-' + args.enabled);
+								return cached && args.enabled ? { ...initial, state: 'ok', revision: 1 } : initial;
+							}
+							if (cmd === 'app_update_check') return offer;
+							if (cmd === 'app_update_install') {
+								assert(args.offerId === offer.offerId, 'install uses the native offer ID');
+								return { ...offer, state: 'downloading', received: 123, total: 1024, revision: 3 };
+							}
+							if (cmd === 'app_update_cancel') return { ...offer, revision: 4, offerId: 'approved-again' };
+							if (cmd === 'app_update_continue') return { ...initial, revision: get(updates.desktopUpdate).revision + 0.5 };
+							if (cmd === 'app_update_confirm' && late) return { ...initial, revision: 12, recovery: 'success' };
+							if (cmd === 'app_update_confirm') {
+								assert(args.serverVersion === productVersion, 'confirmation requires the actual backend version');
+								return { ...initial, revision: 7, recovery: 'success' };
+							}
+						},
+					},
+				};
+			}
+			const { api } = await import('/src/scripts/api.ts');
+			const { connected, wsClient } = await import('/src/scripts/ws-client.ts');
+			const { acceptUpdateCheck, updateCheck, showInTray } = await import('/src/scripts/settings.ts');
+			const { t, translations } = await import('/src/scripts/language.ts');
+			const updates = await import('/src/scripts/updates.ts');
+			const { default: About } = await import('/src/pages/About/About.svelte');
+			const { default: SettingsSystem } = await import('/src/pages/Settings/SettingsSystem.svelte');
+			const { default: UpdateDialog } = await import('/src/components/Dialog/UpdateDialog.svelte');
+			const { activeArea, activateArea, emit, useArea } = await import('/src/scripts/areas.ts');
+			const { getKeyboardManager } = await import('/src/scripts/input/keyboard.ts');
+			const { notifications } = await import('/src/scripts/notifications.ts');
+			const { default: NotificationContainer } = await import('/src/components/Notification/NotificationContainer.svelte');
+			const notices = mount(NotificationContainer, { target });
+			const noticeTexts = () => [...target.querySelectorAll('.notification .text')].map(node => node.innerText);
+			const notice = (component, version = latestVersion) => get(t)('updates.' + component, { version });
+			await waitFor(() => get(translations).updates, 'translations');
+			wsClient.stopReconnect();
+			connected.set(false);
+			const button = key => [...target.querySelectorAll('[role=button]')].find(node => node.textContent.trim() === get(t)(key));
+			const web = { state: 'ok', enabled: true, available: true, latestVersion, checkedAt: new Date().toISOString(), serverVersion: '0.0.1', revision: 1 };
+			api.call = async (method, params) => {
+				calls.push(method);
+				if (method === 'settings.set' && params.path === 'system.updateCheck') return new Promise(resolve => (saved = resolve));
+				if (method === 'settings.get' && params.path === 'system.updateCheck') return false;
+				if (method === 'system.updateStatus' && lost && lost--) throw new Error('Request timed out');
+				if (method === 'system.updateStatus') return desktop ? (remote ?? { serverVersion: productVersion }) : web;
+				if (method === 'system.updateCheck') return { ...web, revision: 2 };
+				if (method === 'transfer.getActiveTransfers') return transfers();
+				if (method === 'lishs.get') return { id: params.lishID, files: [], directories: [], totalSize: 0, totalChunks: 0, verifiedChunks: 0 };
+				return true;
+			};
+			api.settings.set = async path => writes.push(path);
+			const listen = api.on.bind(api);
+			api.on = (name, fn) => {
+				if (name === 'system:updateStatus') onStatus = fn;
+				listen(name, fn);
+			};
+			const stop = updates.startUpdates();
+			await settle();
+			assert(!calls.includes('events.subscribe'), 'no remote request before login');
+			connected.set(true);
+			await settle();
+			const about = mount(About, { target, props: { areaID: 'about' } });
+			await tick();
+			if (cached) {
+				assert(!noticeTexts().length && !button('updates.install'), 'wait for confirmed preference even with cached data');
+				acceptUpdateCheck(false);
+				await settle();
+				assert(!noticeTexts().length && button('updates.check') && !button('updates.release') && target.innerText.includes(get(t)('updates.disabled')), 'a disabled desktop check does not advertise cached data');
+				acceptUpdateCheck(true);
+				await settle();
+				assert(noticeTexts().includes(notice('client')), 'show cached desktop release');
+				assert(!calls.includes('app_update_check') && !button('updates.review'), 'no implicit network check or cached installer');
+				assert(target.innerText.includes(get(t)('updates.refresh')), 'explain how to obtain a fresh offer after restart');
+				button('updates.check').click();
+				await settle();
+				assert(get(updates.updateDialog) === 'offer', 'refreshing a cached result retrieves a live offer');
+				const modal = mount(UpdateDialog, { target });
+				await pause();
+				assert(button('updates.install') && target.innerText.includes(notice('client')), 'fresh offer can be installed');
+				await unmount(modal);
+				let revision = offer.revision;
+				for (const version of new Set([productVersion, '0.0.1'])) {
+					receive({ payload: { ...offer, revision: ++revision, latestVersion: version } });
+					await tick();
+					assert(target.innerText.includes(get(t)('updates.current')) && !get(updates.updateDialog) && !button('updates.release') && !button('updates.review'), 'no desktop downgrade or reinstall');
+				}
+				receive({ payload: { ...offer, revision: ++revision, state: 'error', error: 'network', offerId: null } });
+				await tick();
+				assert(target.innerText.includes(get(t)('updates.checkFailed')) && !button('updates.release') && !get(updates.updateDialog), 'a failed desktop check cannot offer an installer');
+			} else if (desktop) {
+				assert(calls.indexOf('app-update-status') < calls.indexOf('app_update_status'), 'native event listener before first status');
+				acceptUpdateCheck('true');
+				assert(!calls.includes('app_update_configure'), 'no unconfirmed preference');
+				acceptUpdateCheck(false);
+				await settle();
+				assert(calls.includes('configured-false'), 'read disabled preference');
+				showInTray.set(false);
+				let closed = 0;
+				const shifted = mount(SettingsSystem, { target, props: { areaID: 'system', onBack: () => closed++ } });
+				await tick();
+				const checksSwitch = target.querySelector('[role=switch][aria-label="' + get(t)('updates.automatic') + '"]');
+				const before = checksSwitch.getAttribute('aria-checked');
+				target.querySelector('[role=switch][aria-label="' + get(t)('settings.system.showInTray') + ':"]').click();
+				await tick();
+				for (let i = 0; i < 20; i++) emit('down');
+				emit('confirmDown');
+				emit('confirmUp');
+				await settle();
+				assert(closed === 1 && checksSwitch.getAttribute('aria-checked') === before, 'the keyboard reaches Save after a row was added');
+				await unmount(shifted);
+				const settings = mount(SettingsSystem, { target, props: { areaID: 'system', onBack: () => returns++ } });
+				await tick();
+				const toggle = target.querySelector('[role=switch][aria-label="' + get(t)('updates.automatic') + '"]');
+				const keyboard = getKeyboardManager();
+				keyboard.start();
+				keyboard.on('confirmDown', () => emit('confirmDown'));
+				keyboard.on('confirmUp', () => emit('confirmUp'));
+				keyboard.on('back', () => emit('back'));
+				const key = (type, name) => document.activeElement.dispatchEvent(new KeyboardEvent(type, { key: name, bubbles: true, cancelable: true }));
+				const press = name => {
+					key('keydown', name);
+					key('keyup', name);
+				};
+				toggle.focus();
+				key('keydown', 'Enter');
+				emit('confirmCancel');
+				key('keyup', 'Enter');
+				await settle();
+				assert(document.activeElement === toggle && toggle.getAttribute('aria-checked') === 'false', 'a row that only kept the focus does not answer Enter');
+				const form = target.querySelector('.settings');
+				const rows = [...form.querySelectorAll('[role=switch][aria-label]')].filter(row => row !== toggle);
+				const algorithms = [...form.querySelectorAll('.selector [role=button]')];
+				const timeout = form.querySelector('input');
+				const values = () => [...rows.map(row => row.getAttribute('aria-checked')), ...algorithms.map(node => node.classList.contains('active'))].join();
+				assert(rows.length === 6 && algorithms.length > 1, 'every other setting is on the page');
+				toggle.click();
+				button('common.save').click();
+				await settle();
+				assert(!calls.includes('configured-true') && get(updateCheck) === false, 'no speculative enable');
+				const sent = values();
+				for (const control of [...rows, ...algorithms]) {
+					control.click();
+					await tick();
+					assert(values() === sent, 'a setting that has been sent does not change before the answer');
+				}
+				assert(timeout.disabled, 'nor does the number');
+				saved(false);
+				await settle();
+				rows[0].click();
+				await tick();
+				assert(values() !== sent && !timeout.disabled, 'the settings can be changed again after a failed save');
+				rows[0].click();
+				await tick();
+				assert(writes.includes('system.notificationTimeout') && writes.includes('export.compress') && !returns, 'the other settings are saved and the page stays open');
+				assert(calls.includes('settings.get') && !calls.includes('configured-true') && toggle.getAttribute('aria-checked') === 'false', 'read back after failed save');
+				toggle.click();
+				button('common.save').click();
+				saved(true);
+				await settle();
+				assert(calls.includes('configured-true') && returns === 1, 'enable after confirmation');
+				toggle.click();
+				button('common.save').click();
+				await settle();
+				await unmount(settings);
+				saved(true);
+				await settle();
+				assert(returns === 1, 'a page the user has left does not navigate');
+				acceptUpdateCheck(true);
+				button('updates.check').click();
+				await settle();
+				assert(get(updates.updateDialog) === 'offer', 'manual check returns offer');
+				const focusable = target.appendChild(document.createElement('div'));
+				focusable.tabIndex = -1;
+				focusable.focus();
+				let pressed = 0;
+				let cancelled = 0;
+				const leavePress = useArea('pressed-page', { confirmDown: () => pressed++, confirmCancel: () => cancelled++ }, { x: 0, y: 8 });
+				activateArea('pressed-page');
+				key('keydown', 'Enter');
+				const early = mount(UpdateDialog, { target });
+				await pause();
+				const dialog = target.querySelector('.overlay');
+				assert(document.activeElement === dialog, 'nothing under the dialog keeps the keys');
+				assert(document.getElementById(dialog.getAttribute('aria-describedby')).innerText.includes(notice('client')), 'a screen reader reads the offer when the dialog opens');
+				key('keyup', 'Enter');
+				await settle();
+				assert(get(updates.updateDialog) === 'offer' && pressed === 1 && cancelled === 1, 'a press that began on the page does not answer the dialog');
+				await unmount(early);
+				await settle();
+				key('keydown', 'Enter');
+				leavePress();
+				let chosen = 0;
+				const leaveMenu = useArea('pressed-page', { confirmUp: () => chosen++ }, { x: 0, y: 8 });
+				activateArea('pressed-page');
+				key('keyup', 'Enter');
+				assert(pressed === 2 && cancelled === 2 && !chosen, 'a press that began on a page does not choose from the menu that replaced it');
+				press('Enter');
+				assert(chosen === 1, 'the menu answers its own press');
+				leaveMenu();
+				focusable.remove();
+				const field = target.appendChild(document.createElement('input'));
+				field.focus();
+				let modal = mount(UpdateDialog, { target });
+				await tick();
+				assert(target.textContent.includes(offer.notes), 'release notes are plain text');
+				assert(!target.innerText.includes(get(t)('updates.manualStart')), 'most packages start the app again by themselves');
+				assert(document.activeElement !== field, 'the dialog takes the keys from a text field');
+				const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+				document.activeElement.dispatchEvent(tab);
+				assert(tab.defaultPrevented, 'Tab does not move to a field below the dialog');
+				press(' ');
+				press('Enter');
+				await settle();
+				assert(get(updates.updateDialog) === 'offer', 'text being typed does not answer the dialog');
+				await new Promise(resolve => setTimeout(resolve, 1200));
+				press('Backspace');
+				await settle();
+				assert(get(updates.updateDialog) === 'offer', 'correcting the text does not put the offer off');
+				press('Enter');
+				await settle();
+				assert(!get(updates.updateDialog) && !calls.includes('app_update_install'), 'default action postpones the offer');
+				await unmount(modal);
+				await settle();
+				assert(document.activeElement === field, 'the user goes on writing after the dialog');
+				keyboard.stop();
+				field.remove();
+				modal = mount(UpdateDialog, { target });
+				const { downloads, forgetTransfers, initDownloads, transfersLoaded } = await import('/src/scripts/downloads.ts');
+				const warning = () => ['transfers', 'transfersUnknown'].filter(name => target.innerText.includes(get(t)('updates.' + name))).join();
+				const item = { id: 'one', files: [], directories: [], fileCount: 0, directoryCount: 0, totalSize: 0, totalChunks: 0, verifiedChunks: 0 };
+				api.lishs.list = async () => ({ items: [item], verifying: null, pendingVerification: [], moving: [] });
+				let answer;
+				transfers = () => new Promise(resolve => (answer = resolve));
+				forgetTransfers();
+				const loading = initDownloads();
+				get(updates.updateDialog) || button('updates.review').click();
+				await waitFor(() => answer, 'the list loads before the transfers');
+				await settle();
+				assert(get(downloads).length === 1 && warning() === 'transfersUnknown', 'warn in general until the transfers are known');
+				answer([{ lishID: 'one', type: 'downloading', peers: 1, bytesPerSecond: 1 }]);
+				await loading;
+				await settle();
+				assert(warning() === 'transfers', 'name the transfers once they are known');
+				transfers = () => Promise.reject(new Error('Connection closed'));
+				forgetTransfers();
+				await initDownloads();
+				await settle();
+				assert(warning() === 'transfersUnknown', 'a failed request leaves the general warning');
+				transfersLoaded.set(true);
+				for (const [status, downloadEnabled, warns] of [
+					['retrying', true, true],
+					['retrying', false, false],
+					['idling', true, false],
+				]) {
+					downloads.set([{ status, downloadEnabled }]);
+					get(updates.updateDialog) || button('updates.review').click();
+					await settle();
+					assert(warning() === (warns ? 'transfers' : ''), 'transfer warning for ' + status);
+				}
+				downloads.set([]);
+				updates.dismissUpdate();
+				await settle();
+				button('updates.review').click();
+				await settle();
+				button('updates.install').click();
+				await settle();
+				assert(!calls.includes('app_update_install'), 'a click meant for the page does not confirm an offer that has just opened');
+				await pause();
+				const install = button('updates.install');
+				install.click();
+				install.click();
+				await settle();
+				assert(calls.filter(cmd => cmd === 'app_update_install').length === 1, 'one installation per confirmed offer');
+				connected.set(false);
+				await tick();
+				assert(get(updates.updateDialog) === 'progress' && target.querySelector('progress').value === 123, 'progress remains visible without IPC');
+				assert(target.querySelector('[role=dialog]').getAttribute('aria-label').includes(productName), 'the title names the product');
+				const spoken = target.querySelector('progress').closest('[role=dialog]').querySelector('[aria-live=polite]');
+				assert(spoken.innerText.trim() === get(t)('updates.downloading'), 'a screen reader hears the step and not the counter');
+				button('common.cancel').click();
+				await settle();
+				assert(!calls.includes('app_update_cancel'), 'the second half of a double click does not cancel the download');
+				await pause();
+				button('common.cancel').click();
+				await settle();
+				assert(calls.includes('app_update_cancel') && !get(updates.updateDialog), 'cancellation does not reopen the offer');
+				connected.set(true);
+				await settle();
+				assert(button('updates.review'), 'a cancelled offer can be reviewed again without another check');
+				connected.set(false);
+				receive({ payload: { ...offer, revision: 5, mode: 'notify', offerId: null } });
+				await settle();
+				assert(!get(updates.updateDialog) && !button('updates.review'), 'notification-only packages cannot install');
+				assert(target.innerText.includes(get(t)('updates.manual')), 'a managed installation points to its own way of updating');
+				receive({ payload: { ...offer, revision: 5.05, mode: 'notify', offerId: null, misplaced: true } });
+				await settle();
+				assert(target.innerText.includes(get(t)('updates.misplaced')) && !target.innerText.includes(get(t)('updates.manual')), 'an app in the wrong folder says where to move it');
+				receive({ payload: { ...offer, revision: 5.1, offerId: 'msi', manualStart: true } });
+				updates.dismissedVersion.set(null);
+				connected.set(true);
+				await settle();
+				assert(get(updates.updateDialog) === 'offer' && target.innerText.includes(get(t)('updates.manualStart')), 'the user knows what follows a refused MSI');
+				updates.dismissedVersion.set(latestVersion);
+				connected.set(false);
+				await settle();
+				receive({ payload: { ...initial, revision: 6, recovery: 'pending' } });
+				connected.set(true);
+				await settle();
+				assert(calls.includes('app_update_confirm') && noticeTexts().includes(notice('success', productVersion)), 'confirm only with backend version');
+				await settle();
+				assert(calls.includes('app_update_continue') && get(updates.desktopUpdate).recovery === null, 'a reloaded window does not announce the same update again');
+				calls.length = 0;
+				connected.set(false);
+				receive({ payload: { ...initial, revision: 9.1, state: 'installing' } });
+				await tick();
+				assert(target.innerText.includes(get(t)('updates.permission')) && !target.innerText.includes(get(t)('updates.quitting')), 'say what an installation can wait for');
+				receive({ payload: { ...initial, revision: 9.2, state: 'installing', quitting: true } });
+				await tick();
+				assert(target.innerText.includes(get(t)('updates.quitting')), 'closing the app during an installation is acknowledged');
+				receive({ payload: { ...initial, revision: 9.3, recovery: 'failed', error: 'install', expectedVersion: latestVersion, reason: 'Access is denied.' } });
+				await tick();
+				assert(target.innerText.includes(get(t)('updates.notInstalled', { version: latestVersion, current: productVersion })) && target.innerText.includes('Access is denied.') && !button('updates.retry'), 'a refused installer is not reported as a failed start');
+				receive({ payload: { ...initial, revision: 9.4, recovery: 'failed', error: 'backend', expectedVersion: latestVersion } });
+				await tick();
+				assert(button('updates.retry') && button('exit.quitApplication.title') && !button('updates.continue'), 'repair available without IPC');
+				await pause();
+				button('updates.release').click();
+				await settle();
+				assert(target.querySelector('[role=dialog]').innerText.includes(productGithub + '/releases/tag/v' + latestVersion), 'the address is shown even when the system reports that the page opened');
+				connected.set(true);
+				await settle();
+				assert(target.querySelector('[role=dialog]').innerText.includes(productGithub + '/releases/tag/v' + latestVersion), 'the address stays when the server connects');
+				let confirmed = 0;
+				const leave = useArea('late-page', { confirmUp: () => confirmed++ }, { x: 0, y: 9 });
+				activateArea('late-page');
+				assert(get(activeArea) === 'update-dialog', 'a page mounted under the dialog does not take its input');
+				button('updates.continue').click();
+				await settle();
+				assert(!calls.includes('app_update_continue'), 'a button that has just moved into place does not answer');
+				await pause();
+				button('updates.continue').click();
+				await settle();
+				assert(calls.includes('app_update_continue') && get(updates.desktopUpdate).recovery === null, 'the app learns that checks may go on');
+				assert(!get(updates.updateDialog), 'can continue with a matching backend after an unsuccessful upgrade');
+				await unmount(modal);
+				await settle();
+				assert(get(activeArea) === 'late-page' && !confirmed, 'the page gets the input after the dialog');
+				leave();
+				connected.set(false);
+				late = true;
+				lost = 1;
+				receive({ payload: { ...initial, revision: 10, recovery: 'pending' } });
+				connected.set(true);
+				await settle();
+				assert(!lost && !get(updates.checkingError), 'a server that has not answered yet is not an error');
+				receive({ payload: { ...initial, revision: 11, recovery: 'failed', error: 'backend' } });
+				await waitFor(() => calls.filter(cmd => cmd === 'app_update_confirm').length && get(updates.desktopUpdate).recovery !== 'failed', 'a lost version request is repeated and confirms a slow start');
+				const expired = { ...offer, revision: 13, offerId: 'expired' };
+				receive({ payload: expired });
+				const invoke = window.__TAURI__.core.invoke;
+				// The refusal comes first and the events of the check that caused it follow.
+				let check;
+				window.__TAURI__.core.invoke = async (cmd, args) => {
+					calls.push(cmd);
+					if (cmd === 'app_update_install' && args.offerId === 'expired') {
+						receive({ payload: { ...expired, revision: 14, offerId: null } });
+						throw 'UPDATE_EXPIRED';
+					}
+					if (cmd === 'app_update_check') return { ...offer, revision: 15, offerId: 'fresh' };
+					if (cmd === 'app_update_install' && check) {
+						const [started, ended] = check;
+						setTimeout(() => receive({ payload: { ...offer, state: 'checking', offerId: null, revision: started } }), 20);
+						setTimeout(() => receive({ payload: { ...offer, ...ended, revision: started + 1 } }), 60);
+						throw 'UPDATE_BUSY';
+					}
+					if (cmd === 'app_update_install') return { ...offer, revision: 30, state: 'error', error: 'network', installFailed: true, offerId: null };
+					return invoke(cmd, args);
+				};
+				await updates.installUpdate('expired');
+				assert(get(updates.updateDialog) === 'offer' && get(updates.desktopUpdate).offerId === 'fresh', 'an expired offer is replaced and confirmed again');
+				check = [16, { offerId: 'newer' }];
+				await updates.installUpdate('fresh');
+				assert(get(updates.updateDialog) === 'offer' && get(updates.desktopUpdate).offerId === 'newer', 'a check that has just started is not a failed installation');
+				check = [18, { state: 'error', error: 'network', offerId: null }];
+				await updates.installUpdate('newer');
+				assert(get(updates.updateDialog) === 'error', 'the user learns that the check which replaced the offer has failed');
+				updates.dismissUpdate();
+				updates.dismissedVersion.set(null);
+				check = undefined;
+				receive({ payload: { ...offer, revision: 20, offerId: 'last' } });
+				await updates.installUpdate('last');
+				await tick();
+				assert(get(updates.updateDialog) === 'error', 'a failed download is reported');
+				updates.dismissUpdate();
+				await tick();
+				assert(target.innerText.includes(get(t)('updates.installError')) && !target.innerText.includes(get(t)('updates.checkFailed')), 'About does not blame the check for a failed installation');
+				// A reloaded window knows only what the app tells it.
+				updates.desktopUpdate.set(null);
+				receive({ payload: { ...offer, revision: 31, state: 'error', error: 'network', installFailed: true, offerId: null } });
+				await tick();
+				assert(!get(updates.updateDialog) && target.innerText.includes(get(t)('updates.installError')), 'nor does it after a reload of the window');
+				connected.set(false);
+				remote = { ...web, serverVersion: productVersion, available: false, enabled: false, state: 'disabled' };
+				connected.set(true);
+				await settle();
+				assert(get(updateCheck) === false, 'the desktop follows the preference of the server');
+				calls.length = 0;
+				onStatus({ ...remote, enabled: true, revision: 2 });
+				await settle();
+				assert(get(updateCheck) === true && calls.includes('configured-true') && !get(updates.webUpdate), 'a save that ends after its request timed out reaches the switch and the app');
+			} else {
+				assert(calls.indexOf('events.subscribe') < calls.indexOf('system.updateStatus'), 'web subscribes before the first read');
+				assert(target.textContent.includes(web.serverVersion) && target.textContent.includes(latestVersion), 'separate web and server versions');
+				assert(!button('updates.review'), 'web does not install');
+				const before = get(notifications).length;
+				assert(noticeTexts().includes(notice('server')), 'server notice is visible');
+				assert(noticeTexts().includes(notice('client')) === Boolean(productRelease), 'client notice only for release builds');
+				let link;
+				window.open = url => {
+					link = url;
+				};
+				button('updates.release').click();
+				assert(link === productGithub + '/releases/tag/v' + latestVersion, 'link to the exact tag');
+				button('updates.check').click();
+				await settle();
+				assert(calls.includes('system.updateCheck'), 'explicit web check');
+				connected.set(false);
+				connected.set(true);
+				await settle();
+				assert(get(notifications).length === before && calls.filter(method => method === 'events.subscribe').length === 2, 'reconnect once, no duplicate notice');
+				let revision = web.revision;
+				for (const version of new Set([productVersion, '0.0.1'])) {
+					api.call = async () => ({ ...web, latestVersion: version, serverVersion: productVersion, revision: ++revision });
+					button('updates.check').click();
+					await settle();
+					assert(target.innerText.includes(get(t)('updates.current')) && !button('updates.release') && get(notifications).length === before, 'no equal or older release offered');
+				}
+				api.call = async () => ({ ...web, state: 'error', revision: ++revision });
+				button('updates.check').click();
+				await settle();
+				assert(target.innerText.includes(get(t)('updates.checkFailed')) && !button('updates.release'), 'a failed check cannot advertise the last cached release');
+				api.call = async () => ({ ...web, state: 'disabled', enabled: false, revision: ++revision });
+				button('updates.check').click();
+				await settle();
+				assert(!get(updateCheck) && target.innerText.includes(get(t)('updates.disabled')) && !button('updates.release'), 'no cached link while disabled');
+				api.call = async () => ({ ...web, enabled: false, revision: ++revision });
+				button('updates.check').click();
+				await settle();
+				assert(!get(updateCheck) && button('updates.release') && get(notifications).length === before, 'a manual check still works without enabling alerts');
+				connected.set(false);
+				api.call = async () => {
+					throw new Error('Unknown method');
+				};
+				connected.set(true);
+				await settle();
+				assert(!button('updates.check') && target.textContent.includes(get(t)('updates.unavailable')) && get(connected), 'unsupported server remains usable');
+			}
+			stop();
+			await unmount(notices);
+			await unmount(about);
+		}
+		try {
+			const kind = location.search.slice(1);
+			if (kind) await run(kind);
+			else
+				for (const mode of ['cached', 'web', 'desktop']) {
+					const child = document.createElement('iframe');
+					child.src = '?' + mode;
+					document.body.append(child);
+					await waitFor(() => child.contentDocument?.documentElement?.dataset.testStatus, mode + ' did not finish');
+					assert(child.contentDocument.documentElement.dataset.testStatus === 'passed', child.contentDocument.querySelector('#results').textContent);
+					child.remove();
+				}
+			results.textContent = 'Passed';
+			document.documentElement.dataset.testStatus = 'passed';
+		} catch (error) {
+			results.textContent = String(error.stack ?? error);
+			document.documentElement.dataset.testStatus = 'failed';
+		}
+	</script>
+</html>

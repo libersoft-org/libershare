@@ -56,6 +56,12 @@ describe('drainForShutdown', () => {
 /** An APIServer with only what the request path touches, to exercise the gate directly. */
 function bareServer(handlers: Record<string, (p: any) => any>): any {
 	const server: any = Object.create(APIServer.prototype);
+	server.settings = { onUpdateCheckChange: () => {} };
+	server.updates = {
+		stop: () => {
+			server.updatesStopped = true;
+		},
+	};
 	server.accepting = true;
 	server.acceptedRequests = new Set();
 	server.handlers = handlers;
@@ -187,6 +193,8 @@ describe('APIServer.stop', () => {
 
 		const stopping = server.stop();
 		await server.handleMessage(client, JSON.stringify({ id: 2, method: 'late.op' }));
+		expect(server.settings.onUpdateCheckChange).toBeNull();
+		expect(server.updatesStopped).toBe(true);
 		const outcome = await Promise.race([stopping.then(() => 'stopped'), Bun.sleep(2000).then(() => 'stuck')]);
 		await Promise.race([pending, Bun.sleep(100)]);
 

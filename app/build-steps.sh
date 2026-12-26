@@ -52,6 +52,7 @@ build_backend() {
 		./build.sh --target bun-darwin-arm64
 		cp build/lish-network-helper "$LIPO_TMP/lish-network-helper-arm64"
 		lipo -create "$LIPO_TMP/lish-network-helper-x64" "$LIPO_TMP/lish-network-helper-arm64" -output build/lish-network-helper
+		sign_macos_binary network-helper
 		HELPER_HASH=$(shasum -a 256 build/lish-network-helper | awk '{print $1}')
 		bun build --compile --target bun-darwin-x64 src/app.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define 'LISH_NATIVE_WORKER_ENTRY="./native/worker-runtime.ts"' --define 'LISH_COREWLAN_WORKER_ENTRY="./system-network-corewlan-worker.js"' --outfile "$LIPO_TMP/lish-backend-x64" --define "LISH_NETWORK_HELPER_SHA256=\"$HELPER_HASH\""
 		bun build --compile --target bun-darwin-arm64 src/app.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define 'LISH_NATIVE_WORKER_ENTRY="./native/worker-runtime.ts"' --define 'LISH_COREWLAN_WORKER_ENTRY="./system-network-corewlan-worker.js"' --outfile "$LIPO_TMP/lish-backend-arm64" --define "LISH_NETWORK_HELPER_SHA256=\"$HELPER_HASH\""
@@ -63,8 +64,14 @@ build_backend() {
 		echo "=== Building backend (target: $BUN_TARGET) ==="
 		cd "$ROOT_DIR/backend"
 		./build.sh --target "$BUN_TARGET"
+		if [ "$BUILD_OS" = "macos" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+			sign_macos_binary network-helper
+			HELPER_HASH=$(shasum -a 256 build/lish-network-helper | awk '{print $1}')
+			bun build --compile --no-compile-autoload-bunfig --no-compile-autoload-package-json --no-compile-autoload-tsconfig --target "$BUN_TARGET" src/app.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js --define 'LISH_NATIVE_WORKER_ENTRY="./native/worker-runtime.ts"' --define 'LISH_COREWLAN_WORKER_ENTRY="./system-network-corewlan-worker.js"' --outfile build/lish-backend --define "LISH_NETWORK_HELPER_SHA256=\"$HELPER_HASH\""
+		fi
 		echo "=== Backend done ($(elapsed_since $_t)) ==="
 	fi
+	sign_macos_binary backend
 }
 
 sync_product_info() {
@@ -78,10 +85,6 @@ sync_product_info() {
 
 	if [ "$_PRODUCT_INFO_SYNCED" != "1" ]; then
 		bun "$SCRIPT_DIR/sync-config.ts"
-		if [ "$DOCKER_INNER" != "1" ]; then
-			cp "$SCRIPT_DIR/Cargo.toml" "$SCRIPT_DIR/Cargo.toml.orig" 2>/dev/null || true
-		fi
-		PRODUCT_VERSION="$PRODUCT_VERSION" perl -pi -e 's/^version = "[^"]*"/version = "$ENV{PRODUCT_VERSION}"/' "$SCRIPT_DIR/Cargo.toml"
 		_PRODUCT_INFO_SYNCED=1
 	fi
 
@@ -104,12 +107,12 @@ sync_product_info() {
 	fi
 }
 
-sign_macos_network_binaries() {
+sign_macos_binary() {
 	[ "$BUILD_OS" = "macos" ] || return 0
 	if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-		echo "=== Network helper remains disabled in this unsigned macOS build ==="
+		echo "=== Unsigned macOS $1, host network settings are read-only ==="
 		return 0
 	fi
-	codesign --force --options runtime --timestamp --identifier "${PRODUCT_IDENTIFIER}.backend" --sign "$APPLE_SIGNING_IDENTITY" "$ROOT_DIR/backend/build/lish-backend"
-	codesign --force --options runtime --timestamp --identifier "${PRODUCT_IDENTIFIER}.network-helper" --sign "$APPLE_SIGNING_IDENTITY" "$ROOT_DIR/backend/build/lish-network-helper"
+	# The hardened runtime refuses the executable memory of Bun's JIT without this entitlement.
+	codesign --force --options runtime --timestamp --entitlements "$SCRIPT_DIR/BackendEntitlements.plist" --identifier "${PRODUCT_IDENTIFIER}.$1" --sign "$APPLE_SIGNING_IDENTITY" "$ROOT_DIR/backend/build/lish-$1"
 }

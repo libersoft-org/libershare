@@ -11,7 +11,7 @@
 	import { cursorVisible } from '../scripts/input/mouse.ts';
 	import { cursorSize, cursorSizes, footerVisible, loadSettings } from '../scripts/settings.ts';
 	import { connected, apiURL, backendConnectionStatus, setBackendToken } from '../scripts/ws-client.ts';
-	import { initDownloads } from '../scripts/downloads.ts';
+	import { forgetTransfers, initDownloads } from '../scripts/downloads.ts';
 	import { initSystemStats } from '../scripts/systemStats.ts';
 	import { initNetworkState } from '../scripts/networkState.ts';
 	import { initRelayStats } from '../scripts/relayStats.ts';
@@ -19,6 +19,8 @@
 	import { detectLocalFilesystem } from '../scripts/localFilesystem.ts';
 	const { currentItems, currentComponent, currentTitle, currentOrientation, selectedID: selectedID, navigate, onBack: onBack } = createNavigation();
 	import NotificationContainer from '../components/Notification/NotificationContainer.svelte';
+	import UpdateDialog from '../components/Dialog/UpdateDialog.svelte';
+	import { startUpdates, updateDialog } from '../scripts/updates.ts';
 	import Header from '../pages/Header/Header.svelte';
 	import NavigationBreadcrumb from '../components/Breadcrumb/NavigationBreadcrumb.svelte';
 	import Menu from '../components/Menu/Menu.svelte';
@@ -102,10 +104,15 @@
 		activateArea('content');
 		initAudio();
 		// Call onConnected when backend connects
+		const stopUpdates = startUpdates();
 		const unsubscribe = connected.subscribe(isConnected => {
+			forgetTransfers();
 			if (isConnected) onConnected();
 		});
-		return unsubscribe;
+		return () => {
+			unsubscribe();
+			stopUpdates();
+		};
 	});
 </script>
 
@@ -132,6 +139,9 @@
 
 {#if $cursorVisible && cursorMoved && !isTouchDevice}
 	<img class="cursor" src="/img/cursor.svg" alt="" style="left: {cursorX}px; top: {cursorY}px; width: {cursorSizeValue}; height: {cursorSizeValue};" />
+{/if}
+{#if $updateDialog && !exitAction}
+	<UpdateDialog />
 {/if}
 {#if exitAction}
 	<SplashExit action={exitAction} />

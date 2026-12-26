@@ -1,25 +1,91 @@
 mod backend_ipc;
+mod lifecycle;
+mod updates;
+// The mock updater also links TaskDialogIndirect in the Windows test harness.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[link(name = "resource", kind = "static")]
+extern "C" {}
+
 #[cfg(target_os = "macos")]
 mod corewlan;
 
 use backend_ipc::{
 	backend_ack, backend_close, backend_open, backend_send, require_main, BackendBridge,
 };
-use std::{cell::Cell, rc::Rc, sync::Mutex};
+use lifecycle::{Action, Decision, Lifecycle};
+use std::{cell::Cell, rc::Rc};
 use tauri::{Manager, RunEvent};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
-enum HostAction {
-	Restart,
-	Shutdown,
+#[cfg(target_os = "macos")]
+const UPDATE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Set by an AppImage for the app inside it and inherited by everything that app starts.
+#[cfg(target_os = "linux")]
+const APPIMAGE_ENV: [&str; 14] = [
+	"LD_LIBRARY_PATH",
+	"LD_PRELOAD",
+	"GDK_PIXBUF_MODULEDIR",
+	"GDK_PIXBUF_MODULE_FILE",
+	"GSETTINGS_SCHEMA_DIR",
+	"GTK_PATH",
+	"GTK_EXE_PREFIX",
+	"GTK_DATA_PREFIX",
+	"GTK_IM_MODULE_FILE",
+	"GIO_MODULE_DIR",
+	"APPDIR",
+	"APPIMAGE",
+	"OWD",
+	"ARGV0",
+];
+
+#[cfg(target_os = "linux")]
+fn inside(exe: &std::path::Path, appdir: &std::path::Path) -> bool {
+	matches!((exe.canonicalize(), appdir.canonicalize()), (Ok(exe), Ok(appdir)) if exe.starts_with(&appdir))
 }
-struct PendingHostAction(Mutex<Option<HostAction>>);
+
+/// Tauri restarts and replaces the file in APPIMAGE. When another AppImage started this app, for example
+/// a terminal, that file is the other program. Has to run before any other thread starts.
+#[cfg(target_os = "linux")]
+fn forget_foreign_appimage() {
+	if std::env::var_os("APPIMAGE").is_none() {
+		return;
+	}
+	let own = std::env::current_exe().is_ok_and(|exe| std::env::var_os("APPDIR").is_some_and(|dir| inside(&exe, dir.as_ref())));
+	if !own {
+		if let Some(path) = std::env::var_os("APPIMAGE_ORIGINAL_PATH") {
+			std::env::set_var("PATH", path);
+		}
+		for key in APPIMAGE_ENV {
+			std::env::remove_var(key);
+		}
+	}
+}
+
+/// The AppImage runtime removes this switch from the arguments. Without FUSE the app cannot start again
+/// without it. It has to come first, because the runtime reads only the first switch.
+#[cfg(target_os = "linux")]
+fn keep_extracting(mut env: tauri::Env) -> tauri::Env {
+	if env.appdir.as_ref().is_some_and(|dir| dir.to_string_lossy().contains("/appimage_extracted_")) {
+		env.args_os.insert(1.min(env.args_os.len()), "--appimage-extract-and-run".into());
+	}
+	env
+}
+
+// While an update replaces the app, closing only decides that it stays closed.
+fn quit(app: &tauri::AppHandle) -> Result<(), String> {
+	let lifecycle = app.state::<Lifecycle>();
+	lifecycle.request(app, Action::Quit)?;
+	if lifecycle.promises_quit(cfg!(windows)) {
+		app.state::<updates::Updates>().closing(app);
+	}
+	Ok(())
+}
 
 #[tauri::command]
 fn app_quit(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
 	require_main(&window)?;
-	app.exit(0);
-	Ok(())
+	quit(&app)
 }
 
 fn restart_host() {
@@ -100,24 +166,18 @@ fn shutdown_host() {
 fn app_restart(
 	app: tauri::AppHandle,
 	window: tauri::WebviewWindow,
-	action: tauri::State<'_, PendingHostAction>,
 ) -> Result<(), String> {
 	require_main(&window)?;
-	*action.0.lock().unwrap() = Some(HostAction::Restart);
-	app.exit(0);
-	Ok(())
+	app.state::<Lifecycle>().request(&app, Action::RestartHost)
 }
 
 #[tauri::command]
 fn app_shutdown(
 	app: tauri::AppHandle,
 	window: tauri::WebviewWindow,
-	action: tauri::State<'_, PendingHostAction>,
 ) -> Result<(), String> {
 	require_main(&window)?;
-	*action.0.lock().unwrap() = Some(HostAction::Shutdown);
-	app.exit(0);
-	Ok(())
+	app.state::<Lifecycle>().request(&app, Action::ShutdownHost)
 }
 
 #[tauri::command]
@@ -160,16 +220,28 @@ fn request_location_access() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+	#[cfg(target_os = "linux")]
+	forget_foreign_appimage();
 	let debug_mode = std::env::args().any(|a| a == "--debug" || a == "/debug");
 
 	let app = tauri::Builder::default()
+		.plugin(tauri_plugin_updater::Builder::new().build())
 		.plugin(tauri_plugin_window_state::Builder::default().build())
-		.manage(PendingHostAction(Mutex::new(None)))
+		.manage(Lifecycle::default())
 		.invoke_handler(tauri::generate_handler![
 			app_quit,
 			app_restart,
 			app_shutdown,
 			app_fullscreen,
+			updates::app_update_status,
+			updates::app_update_configure,
+			updates::app_update_check,
+			updates::app_update_install,
+			updates::app_update_cancel,
+			updates::app_update_open,
+			updates::app_update_retry,
+			updates::app_update_continue,
+			updates::app_update_confirm,
 			backend_open,
 			backend_send,
 			backend_close,
@@ -181,6 +253,7 @@ pub fn run() {
 
 			let data_dir = app.path().app_data_dir()?;
 			std::fs::create_dir_all(&data_dir)?;
+			app.manage(updates::Updates::new(app.handle(), data_dir.clone()));
 			let data_dir_str = data_dir.to_string_lossy().to_string();
 			let product_name = app.config().product_name.clone().unwrap_or_default();
 
@@ -272,22 +345,7 @@ pub fn run() {
 			#[cfg(target_os = "linux")]
 			if std::env::var("APPIMAGE").is_ok() {
 				// Remove all AppImage-injected environment variables
-				for key in &[
-					"LD_LIBRARY_PATH",
-					"LD_PRELOAD",
-					"GDK_PIXBUF_MODULEDIR",
-					"GDK_PIXBUF_MODULE_FILE",
-					"GSETTINGS_SCHEMA_DIR",
-					"GTK_PATH",
-					"GTK_EXE_PREFIX",
-					"GTK_DATA_PREFIX",
-					"GTK_IM_MODULE_FILE",
-					"GIO_MODULE_DIR",
-					"APPDIR",
-					"APPIMAGE",
-					"OWD",
-					"ARGV0",
-				] {
+				for key in APPIMAGE_ENV {
 					cmd.env_remove(key);
 				}
 				// Restore original PATH if AppImage saved it
@@ -302,11 +360,16 @@ pub fn run() {
 				cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
 			}
 
-			app.manage(BackendBridge::spawn(
-				app.handle().clone(),
-				&mut cmd,
-				debug_mode,
-			)?);
+			let updates = app.state::<updates::Updates>();
+			let started = std::time::Instant::now();
+			match BackendBridge::spawn(app.handle().clone(), &mut cmd, debug_mode) {
+				Ok(bridge) => {
+					app.manage(bridge);
+					updates.monitor(app.handle(), started);
+				}
+				Err(_) if updates.pending() => updates.backend_failed(app.handle()),
+				Err(error) => return Err(error.into()),
+			}
 
 			Ok(())
 		})
@@ -322,28 +385,43 @@ pub fn run() {
 			..
 		} if label == "main" => {
 			api.prevent_close();
-			handle.exit(0);
+			let _ = quit(handle);
 		}
 		RunEvent::ExitRequested { api, .. } => {
-			if let Some(bridge) = handle.try_state::<BackendBridge>() {
-				if bridge.shutdown_exit_code().is_none() {
+			match handle.state::<Lifecycle>().exit_requested(handle) {
+				Decision::Prevent => api.prevent_exit(),
+				Decision::Shutdown => {
 					api.prevent_exit();
-					bridge.shutdown();
-				} else if let Some(action) = handle.try_state::<PendingHostAction>() {
-					match action.0.lock().unwrap().take() {
-						Some(HostAction::Restart) => restart_host(),
-						Some(HostAction::Shutdown) => shutdown_host(),
-						None => {}
-					}
+					handle.state::<BackendBridge>().shutdown();
 				}
+				Decision::Allow(Action::RestartHost) => restart_host(),
+				Decision::Allow(Action::ShutdownHost) => shutdown_host(),
+				Decision::Allow(_) => {}
 			}
 		}
 		RunEvent::Exit => {
+			#[cfg(target_os = "macos")]
+			handle.state::<Lifecycle>().wait_for_update(
+				|| {
+					if let Some(bridge) = handle.try_state::<BackendBridge>() {
+						bridge.finish_shutdown();
+					}
+				},
+				UPDATE_WAIT,
+			);
+			let relaunch = handle.state::<Lifecycle>().finish();
 			let exit_code = handle
 				.try_state::<BackendBridge>()
 				.map(|bridge| bridge.finish_shutdown());
 			let _ = handle.save_window_state(StateFlags::all());
 			recorded_exit.set(exit_code);
+			if relaunch {
+				let env = handle.env();
+				#[cfg(target_os = "linux")]
+				let env = keep_extracting(env);
+				handle.cleanup_before_exit();
+				tauri::process::restart(&env);
+			}
 			#[cfg(target_os = "macos")]
 			{
 				// Cocoa Quit can skip ExitRequested and never return from run_return.
@@ -356,4 +434,39 @@ pub fn run() {
 	// Wry 2.11 discards RequestExit's code. Use the completed backend result captured
 	// before Tauri cleanup, which has now run; no Tauri API is called after cleanup.
 	std::process::exit(final_exit.get().unwrap_or(runtime_exit));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+	#[test]
+	fn an_appimage_is_ours_only_when_the_app_runs_from_it() {
+		let tmp = tempfile::tempdir().unwrap();
+		let mount = tmp.path().join(".mount_Liber");
+		let exe = mount.join("usr/bin/libershare");
+		std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+		std::fs::write(&exe, "").unwrap();
+		let foreign = tmp.path().join(".mount_Editor");
+		std::fs::create_dir(&foreign).unwrap();
+		let link = tmp.path().join("link");
+		std::os::unix::fs::symlink(&mount, &link).unwrap();
+		assert!(super::inside(&exe, &mount));
+		assert!(super::inside(&exe, &link), "the temporary folder may be a symlink");
+		assert!(!super::inside(&exe, &foreign));
+		assert!(!super::inside(&exe, &tmp.path().join("gone")));
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn a_restart_repeats_the_switch_of_an_extracted_appimage() {
+		for (appdir, expected) in [
+			(Some("/tmp/appimage_extracted_0a1b"), vec!["app", "--appimage-extract-and-run", "--debug"]),
+			(Some("/tmp/.mount_Liber"), vec!["app", "--debug"]),
+			(None, vec!["app", "--debug"]),
+		] {
+			let mut env = tauri::Env::default();
+			env.appdir = appdir.map(Into::into);
+			env.args_os = vec!["app".into(), "--debug".into()];
+			assert_eq!(super::keep_extracting(env).args_os, expected);
+		}
+	}
 }

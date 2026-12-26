@@ -214,7 +214,7 @@ describe('runTimeWrite', () => {
 
 	it('lets a genuine failure of the write itself through untouched', async () => {
 		const boom = new Error('the write itself blew up');
-		expect(
+		await expect(
 			runTimeWrite(
 				() => Promise.reject(boom),
 				async () => statusFixture(),

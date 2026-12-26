@@ -42,14 +42,15 @@
 		const callbacks = new Map();
 		const subscriptions = new Set();
 		const detail = { id: 'move-browser', name: 'Dataset A', directory: '/original/dataset', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', totalSize: 4, fileCount: 1, directoryCount: 0, verifiedChunks: 1, totalChunks: 1, files: [{ path: 'data.bin', size: 4, totalChunks: 1, verifiedChunks: 1 }], directories: [], totalUploadedBytes: 0, totalDownloadedBytes: 4 };
-		const originals = { on: api.on, subscribe: api.subscribe, call: api.call, list: api.lishs.list, get: api.lishs.get };
+		const originals = { on: api.on, call: api.call, list: api.lishs.list, get: api.lishs.get };
 		api.on = (event, callback) => callbacks.set(event, callback);
-		api.subscribe = event => subscriptions.add(event);
-		api.call = async method => {
+		api.call = async (method, params) => {
+			if (method === 'events.subscribe') return !!params.events.forEach(event => subscriptions.add(event)) || true;
 			if (method === 'transfer.getActiveTransfers') return [];
+			if (method === 'lishs.get') return structuredClone(detail);
 			throw new Error(`Unexpected API request: ${method}`);
 		};
-		api.lishs.list = async () => ({ items: [{ id: detail.id }], verifying: null, pendingVerification: [], moving: [], downloadEnabled: [], uploadEnabled: [] });
+		api.lishs.list = async () => ({ items: [detail], verifying: null, pendingVerification: [], moving: [], downloadEnabled: [], uploadEnabled: [] });
 		api.lishs.get = async () => structuredClone(detail);
 		const results = [];
 		function assert(condition, message) {
@@ -143,7 +144,7 @@
 			results.push({ name: 'fixture setup', passed: false, error: error.message });
 		} finally {
 			if (component) await unmount(component);
-			Object.assign(api, { on: originals.on, subscribe: originals.subscribe, call: originals.call });
+			Object.assign(api, { on: originals.on, call: originals.call });
 			api.lishs.list = originals.list;
 			api.lishs.get = originals.get;
 			document.querySelector('#results').textContent = JSON.stringify({ lang, results }, null, 2);

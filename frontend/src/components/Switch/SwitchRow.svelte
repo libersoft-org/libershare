@@ -79,7 +79,9 @@
 			confirm();
 		}}
 		onkeydown={e => {
-			if (e.key === 'Enter') confirm();
+			// In a NavArea, the area confirms the selected row itself. A second answer here would undo it,
+			// or toggle a row that only kept the focus of an earlier click.
+			if (e.key === 'Enter' && !e.repeat && !(navArea && position)) confirm();
 		}}
 		role="switch"
 		aria-checked={checked}

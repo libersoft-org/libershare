@@ -34,6 +34,18 @@ git clone https://github.com/libersoft-org/libershare.git
 cd libershare
 ```
 
+CI, the Docker images and the release packages use the Bun release named in `.bun-version`. To run the same one, install it from the repository folder:
+
+```sh
+curl -fsSL https://bun.sh/install | bash -s "bun-v$(cat .bun-version)"
+```
+
+```powershell
+iex "& {$(irm https://bun.sh/install.ps1)} -Version $(Get-Content .bun-version)"
+```
+
+`bun scripts/bump-bun.ts [version]` moves every pin in the repository to a newer release (the latest one without an argument).
+
 ## 2. Build and use the app
 
 ### a) Native application
@@ -67,7 +79,7 @@ colima start
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-cargo binstall tauri-cli --no-confirm
+cargo binstall tauri-cli@2.13.0 --no-confirm
 curl -fsSL https://bun.sh/install | bash
 brew install librsvg imagemagick jq
 cd app
@@ -80,13 +92,14 @@ Download and install:
 - [**Docker Desktop**](https://www.docker.com/products/docker-desktop/) (needed only for Linux builds)
 - [**Rust**](https://rustup.rs/) (includes cargo and MSVC build tools)
 - [**ImageMagick**](https://imagemagick.org/script/download.php#windows) (add to PATH)
+- [**7-Zip**](https://www.7-zip.org/) to verify the contents of the MSI and NSIS installers. Put `7z.exe` on `PATH` or keep the default installation folder.
 - [**Microsoft Visual Studio C++ Build Tools**](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
 
 Then install Tauri CLI:
 
 ```bat
 curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-cargo binstall tauri-cli --no-confirm
+cargo binstall tauri-cli@2.13.0 --no-confirm
 cd app
 ```
 
@@ -123,6 +136,31 @@ build.bat [--os OS...] [--target ARCH...] [--format FMT...] [--compress LEVEL]
 The NSIS installer (.exe) includes a language selector dialog, license agreement, and installation directory selection. The MSI installer provides standard Windows Installer experience. The .zip contains portable binaries (no installation needed).
 
 Changing the host's network settings from the app needs the signed network helper, which only elevates from an administrator-owned directory. The installers therefore install for all users under Program Files, and the portable .zip keeps network settings read-only. Signed installers are produced by `build.bat` with `WINDOWS_CERTIFICATE_THUMBPRINT` set, or by `build.sh` with `WINDOWS_CERTIFICATE_PFX` and `WINDOWS_CERTIFICATE_PASSWORD` set (the file is mounted into the build container).
+
+#### Checking for updates
+
+A released build asks GitHub for the latest version once its settings are loaded and remembers the answer for 24 hours. You can turn this off in the system settings. The **Check now** button on the About screen works either way. A check never downloads an installer.
+
+- In an official Windows installation (NSIS or MSI), a macOS app in the Applications folder, and the supported Linux packages (DEB, RPM and a writable AppImage), confirm the download and installation in the app. Finish important transfers first. The app verifies the signature, file name and version of the package, stops the backend and hands the installation over to the system. After the restart it also checks the backend version. If the installation fails or you decline the permission, the app says why, as far as the system reports it, and keeps running the old version. An MSI installation stays closed after you decline the permission prompt, so start the app yourself. A macOS app started from a disk image or straight from Downloads cannot update itself until you move it to Applications. DEB and RPM updates need a running polkit agent that asks for the password. Full desktop environments start one, but a bare window manager may not. Without it, install the new package yourself. For a DEB package, use `sudo apt install ./<file>.deb`, because `dpkg -i` refuses the package when a library is missing. On an image-based system with a read-only `/usr`, such as Fedora Silverblue, the app only announces new versions and `rpm-ostree` installs them. You can close the app while it stops the transfers, on Linux and macOS also while it waits for the system. It then stays closed after the installation.
+- For the portable Windows or Linux version, quit the app and extract the new ZIP into a different folder. Update pacman and other managed installations through the package manager. If something else manages the installation, start the app with `--no-self-update`. The kiosk setup already uses this switch.
+- The web interface and the interactive CLI read the result from the server they are connected to. The manual command is `update.check`. The `system.updateCheck` setting applies to the whole server. The [Docker procedure](docker/README.md#updating) keeps data and settings.
+
+#### Building and releasing from a tag
+
+Every push to `main` builds temporary packages in CI. Update checks are off in development builds, which include every build from a Git clone or tag. The first stable release must be tagged `v0.0.1`. Later releases use a higher version in the form `vX.Y.Z`. Always create the tag on a commit from `main` whose latest CI run passed. Write each number without leading zeros. The highest allowed version is `255.255.65535`. The workflow rejects version `0.0.0`, pre-release versions and a return to an older release. It writes the version number into a clean checkout before the build. To build a release yourself, use the `LiberShare_X.Y.Z_source.tar.gz` attachment, which also records the SHA of the original commit. Such a build only notifies about new releases.
+
+Before the first release, a maintainer protects `v*` tags against being overwritten or deleted, creates the following environments in GitHub Actions and restricts the production environments to protected tags. Private keys belong only in the secrets of their environment.
+
+| Environment | Setup |
+| --- | --- |
+| `windows-signing` | `WINDOWS_PFX_BASE64`, `WINDOWS_PFX_PASSWORD` for Windows code signing |
+| `macos-signing` | `APPLE_P12_BASE64`, `APPLE_P12_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` for signing and notarization |
+| `updater-signing`, `updater-test` | A separate Tauri key pair in each. Secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The matching public keys go into the repository variables `UPDATER_PUBLIC_KEY` and `UPDATER_TEST_PUBLIC_KEY`. |
+| `release-draft`, `release-approval` | Require a reviewer for the second one. Check the draft ID and the digest of all attachments printed by the `upload` job. When approving, paste the displayed `ID-digest` exactly into the review comment. |
+
+A manual run of `Release` from the `main` branch prepares two test versions from the given SHAs. The default pair is `v0.0.1` and `v0.0.2`. It needs a separate HTTPS address in the repository variable `UPDATER_TEST_FEED` that ends with `/latest.json`, and it publishes nothing. To test, install A on an isolated system and put the contents of the `files` folder of set B at the test address. Confirm the installation in A, then check the restart, the app and backend versions and that the data was kept. Repeat with a modified package and check that the installer does not start.
+
+If an upload fails, re-run only the failed jobs of the original run. The workflow checks the files that are already uploaded and adds the missing ones. On a mismatch, an unfinished attachment or lost build outputs, a maintainer has to inspect the draft. GitHub waits 30 days for the approval. After that, delete the draft and release a higher tag. The first release has to be `v0.0.1`, so in that case a maintainer lifts the tag protection, deletes the tag and pushes it again. Fix a published version by releasing a higher tag.
 
 #### Build compatibility matrix
 

@@ -41,6 +41,8 @@ function getBackendStatusTarget(): string {
 }
 
 function getCommitHash(): string {
+	const { release, version } = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../shared/src/product.json'), 'utf8'));
+	if (release?.tag === 'v' + version && typeof release.sha === 'string' && /^[a-f0-9]{40}$/.test(release.sha)) return release.sha;
 	try {
 		return execSync('git rev-parse --short HEAD').toString().trim();
 	} catch {

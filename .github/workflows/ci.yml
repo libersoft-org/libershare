@@ -7,18 +7,38 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
+  packages:
+    needs: checks
+    uses: ./.github/workflows/packages.yml
+    with:
+      sha: ${{ github.sha }}
+      attempt: ${{ github.run_attempt }}
+      full: ${{ needs.checks.outputs.full == 'true' }}
+
   checks:
+    outputs:
+      full: ${{ steps.targets.outputs.full }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: targets
+        name: Select all targets on main or when packaging changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          full=true
+          if [ -n "$BASE" ] && git diff --quiet "$BASE" HEAD -- app scripts/release .github/workflows docker shared/src/product.json backend/build.sh backend/build.bat backend/scripts frontend/build.sh frontend/build.bat; then full=false; fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.3.13
-          # The 1.4.2 install below overwrites this binary before the post step would cache it.
-          no-cache: true
+          bun-version-file: .bun-version
       - name: Install package test tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libarchive-tools xz-utils
       - name: Install
@@ -41,16 +61,18 @@ jobs:
       - name: Shared and CLI typecheck
         run: |
           ./test-shared.sh
+          (cd shared && bun test)
           ./test-cli.sh
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.2
-      - name: Compile and run native file operations with the package builder's Bun
+      - name: Test release scripts and package markers using an ephemeral key
+        run: |
+          (cd scripts/release/signer && bun install --ignore-scripts --frozen-lockfile)
+          bun backend/node_modules/typescript/bin/tsc --noEmit -p scripts/release
+          TAURI_CLI="$PWD/scripts/release/signer/node_modules/@tauri-apps/cli/tauri.js" bun test ./scripts/release ./app/tests/package-type.test.ts
+      - name: Compile and run native file operations
         working-directory: backend
         run: |
-          test "$(bun --version)" = 1.4.2
-          bun build --compile tests/helpers/dataset-native-smoke.ts --outfile "$RUNNER_TEMP/dataset-native-smoke-1.4"
-          "$RUNNER_TEMP/dataset-native-smoke-1.4"
+          bun build --compile tests/helpers/dataset-native-smoke.ts --outfile "$RUNNER_TEMP/dataset-native-smoke"
+          "$RUNNER_TEMP/dataset-native-smoke"
 
   # Native dataset checks, one job per operating system: a new architecture is one
   # more matrix entry rather than another job.
@@ -71,9 +93,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.3.13
-          # The 1.4.2 install below overwrites this binary before the post step would cache it.
-          no-cache: true
+          bun-version-file: .bun-version
       - name: Require the native architecture
         env:
           EXPECTED_NATIVE_ARCH: ${{ matrix.arch }}
@@ -86,14 +106,6 @@ jobs:
         run: |
           bun build --compile tests/helpers/dataset-native-smoke.ts --outfile "$RUNNER_TEMP/dataset-native-smoke.exe"
           "$RUNNER_TEMP/dataset-native-smoke.exe"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.2
-      - name: Compile and run native file operations with the package builder's Bun
-        run: |
-          test "$(bun --version)" = 1.4.2
-          bun build --compile tests/helpers/dataset-native-smoke.ts --outfile "$RUNNER_TEMP/dataset-native-smoke-1.4.exe"
-          "$RUNNER_TEMP/dataset-native-smoke-1.4.exe"
 
   macos-native:
     runs-on: macos-15
@@ -105,9 +117,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.3.13
-          # The 1.4.2 install below overwrites this binary before the post step would cache it.
-          no-cache: true
+          bun-version-file: .bun-version
       - name: Install
         run: bun install --frozen-lockfile
       - name: Native dataset regressions
@@ -116,14 +126,6 @@ jobs:
         run: |
           bun build --compile tests/helpers/dataset-native-smoke.ts --outfile "$RUNNER_TEMP/dataset-native-smoke"
           "$RUNNER_TEMP/dataset-native-smoke"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.2
-      - name: Compile and run native file operations with the package builder's Bun
-        run: |
-          test "$(bun --version)" = 1.4.2
-          bun build --compile tests/helpers/dataset-native-smoke.ts --outfile "$RUNNER_TEMP/dataset-native-smoke-1.4"
-          "$RUNNER_TEMP/dataset-native-smoke-1.4"
 
   macos-clock-native:
     runs-on: macos-15
@@ -132,7 +134,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.3.13
+          bun-version-file: .bun-version
       - name: Require native macOS ARM64
         run: bun -e "if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Native macOS ARM64 is required'); console.log(process.platform, process.arch, Bun.version)"
       - name: Install backend dependencies
@@ -152,19 +154,6 @@ jobs:
           bun build --compile tests/helpers/native-worker-compiled.ts src/native/worker-runtime.ts --define 'LISH_NATIVE_WORKER_ENTRY="./src/native/worker-runtime.ts"' --outfile worker-smoke
           TZ=UTC ./worker-smoke
           TZ=Pacific/Honolulu ./worker-smoke
-      - name: Install macOS package tools
-        run: |
-          brew install imagemagick librsvg
-          cargo install tauri-cli --version 2.12.1 --locked
-      - name: Build universal macOS packages
-        run: sh app/build.sh --os macos --target universal --format dmg zip --compress min
-      - name: Verify both macOS architectures
-        run: |
-          lipo backend/build/lish-backend -verify_arch x86_64 arm64
-          lipo backend/build/lish-network-helper -verify_arch x86_64 arm64
-          lipo app/build/universal-apple-darwin/release/bundle/macos/LiberShare.app/Contents/MacOS/LiberShare -verify_arch x86_64 arm64
-      - name: Verify the generated Info.plist reached the bundle
-        run: plutil -extract NSLocationUsageDescription raw app/build/universal-apple-darwin/release/bundle/macos/LiberShare.app/Contents/Info.plist | grep -F "$(jq -r .name shared/src/product.json) needs your location"
 
   windows-arm64-native:
     runs-on: windows-11-arm
@@ -172,13 +161,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bun: ["1.4.0", "1.4.2"]
+        # The oldest release with bun:ffi on Windows ARM64, and the one in .bun-version.
+        bun: ["1.4.0", "pinned"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Pick the Bun version
+        id: bun
+        shell: bash
+        env:
+          MATRIX_BUN: ${{ matrix.bun }}
+        run: |
+          version="$MATRIX_BUN"
+          if [ "$version" = pinned ]; then version="$(tr -d '[:space:]' < .bun-version)"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: ${{ matrix.bun }}
-          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v${{ matrix.bun }}/bun-windows-aarch64.zip
+          bun-version: ${{ steps.bun.outputs.version }}
+          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v${{ steps.bun.outputs.version }}/bun-windows-aarch64.zip
       - name: Require native Windows ARM64
         run: bun -e "if (process.platform !== 'win32' || process.arch !== 'arm64') throw new Error('Native Windows ARM64 is required'); console.log(process.platform, process.arch, Bun.version)"
       - name: Select native PowerShell oracle
@@ -225,7 +224,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.3.13
+          bun-version-file: .bun-version
       - name: Compile the native Docker API smoke client
         env:
           EXPECTED_NATIVE_ARCH: ${{ matrix.arch }}

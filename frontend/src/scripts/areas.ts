@@ -25,7 +25,14 @@ export const areaLayout = writable<Record<string, Position>>({});
 export const activeArea = writable<string | null>(null);
 // Internal handlers map
 const areaHandlers = new Map<string, AreaHandlers>();
-let confirmActive = false;
+// The handlers that got a confirm press which has not ended yet. An ID is not enough, because a page and
+// the menu it returns to use the same one.
+let pressed: AreaHandlers | null = null;
+
+function cancelConfirm(): void {
+	pressed?.confirmCancel?.();
+	pressed = null;
+}
 
 // Clear all areas (used on navigation/page change)
 export function clearLayout(): void {
@@ -67,6 +74,8 @@ export function activateArea(areaID: string): void {
 	const handlers = areaHandlers.get(areaID);
 	if (handlers) {
 		const wasActive = get(activeArea) === areaID;
+		// A press belongs to the area it began in. Released here, it would confirm something the user did not choose.
+		if (pressed !== handlers) cancelConfirm();
 		activeArea.set(areaID);
 		// Only fire onActivate when actually transitioning into this area.
 		// Re-activating the already-active area would re-trigger scrollIntoView,
@@ -139,20 +148,19 @@ export function emit(action: InputAction): void {
 	if (!handlers) return;
 	// Handle confirm state
 	if (action === 'confirmDown') {
-		confirmActive = true;
+		pressed = handlers;
 		handlers.confirmDown?.();
 		return;
 	}
 	if (action === 'confirmUp') {
-		if (!confirmActive) return;
-		confirmActive = false;
+		if (pressed !== handlers) return cancelConfirm();
+		pressed = null;
 		play('confirm');
 		handlers.confirmUp?.();
 		return;
 	}
 	if (action === 'confirmCancel') {
-		confirmActive = false;
-		handlers.confirmCancel?.();
+		cancelConfirm();
 		return;
 	}
 	if (action === 'pageUp' || action === 'pageDown' || action === 'home' || action === 'end') {
@@ -160,19 +168,13 @@ export function emit(action: InputAction): void {
 		return;
 	}
 	if (action === 'back') {
-		if (confirmActive) {
-			confirmActive = false;
-			handlers.confirmCancel?.();
-		}
+		cancelConfirm();
 		play('back');
 		handlers.back?.();
 		return;
 	}
 	// Direction actions
-	if (confirmActive) {
-		confirmActive = false;
-		handlers.confirmCancel?.();
-	}
+	cancelConfirm();
 	const directionHandler = handlers[action as Direction];
 	// Handler returns true only if it actually handled the navigation (moved to next item inside)
 	// If handler returns false or doesn't exist, automatically navigate to next area

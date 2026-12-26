@@ -8,12 +8,31 @@ name = "app_lib"
 crate-type = ["lib"]
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.23"
+fs2 = "0.4"
+futures-util = "0.3"
+minisign-verify = "0.3"
+open = "5"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+semver = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["devtools"] }
+tauri = { version = "=2.12.5", features = ["devtools"] }
+tauri-plugin-updater = "=2.14.1"
 tauri-plugin-window-state = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["time", "sync"] }
+
+[dev-dependencies]
+tauri = { version = "=2.12.5", features = ["test"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2 = "0.10"
 
 # macOS withholds every Wi-Fi network name from a process that has not been
 # granted Location Services access, so the network settings screen needs the app

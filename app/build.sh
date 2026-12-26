@@ -19,7 +19,6 @@ cleanup() {
 		[ -f "$SCRIPT_DIR/desktop-entry-debug.desktop.orig" ] && mv "$SCRIPT_DIR/desktop-entry-debug.desktop.orig" "$SCRIPT_DIR/desktop-entry-debug.desktop" 2>/dev/null
 		[ -f "$SCRIPT_DIR/desktop-entry.desktop.orig" ] && mv "$SCRIPT_DIR/desktop-entry.desktop.orig" "$SCRIPT_DIR/desktop-entry.desktop" 2>/dev/null
 		[ -f "$SCRIPT_DIR/wix-fragment-debug.wxs.orig" ] && mv "$SCRIPT_DIR/wix-fragment-debug.wxs.orig" "$SCRIPT_DIR/wix-fragment-debug.wxs" 2>/dev/null
-		[ -f "$SCRIPT_DIR/Cargo.toml.orig" ] && mv "$SCRIPT_DIR/Cargo.toml.orig" "$SCRIPT_DIR/Cargo.toml" 2>/dev/null
 	fi
 	true
 }
@@ -69,7 +68,7 @@ Options:
 
   --format    Output package formats (combinable):
                 Linux:   deb, rpm, pacman, appimage, zip
-                Windows: nsis, msi, zip
+                Windows: nsis, zip (msi only with build.bat on Windows)
                 macOS:   dmg, zip
                 all (= all valid formats for chosen OS)
               Default: all (= all valid formats for chosen OS)
@@ -397,26 +396,6 @@ _copy_debug_script() {
 
 . "$SCRIPT_DIR/build-packages.sh"
 
-move_bundles() {
-	# Move and rename Tauri-produced bundles (nsis, msi, dmg)
-	for dir in nsis msi dmg; do
-		if [ -d "$BUILD_OUTPUT_DIR/$dir" ]; then
-			for f in "$BUILD_OUTPUT_DIR/$dir"/*; do
-				[ -f "$f" ] || continue
-				EXT="${f##*.}"
-				case "$EXT" in
-				exe) NEWNAME="${PRODUCT_NAME}_${VERSION}_${OS_LABEL}_${ARCH}_setup.exe" ;;
-				msi) NEWNAME="${PRODUCT_NAME}_${VERSION}_${OS_LABEL}_${ARCH}.msi" ;;
-				dmg) NEWNAME="${PRODUCT_NAME}_${VERSION}_${OS_LABEL}_${ARCH}.dmg" ;;
-				*) NEWNAME="$(basename "$f")" ;;
-				esac
-				mv "$f" "$FINAL_DIR/$NEWNAME"
-			done
-			rmdir "$BUILD_OUTPUT_DIR/$dir" 2>/dev/null || true
-		fi
-	done
-}
-
 build_zip() {
 	_t=$(date +%s)
 	echo "=== Creating ZIP bundle ==="
@@ -502,64 +481,33 @@ docker_inner_build() {
 	# We use --config with bundle.targets instead of --bundles because Tauri CLI
 	# filters --bundles by host OS (Linux host rejects 'nsis', 'dmg').
 	TAURI_BUNDLE_TARGETS=""
-	SKIPPED_FORMATS=""
 	MAKE_ZIP=0
 	MAKE_DEB=0
 	MAKE_RPM=0
 	MAKE_PACMAN=0
 	MAKE_APPIMAGE=0
-	for fmt in $FORMAT_LIST; do
+	for fmt in $(resolve_formats_for_os "$BUILD_OS" "$FORMAT_LIST"); do
 		case "$fmt" in
-		all)
-			for efmt in $(expand_formats_for_os "$BUILD_OS"); do
-				case "$efmt" in
-				zip) MAKE_ZIP=1 ;;
-				deb) MAKE_DEB=1 ;;
-				rpm) MAKE_RPM=1 ;;
-				pacman) MAKE_PACMAN=1 ;;
-				appimage) MAKE_APPIMAGE=1 ;;
-				msi)
-					if [ "$DOCKER_INNER" = "1" ]; then
-						echo "Warning: MSI format requires WiX (Windows-only) - skipping in Docker"
-						SKIPPED_FORMATS="$SKIPPED_FORMATS msi"
-					else
-						TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $efmt"
-					fi
-					;;
-				*) TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $efmt" ;;
-				esac
-			done
-			;;
-		zip)
-			MAKE_ZIP=1
-			;;
-		*)
-			case "$BUILD_OS" in
-			linux) case "$fmt" in
-				deb) MAKE_DEB=1 ;;
-				rpm) MAKE_RPM=1 ;;
-				pacman) MAKE_PACMAN=1 ;;
-				appimage) MAKE_APPIMAGE=1 ;;
-				esac ;;
-			windows) case "$fmt" in
-				nsis) TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $fmt" ;;
-				msi)
-					if [ "$DOCKER_INNER" = "1" ]; then
-						echo "Warning: MSI format requires WiX (Windows-only) - skipping in Docker"
-						SKIPPED_FORMATS="$SKIPPED_FORMATS msi"
-					else
-						TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $fmt"
-					fi
-					;;
-				esac ;;
-			macos) case "$fmt" in dmg) TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $fmt" ;; esac ;;
-			esac
-			;;
+		zip) MAKE_ZIP=1 ;;
+		deb) MAKE_DEB=1 ;;
+		rpm) MAKE_RPM=1 ;;
+		pacman) MAKE_PACMAN=1 ;;
+		appimage) MAKE_APPIMAGE=1 ;;
+		msi) ;; # Only build.bat makes it. The summary of the host lists it as skipped.
+		*) TAURI_BUNDLE_TARGETS="$TAURI_BUNDLE_TARGETS $fmt" ;;
 		esac
 	done
 
+	NATIVE_FORMATS="$TAURI_BUNDLE_TARGETS"
+	MAKE_UPDATER=0
+	case "$BUILD_OS:${LISH_UPDATE_MODE:-}" in
+	macos:test | macos:release) MAKE_UPDATER=1 ;;
+	esac
+	if [ "$BUILD_OS" = macos ] && [ "$MAKE_ZIP$MAKE_UPDATER" != 00 ]; then
+		TAURI_BUNDLE_TARGETS="app $NATIVE_FORMATS"
+	fi
 	# Convert bundle targets to --config JSON (bypasses host-OS filtering of --bundles)
-	BUNDLE_ARGS=""
+	BUNDLE_ARGS="--no-bundle"
 	if [ -n "$TAURI_BUNDLE_TARGETS" ]; then
 		_targets_json=""
 		for _target in $TAURI_BUNDLE_TARGETS; do
@@ -573,31 +521,32 @@ docker_inner_build() {
 
 	# ── Compute all expected formats and write results file ──
 	_all_expected_formats=""
-	for _bf in $TAURI_BUNDLE_TARGETS; do _all_expected_formats="$_all_expected_formats $_bf"; done
+	for _bf in $NATIVE_FORMATS; do _all_expected_formats="$_all_expected_formats $_bf"; done
+	[ "$MAKE_UPDATER" = 1 ] && _all_expected_formats="$_all_expected_formats updater"
 	[ "$MAKE_DEB" = "1" ] && _all_expected_formats="$_all_expected_formats deb"
 	[ "$MAKE_RPM" = "1" ] && _all_expected_formats="$_all_expected_formats rpm"
 	[ "$MAKE_PACMAN" = "1" ] && _all_expected_formats="$_all_expected_formats pacman"
 	[ "$MAKE_APPIMAGE" = "1" ] && _all_expected_formats="$_all_expected_formats appimage"
 	[ "$MAKE_ZIP" = "1" ] && _all_expected_formats="$_all_expected_formats zip"
-	for _sf in $SKIPPED_FORMATS; do _all_expected_formats="$_all_expected_formats $_sf"; done
 	_all_expected_formats=$(echo $_all_expected_formats) # trim leading space
 
 	# ── Output directory (needed for results file before build starts) ──
 	BUILD_RELEASE_DIR="$SCRIPT_DIR/build/${RUST_TARGET}/release"
 	BUILD_OUTPUT_DIR="$BUILD_RELEASE_DIR/bundle"
-	FINAL_DIR="$SCRIPT_DIR/build/release/bundle"
-	mkdir -p "$FINAL_DIR"
+	OUTPUT_DIR="$SCRIPT_DIR/build/release/bundle"
+	FINAL_DIR="$OUTPUT_DIR/.stage-$BUILD_OS-$BUILD_ARCH"
+	mkdir -p "$OUTPUT_DIR"
 
-	BUILD_RESULTS_FILE="$FINAL_DIR/.build-results-${BUILD_OS}-${BUILD_ARCH}"
+	BUILD_RESULTS_FILE="$OUTPUT_DIR/.build-results-${BUILD_OS}-${BUILD_ARCH}"
 	echo "EXPECTED $_all_expected_formats" >"$BUILD_RESULTS_FILE"
-	for _sf in $SKIPPED_FORMATS; do echo "SKIP $_sf" >>"$BUILD_RESULTS_FILE"; done
 	_inner_fail=0
 
+	PACKAGES="$SCRIPT_DIR/scripts/package-output.ts"
+	bun "$PACKAGES" prepare "$BUILD_OS" "$BUILD_ARCH" "$BUILD_OUTPUT_DIR"
+	sync_product_info
 	build_icons
 	build_frontend
 	build_backend
-	sync_product_info
-	sign_macos_network_binaries
 
 	# ── Naming (after sync_product_info sets PRODUCT_VERSION) ──
 	VERSION="$PRODUCT_VERSION"
@@ -619,22 +568,22 @@ docker_inner_build() {
 		exit 1
 	fi
 
-	# Mark Tauri-native bundle formats as OK
-	for _bf in $TAURI_BUNDLE_TARGETS; do
+	if [ "$BUILD_OS" = macos ] && [ "$MAKE_ZIP$MAKE_UPDATER" != 00 ] && ! verify_macos_app; then
+		for _bf in $_all_expected_formats; do echo "FAIL $_bf" >>"$BUILD_RESULTS_FILE"; done
+		exit 1
+	fi
+	if [ -n "$NATIVE_FORMATS" ]; then
+		bun "$PACKAGES" collect "$BUILD_OS" "$BUILD_ARCH" "$BUILD_OUTPUT_DIR" $NATIVE_FORMATS
+	fi
+	for _bf in $NATIVE_FORMATS; do
 		echo "OK $_bf" >>"$BUILD_RESULTS_FILE"
 	done
+	[ "$MAKE_UPDATER" = 0 ] || archive_macos_app
 
 	# ── Custom Linux packages (DEB, RPM, Pacman, AppImage) ──
-	PKG_LINUX_ANY=0
-	[ "$MAKE_DEB" = "1" ] && PKG_LINUX_ANY=1
-	[ "$MAKE_RPM" = "1" ] && PKG_LINUX_ANY=1
-	[ "$MAKE_PACMAN" = "1" ] && PKG_LINUX_ANY=1
-	[ "$MAKE_APPIMAGE" = "1" ] && PKG_LINUX_ANY=1
-	if [ "$BUILD_OS" = "linux" ] && [ "$PKG_LINUX_ANY" = "1" ]; then
+	if [ "$BUILD_OS" = "linux" ]; then
 		build_linux_packages
 	fi
-
-	move_bundles
 
 	if [ "$MAKE_ZIP" = "1" ]; then
 		set +e
@@ -651,16 +600,17 @@ docker_inner_build() {
 
 	if [ "$_inner_fail" != "0" ]; then
 		echo "=== Build PARTIAL: OS=$BUILD_OS ARCH=$BUILD_ARCH (some formats failed, total $(elapsed_since $BUILD_TOTAL_START)) ==="
-	else
-		echo "=== Build complete: OS=$BUILD_OS ARCH=$BUILD_ARCH (total $(elapsed_since $BUILD_TOTAL_START)) ==="
+		exit 1
 	fi
-	echo "Output: $FINAL_DIR/"
-	if [ "$_inner_fail" != "0" ]; then exit 1; fi
+	bun "$PACKAGES" finish "$BUILD_OS" "$BUILD_ARCH" $_all_expected_formats
+	echo "=== Build complete: OS=$BUILD_OS ARCH=$BUILD_ARCH (total $(elapsed_since $BUILD_TOTAL_START)) ==="
+	echo "Output: $OUTPUT_DIR/"
 }
 
 # ─── Docker inner mode ──────────────────────────────────────────────────────
 
 if [ "$DOCKER_INNER" = "1" ]; then
+	: "${LISH_EXPECTED_UPDATE_MODE:?Missing build mode from Docker host}"
 	docker_inner_build
 	exit 0
 fi
@@ -778,8 +728,13 @@ HOST_ARCH=$(detect_host_arch)
 # individual commands die with "permission denied" partway through.
 if [ "$HOST_OS" = "linux" ] && [ "$(id -u)" != "0" ]; then
 	echo "Error: This script must be run as root on Linux."
+	# sudo drops the environment, and without these the build would quietly make something else.
+	_keep=""
+	for _name in LISH_UPDATE_MODE WINDOWS_CERTIFICATE_PFX WINDOWS_CERTIFICATE_PASSWORD; do
+		[ -z "$(printenv "$_name")" ] || _keep="$_keep,$_name"
+	done
 	echo "Re-run it with sudo:"
-	echo "    sudo ./build.sh $*"
+	echo "    sudo ${_keep:+--preserve-env=${_keep#,} }./build.sh $*"
 	exit 1
 fi
 
@@ -796,7 +751,29 @@ validate_no_all_combined "target" $TARGET_LIST
 validate_no_all_combined "format" $FORMAT_LIST
 
 # Expand 'all' for OS (always includes all 3; macOS will be skipped on non-macOS hosts)
-case "$OS_LIST" in *all*) OS_LIST="linux windows macos" ;; esac
+case "$OS_LIST" in
+*all*) OS_LIST="linux windows macos" ;;
+*macos*) [ "$HOST_OS" = macos ] || { echo "macOS requires a macOS host" >&2; exit 1; } ;;
+esac
+for _requested in $FORMAT_LIST; do
+	[ "$_requested" = all ] && continue
+	[ "$_requested" != msi ] || { echo "MSI packages require Windows. Build them there with build.bat." >&2; exit 1; }
+	_supported=0
+	for _os in $OS_LIST; do
+		case " $(expand_formats_for_os "$_os") " in *" $_requested "*) _supported=1 ;; esac
+	done
+	[ "$_supported" = 1 ] || { echo "Unsupported format: $_requested" >&2; exit 1; }
+done
+# An OS that none of the requested formats belongs to has nothing to package, so do not compile it.
+_os_with_formats=""
+for _os in $OS_LIST; do
+	if [ -n "$(resolve_formats_for_os "$_os" "$FORMAT_LIST")" ]; then
+		_os_with_formats="$_os_with_formats $_os"
+	else
+		echo "Skipping $_os: no requested format is for this OS"
+	fi
+done
+OS_LIST="$_os_with_formats"
 # Note: target 'all' is expanded per-OS in the build loop
 
 # Check Docker availability (needed for non-macOS builds)
@@ -823,7 +800,7 @@ mkdir -p "$SCRIPT_DIR/build/release/bundle"
 
 # ── Back up files that will be modified in-place ──
 # (cleanup trap will restore them on exit)
-for _bkp in Cargo.toml wix-fragment-debug.wxs desktop-entry-debug.desktop desktop-entry.desktop; do
+for _bkp in wix-fragment-debug.wxs desktop-entry-debug.desktop desktop-entry.desktop; do
 	[ -f "$SCRIPT_DIR/$_bkp" ] && cp "$SCRIPT_DIR/$_bkp" "$SCRIPT_DIR/$_bkp.orig" 2>/dev/null || true
 done
 
@@ -832,6 +809,7 @@ done
 _build_ok=""
 _build_fail=""
 _build_skip=""
+_build_kept=""
 _build_count=0
 _fail_count=0
 _skip_count=0
@@ -870,6 +848,16 @@ for os in $OS_LIST; do
 			continue
 		fi
 
+		if [ "$os" = windows ]; then
+			case " $(resolve_formats_for_os "$os" "$FORMAT_LIST") " in
+			*" msi "*)
+				_build_count=$((_build_count + 1))
+				_skip_count=$((_skip_count + 1))
+				_build_skip="${_build_skip} ${os}/${target}/msi"
+				;;
+			esac
+		fi
+
 		echo ""
 		print_box "Building: OS=$os  ARCH=$target"
 		echo ""
@@ -904,6 +892,7 @@ for os in $OS_LIST; do
 				-v "${HOME}/.cache/cargo-xwin:/root/.cache/cargo-xwin" \
 				-v "${HOME}/.bun/install/cache:/root/.bun/install/cache" \
 				-e APPIMAGE_EXTRACT_AND_RUN=1 \
+				-e LISH_UPDATE_MODE -e "LISH_EXPECTED_UPDATE_MODE=${LISH_UPDATE_MODE:-auto}" \
 				${WINDOWS_CERTIFICATE_PFX:+-v "$WINDOWS_CERTIFICATE_PFX:/run/secrets/windows-signing.pfx:ro"} \
 				${WINDOWS_CERTIFICATE_PFX:+-e WINDOWS_CERTIFICATE_PFX=/run/secrets/windows-signing.pfx} \
 				${WINDOWS_CERTIFICATE_PASSWORD:+-e WINDOWS_CERTIFICATE_PASSWORD} \
@@ -919,16 +908,20 @@ for os in $OS_LIST; do
 		# ── Read per-format results from inner build ──
 		_results_file="$SCRIPT_DIR/build/release/bundle/.build-results-${os}-${target}"
 		_got_results=0
+		_failed_before=$_fail_count
 		if [ -f "$_results_file" ]; then
 			_expected_line=$(head -1 "$_results_file")
 			_expected="${_expected_line#EXPECTED }"
 			for _fmt in $_expected; do
 				_build_count=$((_build_count + 1))
 				if grep -q "^OK $_fmt$" "$_results_file"; then
-					_build_ok="${_build_ok} ${os}/${target}/${_fmt}"
-				elif grep -q "^SKIP $_fmt$" "$_results_file"; then
-					_build_skip="${_build_skip} ${os}/${target}/${_fmt}"
-					_skip_count=$((_skip_count + 1))
+					# A target is published only as a whole.
+					if [ "$_rc" = 0 ]; then
+						_build_ok="${_build_ok} ${os}/${target}/${_fmt}"
+					else
+						_build_kept="${_build_kept} ${os}/${target}/${_fmt}"
+						_fail_count=$((_fail_count + 1))
+					fi
 				else
 					_build_fail="${_build_fail} ${os}/${target}/${_fmt}"
 					_fail_count=$((_fail_count + 1))
@@ -938,24 +931,15 @@ for os in $OS_LIST; do
 			rm -f "$_results_file"
 		fi
 
-		if [ "$_rc" = "0" ]; then
+		# A failed final inventory check can follow otherwise successful per-format jobs.
+		if [ "$_rc" = 0 ] && [ "$_got_results" = 1 ]; then
 			print_box "Done: OS=$os  ARCH=$target  (${_build_elapsed})"
-			if [ "$_got_results" = "0" ]; then
-				# No results file but success → record as os/target (shouldn't happen)
-				_build_count=$((_build_count + 1))
-				_build_ok="${_build_ok} ${os}/${target}"
-			fi
 		else
 			print_box "FAILED: OS=$os  ARCH=$target  (${_build_elapsed})"
-			if [ "$_got_results" = "0" ]; then
-				# No results file → build crashed before writing anything
-				# Expand expected formats and mark all as failed
-				_crash_fmts=$(resolve_formats_for_os "$os" "$FORMAT_LIST")
-				for _cf in $_crash_fmts; do
-					_build_count=$((_build_count + 1))
-					_build_fail="${_build_fail} ${os}/${target}/${_cf}"
-					_fail_count=$((_fail_count + 1))
-				done
+			if [ "$_fail_count" = "$_failed_before" ]; then
+				_build_count=$((_build_count + 1))
+				_build_fail="${_build_fail} ${os}/${target}"
+				_fail_count=$((_fail_count + 1))
 			fi
 		fi
 	done
@@ -985,6 +969,13 @@ if [ -n "$_build_fail" ]; then
 	done
 fi
 
+if [ -n "$_build_kept" ]; then
+	echo "  Built but not published, because another step of the same target failed (see .stage-* in the output):"
+	for _k in $_build_kept; do
+		echo "    - $_k"
+	done
+fi
+
 if [ -n "$_build_skip" ]; then
 	echo "  Skipped:"
 	for _sk in $_build_skip; do
@@ -1001,4 +992,5 @@ else
 fi
 
 [ "$_fail_count" -gt 0 ] && exit 1
+[ -n "$_build_ok" ] || exit 1
 exit 0

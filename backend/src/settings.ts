@@ -202,6 +202,7 @@ export interface SettingsData {
 		};
 	};
 	system: {
+		updateCheck: boolean;
 		autoStartOnBoot: boolean;
 		showInTray: boolean;
 		minimizeToTray: boolean;
@@ -307,6 +308,7 @@ const DEFAULT_SETTINGS: SettingsData = {
 		},
 	},
 	system: {
+		updateCheck: true,
 		autoStartOnBoot: true,
 		showInTray: true,
 		minimizeToTray: true,
@@ -361,6 +363,7 @@ export class Settings {
 	 */
 	private readonly writeLock = new Mutex();
 	private changeApplier: SettingsChangeApplier | null = null;
+	onUpdateCheckChange: ((enabled: boolean) => void) | null = null;
 
 	private constructor() {}
 
@@ -369,8 +372,28 @@ export class Settings {
 		// A file written before a rule existed is held to it as well. In memory only: a start must not
 		// depend on rewriting the file (a write that fails for good ends the process), and the next
 		// settings write saves the repaired values with it.
-		instance.storage = await JSONStorage.create(dataDir, 'settings.json', DEFAULT_SETTINGS, loaded => Settings.repairDraft(loaded));
+		instance.storage = await JSONStorage.create(dataDir, 'settings.json', DEFAULT_SETTINGS, (draft, loaded) => {
+			// A missing setting in an older file inherits the default. Malformed consent must not.
+			if (loaded.system !== undefined && !Settings.validSystem(loaded.system)) draft.system.updateCheck = false;
+			Settings.repairDraft(draft);
+		});
 		return instance;
+	}
+
+	private static validSystem(value: any): boolean {
+		return !!value && typeof value === 'object' && !Array.isArray(value) && (!('updateCheck' in value) || typeof value.updateCheck === 'boolean');
+	}
+
+	private validEntry({ path, value }: { path: string; value: any }): boolean {
+		if (path === 'system') return Settings.validSystem(value);
+		if (path === 'system.updateCheck') return typeof value === 'boolean';
+		return !path.startsWith('system.updateCheck.');
+	}
+
+	private normalize(draft: SettingsData): void {
+		// Older clients can replace the whole system group without knowing this preference.
+		draft.system.updateCheck ??= this.storage.list().system.updateCheck;
+		Settings.repairDraft(draft);
 	}
 
 	get(path?: string): any {
@@ -383,12 +406,13 @@ export class Settings {
 	 * ever sees the pair below the floor. A rejected key throws before anything is published.
 	 */
 	async set(path: string, value: any): Promise<void> {
+		if (!this.validEntry({ path, value })) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, path);
 		await this.write('set', () =>
 			this.storage.prepare(
 				[{ path, value }],
 				draft => {
 					Settings.checkChunkWindow(this.storage.list().network, draft.network);
-					Settings.repairDraft(draft);
+					this.normalize(draft);
 				},
 				'throw'
 			)
@@ -405,7 +429,12 @@ export class Settings {
 	 * What the lock buys is that no other writer sees or extends the half-written document.
 	 */
 	async setMany(entries: ReadonlyArray<{ path: string; value: any }>): Promise<{ applied: number; skipped: string[] }> {
-		const prepared = await this.write('setMany', () => this.storage.prepare(entries, draft => Settings.repairDraft(draft)));
+		const prepared = await this.write('setMany', () => {
+			const valid = entries.filter(entry => this.validEntry(entry));
+			const result = this.storage.prepare(valid, draft => this.normalize(draft));
+			for (const entry of entries) if (!this.validEntry(entry)) result.skipped.push(entry.path);
+			return result;
+		});
 		return { applied: prepared.applied.length, skipped: prepared.skipped };
 	}
 
@@ -419,6 +448,16 @@ export class Settings {
 		this.changeApplier = applier;
 	}
 
+	private async commit(draft: SettingsData): Promise<void> {
+		const previous = this.storage.list().system.updateCheck;
+		try {
+			await this.storage.commit(draft);
+		} finally {
+			const current = this.storage.list().system.updateCheck;
+			if (current !== previous) this.onUpdateCheckChange?.(current);
+		}
+	}
+
 	/**
 	 * One write session under {@link writeLock}: prepare the document, let the applier decide
 	 * how the change goes live, commit. Nothing is published unless the save succeeded, and a
@@ -428,7 +467,7 @@ export class Settings {
 		return await this.writeLock.runExclusive(async () => {
 			const prepared = prepare();
 			let committed: Promise<void> | null = null;
-			const commit = (): Promise<void> => (committed ??= this.storage.commit(prepared.draft));
+			const commit = (): Promise<void> => (committed ??= this.commit(prepared.draft));
 			const applier = applyRuntime ? this.changeApplier : null;
 			if (applier) await applier({ before: structuredClone(this.storage.list()), after: structuredClone(prepared.draft), scope: { kind, paths: [...prepared.applied] }, commit });
 			await commit();
@@ -494,7 +533,7 @@ export class Settings {
 		return {
 			reset: async () => {
 				const defaults = this.storage.prepareReset();
-				await this.storage.commit(defaults);
+				await this.commit(defaults);
 				return defaults;
 			},
 			release,
