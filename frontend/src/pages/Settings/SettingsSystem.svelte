@@ -29,6 +29,7 @@
 	let sign = $state($defaultSign);
 	let timeout = $state($notificationTimeout.toString());
 	let updateChoice = $state<boolean | null>(null);
+	/** The values are on their way to the server and the page closes after its answer, so nothing may change until then. */
 	let saving = $state(false);
 	let left = false;
 	onDestroy(() => (left = true));
@@ -121,30 +122,30 @@
 <div class="settings">
 	<div class="container">
 		<div role="group" data-mouse-activate-area={areaID}>
-			<SwitchRow label={$t('settings.system.autoStartOnBoot') + ':'} checked={autoStart} position={[0, 0]} onToggle={toggleAutoStart} />
+			<SwitchRow label={$t('settings.system.autoStartOnBoot') + ':'} checked={autoStart} disabled={saving} position={[0, 0]} onToggle={toggleAutoStart} />
 		</div>
 		<div role="group" data-mouse-activate-area={areaID}>
-			<SwitchRow label={$t('settings.system.showInTray') + ':'} checked={trayVisible} position={[0, 1]} onToggle={toggleShowInTray} />
+			<SwitchRow label={$t('settings.system.showInTray') + ':'} checked={trayVisible} disabled={saving} position={[0, 1]} onToggle={toggleShowInTray} />
 		</div>
 		{#if trayVisible}
 			<div role="group" data-mouse-activate-area={areaID}>
-				<SwitchRow label={$t('settings.system.minimizeToTray') + ':'} checked={trayMinimize} position={[0, 2]} onToggle={toggleMinimizeToTray} />
+				<SwitchRow label={$t('settings.system.minimizeToTray') + ':'} checked={trayMinimize} disabled={saving} position={[0, 2]} onToggle={toggleMinimizeToTray} />
 			</div>
 		{/if}
 		<div role="group" data-mouse-activate-area={areaID}>
-			<SwitchRow label={$t('settings.system.defaultMinifyJSON') + ':'} checked={minifyJSON} position={minifyPos} onToggle={toggleMinifyJSON} />
+			<SwitchRow label={$t('settings.system.defaultMinifyJSON') + ':'} checked={minifyJSON} disabled={saving} position={minifyPos} onToggle={toggleMinifyJSON} />
 		</div>
 		<div role="group" data-mouse-activate-area={areaID}>
-			<SwitchRow label={$t('settings.system.defaultCompress') + ':'} checked={compress} position={compressPos} onToggle={toggleCompress} />
+			<SwitchRow label={$t('settings.system.defaultCompress') + ':'} checked={compress} disabled={saving} position={compressPos} onToggle={toggleCompress} />
 		</div>
 		<div role="group" data-mouse-activate-area={areaID}>
-			<CompressionAlgorithmRow label={$t('settings.system.defaultCompressionAlgorithm')} value={compressionAlgorithm} row={algorithmRow} onSelect={algorithm => (compressionAlgorithm = algorithm)} />
+			<CompressionAlgorithmRow label={$t('settings.system.defaultCompressionAlgorithm')} value={compressionAlgorithm} row={algorithmRow} disabled={saving} onSelect={algorithm => (compressionAlgorithm = algorithm)} />
 		</div>
 		<div role="group" data-mouse-activate-area={areaID}>
-			<SwitchRow label={$t('settings.system.defaultSign') + ':'} checked={sign} position={signPos} onToggle={() => (sign = !sign)} />
+			<SwitchRow label={$t('settings.system.defaultSign') + ':'} checked={sign} disabled={saving} position={signPos} onToggle={() => (sign = !sign)} />
 		</div>
 		<div role="group" data-mouse-activate-area={areaID}>
-			<Input bind:value={timeout} label={$t('settings.system.notificationTimeout')} type="number" position={timeoutPos} flex />
+			<Input bind:value={timeout} label={$t('settings.system.notificationTimeout')} type="number" disabled={saving} position={timeoutPos} flex />
 		</div>
 		<div role="group" data-mouse-activate-area={areaID}>
 			<SwitchRow label={$t('updates.automatic')} checked={updateChoice ?? $updateCheck ?? false} disabled={saving || !$updateAvailable || $updateCheck === null} position={[0, algorithmRow + 3]} onToggle={() => (updateChoice = !(updateChoice ?? $updateCheck))}>

@@ -8,10 +8,11 @@
 		value: CompressionAlgorithm;
 		/** Row index in the parent NavArea grid; one button per algorithm occupies column 0..n. */
 		row: number;
+		disabled?: boolean | undefined;
 		onSelect: (algorithm: CompressionAlgorithm) => void;
 	}
 
-	let { label, value, row, onSelect }: Props = $props();
+	let { label, value, row, disabled = false, onSelect }: Props = $props();
 	const position = (index: number): NavPos => [index, row];
 </script>
 
@@ -33,7 +34,7 @@
 	<div class="label">{label}:</div>
 	<div class="selector">
 		{#each COMPRESSION_ALGORITHMS as algorithm, i}
-			<Button label={algorithm} position={position(i)} active={value === algorithm} onConfirm={() => onSelect(algorithm)} padding="1vh 2vh" fontSize="2vh" borderRadius="1vh" />
+			<Button label={algorithm} position={position(i)} active={value === algorithm} {disabled} onConfirm={() => onSelect(algorithm)} padding="1vh 2vh" fontSize="2vh" borderRadius="1vh" />
 		{/each}
 	</div>
 </div>

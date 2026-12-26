@@ -190,12 +190,30 @@
 				key('keyup', 'Enter');
 				await settle();
 				assert(document.activeElement === toggle && toggle.getAttribute('aria-checked') === 'false', 'a row that only kept the focus does not answer Enter');
+				const form = target.querySelector('.settings');
+				const rows = [...form.querySelectorAll('[role=switch][aria-label]')].filter(row => row !== toggle);
+				const algorithms = [...form.querySelectorAll('.selector [role=button]')];
+				const timeout = form.querySelector('input');
+				const values = () => [...rows.map(row => row.getAttribute('aria-checked')), ...algorithms.map(node => node.classList.contains('active'))].join();
+				assert(rows.length === 6 && algorithms.length > 1, 'every other setting is on the page');
 				toggle.click();
 				button('common.save').click();
 				await settle();
 				assert(!calls.includes('configured-true') && get(updateCheck) === false, 'no speculative enable');
+				const sent = values();
+				for (const control of [...rows, ...algorithms]) {
+					control.click();
+					await tick();
+					assert(values() === sent, 'a setting that has been sent does not change before the answer');
+				}
+				assert(timeout.disabled, 'nor does the number');
 				saved(false);
 				await settle();
+				rows[0].click();
+				await tick();
+				assert(values() !== sent && !timeout.disabled, 'the settings can be changed again after a failed save');
+				rows[0].click();
+				await tick();
 				assert(writes.includes('system.notificationTimeout') && writes.includes('export.compress') && !returns, 'the other settings are saved and the page stays open');
 				assert(calls.includes('settings.get') && !calls.includes('configured-true') && toggle.getAttribute('aria-checked') === 'false', 'read back after failed save');
 				toggle.click();
