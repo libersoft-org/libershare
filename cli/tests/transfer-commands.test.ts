@@ -1349,6 +1349,38 @@ it('does not resume a download whose files cannot be looked at, unless told to o
 	expect((await server.run('download', 'resume', WHOLE.id, '--overwrite')).code).toBe(0);
 }, 20_000);
 
+for (const network of [true, false]) {
+	for (const checks of [0, 2]) {
+		for (const flags of [['--overwrite'], []]) {
+			it(`takes no data for whole after ${checks === 0 ? 'a quick' : 'a slow'} verification that failed, resumed ${flags.length ? 'with --overwrite' : 'plainly'}${network ? '' : ' without a network'}`, async () => {
+				let asked = 0;
+				const failed = { ...WHOLE, errorCode: 'LISH_VERIFY_FAILED', errorDetail: 'b.bin: permission denied' };
+				server.answer({
+					'lishs.list': () => {
+						const verifying = asked++ > 0 && asked <= checks + 1;
+						return { ...LIST, items: [verifying ? WHOLE : failed], uploadEnabled: [], downloadEnabled: [WHOLE.id], verifying: verifying ? WHOLE.id : null } as never;
+					},
+					'transfer.getActiveTransfers': [],
+					'transfer.enableDownload': () => ({ success: server.sent('transfer.enableDownload').length === 1 }),
+					'lishnets.infoAll': network ? [{ networkID: 'net', name: 'Net', enabled: true, joined: true }] : [],
+				});
+				const resumed = await server.run('download', 'resume', WHOLE.id, ...flags);
+				expect(resumed.out).not.toContain('complete');
+				if (network && checks) expect(resumed.out).toContain('goes on once the data are verified');
+				else {
+					expect(resumed.err).toContain('error LISH_VERIFY_FAILED: b.bin: permission denied');
+					expect(resumed.code).toBe(1);
+				}
+				asked = checks + 1;
+				const watched = await server.run('download', 'watch', WHOLE.id);
+				expect(watched.out + watched.err).toContain('error LISH_VERIFY_FAILED');
+				expect(watched.out).not.toContain('complete');
+				expect(watched.code).toBe(1);
+			}, 20_000);
+		}
+	}
+}
+
 for (const checks of [0, 2]) {
 	it(`says after ${checks === 0 ? 'a quick' : 'a slow'} verification that a resume with --overwrite waits for a network`, async () => {
 		let asked = 0;
