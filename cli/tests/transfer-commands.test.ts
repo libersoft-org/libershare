@@ -1426,6 +1426,36 @@ for (const seen of [true, false]) {
 	}
 }
 
+for (const [where, networks, bound] of [
+	['with no network', [], false],
+	['with a network that is not joined', [{ networkID: 'home', name: 'Home', enabled: true, joined: false }], false],
+	['with only another network joined', [{ networkID: 'other', name: 'Other', enabled: true, joined: true }], true],
+] as const) {
+	for (const [what, item, paused] of [
+		['finds data whole', WHOLE, false],
+		['tells the pause of whole data', WHOLE, true],
+		['tells the pause of a download', ARCHIVE, true],
+		['says that a download waits for a network', ARCHIVE, false],
+	] as const) {
+		it(`${what} ${where} when the verification that refused the resume is over at once`, async () => {
+			let asked = 0;
+			const refusal = { success: false, ...(bound ? { waitsForNetwork: true } : {}) };
+			server.answer({
+				'lishs.list': () => ({ ...LIST, items: [item], uploadEnabled: [], downloadEnabled: paused ? [] : [item.id], verifying: asked === 0 ? item.id : null }),
+				'transfer.getActiveTransfers': [],
+				'transfer.enableDownload': () => (++asked === 1 ? refusal : paused ? { success: false, paused: true } : item === WHOLE ? { success: true } : refusal),
+				'lishnets.infoAll': [...networks],
+			});
+			const resumed = await server.run('download', 'resume', item.id);
+			if (paused) expect(resumed.err).toContain('was paused while its data were verified');
+			else if (item === WHOLE) expect(resumed.out).toContain('Nothing to download');
+			else expect(resumed.err).toContain('waits for a network');
+			expect(resumed.code).toBe(!paused && item === WHOLE ? 0 : 1);
+			expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([{ lishID: item.id }, { lishID: item.id, unlessPaused: true }]);
+		});
+	}
+}
+
 it('looks at no disk for a download that runs, started with --watch or come while everything is followed', async () => {
 	const running = { ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id] };
 	const looks = (): unknown[] => server.sent('lishs.list').flatMap(({ params }) => params['checkDisk'] ?? []);

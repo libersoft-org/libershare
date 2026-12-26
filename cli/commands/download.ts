@@ -532,7 +532,8 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					if (again?.paused) throw new Error(`The download of ${lish.id} was paused while its data were verified`);
 					return again;
 				};
-				if (strands && ((await verified(api, lish.id)) || overwrite)) {
+				// Without a network a refusal looks the same whether it came from that or from a verification that is over by now.
+				if (strands && ((await verified(api, lish.id)) || overwrite || response?.success !== true)) {
 					response = await askAgain();
 					strands = offline !== undefined || response?.waitsForNetwork === true;
 				}
