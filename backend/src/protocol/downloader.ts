@@ -1040,26 +1040,28 @@ export class Downloader {
 				break;
 			}
 			this.offered.add(peerID);
+			const have = this.seederHave.get(peerID);
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
 				let manifest: import('@shared').IStoredLISH | null = null;
 				try {
 					manifest = await withLISHClient(this.network, peerID, this.abortController.signal, client => this.requestPeerManifest(client));
 				} catch (error: any) {
-					// Any manifest error (unreachable, malformed, over-limit) → drop this peer and let
-					// another serve it. Keep over-limit and publisher refusals pending while any
+					// Any manifest error (unreachable, malformed, over-limit) → this peer is dropped below and
+					// another serves it. Keep over-limit and publisher refusals pending while any
 					// connected peer or discovery attempt remains (see reportManifestRefusal).
 					// Mid-download the probe is just a "do you have this LISH?" test, so it never fails
 					// the transfer there.
 					if (this.needsManifest) this.noteManifestRefusal(error, peerID);
 					console.debug(`[DL] probe ${peerID.slice(0, 12)}: manifest error ${error.code ?? error.message?.slice(0, 60) ?? error}`);
-					this.peerManager.remove(peerID, 'drop');
 				}
 				if (this.destroyed) return;
 
 				// A peer holding only a placeholder has nothing to give; probing it again never ends.
 				if (!manifest || isMetadataOnly(manifest)) {
-					this.peerManager.remove(peerID, 'drop');
+					// One that announced the LISH since it was asked has it now, whatever came of the question.
+					if (this.seederHave.get(peerID) === have) this.peerManager.remove(peerID, 'drop');
+					else this.turnedAway.add(peerID);
 					continue;
 				}
 
@@ -1235,6 +1237,8 @@ export class Downloader {
 			console.debug(`[DL] reconnect ${peerID.slice(0, 12)} failed: ${err?.message?.slice(0, 80) ?? err}`);
 			// Says nothing about a peer that got here another way meanwhile, and after a pause the resume dials again.
 			if (this.peerManager.has(peerID) || this.pauses !== pauses) return;
+			// It announced the LISH during the dial and waits for a free place already.
+			if (this.seederHave.get(peerID) !== have && this.turnedAway.has(peerID)) return;
 			this.onPeerConnectionLost(peerID);
 			return;
 		}

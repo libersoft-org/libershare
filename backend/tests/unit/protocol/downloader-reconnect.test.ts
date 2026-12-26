@@ -343,6 +343,75 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		});
 	});
 
+	for (const limit of [0, 1]) {
+		for (const paused of ['', 'during a pause', 'before a pause']) {
+			for (const answer of ['fails', 'finds nothing']) {
+				it(`dials a peer that announced itself ${paused || 'without a pause'} once an older question to it ${answer}, ${limit ? 'with one place' : 'without a limit'}`, async () => {
+					useNetworkSettings(() => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH: limit, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as never);
+					try {
+						const s = await setup(resumeDirectory());
+						dl = s.dl;
+						const asked = Promise.withResolvers<null>();
+						s.net.getTopicPeers = (): string[] => ['peer-a'];
+						(dl as any).requestPeerManifest = (): Promise<null> => asked.promise;
+						(dl as any).transitionTo('downloading', 'test', true);
+						dl.triggerPeerDiscovery();
+						await settle(20);
+						const announce = (): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+						if (paused !== 'during a pause') await announce();
+						if (paused) dl.disable();
+						if (paused === 'during a pause') await announce();
+						if (paused) await dl.enable();
+						await settle(20);
+						expect(peerManager(dl).has('peer-a')).toBe(false);
+						if (answer === 'fails') asked.reject(new Error('manifest request timed out'));
+						else asked.resolve(null);
+						await settle(50);
+						expect(peerManager(dl).has('peer-a')).toBe(true);
+						expect(s.net.dials.filter(({ kind }) => kind === 'addrs')).toHaveLength(1);
+					} finally {
+						useNetworkSettings(null);
+					}
+				});
+			}
+		}
+	}
+
+	it('still drops a peer that has nothing and said nothing since it was asked', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		// Announced long before, as by a seeder that has deleted the LISH since.
+		dl.disable();
+		await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+		(dl as any).disabled = false;
+		s.net.getTopicPeers = (): string[] => ['peer-a'];
+		(dl as any).requestPeerManifest = async (): Promise<null> => null;
+		dl.triggerPeerDiscovery();
+		await settle(50);
+		expect(peerManager(dl).isDropped('peer-a')).toBe(true);
+	});
+
+	it('counts no lost connection for a dial that fails after the peer announced itself again', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		const have = (): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+		(priv(dl)['reconnectAttempts'] as Map<string, number[]>).set('peer-a', [Date.now(), Date.now(), Date.now()]);
+		const gate = Promise.withResolvers<void>();
+		s.net.gate = gate.promise;
+		s.net.unreachable = 'peer-a';
+		(priv(dl)['turnedAway'] as Set<string>).add('peer-a');
+		(dl as any).offerFreePlaces();
+		await settle(10);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-a' }]);
+		await have();
+		s.net.gate = undefined;
+		gate.resolve();
+		await settle(50);
+		expect(peerManager(dl).has('peer-a')).toBe(true);
+	});
+
 	it('still owes a peer whose dial after a resume failed when the next pause comes', async () => {
 		const s = await setup(resumeDirectory());
 		dl = s.dl;
