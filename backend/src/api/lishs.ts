@@ -608,6 +608,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (now && (movingLISHs.has(id) || now.directory !== directory)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
 	}
 
+	/** Refuse manifests that would go on in data that a move is taking away. */
+	async function refuseMovedData(lishs: ILISH[]): Promise<void> {
+		for (const lish of lishs) {
+			const existing = dataServer.get(lish.id);
+			if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenFiles);
+		}
+	}
+
 	/** The directory of the stored item when it is the one the manifest is to go to and all it holds can be kept. */
 	async function usableRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		const root = storedRoot(existing);
@@ -658,21 +666,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// import from JSON carries the whole text next to the manifests parsed from it.
 		const { downloadPath } = p;
 		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+			// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
+			if (each.overwrite && each.enableDownloading && lishs.length > 1) await refuseMovedData(lishs);
 			let lastResponse!: ImportLISHResponse;
 			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
 			return lastResponse;
-		};
-		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-		const importBatch = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
-			await refuseMovedData();
-			return importAll(each);
-		};
-		const refuseMovedData = async (): Promise<void> => {
-			if (!opts.overwrite || !opts.enableDownloading) return;
-			for (const lish of lishs) {
-				const existing = dataServer.get(lish.id);
-				if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenFiles);
-			}
 		};
 		if (lishs.length <= 1) return importAll(opts);
 		// With several in a request nothing is added before the user answers, and one question stands
@@ -680,9 +678,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// hold something else by the time the answer comes.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		for (const lish of lishs) validateLISHStructure(lish, maxChunkSize);
-		// Here as well, so nobody is asked about a batch that cannot be added anyway.
-		await refuseMovedData();
-		return admission.admitAll(lishs, opts.acceptUnverified === true, () => importBatch({ ...opts, acceptUnverified: true }));
+		return admission.admitAll(lishs, opts.acceptUnverified === true, () => importAll({ ...opts, acceptUnverified: true }));
 	}
 
 	async function importFromFile(p: ImportFromFileParams): Promise<ImportLISHResponse> {
