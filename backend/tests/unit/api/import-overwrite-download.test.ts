@@ -406,6 +406,94 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	/** Two items in one directory that have a file in common; `b` has one of its own too. */
+	const sharing = async (name: string): Promise<{ a: ILISH; b: ILISH; source: string; target: string }> => {
+		const [source, target] = [join(base, 'a'), join(base, 'b')];
+		const file = (path: string): NonNullable<ILISH['files']>[number] => ({ path, size: 1024, checksums: [sha256(PAYLOAD)] });
+		const b = { ...manifest(`${name}-b`), name, files: [file('common.bin'), file('own.bin')] };
+		const a = { ...manifest(`${name}-a`), name, files: [file('common.bin')] };
+		await handlers.importManifest(b, source, share);
+		await until(() => !isBusy(b.id));
+		const place = dataServer.get(b.id as never)!.directory!;
+		for (const path of ['common.bin', 'own.bin']) await writeFile(join(place, path), PAYLOAD);
+		dataServer.add({ ...a, directory: place, chunks: a.files[0]!.checksums });
+		return { a, b, source, target };
+	};
+
+	for (const when of ['before', 'during', 'only during'] as const) {
+		it(`is refused when another item with some of the same files is moved ${when} the look at them`, async () => {
+			const { a, b, source, target } = await sharing(`shared-${when.replace(' ', '-')}`);
+			const { reached, release } = holdMove();
+			let moving: Promise<unknown> | undefined;
+			const move = async (): Promise<void> => {
+				moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
+				await reached;
+			};
+			const original = SafeDataset.prototype.statFile;
+			const look = spyOn(SafeDataset.prototype, 'statFile');
+			if (when === 'before') {
+				look.mockRestore();
+				await move();
+			} else
+				look.mockImplementationOnce(async function (this: SafeDataset, path) {
+					look.mockRestore();
+					await move();
+					if (when === 'only during') {
+						release();
+						await Promise.race([moving, Bun.sleep(500)]);
+					}
+					return original.call(this, path);
+				});
+			try {
+				expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(refused(a.id));
+				expect(readdirSync(temp)).toEqual([]);
+			} finally {
+				look.mockRestore();
+				release();
+				await moving?.catch(() => {});
+			}
+		});
+	}
+
+	it('is not refused while an item with none of its files is moved out of the same directory', async () => {
+		const { a, b, source, target } = await sharing('apart');
+		const place = dataServer.get(b.id as never)!.directory!;
+		await writeFile(join(place, 'other.bin'), PAYLOAD);
+		dataServer.delete(a.id as never);
+		dataServer.add({ ...a, files: [{ ...a.files![0]!, path: 'other.bin' }], directory: place, chunks: a.files![0]!.checksums });
+		const { reached, release } = holdMove();
+		const moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
+		await reached;
+		try {
+			expect((await handlers.importManifest(b, source, { ...download, overwrite: true })).directory).toBe(place);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
+	for (const moved of ['itself', 'another with a file of it'] as const) {
+		for (const last of [false, true]) {
+			it(`stores nothing of a batch when ${moved} is moved and the item is ${last ? 'last' : 'first'}`, async () => {
+				const { a, b, source, target } = await sharing(`batch-${moved.length}-${last}`);
+				const added = manifest(`batch-new-${moved.length}-${last}`);
+				const busy = moved === 'itself' ? b.id : a.id;
+				const { reached, release } = holdMove();
+				const moving = handlers.move({ lishID: busy, newDirectory: target, moveData: true });
+				await reached;
+				try {
+					const json = JSON.stringify(last ? [added, b] : [b, added]);
+					expect(await outcomeOf(handlers.importFromJSON({ json, downloadPath: source, overwrite: true, ...download }))).toBe(refused(busy));
+					expect(dataServer.get(added.id as never)).toBeNull();
+					expect(readdirSync(temp)).toEqual([]);
+				} finally {
+					release();
+					await moving.catch(() => {});
+				}
+			});
+		}
+	}
+
 	it('downloads into the temporary directory when the destination is another one', async () => {
 		await handlers.importManifest(manifest('elsewhere'), base, share);
 		const other = join(base, 'other');
