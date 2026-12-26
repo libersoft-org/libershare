@@ -771,6 +771,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
 		dataServer.setVerifyPending(lishID, true);
+		dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED);
 		verificationQueue.push(lishID);
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, queued: true });
 		processVerificationQueue();
@@ -794,6 +795,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				// An unsafe path is final; any other failure (permissions, disk) may be gone by the next start.
 				if (!(error instanceof CodedError && error.code === ErrorCodes.LISH_UNSAFE_PATH)) {
 					failed = true;
+					// What is stored about the chunks is from before, and says nothing of the data as they are now.
+					const reason = error instanceof Error ? error.message : String(error);
+					const detail = error?.path ? `${error.path}: ${reason}` : reason;
+					dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_FAILED, detail);
+					broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_FAILED, errorDetail: detail });
 				} else {
 					unsafe = true;
 					dataServer.setError(lishID, error.code, error.detail);
@@ -825,11 +831,22 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		activeVerificationRuns.add(run);
 	}
 
+	/** Verify a LISH from the beginning, also when a verification runs: that one may be past what changed since. */
+	function restartVerification(lishID: string): void {
+		if (currentVerification?.lishID === lishID) {
+			currentVerification.ac.abort();
+			currentVerification = null;
+		}
+		const queued = verificationQueue.indexOf(lishID);
+		if (queued >= 0) verificationQueue.splice(queued, 1);
+		enqueueVerification(lishID);
+	}
+
 	function startVerification(lishID: string): void {
 		const leave = mutationAdmission.tryEnter();
 		if (!leave) return;
 		try {
-			enqueueVerification(lishID);
+			restartVerification(lishID);
 		} finally {
 			leave();
 		}
@@ -848,16 +865,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function verifyAdmitted(p: { lishID: string }): Promise<SuccessResponse> {
 		assert(p, ['lishID']);
-		// Cancel if currently running for this LISH
-		if (currentVerification?.lishID === p.lishID) {
-			currentVerification.ac.abort();
-			currentVerification = null;
-		}
-		// Remove from queue if pending
-		const qIDx = verificationQueue.indexOf(p.lishID);
-		if (qIDx >= 0) verificationQueue.splice(qIDx, 1);
 		broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, started: true });
-		enqueueVerification(p.lishID);
+		restartVerification(p.lishID);
 		return { success: true };
 	}
 

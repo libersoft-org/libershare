@@ -263,7 +263,7 @@ export class SafeDataset {
 					file = await this.file(path, 'read', !forWrite);
 				} catch (error) {
 					if (code(error) === 'ENOENT') continue;
-					throw error;
+					throw Object.assign(error as Error, { path });
 				}
 				try {
 					if (options.exclusive) throw Object.assign(new Error('Copy destination already exists'), { code: 'EEXIST' });

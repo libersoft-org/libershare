@@ -42,6 +42,7 @@ describe('error recovery and a switch-off during the attempt', () => {
 		setError: (): void => {},
 		resetVerification: (): void => {},
 		getDatasetRoot: (): null => null,
+		getDataPath: (): string => dir,
 	} as unknown as DataServer;
 	/** A LISH still missing its chunk: its download runs through a real downloader. */
 	const unfinishedServer = Object.assign(new MockDataServer(), {
@@ -53,6 +54,7 @@ describe('error recovery and a switch-off during the attempt', () => {
 		setError: (): void => {},
 		resetVerification: (): void => {},
 		getDatasetRoot: (): null => null,
+		getDataPath: (): string => dir,
 	});
 	unfinishedServer.missingChunks = [makeMissingChunk('c0' as never)];
 	unfinishedServer.allChunkCount = 1;

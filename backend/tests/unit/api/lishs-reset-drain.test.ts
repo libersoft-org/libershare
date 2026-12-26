@@ -92,6 +92,7 @@ describe('LISH factory-reset mutation drain', () => {
 			markChunkVerified: () => writes.push('chunk-verified'),
 			markChunkFailed: () => writes.push('chunk-failed'),
 			setVerifyPending: (_id: string, pending: boolean) => pendingWrites.push(pending),
+			clearError: () => {},
 		};
 		const handlers = createHandlers(dataServer);
 

@@ -21,6 +21,8 @@ const errorCodes = [
 	'LISH_CHUNK_SIZE_TOO_LARGE',
 	'LISH_INVALID_MANIFEST',
 	'LISH_UNSAFE_PATH',
+	// The data could not be read to the end, so what is stored about them is from before.
+	'LISH_VERIFY_FAILED',
 	// The .lish file shown in a preview was rewritten before a part of it was read on request.
 	'LISH_FILE_CHANGED',
 	'LISH_UNSUPPORTED_CHECKSUM',

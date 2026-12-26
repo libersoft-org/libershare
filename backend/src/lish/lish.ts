@@ -581,7 +581,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 			if (signal?.aborted || !dataServer.get(lishID)) return;
 			let file: DatasetFileHandle;
 			try {
-				file = await dataset.openFile(fileEntry.path, 'read');
+				file = await dataset.openFile(fileEntry.path, 'read').catch(error => Promise.reject(Object.assign(error, { path: fileEntry.path })));
 			} catch (error: any) {
 				if (error.code !== 'ENOENT') throw error;
 				if (signal?.aborted || !dataServer.get(lishID)) return;

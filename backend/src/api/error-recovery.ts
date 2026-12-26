@@ -13,6 +13,8 @@ export interface RecoveryState {
 
 interface RecoveryLISHRef {
 	directory?: string;
+	/** Some data are already in the directory. An empty one in its place would have them all downloaded again. */
+	hasData?: boolean;
 	id: string;
 }
 
@@ -197,8 +199,8 @@ export class ErrorRecovery {
 			return;
 		}
 
-		// For IO_NOT_FOUND: try to recreate directory before checking
-		if (entry.errorCode === ErrorCodes.IO_NOT_FOUND) {
+		// For IO_NOT_FOUND: try to recreate directory before checking, unless data are to come back with it
+		if (entry.errorCode === ErrorCodes.IO_NOT_FOUND && !lish.hasData) {
 			try {
 				await mkdir(lish.directory, { recursive: true });
 			} catch {

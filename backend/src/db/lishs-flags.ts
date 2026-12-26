@@ -87,7 +87,7 @@ export function setLISHError(db: Database, lishID: LISHid, errorCode: string, er
 	db.run('UPDATE lishs SET error_code = ?, error_detail = ? WHERE lish_id = ?', [errorCode, errorDetail ?? null, lishID]);
 }
 
-/** Clears any recorded error code/detail for a LISH. */
-export function clearLISHError(db: Database, lishID: LISHid): void {
-	db.run('UPDATE lishs SET error_code = NULL, error_detail = NULL WHERE lish_id = ?', [lishID]);
+/** Clears the recorded error code/detail for a LISH; with `only`, just when that is the code. */
+export function clearLISHError(db: Database, lishID: LISHid, only?: string): void {
+	db.run('UPDATE lishs SET error_code = NULL, error_detail = NULL WHERE lish_id = ? AND error_code = COALESCE(?, error_code)', [lishID, only ?? null]);
 }

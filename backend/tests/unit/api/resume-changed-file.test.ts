@@ -1,0 +1,462 @@
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import type { Database } from 'bun:sqlite';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase } from '../../../src/db/database.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
+import { Settings } from '../../../src/settings.ts';
+import { isBusy } from '../../../src/api/busy.ts';
+import { initLISHsHandlers } from '../../../src/api/lishs.ts';
+import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
+import { forceDisableDownload, getDownloadEnabledLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
+import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
+
+const CHUNK = 1024;
+const ID = 'half-downloaded';
+const content = Buffer.concat([1, 2, 3, 4].map(byte => Buffer.alloc(CHUNK, byte)));
+let dir: string;
+let film: string;
+let db: Database;
+let data: DataServer;
+let transfer: ReturnType<typeof initTransferHandlers>;
+let stop: () => Promise<unknown>;
+let verify: (lishID: string) => Promise<unknown>;
+let joined: boolean;
+let events: string[];
+let leaveNetwork: () => void;
+let joinNetwork: () => void;
+/** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
+let downloaders: number;
+
+/** The first half of the only file is here, and the download is paused with its downloader kept. */
+beforeEach(async () => {
+	dir = await mkdtemp(join(tmpdir(), 'lish-resume-changed-'));
+	film = join(dir, 'film.bin');
+	db = openDatabase(dir);
+	data = new DataServer(db);
+	const settings = await Settings.create(dir);
+	const lishs = initLISHsHandlers(
+		data,
+		() => {},
+		(event, report) => {
+			if (event === 'lishs:verify' && report.started) events.push('started');
+			if (event === 'transfer.download:error') events.push(event);
+		},
+		settings
+	);
+	downloaders = 0;
+	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
+	joined = true;
+	events = [];
+	leaveNetwork = (): void => {
+		joined = false;
+		networks.onNetworkLeft!('network-a');
+	};
+	joinNetwork = (): void => {
+		joined = true;
+		networks.onNetworkJoined!('network-a');
+	};
+	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as never, enabled));
+	initUploadState(new Set(), () => {});
+	transfer = initTransferHandlers(
+		networks as never,
+		data,
+		dir,
+		() => {},
+		() => {},
+		settings,
+		lishs.startVerification,
+		lishs.finalizeDownloadAdmitted
+	);
+	stop = lishs.stopVerifyAll;
+	verify = lishID => lishs.verify({ lishID });
+	const checksums = [0, 1, 2, 3].map(index => new Bun.CryptoHasher('sha256').update(content.subarray(index * CHUNK, (index + 1) * CHUNK)).digest('hex'));
+	const half = content.subarray(0, 2 * CHUNK);
+	await writeFile(film, Buffer.concat([half, Buffer.alloc(2 * CHUNK)]));
+	data.add({ id: ID, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'film.bin', size: content.length, checksums }] });
+	for (const checksum of checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	transfer.disableDownload({ lishID: ID });
+	expect(missing()).toBe(2);
+});
+
+afterEach(async () => {
+	await stop();
+	await transfer.clearAll();
+	initDownloadState(new Set(), () => {});
+	db.close();
+	await rm(dir, { recursive: true, force: true });
+});
+
+const missing = (): number => data.getMissingChunks(ID as never).length;
+
+async function until(done: () => boolean | Promise<boolean>): Promise<void> {
+	for (const deadline = Date.now() + 5000; !(await done()) && Date.now() < deadline;) await Bun.sleep(10);
+	expect(await done()).toBe(true);
+}
+
+it('downloads the chunks a changed file of the same size no longer has', async () => {
+	await writeFile(film, Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+	await until(() => missing() === 3 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+it('downloads a file whole when something was added to its end', async () => {
+	await appendFile(film, 'more');
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	await until(async () => missing() === 4 && (await stat(film)).size === content.length);
+	expect(await readFile(film)).toEqual(Buffer.alloc(content.length));
+});
+
+for (const verify of [undefined, true]) {
+	it(`downloads an emptied file whole after a pause${verify ? ' and a verification' : ''}`, async () => {
+		await writeFile(film, '');
+		expect(await transfer.enableDownload({ lishID: ID, ...(verify ? { verify } : {}) })).toEqual({ success: true });
+		await until(async () => missing() === 4 && (await stat(film)).size === content.length);
+		await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	});
+}
+
+for (const [how, change, verify] of [
+	['an emptied file', () => writeFile(film, ''), undefined],
+	['a deleted file', () => rm(film), undefined],
+	['a verification', async () => {}, true],
+] as const) {
+	it(`keeps the peers it knew before the pause after ${how}`, async () => {
+		await change();
+		expect(await transfer.enableDownload({ lishID: ID, ...(verify ? { verify } : {}) })).toEqual({ success: true });
+		await until(async () => (await stat(film).catch(() => null))?.size === content.length && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+		expect(downloaders).toBe(1);
+	});
+}
+
+it('leaves a LISH alone that replaced the resumed one while its files were looked at', async () => {
+	await writeFile(film, '');
+	const resuming = transfer.enableDownload({ lishID: ID });
+	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	const stored = data.get(ID as never)!;
+	data.add({ ...stored, directory: join(dir, 'whole') });
+	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+	await forceDisableDownload(ID);
+	expect(await resuming).toEqual({ success: false });
+	expect(missing()).toBe(0);
+	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+});
+
+it('downloads only the changed one of two whole files again', async () => {
+	const directory = join(dir, 'pair');
+	await mkdir(directory);
+	const files = ['kept.bin', 'changed.bin'].map((path, index) => {
+		const part = content.subarray(index * 2 * CHUNK, (index + 1) * 2 * CHUNK);
+		return { path, size: part.length, part, checksums: [0, 1].map(at => new Bun.CryptoHasher('sha256').update(part.subarray(at * CHUNK, (at + 1) * CHUNK)).digest('hex')) };
+	});
+	for (const { path, part } of files) await writeFile(join(directory, path), part);
+	const pair = 'two-whole-files';
+	data.add({ id: pair, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory, files: files.map(({ part: _part, ...file }) => file) });
+	for (const { checksums } of files) for (const checksum of checksums) data.markChunkDownloaded(pair as never, checksum as never);
+	await appendFile(join(directory, 'changed.bin'), 'more');
+	expect(await transfer.enableDownload({ lishID: pair, verify: true })).toEqual({ success: true });
+	const wanted = (): string[] => data.getMissingChunks(pair as never).map(({ chunkID }) => chunkID);
+	await until(() => wanted().length > 0 && transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === pair));
+	expect(wanted().sort()).toEqual([...files[1]!.checksums].sort());
+	expect(await readFile(join(directory, 'kept.bin'))).toEqual(Buffer.from(files[0]!.part));
+});
+
+for (const paused of [false, true]) {
+	it(`has a folder that is gone whole downloaded again by the user's resume${paused ? ' of a paused download' : ''}, not by another start`, async () => {
+		const own = join(dir, 'gone');
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		await mkdir(own);
+		await writeFile(join(own, 'film.bin'), content);
+		data.add({ ...stored, directory: own });
+		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+		if (paused) {
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+			leaveNetwork();
+		}
+		await rm(own, { recursive: true });
+		if (paused) {
+			joined = true;
+			transfer.disableDownload({ lishID: ID });
+		} else {
+			triggerEnableDownload(ID);
+			await until(() => data.listSummaries()[0]!.errorCode === 'IO_NOT_FOUND');
+			expect(missing()).toBe(2);
+		}
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(async () => missing() === 4 && (await stat(join(own, 'film.bin')).catch(() => null))?.size === content.length);
+	});
+}
+
+it('keeps what is downloaded when the network comes back while the folder of the download is not there', async () => {
+	const own = join(dir, 'gone');
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	await mkdir(own);
+	await writeFile(join(own, 'film.bin'), content);
+	data.add({ ...stored, directory: own });
+	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+	triggerEnableDownload(ID);
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	leaveNetwork();
+	await rename(own, join(dir, 'away'));
+	joinNetwork();
+	await until(() => data.listSummaries()[0]!.errorCode === 'IO_NOT_FOUND');
+	expect(missing()).toBe(2);
+});
+
+it('keeps whole data whose folder is not there at a start that is not of the user', async () => {
+	const own = join(dir, 'gone');
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	await mkdir(own);
+	await writeFile(join(own, 'film.bin'), content);
+	data.add({ ...stored, directory: own });
+	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+	await rm(own, { recursive: true });
+	triggerEnableDownload(ID);
+	await until(() => data.listSummaries()[0]!.errorCode === 'IO_NOT_FOUND');
+	expect(missing()).toBe(0);
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(() => missing() === 4);
+});
+
+for (const [start, begin] of [
+	['a resume', () => transfer.enableDownload({ lishID: ID })],
+	['a start that is not of the user', async () => triggerEnableDownload(ID)],
+	['the start of the backend', () => transfer.restoreAll(new Set([ID]))],
+] as const) {
+	it(`goes on from the files that are left at ${start} when their directory was typed as relative and the backend runs elsewhere now`, async () => {
+		const own = join(dir, 'typed');
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		await mkdir(own);
+		await writeFile(join(own, 'film.bin'), content);
+		const other = Buffer.alloc(CHUNK, 7);
+		const files = [stored.files![0]!, { path: 'gone.bin', size: CHUNK, checksums: [new Bun.CryptoHasher('sha256').update(other).digest('hex') as never] }];
+		data.addDataset({ ...stored, files, directory: 'typed-as-relative' }, { kind: 'explicit', path: own });
+		for (const checksum of files[0]!.checksums) data.markChunkDownloaded(ID as never, checksum);
+		await begin();
+		await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+		expect(missing()).toBe(1);
+		expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
+		expect(await readFile(join(own, 'film.bin'))).toEqual(content);
+		await until(async () => (await stat(join(own, 'gone.bin')).catch(() => null))?.size === CHUNK);
+	});
+}
+
+it('goes on after an error in the directory of the data, also when it was typed as relative', async () => {
+	const own = join(dir, 'typed');
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	data.addDataset({ ...stored, directory: 'typed-as-relative' }, { kind: 'explicit', path: own });
+	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum);
+	triggerEnableDownload(ID);
+	await until(() => data.listSummaries()[0]!.errorDetail === own);
+});
+
+for (const whole of [false, true]) {
+	it(`waits for the directory of ${whole ? 'whole' : 'half'} data to come back and downloads nothing again`, async () => {
+		const own = join(dir, 'disk', 'data');
+		const away = join(dir, 'away');
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		await mkdir(own, { recursive: true });
+		await writeFile(join(own, 'film.bin'), whole ? content : await readFile(film));
+		data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
+		for (const checksum of stored.files![0]!.checksums.slice(0, whole ? 4 : 2)) data.markChunkDownloaded(ID as never, checksum);
+		const left = whole ? 0 : 2;
+		expect(missing()).toBe(left);
+		await rename(own, away);
+		// The waits between the attempts, 7 s and more, take a fiftieth of their time.
+		const wait = globalThis.setTimeout;
+		const attempts = spyOn(ErrorRecovery.prototype as unknown as { attempt(): Promise<void> }, 'attempt');
+		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+		try {
+			triggerEnableDownload(ID);
+			await until(() => attempts.mock.calls.length >= 2);
+			await Bun.sleep(50);
+			expect(await stat(own).catch(() => undefined)).toBeUndefined();
+			expect(missing()).toBe(left);
+			await rename(away, own);
+			await until(() => data.listSummaries()[0]!.errorCode === undefined);
+			if (!whole) await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+		} finally {
+			sooner.mockRestore();
+			attempts.mockRestore();
+		}
+		expect(missing()).toBe(left);
+	}, 15_000);
+}
+
+it('moves whole data that waited in the temporary directory to their place', async () => {
+	const stored = data.get(ID as never)!;
+	await removeDownloadState(ID);
+	const [temp, place] = [join(dir, 'temp-whole'), join(dir, 'place')];
+	await mkdir(temp);
+	await writeFile(join(temp, 'film.bin'), content);
+	data.add({ ...stored, directory: temp, finalDirectory: place });
+	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(() => data.get(ID as never)!.finalDirectory === undefined);
+	expect(await readFile(join(place, 'film.bin'))).toEqual(content);
+});
+
+it('starts nothing for a resume that is not to undo a pause, once the download was paused', async () => {
+	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	expect(data.getDownloadEnabledLishs().has(ID)).toBe(false);
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: true });
+});
+
+describe('a verification that cannot read a file', () => {
+	const pair = 'one-unreadable';
+	const [good, bad] = [content.subarray(0, CHUNK), content.subarray(CHUNK, 2 * CHUNK)];
+	let unreadable: boolean;
+	let open: ReturnType<typeof spyOn>;
+	const wanting = (): number => data.getMissingChunks(pair as never).length;
+	const summary = () => data.listSummaries().find(({ id }) => id === pair);
+	const stored = (): { code: string | undefined; owed: boolean } => ({ code: summary()?.errorCode, owed: data.isVerifyPending(pair as never) });
+	const ended = (): Promise<void> => until(() => !isBusy(pair));
+
+	/** Both files are stored as whole, but the second one has changed and cannot be opened. */
+	beforeEach(async () => {
+		const directory = join(dir, 'pair');
+		await mkdir(directory);
+		const files = [good, bad].map((part, index) => ({ path: `${index}.bin`, size: CHUNK, checksums: [new Bun.CryptoHasher('sha256').update(part).digest('hex')] }));
+		data.add({ id: pair, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory, files });
+		for (const { checksums } of files) data.markChunkDownloaded(pair as never, checksums[0] as never);
+		await writeFile(join(directory, '0.bin'), good);
+		await writeFile(join(directory, '1.bin'), Buffer.alloc(CHUNK, 9));
+		unreadable = true;
+		const original = SafeDataset.prototype.openFile;
+		open = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(function (this: SafeDataset, ...args: Parameters<typeof original>) {
+			if (unreadable && args[0] === '1.bin') return Promise.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+			return original.apply(this, args);
+		} as typeof original);
+	});
+	afterEach(() => void open.mockRestore());
+
+	for (const network of [true, false]) {
+		it(`leaves an error that only the user's next resume takes back${network ? '' : ', without a network'}`, async () => {
+			joined = network;
+			expect((await transfer.enableDownload({ lishID: pair, verify: true })).success).toBe(true);
+			await ended();
+			expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+			expect(summary()?.errorDetail).toBe('1.bin: permission denied');
+			expect(events).toContain('transfer.download:error');
+			// What the command line repeats after a verification, and what turns sharing on.
+			expect(await transfer.enableDownload({ lishID: pair, unlessPaused: true })).toEqual({ success: false });
+			transfer.enableUpload({ lishID: pair });
+			expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+
+			// A plain resume verifies too: that is owed since.
+			expect((await transfer.enableDownload({ lishID: pair })).success).toBe(true);
+			await ended();
+			expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+
+			unreadable = false;
+			expect((await transfer.enableDownload({ lishID: pair })).success).toBe(true);
+			await until(() => wanting() === 1 && !isBusy(pair));
+			expect(stored()).toEqual({ code: undefined, owed: false });
+		});
+	}
+
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('names a file nobody may read', async () => {
+		unreadable = false;
+		await chmod(join(dir, 'pair', '1.bin'), 0);
+		await verify(pair);
+		await ended();
+		expect(summary()?.errorDetail).toStartWith('1.bin: ');
+	});
+
+	it('keeps the error of something else when a verification succeeds', async () => {
+		unreadable = false;
+		data.setError(pair as never, 'DISK_FULL', 'detail');
+		await verify(pair);
+		await until(() => wanting() === 1 && !isBusy(pair));
+		expect(stored()).toEqual({ code: 'DISK_FULL', owed: false });
+	});
+});
+
+it('stays off when it is paused before the verification ends', async () => {
+	const enabling = transfer.enableDownload({ lishID: ID, verify: true });
+	transfer.disableDownload({ lishID: ID });
+	await enabling;
+	await until(() => !data.isVerifyPending(ID as never));
+	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	expect(transfer.getActiveTransfers().some(({ type }) => type === 'downloading' || type === 'allocating')).toBe(false);
+});
+
+it('verifies the data when that is asked for while a resume paused again still looks at the disk', async () => {
+	await writeFile(film, Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
+	const first = transfer.enableDownload({ lishID: ID });
+	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	transfer.disableDownload({ lishID: ID });
+	expect(await Promise.all([first, transfer.enableDownload({ lishID: ID, verify: true })])).toEqual([{ success: false }, { success: true }]);
+	await until(() => missing() === 3 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+it('verifies the data also when the download runs already', async () => {
+	await writeFile(film, Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	await until(() => missing() === 3 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	expect(downloaders).toBe(1);
+});
+
+it('verifies from the beginning when that is asked for during a verification', async () => {
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	expect(data.isVerifyPending(ID as never)).toBe(true);
+	const started = events.filter(event => event === 'started').length;
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+	expect(events.filter(event => event === 'started').length).toBe(started + 1);
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+for (const verify of [undefined, true]) {
+	it(`says that the download waits for the network it was started in${verify ? ', also when it verifies the data' : ''}`, async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		leaveNetwork();
+		expect(await transfer.enableDownload({ lishID: ID, ...(verify ? { verify } : {}) })).toEqual({ success: verify === true, waitsForNetwork: true });
+		await until(() => !data.isVerifyPending(ID as never));
+		expect(transfer.getActiveTransfers().some(({ type }) => type === 'downloading')).toBe(false);
+	});
+}
+
+it('stays off when the pause comes last, also after a verification that waited for its turn', async () => {
+	const first = transfer.enableDownload({ lishID: ID });
+	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	const second = transfer.enableDownload({ lishID: ID, verify: true });
+	transfer.disableDownload({ lishID: ID });
+	expect(await Promise.all([first, second])).toEqual([{ success: false }, { success: false }]);
+	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	expect(data.isVerifyPending(ID as never)).toBe(false);
+});
+
+it('moves whole data to their place when the last network was left', async () => {
+	const id = 'half-in-temp';
+	const [temp, final] = [join(dir, 'temp'), join(dir, 'final')];
+	await mkdir(temp);
+	const { checksums } = data.get(ID as never)!.files![0]!;
+	const part = (index: number): Buffer => content.subarray(index * CHUNK, (index + 1) * CHUNK);
+	const files = [0, 1].map(index => ({ path: `${index}.bin`, size: CHUNK, checksums: [checksums[index]!] }));
+	await writeFile(join(temp, '0.bin'), part(0));
+	data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory: temp, finalDirectory: final, files });
+	data.markChunkDownloaded(id as never, checksums[0] as never);
+	expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+	await until(() => transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === id));
+	leaveNetwork();
+	await writeFile(join(temp, '1.bin'), part(1));
+	expect(await transfer.enableDownload({ lishID: id, verify: true })).toMatchObject({ success: true });
+	await until(() => data.get(id as never)!.finalDirectory === undefined);
+	expect(await readFile(join(final, '1.bin'))).toEqual(Buffer.from(part(1)));
+});

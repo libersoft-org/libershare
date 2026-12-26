@@ -1,6 +1,6 @@
 import { Mutex } from 'async-mutex';
 import { type ChunkID, type IStoredLISH, type LISHid, CodedError, ErrorCodes, expectedChunkLength } from '@shared';
-import { DataServer, type MissingChunk } from '../lish/data-server.ts';
+import { DataServer, type ChunkSlot, type MissingChunk } from '../lish/data-server.ts';
 import { LISHClient, type HaveChunks } from './lish-protocol.ts';
 import { downloadLimiter } from './speed-limiter.ts';
 import { ByteBudget, chunkInflightBudget } from './inflight-budget.ts';
@@ -33,6 +33,12 @@ export function pipelineDepth(chunkSize: number): number {
 	const configured = networkSetting('chunkWindowBytes');
 	const windowBytes = typeof configured === 'number' && Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_CHUNK_WINDOW_BYTES;
 	return Math.max(1, Math.min(CHUNK_WINDOW_MAX_REQUESTS, Math.floor(windowBytes / Math.max(1, chunkSize))));
+}
+
+/** Each content once: it is written to all the places that lack it, and a file of zeros can list the same chunk a million times. */
+function oncePerContent(chunks: readonly MissingChunk[]): MissingChunk[] {
+	const seen = new Set<ChunkID>();
+	return chunks.filter(({ chunkID }) => !seen.has(chunkID) && seen.add(chunkID));
 }
 
 export interface RetryInfo {
@@ -173,7 +179,7 @@ export class ChunkDownloader {
 		if (peerManager.size() === 0) return;
 
 		// Shared queue \u2014 peers pull chunks concurrently
-		const queue = [...missingChunks];
+		const queue = oncePerContent(missingChunks);
 		let queueIdx = 0;
 		// Chunks checked out by a peer loop (pulled, not yet resolved or requeued).
 		// A peer that finds nothing servable must NOT exit or drop while this is
@@ -271,19 +277,19 @@ export class ChunkDownloader {
 		// Duplicate-checksum slot map. A chunk's content can legitimately appear at multiple
 		// (fileIndex, chunkIndex) offsets (shared content across files, or repeated blocks within one).
 		// markChunkDownloaded flips `have` for ALL slots sharing a checksum, but writeChunk writes only
-		// the requested offset — so a downloaded chunk MUST be written to every shared offset, otherwise
-		// the others stay zero-filled from allocation while reported complete (silent corruption).
+		// the requested offset — so a downloaded chunk MUST be written to every shared offset that
+		// lacks it, otherwise the others stay zero-filled from allocation while reported complete (silent corruption).
 		// Build checksum → all-slots once; keep only checksums that occur in more than one slot.
-		const dupTargets = new Map<string, Array<{ fileIndex: number; chunkIndex: number }>>();
+		const dupTargets = new Map<string, ChunkSlot[]>();
 		for (const slot of dataServer.getAllChunkSlots(lishID)) {
 			const arr = dupTargets.get(slot.checksum);
-			if (arr) arr.push({ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex });
-			else dupTargets.set(slot.checksum, [{ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex }]);
+			if (arr) arr.push(slot);
+			else dupTargets.set(slot.checksum, [slot]);
 		}
 		for (const [cs, arr] of dupTargets) if (arr.length < 2) dupTargets.delete(cs);
-		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets`);
+		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets that lack them`);
 
-		// Write a verified chunk to its own offset, plus every other offset sharing its checksum.
+		// Write a verified chunk to its own offset, plus every other offset that shares its checksum and lacks it.
 		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<void> => {
 			const targets = dupTargets.get(c.chunkID);
 			if (!targets) {
@@ -292,6 +298,7 @@ export class ChunkDownloader {
 			}
 			for (const t of targets) {
 				if (this.deps.isDestroyed() || this.deps.isDisabled()) return;
+				if (!dataServer.isSlotMissing(t.rowID)) continue;
 				await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, t.fileIndex, t.chunkIndex, payload, writes);
 			}
 		};
@@ -827,7 +834,7 @@ export class ChunkDownloader {
 									await lock.runExclusive(() => {
 										releaseClaim(abandoned, claim);
 										queue.length = queueIdx;
-										for (const mc of allMissing) queue.push(mc);
+										for (const mc of oncePerContent(allMissing)) queue.push(mc);
 										requeueVersion++;
 									});
 									progressReporter.emit({ downloadedChunks: downloadedCount, totalChunks: allTotal, peers: peerManager.size(), bytesPerSecond: 0 });
@@ -866,17 +873,24 @@ export class ChunkDownloader {
 							}
 						}
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed() || this.deps.isDisabled()) break;
+						// Asked for once, but had from now on in every place that lacked it.
+						const places = dupTargets.get(chunk.chunkID)?.filter(slot => dataServer.isSlotMissing(slot.rowID)) ?? [chunk];
+						downloadedCount += places.length;
 						dataServer.markChunkDownloaded(lishID, chunk.chunkID);
 						dataServer.incrementDownloadedBytes(lishID, data.length);
 						recordDownloadBytes(lishID, peerID, data.length, lish.files?.[chunk.fileIndex]?.path);
 						this.deps.onChunkVerified?.(peerID);
-						downloadedCount++;
 						// A write that started before another peer acquired the recovery pause may
 						// finish while that peer is still retrying. It does not prove the active
 						// retained write recovered and must not reset its shared retry budget.
 						if (!pauseController.writePaused && this.writeRetryCount > 0) this.writeRetryCount = 0;
 						const fIdx = chunk.fileIndex;
-						progressReporter.recordChunk(data.length, fIdx, lish.files?.[fIdx]?.path);
+						progressReporter.recordChunk(
+							data.length,
+							fIdx,
+							lish.files?.[fIdx]?.path,
+							places.map(place => place.fileIndex)
+						);
 						if (downloadedCount % 50 === 0 || downloadedCount === totalChunks) {
 							const bytesPerSecond = progressReporter.bytesPerSecond();
 							console.log(`[DL] ${downloadedCount}/${totalChunks} verified, ${peerManager.size()} peers, ${Math.round(bytesPerSecond / 1024)}KB/s`);
