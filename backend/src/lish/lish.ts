@@ -583,7 +583,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 			try {
 				file = await dataset.openFile(fileEntry.path, 'read');
 			} catch (error: any) {
-				if (error.code !== 'ENOENT') throw error;
+				if (error.code !== 'ENOENT') throw Object.assign(error, { path: fileEntry.path });
 				if (signal?.aborted || !dataServer.get(lishID)) return;
 				dataServer.markAllFileChunksFailed(fileEntry.fileInternalID);
 				failed += fileEntry.checksums.length;

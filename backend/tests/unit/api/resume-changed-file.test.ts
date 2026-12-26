@@ -1,11 +1,13 @@
-import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { Settings } from '../../../src/settings.ts';
+import { isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
 import { forceDisableDownload, getDownloadEnabledLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
@@ -20,6 +22,7 @@ let db: Database;
 let data: DataServer;
 let transfer: ReturnType<typeof initTransferHandlers>;
 let stop: () => Promise<unknown>;
+let verify: (lishID: string) => Promise<unknown>;
 let joined: boolean;
 let events: string[];
 let leaveNetwork: () => void;
@@ -39,6 +42,7 @@ beforeEach(async () => {
 		() => {},
 		(event, report) => {
 			if (event === 'lishs:verify' && report.started) events.push('started');
+			if (event === 'transfer.download:error') events.push(event);
 		},
 		settings
 	);
@@ -68,6 +72,7 @@ beforeEach(async () => {
 		lishs.finalizeDownloadAdmitted
 	);
 	stop = lishs.stopVerifyAll;
+	verify = lishID => lishs.verify({ lishID });
 	const checksums = [0, 1, 2, 3].map(index => new Bun.CryptoHasher('sha256').update(content.subarray(index * CHUNK, (index + 1) * CHUNK)).digest('hex'));
 	const half = content.subarray(0, 2 * CHUNK);
 	await writeFile(film, Buffer.concat([half, Buffer.alloc(2 * CHUNK)]));
@@ -310,6 +315,68 @@ it('starts nothing for a resume that is not to undo a pause, once the download w
 	expect(data.getDownloadEnabledLishs().has(ID)).toBe(false);
 	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: true });
+});
+
+describe('a verification that cannot read a file', () => {
+	const pair = 'one-unreadable';
+	const [good, bad] = [content.subarray(0, CHUNK), content.subarray(CHUNK, 2 * CHUNK)];
+	let unreadable: boolean;
+	let open: ReturnType<typeof spyOn>;
+	const wanting = (): number => data.getMissingChunks(pair as never).length;
+	const summary = () => data.listSummaries().find(({ id }) => id === pair);
+	const stored = (): { code: string | undefined; owed: boolean } => ({ code: summary()?.errorCode, owed: data.isVerifyPending(pair as never) });
+	const ended = (): Promise<void> => until(() => !isBusy(pair));
+
+	/** Both files are stored as whole, but the second one has changed and cannot be opened. */
+	beforeEach(async () => {
+		const directory = join(dir, 'pair');
+		await mkdir(directory);
+		const files = [good, bad].map((part, index) => ({ path: `${index}.bin`, size: CHUNK, checksums: [new Bun.CryptoHasher('sha256').update(part).digest('hex')] }));
+		data.add({ id: pair, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory, files });
+		for (const { checksums } of files) data.markChunkDownloaded(pair as never, checksums[0] as never);
+		await writeFile(join(directory, '0.bin'), good);
+		await writeFile(join(directory, '1.bin'), Buffer.alloc(CHUNK, 9));
+		unreadable = true;
+		const original = SafeDataset.prototype.openFile;
+		open = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(function (this: SafeDataset, ...args: Parameters<typeof original>) {
+			if (unreadable && args[0] === '1.bin') return Promise.reject(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+			return original.apply(this, args);
+		} as typeof original);
+	});
+	afterEach(() => void open.mockRestore());
+
+	for (const network of [true, false]) {
+		it(`leaves an error that only the user's next resume takes back${network ? '' : ', without a network'}`, async () => {
+			joined = network;
+			expect((await transfer.enableDownload({ lishID: pair, verify: true })).success).toBe(true);
+			await ended();
+			expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+			expect(summary()?.errorDetail).toBe('1.bin: permission denied');
+			expect(events).toContain('transfer.download:error');
+			// What the command line repeats after a verification, and what turns sharing on.
+			expect(await transfer.enableDownload({ lishID: pair, unlessPaused: true })).toEqual({ success: false });
+			transfer.enableUpload({ lishID: pair });
+			expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+
+			// A plain resume verifies too: that is owed since.
+			expect((await transfer.enableDownload({ lishID: pair })).success).toBe(true);
+			await ended();
+			expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+
+			unreadable = false;
+			expect((await transfer.enableDownload({ lishID: pair })).success).toBe(true);
+			await until(() => wanting() === 1 && !isBusy(pair));
+			expect(stored()).toEqual({ code: undefined, owed: false });
+		});
+	}
+
+	it('keeps the error of something else when a verification succeeds', async () => {
+		unreadable = false;
+		data.setError(pair as never, 'DISK_FULL', 'detail');
+		await verify(pair);
+		await until(() => wanting() === 1 && !isBusy(pair));
+		expect(stored()).toEqual({ code: 'DISK_FULL', owed: false });
+	});
 });
 
 it('stays off when it is paused before the verification ends', async () => {

@@ -669,15 +669,17 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 */
 	async function enableDownload(p: { lishID: string; verify?: boolean; unlessPaused?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean, byUser = manual): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> {
 		if (p.unlessPaused === true && lastManualIntent.get(p.lishID) === false) return { success: false, paused: true };
-		// A verification that failed before its end stays owed; only the user may start the download over it.
-		if (!manual && dataServer.isVerifyPending(p.lishID)) return { success: false };
+		// A verification that failed before its end stays owed; only the user may have it run again.
+		const owed = dataServer.isVerifyPending(p.lishID);
+		if (owed && (!byUser || p.unlessPaused === true)) return { success: false };
 		const leave = transferAdmission.tryEnter();
 		if (!leave) return { success: false };
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) lastManualIntent.set(p.lishID, true);
 		try {
-			if (p.verify === true && triggerVerification) {
+			// One that runs or waits for its turn is left to end; the download follows it.
+			if ((p.verify === true || (owed && getBusyReason(p.lishID) !== 'verifying')) && triggerVerification) {
 				// A start under way would answer for this request too, but it verifies nothing.
 				const asked = requestEpoch.get(p.lishID) ?? 0;
 				while (pendingDownloads.has(p.lishID)) await Bun.sleep(10);
@@ -1149,7 +1151,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (recoveryAttempt) {
 			if (!recoveryAttempt()) return false;
 		} else recovery.completeDirection(lishID, 'upload');
-		dataServer.clearError(lishID);
+		// Sharing says nothing of data whose verification is owed, so the reason it failed stays.
+		if (!dataServer.isVerifyPending(lishID)) dataServer.clearError(lishID);
 		enableUpload(lishID);
 		return true;
 	}

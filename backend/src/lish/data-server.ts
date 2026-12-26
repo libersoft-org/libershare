@@ -286,8 +286,9 @@ export class DataServer {
 		dbSetLISHError(this.db, lishID, errorCode, errorDetail);
 	}
 
-	clearError(lishID: LISHid): void {
-		dbClearLISHError(this.db, lishID);
+	/** Forget the stored error; with `only`, just when that is its code. */
+	clearError(lishID: LISHid, only?: string): void {
+		dbClearLISHError(this.db, lishID, only);
 	}
 
 	/** Reset have=FALSE for all chunks of a specific file. Returns count of reset chunks. */

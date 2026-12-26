@@ -122,6 +122,7 @@ const errorCodeKeys: Record<string, string> = {
 	LISH_SIGNING_UNSUPPORTED_KEY: 'lish.errorSigningUnsupportedKey',
 	LISH_SIGNING_UNSUPPORTED_SERVER: 'lish.errorSigningUnsupportedServer',
 	LISH_UNSAFE_PATH: 'lish.errorUnsafePath',
+	LISH_VERIFY_FAILED: 'lish.errorVerifyFailed',
 	LISH_UNSUPPORTED_CHECKSUM: 'lish.errorUnsupportedChecksum',
 	LISH_UNEXPECTED_ARRAY: 'lish.errorUnexpectedArray',
 	PATH_ACCESS_DENIED: 'lish.errorPathAccessDenied',
