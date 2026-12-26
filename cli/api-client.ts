@@ -68,6 +68,16 @@ export function redactTokens(message: string, url: string, envToken: string | un
 	});
 }
 
+/**
+ * {@link redactTokens} for the data of an answer. A token of a few characters is left to its `token`
+ * field there: the same characters occur in IDs and paths, and nobody could use those any more.
+ */
+export function redactAnswer(text: string, url: string, envToken: string | undefined): string {
+	const long = (token: string | null | undefined): boolean => !!token && token.length >= 8;
+	const fromURL = URL.canParse(url) ? new URL(url).searchParams.get('token') : null;
+	return redactTokens(text, long(fromURL) ? url : '', long(envToken) ? envToken : undefined);
+}
+
 /** The URL as shown to the user: no query (it holds the token) and no credentials. */
 export function displayURL(url: string): string {
 	const parsed = new URL(url);
@@ -203,6 +213,7 @@ export class APIClient {
 	private lost: Error | null = null;
 	private pending = new Map<string, PendingRequest>();
 	private eventHandlers = new Map<string, ((data: any) => void)[]>();
+	private lostHandlers: ((error: Error) => void)[] = [];
 	/** Ends when the last creation made has ended; `undefined` when none runs. */
 	private creationTurn: Promise<void> | undefined;
 	/** Creations given up on that the server has not answered yet: until it does, they may be reporting progress. */
@@ -273,7 +284,7 @@ export class APIClient {
 		return new Error(this.redact(message));
 	}
 
-	/** A text from the server without the token of this client. */
+	/** The text with the token of this client, and the value of any `token` query field, replaced by `***`. */
 	redact(text: string): string {
 		return redactTokens(text, this.url, this.envToken);
 	}
@@ -299,6 +310,17 @@ export class APIClient {
 		this.drop(socket);
 		this.lost = error;
 		this.failAll(error);
+		for (const handler of this.lostHandlers.splice(0)) handler(error);
+	}
+
+	/**
+	 * Run `handler` once the connection is lost, with the reason; at once when it already is.
+	 * Whoever only listens for events has no request that would end with it. Closing the
+	 * connection with {@link close} is not a loss.
+	 */
+	onLost(handler: (error: Error) => void): void {
+		if (this.lost) handler(this.lost);
+		else this.lostHandlers.push(handler);
 	}
 
 	private failAll(error: Error): void {
@@ -471,6 +493,7 @@ export class APIClient {
 		this.abortConnect?.(error);
 		if (this.ws) this.drop(this.ws);
 		this.lost = null;
+		this.lostHandlers = [];
 		this.failAll(error);
 	}
 }

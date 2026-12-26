@@ -1,6 +1,7 @@
-import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
-import { APIClient, failureText, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
+import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, detectCompression, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
+import { redactAnswer, APIClient, failureText, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
 import { refuse, refuseUnknown, valueOf } from './arguments.ts';
+import { clean } from './output.ts';
 
 /** How long an interrupted run waits for the backend to confirm that it stopped the creation. */
 const STOP_TIMEOUT_MS = 5_000;
@@ -25,13 +26,14 @@ interface IArgs {
 	timeoutMs?: number;
 }
 
-function showHelp(): void {
-	console.log('Usage: ./makelish.sh --input <file-or-directory> [options]');
+function showHelp(program: string): void {
+	console.log('Usage: ' + program + ' --input <file-or-directory> [options]');
 	console.log('');
 	console.log('Options:');
 	console.log('  --input <path>          Input file or directory (required)');
 	console.log('  --output <path>         Where the backend writes the LISH file (optional)');
 	console.log('                          An existing directory gets a file named after the LISH ID.');
+	console.log('                          A name that ends with .gz, .br or .zst gets a compressed file.');
 	console.log('                          Without it no file is written.');
 	console.log('  --name <text>           LISH name (optional)');
 	console.log('  --description <text>    Description for the LISH (optional)');
@@ -61,11 +63,11 @@ function showHelp(): void {
 	console.log('  ' + COMPRESSION_ALGORITHMS.join(', '));
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makelish.sh --input myfile.bin --output myfile.lish --name "Project documentation"');
-	console.log('  ./makelish.sh --input ./mydir --output project.lish --name "Project documentation" --algo sha512');
-	console.log('  ./makelish.sh --input data.zip --add-to-sharing --name "Project documentation" --chunk 1M --description "User manual and guides - created by John Doe"');
-	console.log('  ./makelish.sh --input bigfile.iso --output ./lish-files --add-to-sharing --name "ISO image" --threads 8 --chunk 50M');
-	console.log('  ./makelish.sh --input ./data --url ws://192.168.1.10:1158 --add-to-sharing --name "Remote server data"');
+	console.log('  ' + program + ' --input myfile.bin --output myfile.lish --name "Project documentation"');
+	console.log('  ' + program + ' --input ./mydir --output project.lish --name "Project documentation" --algo sha512');
+	console.log('  ' + program + ' --input data.zip --add-to-sharing --name "Project documentation" --chunk 1M --description "User manual and guides - created by John Doe"');
+	console.log('  ' + program + ' --input bigfile.iso --output ./lish-files --add-to-sharing --name "ISO image" --threads 8 --chunk 50M');
+	console.log('  ' + program + ' --input ./data --url ws://192.168.1.10:1158 --add-to-sharing --name "Remote server data"');
 }
 
 function parseArgs(args: string[]): IArgs {
@@ -148,19 +150,19 @@ function threadCount(value: string): number {
 	return Number(value);
 }
 
-async function main(): Promise<void> {
+async function main(argv: string[], program: string): Promise<void> {
 	console.log('');
 	console.log('=================');
 	console.log('LISH file creator');
 	console.log('=================');
 	console.log('');
-	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
-		showHelp();
+	const args = parseArgs(argv);
+	if (argv.includes('--help') || argv.includes('-h')) {
+		showHelp(program);
 		process.exit(0);
 	}
 	if (!args.input) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: --input parameter is required');
 		process.exit(1);
@@ -201,20 +203,23 @@ async function makeLISH(args: IArgs): Promise<void> {
 	const threads = args.threads !== undefined ? args.threads : 0;
 	const serverURL = args.url || DEFAULT_API_URL;
 	const client = new APIClient(serverURL, { requestTimeoutMs: args.timeoutMs });
+	/** Text fit for the terminal: the paths and names in it may come from somebody else, and the backend can give the token back within them. */
+	const shown = (text: string): string => redactAnswer(clean(text), serverURL, process.env['LISH_TOKEN']);
 	const addToSharing = args.addToSharing || false;
 	const minifyJSON = args.minifyJSON || false;
 	const sign = args.sign || false;
-	const compress = args.compress || false;
-	const compressionAlgorithm: CompressionAlgorithm = args.compressionAlgorithm ?? 'gzip';
 	const lishFile = args.output;
+	const named = lishFile === undefined ? null : detectCompression(lishFile);
+	const compress = args.compress || named !== null;
+	const compressionAlgorithm: CompressionAlgorithm = args.compressionAlgorithm ?? named ?? 'gzip';
 
 	const startTime = Date.now();
 	console.log('\x1b[33mStart time:\x1b[0m           ' + new Date().toLocaleString());
 	console.log('');
-	if (name) console.log('\x1b[33mName:\x1b[0m                 ' + name);
-	if (description) console.log('\x1b[33mDescription:\x1b[0m          ' + description);
-	console.log('\x1b[33mData path:\x1b[0m            ' + inputPath);
-	if (lishFile) console.log('\x1b[33mOutput file:\x1b[0m          ' + lishFile);
+	if (name) console.log('\x1b[33mName:\x1b[0m                 ' + shown(name));
+	if (description) console.log('\x1b[33mDescription:\x1b[0m          ' + shown(description));
+	console.log('\x1b[33mData path:\x1b[0m            ' + shown(inputPath));
+	if (lishFile) console.log('\x1b[33mOutput file:\x1b[0m          ' + shown(lishFile));
 	console.log('\x1b[33mChunk size:\x1b[0m           ' + formatBytes(chunkSize));
 	console.log('\x1b[33mChecksum algorithm:\x1b[0m   ' + algo);
 	console.log('\x1b[33mThreads:\x1b[0m              ' + threads + (threads === 0 ? ' (auto detect)' : ''));
@@ -238,7 +243,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 	console.log('Connected.');
 	console.log('');
 
-	// Track progress
+	// Track progress. The paths are names of files in the input, which somebody else may have chosen.
 	let lastProgress = '';
 	const processedFiles = new Map<string, { size: number; chunks: number }>();
 
@@ -249,12 +254,12 @@ async function makeLISH(args: IArgs): Promise<void> {
 				lastProgress = '';
 			}
 			processedFiles.set(info.path, { size: info.size, chunks: info.chunks });
-			lastProgress = '\x1b[33mCreating checksums:\x1b[0m   ' + info.path + ' (' + formatBytes(info.size) + ')';
+			lastProgress = '\x1b[33mCreating checksums:\x1b[0m   ' + shown(info.path) + ' (' + formatBytes(info.size) + ')';
 			process.stdout.write(lastProgress);
 		} else if (info.type === 'chunk' && info.path && info.current && info.total) {
 			const fileInfo = processedFiles.get(info.path);
 			if (fileInfo) {
-				const prefix = '\x1b[33mCreating checksums:\x1b[0m   ' + info.path + ' (' + formatBytes(fileInfo.size) + ')';
+				const prefix = '\x1b[33mCreating checksums:\x1b[0m   ' + shown(info.path) + ' (' + formatBytes(fileInfo.size) + ')';
 				lastProgress = prefix + ' - ' + info.current + '/' + info.total;
 				process.stdout.write('\r' + lastProgress);
 			}
@@ -310,9 +315,9 @@ async function makeLISH(args: IArgs): Promise<void> {
 		const timeStr = hours.toString().padStart(2, '0') + ':' + minutes.toString().padStart(2, '0') + ':' + seconds.toString().padStart(2, '0');
 
 		console.log('');
-		console.log('\x1b[33mLISH ID:\x1b[0m              ' + result.lishID);
-		if (result.lishFile) console.log('\x1b[33mLISH file:\x1b[0m            ' + result.lishFile);
-		if (result.publisher) console.log('\x1b[33mSigned by:\x1b[0m            ' + result.publisher);
+		console.log('\x1b[33mLISH ID:\x1b[0m              ' + shown(result.lishID));
+		if (result.lishFile) console.log('\x1b[33mLISH file:\x1b[0m            ' + shown(result.lishFile));
+		if (result.publisher) console.log('\x1b[33mSigned by:\x1b[0m            ' + shown(result.publisher));
 		console.log('');
 		console.log('\x1b[33mEnd time:\x1b[0m             ' + new Date().toLocaleString());
 		console.log('\x1b[33mElapsed time:\x1b[0m         ' + timeStr);
@@ -330,7 +335,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 			console.error(STOP_UNCONFIRMED);
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
-		console.error('\x1b[31mError creating LISH:\x1b[0m ' + failureText(error));
+		console.error('\x1b[31mError creating LISH:\x1b[0m ' + shown(failureText(error)));
 		process.exit(1);
 	} finally {
 		ended = true;
@@ -342,7 +347,16 @@ async function makeLISH(args: IArgs): Promise<void> {
 	}
 }
 
-main().catch(error => {
-	console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
-	process.exitCode = 1;
-});
+/**
+ * Run the program on a command line.
+ *
+ * @param program how the help names the program: the launch script, or the command of the tool that runs it.
+ */
+export function runMakelish(argv: string[], program = './makelish.sh'): Promise<void> {
+	return main(argv, program).catch(error => {
+		console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
+		process.exitCode = 1;
+	});
+}
+
+if (import.meta.main) void runMakelish(Bun.argv.slice(2));

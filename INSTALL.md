@@ -248,10 +248,10 @@ bun --bun run dev --host 127.0.0.1 --port 6003
 
 Open `http://localhost:6003`, paste the token into the login form and clear the clipboard. The development server forwards `/ws` and `/status` to the backend on port 1158. After a backend restart with a new token, enter the new value in the same form; no page reload is needed.
 
-The CLI reads the token from `LISH_TOKEN` and never prints it:
+The command-line client reads the token from `LISH_TOKEN` and never prints it (see _Command-line client_ below):
 
 ```sh
-LISH_TOKEN=... bun run cli/cli.ts --url ws://localhost:1158
+LISH_TOKEN=... backend/libershare-cli.sh --url ws://localhost:1158 lish list
 ```
 
 ##### Debug logging (environment variables)
@@ -367,6 +367,74 @@ chrome --autoplay-policy=no-user-gesture-required
 Navigate to: https://127.0.0.1:6003/
 
 Browser will show the certificate error, just skip it.
+
+#### Command-line client:
+
+`libershare-cli` controls a running backend from a terminal: it lists LISHs, starts, pauses, resumes and watches downloads, pauses and resumes sharing, manages networks and reads or changes settings. It talks to the backend API over WebSocket, so the backend has to be started with **--port** and a token as described above. The backend bundled in the native app opens no API port and cannot be reached this way.
+
+Run it from the sources with Bun:
+
+**On Linux / macOS:**
+
+```sh
+export LISH_TOKEN=...   # the token the backend was started with
+backend/libershare-cli.sh --url ws://localhost:1158 lish list
+```
+
+**On Windows:**
+
+```bat
+set LISH_TOKEN=...
+backend\libershare-cli.bat --url ws://localhost:1158 lish list
+```
+
+Or build a single executable that needs neither Bun nor the repository. The result is `cli/build/libershare-cli` (`libershare-cli.exe` on Windows):
+
+**On Linux / macOS:**
+
+```sh
+cd cli
+./build.sh
+```
+
+**On Windows:**
+
+```bat
+cd cli
+build.bat
+```
+
+The address of the backend is taken from **--url**, then from `LISH_URL`, and is `ws://localhost:1158` when neither is given. The token is read from `LISH_TOKEN`; one in the address of **--url** goes before it. [cli/README.md](./cli/README.md) goes through all commands and their options. Help is available at every level:
+
+```sh
+libershare-cli --help
+libershare-cli download --help
+libershare-cli download start --help
+```
+
+On Linux and macOS there is a manual page, `cli/libershare-cli.1`. Read it from the repository with `man ./cli/libershare-cli.1`, or install it:
+
+```sh
+sudo mkdir -p /usr/local/share/man/man1
+sudo install -m 644 cli/libershare-cli.1 /usr/local/share/man/man1/
+man libershare-cli
+```
+
+**For example:**
+
+```sh
+libershare-cli lish list                                # LISHs the backend keeps, with their progress and state
+libershare-cli download start /data/film.lish --watch   # add a LISH and report its download until it ends
+libershare-cli download pause 3f9a                      # a LISH is named by its ID or by the start of it
+libershare-cli download resume 3f9a
+libershare-cli download watch                           # report everything that downloads
+libershare-cli share list
+libershare-cli network peers
+libershare-cli settings set network.maxUploadSpeed 512
+libershare-cli --json lish show 3f9a                    # the answer of the backend as JSON, for scripts
+```
+
+A path in an argument is read by the backend on its own machine; a relative one starts in the working directory of the backend. The exception is `libershare-cli network create`, which needs no backend and writes its file where it runs. `libershare-cli lish create` and `libershare-cli network create` are the LISH and network file creators, and `libershare-cli console` is the interactive console.
 
 ## 3. Kiosk mode (Linux)
 

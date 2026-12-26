@@ -1,0 +1,449 @@
+.Dd December 23, 2026
+.Dt LIBERSHARE-CLI 1
+.Os
+.Sh NAME
+.Nm libershare-cli
+.Nd command-line client of a running LiberShare backend
+.Sh SYNOPSIS
+.Nm
+.Op Fl -url Ar url
+.Op Fl -timeout-ms Ar ms
+.Op Fl -json
+.Ar command
+.Op Ar argument ...
+.Nm
+.Fl -help
+.Nm
+.Fl -version
+.Sh DESCRIPTION
+.Nm
+sends commands to a LiberShare backend over its WebSocket API and prints what
+the backend answers.
+It downloads and shares nothing itself.
+The backend has to be running with its API on a known port and with a token.
+The backend bundled in the desktop application opens no API port and cannot be
+reached.
+.Pp
+A LISH describes a set of data: its files, the size of the chunks they are
+divided into and a checksum of every chunk.
+.Pp
+Where a command takes a
+.Ar lish
+or a
+.Ar network ,
+the start of the ID is enough when no other one begins the same way.
+.Pp
+Paths are read and written by the backend on its own machine, and a relative one
+starts in its working directory.
+The exception is
+.Ic network create ,
+which needs no backend and writes its file here.
+.Pp
+These options are taken before a command and after it:
+.Bl -tag -width Ds
+.It Fl -url Ar url
+The address of the backend.
+The default is the value of
+.Ev LISH_URL ,
+or
+.Lk ws://localhost:1158
+when that is not set.
+.It Fl -timeout-ms Ar ms
+Give up on a request the backend has not answered for this long.
+The default is 60000.
+.It Fl -json
+Print what the backend answered as JSON.
+.Ic console ,
+.Ic lish create
+and
+.Ic network create
+do not take it.
+.It Fl h , -help
+Show help.
+After a command, show the help of that command.
+.It Fl -version
+Show the version.
+.El
+.Pp
+An argument that starts with a dash goes after
+.Fl - .
+.Sh COMMANDS
+.Ss LISHs
+.Bl -tag -width Ds
+.It Ic lish list Oo Fl -sort Ar field Oc Oo Fl -desc Oc Op Fl -check-disk
+List the LISHs the backend keeps, with their progress and state.
+.Bl -tag -width Ds
+.It Fl -sort Ar field
+Order by
+.Cm created ,
+.Cm name ,
+.Cm size
+or
+.Cm files .
+.It Fl -desc
+Reverse the order: latest or largest first.
+.It Fl -check-disk
+Look whether the files are on the disk as listed.
+This takes long with many files.
+.El
+.It Ic lish show Ar lish Op Fl -files
+Show one LISH: what it holds and how much of it is here.
+.Bl -tag -width Ds
+.It Fl -files
+List the files too, each with how much of it is here.
+.El
+.It Ic lish create Fl -input Ar path Op Ar options
+Have the backend create a LISH from a file or a directory.
+Without
+.Fl -output
+or
+.Fl -add-to-sharing
+nothing of the creation would be kept, so at least one of them is required.
+.Bl -tag -width Ds
+.It Fl -input Ar path
+The file or directory to describe.
+.It Fl -output Ar path
+Where the backend writes the LISH file.
+An existing directory gets a file named after the LISH ID.
+.It Fl -name Ar text
+The name of the LISH.
+.It Fl -description Ar text
+The description of the LISH.
+.It Fl -chunk Ar size
+The size of a chunk in bytes, or with
+.Cm K ,
+.Cm M ,
+.Cm G
+or
+.Cm T
+in multiples of 1024.
+The default is 1M.
+.It Fl -algo Ar algorithm
+The checksum algorithm:
+.Cm sha256
+(the default),
+.Cm sha384 ,
+.Cm sha512 ,
+.Cm sha512-256 ,
+.Cm sha3-256 ,
+.Cm sha3-384 ,
+.Cm sha3-512 ,
+.Cm blake2b256 ,
+.Cm blake2b512
+or
+.Cm blake2s256 .
+.It Fl -threads Ar number
+The number of worker threads.
+The default, 0, goes by the number of CPU cores.
+.It Fl -url Ar url
+The address of the backend, as above.
+.It Fl -timeout-ms Ar ms
+Give up when the backend has sent neither progress nor the result for this long,
+and ask it to stop.
+The default for this command is 3600000.
+.It Fl -add-to-sharing
+Have the backend keep the LISH and share it.
+.It Fl -sign
+Sign the LISH with the identity of the node.
+The signature publicly links the LISH to the peer ID of the node.
+.It Fl -minify-json
+Write the JSON without line breaks and indentation.
+.It Fl -compress
+Compress the LISH file with gzip.
+Its name gets the ending of the compression when it lacks it,
+and a name with such an ending asks for the compression.
+.It Fl -compression Ar algorithm
+Compress the LISH file with
+.Cm gzip ,
+.Cm brotli
+or
+.Cm zstd .
+.El
+.It Ic lish import Ar lish-file-or-url Op Ar options
+Add a LISH without downloading it.
+This is for data that is already on the disk: the backend checks what is there
+and can share it.
+.Bl -tag -width Ds
+.It Fl -to Ar directory
+Where the directory of the LISH is, or is to be created.
+The default is the download directory in the settings.
+.It Fl -share
+Share the LISH, whatever the settings say.
+.It Fl -no-share
+Do not share the LISH, whatever the settings say.
+.It Fl -overwrite
+Replace a LISH with the same ID that the backend already keeps.
+.It Fl -accept-unverified
+Add the LISH even if it is not signed or its signature does not hold.
+.El
+.It Ic lish export Ar lish file Oo Fl -minify Oc Oo Fl -compress Oc
+Have the backend write the LISH file of a LISH.
+A name that ends with
+.Pa .gz ,
+.Pa .br
+or
+.Pa .zst
+gets a compressed file.
+.Bl -tag -width Ds
+.It Fl -minify
+Write the JSON without line breaks and indentation.
+.It Fl -compress
+Compress the file with gzip.
+Its name gets the ending
+.Pa .gz .
+.El
+.It Ic lish delete Ar lish-id Op Fl -data | -only-data
+Have the backend forget a LISH and leave its data on the disk.
+The whole ID is needed, because nothing brings a deleted LISH or its data back.
+.Bl -tag -width Ds
+.It Fl -data
+Delete the data of the LISH too.
+.It Fl -only-data
+Delete the data and keep the LISH, to download it again.
+.El
+.It Ic lish verify Oo Ar lish Oc Op Fl -stop
+Queue a check of the data against the checksums, of one LISH or of all.
+The check runs in the backend after the command ends;
+.Ic lish list
+shows whether it still runs.
+While the download of a LISH is on, the backend then downloads again what
+differs and may write over it, so move away changed files you want to keep first.
+.Bl -tag -width Ds
+.It Fl -stop
+Stop the check instead of queueing it.
+.El
+.El
+.Ss Downloads
+.Bl -tag -width Ds
+.It Ic download start Ar lish-file-or-url Op Ar options
+Add a LISH and start downloading it.
+The data is downloaded to the temporary directory of the backend and moved to
+its place when complete.
+.Bl -tag -width Ds
+.It Fl -to Ar directory
+Where the directory of the LISH is to be created.
+The default is the download directory in the settings.
+.It Fl -share
+Share the LISH, whatever the settings say.
+.It Fl -no-share
+Do not share the LISH, whatever the settings say.
+.It Fl -overwrite
+Replace a LISH with the same ID that the backend already keeps.
+.It Fl -accept-unverified
+Add the LISH even if it is not signed or its signature does not hold.
+.It Fl -watch
+Stay and report the download as
+.Ic download watch
+does.
+.El
+.It Ic download pause Ar lish
+Pause the download of a LISH.
+.It Ic download resume Ar lish Op Fl -overwrite
+Resume the download of a LISH.
+It is refused when a file on the disk has another size than listed, or something
+else has the name of a file or a folder, or when one cannot be looked at.
+.Bl -tag -width Ds
+.It Fl -overwrite
+Resume it all the same, which may write over what is there.
+The backend verifies the data first and downloads what does not match.
+.El
+.It Ic download list Op Fl -check-disk
+List the downloads that have not ended, and what each is doing.
+The state
+.Dq downloading
+is a download that runs, also while no peer has the data.
+.Dq starting
+is one whose data on the disk the backend looks at first.
+.Dq waiting
+is one that is on but does not run yet, as while the LISH is verified.
+.Dq paused
+is one that is off, or waits for a network to be joined.
+.Dq incomplete ,
+told only with
+.Fl -check-disk ,
+is one whose data were all here, but a file or a folder is now missing on the
+disk, or one with files there that are not as listed or cannot be looked at;
+.Ic download watch
+with its ID tells what it is and what to do.
+.Dq waiting to move
+is one whose data are all here, but still in the temporary directory.
+When it also shows an error, the move failed;
+.Ic download resume
+tries it again.
+.Bl -tag -width Ds
+.It Fl -check-disk
+Look whether the files are on the disk as listed.
+This takes long with many files.
+.El
+.It Ic download watch Op Ar lish
+Report one download, or everything that downloads, until the data is in its
+place.
+Without a LISH, and with nothing that downloads, it says so and ends with 0.
+Ctrl+C ends the report; the download goes on in the backend.
+With
+.Fl -json
+every report of the backend is one line of JSON.
+.El
+.Ss Sharing
+.Bl -tag -width Ds
+.It Ic share pause Ar lish
+Stop offering a LISH to other peers.
+.It Ic share resume Ar lish
+Offer a LISH to other peers again.
+.It Ic share list
+List the LISHs that are shared, with the speed and the peers of those being
+sent.
+.El
+.Ss Networks
+.Bl -tag -width Ds
+.It Ic network list
+List the networks the node knows.
+.It Ic network show Ar network
+Show the bootstrap peers of a network and how many peers are connected.
+.It Ic network create Fl -name Ar text Fl -bootstrap Ar multiaddr Op Ar options
+Write a network file.
+.Bl -tag -width Ds
+.It Fl -name Ar text
+The name of the network.
+.It Fl -bootstrap Ar multiaddr
+The address of a bootstrap peer.
+The option can be given more than once.
+.It Fl -description Ar text
+The description of the network.
+.It Fl -output Ar path
+The file to write.
+.Li [UUID]
+in it stands for the ID of the network and
+.Li [NAME]
+for its name.
+The default is
+.Pa [NAME].lishnet .
+A name that ends with
+.Pa .gz ,
+.Pa .br
+or
+.Pa .zst
+gets a compressed file.
+.El
+.It Ic network import Ar file Oo Fl -disabled Oc Oo Fl -overwrite Oc
+Add the networks of a network file and join them.
+.Bl -tag -width Ds
+.It Fl -disabled
+Add the networks without joining them.
+.It Fl -overwrite
+Replace a network the node already knows, its name, bootstrap peers and state
+included.
+.El
+.It Ic network export Ar network file Oo Fl -minify Oc Oo Fl -compress Oc
+Have the backend write the network file of a network.
+A name that ends with
+.Pa .gz ,
+.Pa .br
+or
+.Pa .zst
+gets a compressed file.
+.Bl -tag -width Ds
+.It Fl -minify
+Write the JSON without line breaks and indentation.
+.It Fl -compress
+Compress the file with gzip.
+Its name gets the ending
+.Pa .gz .
+.El
+.It Ic network enable Ar network
+Join a network the node knows.
+.It Ic network disable Ar network
+Leave a network and keep it for later.
+.It Ic network delete Ar network-id
+Leave a network and forget it.
+The whole ID is needed, because a deleted network comes back only from its
+network file.
+.It Ic network peers Op Ar network
+List the connected peers of every network, or of one.
+.El
+.Ss Node and settings
+.Bl -tag -width Ds
+.It Ic node info
+Show the peer ID of the node and the addresses it listens on.
+.It Ic node connect Ar multiaddr
+Have the node dial a peer.
+The address ends with the peer ID, such as
+.Li /ip4/192.0.2.10/tcp/9090/p2p/ Ns Ar peer-id .
+.It Ic settings list
+List every setting of the backend with its value.
+.It Ic settings get Ar path
+Print one setting or one group of settings.
+The path is written as
+.Ic settings list
+prints it, such as
+.Li storage.downloadPath .
+.It Ic settings set Ar path value
+Change one setting.
+The value is read as JSON, and what is not JSON is taken as text.
+Text that would read as JSON is quoted as JSON:
+.Li '"100"' .
+.El
+.Ss Other
+.Bl -tag -width Ds
+.It Ic call Ar method Op Ar params-json
+Call any method of the backend API and print its answer as JSON.
+The parameters are one JSON object.
+.It Ic console Oo Fl -url Ar url Oc Oo Fl -timeout-ms Ar ms Oc
+Start an interactive console that takes one command a line.
+.Ic help
+lists its commands and
+.Ic quit
+ends it.
+.Bl -tag -width Ds
+.It Fl u , -url Ar url
+The address of the backend, as above.
+.It Fl -timeout-ms Ar ms
+Give up on a command the backend has not answered for this long.
+The default is 60000, and 3600000 since the last progress for an import.
+.El
+.It Ic help Op Ar command
+Show the help of a command.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width LISH_TOKEN
+.It Ev LISH_TOKEN
+The token of the backend API.
+A token in the address given by
+.Fl -url
+goes before it.
+.It Ev LISH_URL
+The address of the backend, used when
+.Fl -url
+is not given.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+The command did what it was asked.
+.It 1
+The command failed, or a download that was watched stopped before its data was
+in its place.
+The reason is printed.
+.It 130
+.Ic download watch ,
+.Ic lish create
+or
+.Ic console
+was ended with Ctrl+C.
+.El
+.Sh EXAMPLES
+Add a LISH and report its download until the data is in its place:
+.Pp
+.Dl $ libershare-cli download start /srv/lish/film.lish --watch
+.Pp
+Describe a directory, sign the LISH and share it:
+.Pp
+.Dl $ libershare-cli lish create --input /srv/film --name Film --sign --add-to-sharing
+.Pp
+Set the upload limit of the node:
+.Pp
+.Dl $ libershare-cli settings set network.maxUploadSpeed 512
+.Pp
+Call a method of the API that has no command of its own:
+.Pp
+.Dl $ libershare-cli call lishs.get '{\(dqlishID\(dq:\(dqbbbb2222-0000-4000-8000-000000000002\(dq}'

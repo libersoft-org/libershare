@@ -2,6 +2,7 @@ import { afterAll, expect, it } from 'bun:test';
 import { join } from 'node:path';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { brotliDecompressSync } from 'node:zlib';
 
 /** makenet as a real process: it talks to no backend and leaves one file behind. */
 
@@ -39,6 +40,21 @@ it('writes the network into a file named after it', async () => {
 	expect(Number.isNaN(Date.parse(String(network['created'])))).toBe(false);
 	expect(Object.keys(network).sort()).toEqual(['bootstrapPeers', 'created', 'description', 'name', 'networkID']);
 });
+
+for (const [ending, unpack] of [
+	['gz', Bun.gunzipSync],
+	['GZIP', Bun.gunzipSync],
+	['br', brotliDecompressSync],
+	['zst', Bun.zstdDecompressSync],
+	['zstd', Bun.zstdDecompressSync],
+] as const) {
+	it(`compresses a file whose name ends with .${ending}, as an import expects`, async () => {
+		const { code, dir } = await makenet('--name', 'Packed', '--bootstrap', PEER, '--output', `packed.lishnet.${ending}`);
+		expect(code).toBe(0);
+		const content = new TextDecoder().decode(unpack(new Uint8Array(readFileSync(join(dir, `packed.lishnet.${ending}`)))));
+		expect(JSON.parse(content)).toMatchObject({ name: 'Packed', bootstrapPeers: [PEER] });
+	});
+}
 
 it('leaves the description out when none is given', async () => {
 	const { code, dir } = await makenet('--name', 'Plain', '--bootstrap', PEER);
@@ -84,6 +100,15 @@ it('does not write over the file of a network whose name gives the same file', a
 	const same = await makenet('--name', 'A:B', '--bootstrap', PEER, '--output', output);
 	expect(same.code).toBe(0);
 });
+
+for (const ending of ['gz', 'br', 'zst']) {
+	it(`writes the compressed file of a network again, and refuses it to another, with .${ending}`, async () => {
+		const output = join(fixture, `again-${ending}`, `[NAME].lishnet.${ending}`);
+		const codes: number[] = [];
+		for (const name of ['A:B', 'A:B', 'A_B']) codes.push((await makenet('--name', name, '--bootstrap', PEER, '--output', output)).code);
+		expect(codes).toEqual([0, 0, 1]);
+	});
+}
 
 it('lets only one of two networks with the same file name write it when they run at once', async () => {
 	for (let round = 0; round < 5; round++) {

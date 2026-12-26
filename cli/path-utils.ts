@@ -15,6 +15,14 @@ export interface ResolvePathDeps {
 	readonly home: () => string;
 }
 
+/** What to do about an address that {@link isAddressTurnedPath} recognized. */
+export const ADDRESS_TURNED_PATH = 'The shell turned the address into a path. In Git Bash, start the command with MSYS_NO_PATHCONV=1.';
+
+/** Whether a peer address came as a path: Git Bash on Windows puts an argument that starts with a slash under its own directory. */
+export function isAddressTurnedPath(address: string): boolean {
+	return /^[A-Za-z]:[\\/].*\/p2p\//.test(address);
+}
+
 const NATIVE: ResolvePathDeps = { path: nativePath, cwd: () => process.cwd(), home: homedir };
 
 /**

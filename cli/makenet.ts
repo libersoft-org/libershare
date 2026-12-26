@@ -1,7 +1,9 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { formatBytes, type ILISHNetwork } from '@shared';
+import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
+import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
+import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from './path-utils.ts';
 
 /**
  * Characters a file name cannot hold on at least one of the systems a network file travels
@@ -9,12 +11,23 @@ import { refuseUnknown, valueOf } from './arguments';
  */
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
+const DECOMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => Uint8Array> = {
+	gzip: data => Bun.gunzipSync(data),
+	brotli: data => brotliDecompressSync(data),
+	zstd: data => Bun.zstdDecompressSync(data),
+};
+
 /** The name of the network a file already there holds, or nothing when there is no such file. */
 async function networkNameIn(path: string): Promise<string | undefined> {
 	const file = Bun.file(path);
 	if (!(await file.exists())) return undefined;
-	const content = await file.json().catch(() => null);
-	return String(content?.name ?? '');
+	const algorithm = detectCompression(path);
+	try {
+		const bytes = await file.bytes();
+		return String(JSON.parse(new TextDecoder().decode(algorithm ? DECOMPRESS[algorithm](bytes) : bytes))?.name ?? '');
+	} catch {
+		return '';
+	}
 }
 
 /** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
@@ -43,8 +56,21 @@ interface IArgs {
 	output?: string;
 }
 
-function showHelp(): void {
-	console.log('Usage: ./makenet.sh --name <network-name> --bootstrap <multiaddr> [options]');
+const COMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => Uint8Array> = {
+	gzip: data => Bun.gzipSync(data),
+	brotli: data => brotliCompressSync(data),
+	zstd: data => Bun.zstdCompressSync(data),
+};
+
+/** The content of a network file. An import tells a compressed file by the ending of its name only, so a name with such an ending gets one. */
+function contentFor(file: string, network: ILISHNetwork): string | Uint8Array {
+	const text = JSON.stringify(network, null, '\t');
+	const algorithm = detectCompression(file);
+	return algorithm ? COMPRESS[algorithm](new TextEncoder().encode(text)) : text;
+}
+
+function showHelp(program: string): void {
+	console.log('Usage: ' + program + ' --name <network-name> --bootstrap <multiaddr> [options]');
 	console.log('');
 	console.log('Options:');
 	console.log('  --name <text>            Network name (required)');
@@ -55,6 +81,7 @@ function showHelp(): void {
 	console.log('                           [UUID] will be replaced with network UUID');
 	console.log('                           [NAME] will be replaced with network name,');
 	console.log('                           with _ for each character a file name cannot hold');
+	console.log('                           A name that ends with .gz, .br or .zst gets a compressed file.');
 	console.log('  -h, --help               Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
@@ -63,9 +90,9 @@ function showHelp(): void {
 	console.log('  /ip6/fd00::1/tcp/5050/p2p/QmV9wRyYzP8bNcMjDkLqTnWsXvZpRmLkJhGfTxPuOnXwYq');
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makenet.sh --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
-	console.log('  ./makenet.sh --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
-	console.log('  ./makenet.sh --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
+	console.log('  ' + program + ' --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
+	console.log('  ' + program + ' --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
+	console.log('  ' + program + ' --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
 }
 
 function parseArgs(args: string[]): IArgs {
@@ -101,25 +128,30 @@ function validateMultiaddr(multiaddr: string): boolean {
 	return hasTransport && hasTcp && hasP2p;
 }
 
-async function main(): Promise<void> {
+/**
+ * Run the program on a command line.
+ *
+ * @param program how the help names the program: the launch script, or the command of the tool that runs it.
+ */
+export async function runMakenet(argv: string[], program = './makenet.sh'): Promise<void> {
 	console.log('');
 	console.log('=========================');
 	console.log('LISH network file creator');
 	console.log('=========================');
 	console.log('');
-	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
-		showHelp();
+	const args = parseArgs(argv);
+	if (argv.includes('--help') || argv.includes('-h')) {
+		showHelp(program);
 		process.exit(0);
 	}
 	if (!args.name) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: --name parameter is required');
 		process.exit(1);
 	}
 	if (!args.bootstrap || args.bootstrap.length === 0) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: At least one --bootstrap parameter is required');
 		process.exit(1);
@@ -128,8 +160,7 @@ async function main(): Promise<void> {
 	for (const peer of args.bootstrap) {
 		if (!validateMultiaddr(peer)) {
 			console.error('Error: Invalid multiaddr format: ' + peer);
-			// Git Bash on Windows turns an argument that starts with a slash into a path under its own directory.
-			if (/^[A-Za-z]:[\\/].*\/p2p\//.test(peer)) console.error('The shell turned the address into a path. In Git Bash, start the command with MSYS_NO_PATHCONV=1.');
+			if (isAddressTurnedPath(peer)) console.error(ADDRESS_TURNED_PATH);
 			console.error('Expected format: /ip4/<address>/tcp/<port>/p2p/<peerID>');
 			console.error('See --help for examples');
 			process.exit(1);
@@ -168,7 +199,7 @@ async function main(): Promise<void> {
 		}
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
-		const content = JSON.stringify(network, null, '\t');
+		const content = contentFor(outputFile, network);
 		if (named) await writeNamed(outputFile, name, content);
 		else await Bun.write(outputFile, content);
 		const endTime = Date.now();
@@ -186,4 +217,4 @@ async function main(): Promise<void> {
 	}
 }
 
-main();
+if (import.meta.main) void runMakenet(Bun.argv.slice(2));

@@ -23,6 +23,9 @@ services:
       # Read by `--healthcheck` self-flag so the probe targets the same port as
       # the live API server when BACKEND_PORT is overridden via .env.
       BACKEND_PORT: ${BACKEND_PORT:-1158}
+      # Where `libershare-cli` inside the container finds the API, also when
+      # BACKEND_PORT is overridden.
+      LISH_URL: ws://127.0.0.1:${BACKEND_PORT:-1158}
       # Required shared secret: every WebSocket and `/status` request must carry
       # `?token=<value>`. There is no unauthenticated mode, so compose refuses
       # to start without it. Put it in `docker/.env`, e.g. `openssl rand -hex 32`.

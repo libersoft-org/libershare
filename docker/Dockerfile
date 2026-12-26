@@ -16,6 +16,7 @@ RUN bun install --frozen-lockfile
 WORKDIR /src
 COPY backend ./backend
 COPY shared ./shared
+COPY cli ./cli
 
 ARG TARGETARCH
 RUN set -eu; \
@@ -28,7 +29,8 @@ RUN set -eu; \
 	bun build --compile --target "$BUN_TARGET" src/app.ts src/native/worker-runtime.ts src/system-network-corewlan-worker.js \
 		--define 'LISH_NATIVE_WORKER_ENTRY="./native/worker-runtime.ts"' \
 		--define 'LISH_COREWLAN_WORKER_ENTRY="./system-network-corewlan-worker.js"' \
-		--outfile build/lish-backend
+		--outfile build/lish-backend; \
+	sh ../cli/build.sh --target "$BUN_TARGET"
 
 FROM debian:trixie-slim AS runtime
 
@@ -47,8 +49,13 @@ RUN groupadd --gid 1000 lish \
 
 WORKDIR /app
 COPY --from=build /src/backend/build/lish-backend /app/lish-backend
+COPY --from=build /src/cli/build/libershare-cli /app/libershare-cli
 COPY docker/backend-entrypoint.sh /app/backend-entrypoint.sh
-RUN chmod 0755 /app/lish-backend /app/backend-entrypoint.sh
+# The client is on the search path, so `docker exec <container> libershare-cli ...` finds it.
+# Starting it once fails the build of an image whose client cannot run.
+RUN chmod 0755 /app/lish-backend /app/libershare-cli /app/backend-entrypoint.sh \
+	&& ln -s /app/libershare-cli /usr/local/bin/libershare-cli \
+	&& libershare-cli --version
 
 USER 1000:1000
 

@@ -247,11 +247,23 @@ form — no page reload is needed. The frontend proxy checks the token with the
 backend before it opens the WebSocket, forwards the query unchanged and never
 logs it.
 
-CLI / curl on the Docker host:
+curl on the Docker host:
 
 ```sh
 curl -fsS "http://localhost:${BACKEND_PORT:-1158}/status?token=$LISH_TOKEN"
 ```
+
+The backend image ships `libershare-cli`, the command-line client of the API. Inside
+the container it takes the address from `LISH_URL` and the token from `LISH_TOKEN`,
+both set by `docker-compose.yml`, so neither is typed:
+
+```sh
+docker compose exec backend libershare-cli lish list
+docker compose exec backend libershare-cli download watch
+docker compose exec backend libershare-cli --help
+```
+
+A path given to it is read by the backend, that is inside the container.
 
 ### Access from other machines
 

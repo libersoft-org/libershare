@@ -1,14 +1,26 @@
 #!/usr/bin/env bun
 import * as readline from 'readline';
-import { APIClient, failureText, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
+import { APIClient, failureText, withToken, redactAnswer, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
 import { refuseUnknown, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
-import { API, DEFAULT_API_URL, ErrorCodes, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
+import { API, DEFAULT_API_URL, ErrorCodes, unverifiedLISHFromError } from '@shared';
+import { describeEnabled, describeMutation, unverifiedReason } from './describe';
+import { clean, cleanLines, json } from './output';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
 const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
 /** What a shell reports for a program ended by Ctrl+C. */
 const INTERRUPTED_EXIT_CODE = 130;
+
+/** Print one line of what a command gave. The names, paths and messages in it were written by others: what would steer the terminal is written out. */
+function say(text: string): void {
+	console.log(hide(clean(text)));
+}
+
+/** Text of an answer without the token: a server can give it back within a name, a path or a file. */
+function hide(text: string): string {
+	return redactAnswer(text, serverURL, process.env['LISH_TOKEN']);
+}
 
 /**
  * An argument without the one pair of quotes that wraps all of it: a path copied from a file
@@ -16,13 +28,6 @@ const INTERRUPTED_EXIT_CODE = 130;
  */
 function unquoted(argument: string): string {
 	return /^"[^"]*"$|^'[^']*'$/.test(argument) ? argument.slice(1, -1) : argument;
-}
-
-/** One line saying why a LISH is not verified. */
-function unverifiedReason(unverified: UnverifiedLISH & { code: UnverifiedLISHCode }): string {
-	if (unverified.code === 'LISH_INVALID_SIGNATURE') return `the signature does not match: the content changed after signing, or ${unverified.publisher ?? 'the stated publisher'} did not sign it`;
-	if (unverified.code === 'LISH_ID_MISMATCH') return `the ID does not belong to ${unverified.publisher ?? 'the publisher'}, who signed it`;
-	return 'it is not signed, so nobody vouches for what is in it';
 }
 
 const HELP = `
@@ -65,25 +70,26 @@ the whole of it is dropped.
 `;
 
 const OPTIONS: ReadonlySet<string> = new Set(['--url', '-u', '--timeout-ms', '--help', '-h']);
-const args = process.argv.slice(2);
 let serverURL = DEFAULT_API_URL;
 let requestTimeoutMs: number | undefined;
 
-for (let i = 0; i < args.length; i++) {
-	if (args[i] === '--url' || args[i] === '-u') {
-		serverURL = valueOf(args, i++, OPTIONS);
-	} else if (args[i] === '--timeout-ms') {
-		try {
-			requestTimeoutMs = parseTimeoutMs(args[++i]);
-		} catch (error: any) {
-			console.error(error.message);
-			process.exit(1);
-		}
-	} else if (args[i] === '--help' || args[i] === '-h') {
-		console.log(`
+/** Take the options of the console from its command line; help and a line that cannot be read end the run here. */
+function readOptions(args: string[], program: string): void {
+	for (let i = 0; i < args.length; i++) {
+		if (args[i] === '--url' || args[i] === '-u') {
+			serverURL = valueOf(args, i++, OPTIONS);
+		} else if (args[i] === '--timeout-ms') {
+			try {
+				requestTimeoutMs = parseTimeoutMs(args[++i]);
+			} catch (error: any) {
+				console.error(error.message);
+				process.exit(1);
+			}
+		} else if (args[i] === '--help' || args[i] === '-h') {
+			console.log(`
 CLI - Connect to a running server
 
-Usage: bun cli.ts [options]
+Usage: ${program} [options]
 
 Options:
   -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
@@ -93,21 +99,9 @@ Options:
                          check what it did before repeating another command.
   -h, --help             Show this help message
 ${HELP}`);
-		process.exit(0);
-	} else refuseUnknown(args[i]!);
-}
-
-/** One line about a network write: done, saved but not applied, or nothing saved. */
-function describeMutation(response: NetworkMutationResponse<unknown>, done: string): string {
-	if ('legacy' in response) return response.value ? `✓ Network ${done} (the server did not report whether it was applied)` : '✗ Network not found';
-	if (!response.stored) return '✗ Network not found';
-	return response.applied ? `✓ Network ${done}` : `! Network saved as ${done}, but the running node has not applied it yet`;
-}
-
-function describeEnabled(response: SetLISHNetworkEnabledResponse, done: string): string {
-	if (response.stored === undefined && !(response.success && response.applied)) return `! Network change to ${done} was not confirmed by the server`;
-	if (response.stored === false) return '✗ Network not found';
-	return response.applied ? `✓ Network ${done}` : `! Network saved as ${done}, but the running node has not applied it yet`;
+			process.exit(0);
+		} else refuseUnknown(args[i]!);
+	}
 }
 
 async function main(): Promise<void> {
@@ -223,12 +217,12 @@ async function main(): Promise<void> {
 				// ============ Networks ============
 				case 'lishnets.list': {
 					const networks = await api.lishnets.list();
-					console.log('Networks:');
-					if (networks.length === 0) console.log('  (none)');
+					say('Networks:');
+					if (networks.length === 0) say('  (none)');
 					else {
 						networks.forEach(n => {
 							const status = n.enabled ? '✓' : '✗';
-							console.log(`  ${status} ${n.name} (${n.networkID})`);
+							say(`  ${status} ${n.name} (${n.networkID})`);
 						});
 					}
 					break;
@@ -236,110 +230,110 @@ async function main(): Promise<void> {
 
 				case 'lishnets.get': {
 					if (!arg) {
-						console.log('Usage: lishnets.get <id>');
+						say('Usage: lishnets.get <id>');
 						break;
 					}
 					const network = await api.lishnets.get(arg);
-					console.log(JSON.stringify(network, null, 2));
+					console.log(json(network, 2, hide));
 					break;
 				}
 
 				case 'lishnets.import': {
 					if (!arg) {
-						console.log('Usage: lishnets.import <path>');
+						say('Usage: lishnets.import <path>');
 						break;
 					}
-					console.log(`Importing network from: ${arg}`);
+					say(`Importing network from: ${arg}`);
 					const response = await api.lishnets.importFromFileDetailed(arg, true);
 					const applied = new Map(('legacy' in response ? [] : (response.items ?? [])).map(item => [item.networkID, item.applied]));
 					for (const n of response.value) {
-						if ('legacy' in response) console.log(`✓ Network imported: ${n.name} (${n.networkID}) (the server did not report whether it was applied)`);
-						else if (applied.get(n.networkID) === false) console.log(`! Network imported: ${n.name} (${n.networkID}), but the running node has not applied it yet`);
-						else console.log(`✓ Network imported: ${n.name} (${n.networkID})`);
+						if ('legacy' in response) say(`✓ Network imported: ${n.name} (${n.networkID}) (the server did not report whether it was applied)`);
+						else if (applied.get(n.networkID) === false) say(`! Network imported: ${n.name} (${n.networkID}), but the running node has not applied it yet`);
+						else say(`✓ Network imported: ${n.name} (${n.networkID})`);
 					}
 					break;
 				}
 
 				case 'lishnets.enable': {
 					if (!arg) {
-						console.log('Usage: lishnets.enable <id>');
+						say('Usage: lishnets.enable <id>');
 						break;
 					}
-					console.log(describeEnabled(await api.lishnets.setEnabled(arg, true), 'enabled'));
+					say(describeEnabled(await api.lishnets.setEnabled(arg, true), 'enabled'));
 					break;
 				}
 
 				case 'lishnets.disable': {
 					if (!arg) {
-						console.log('Usage: lishnets.disable <id>');
+						say('Usage: lishnets.disable <id>');
 						break;
 					}
-					console.log(describeEnabled(await api.lishnets.setEnabled(arg, false), 'disabled'));
+					say(describeEnabled(await api.lishnets.setEnabled(arg, false), 'disabled'));
 					break;
 				}
 
 				case 'lishnets.delete': {
 					if (!arg) {
-						console.log('Usage: lishnets.delete <id>');
+						say('Usage: lishnets.delete <id>');
 						break;
 					}
-					console.log(describeMutation(await api.lishnets.deleteDetailed(arg), 'deleted'));
+					say(describeMutation(await api.lishnets.deleteDetailed(arg), 'deleted'));
 					break;
 				}
 
 				case 'lishnets.connect': {
 					if (!arg) {
-						console.log('Usage: lishnets.connect <multiaddr>');
+						say('Usage: lishnets.connect <multiaddr>');
 						break;
 					}
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
 					await api.lishnets.connect(networkID, arg);
-					console.log('✓ Connected');
+					say('✓ Connected');
 					break;
 				}
 
 				case 'lishnets.findPeer': {
 					if (!arg) {
-						console.log('Usage: lishnets.findPeer <peerID>');
+						say('Usage: lishnets.findPeer <peerID>');
 						break;
 					}
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
-					const result = await api.lishnets.findPeer(networkID, arg);
-					console.log('Peer info:', JSON.stringify(result, null, 2));
+					await api.lishnets.findPeer(networkID, arg);
+					say('✓ Search finished; the server writes what it found into its log');
 					break;
 				}
 
 				case 'lishnets.infoAll': {
 					const infos = await api.lishnets.infoAll();
 					if (infos.length === 0) {
-						console.log('No networks');
+						say('No networks');
 						break;
 					}
 					for (const info of infos) {
 						const status = info.enabled ? '✓' : '✗';
-						console.log(`${status} ${info.name} (${info.networkID})`);
-						if (info.description) console.log(`    description: ${info.description}`);
-						console.log(`    bootstrapPeers: ${info.bootstrapPeers.length}`);
+						say(`${status} ${info.name} (${info.networkID})`);
+						if (info.description) say(`    description: ${info.description}`);
+						say(`    bootstrapPeers: ${info.bootstrapPeers.length}`);
 						if (info.enabled && info.peerID) {
-							console.log(`    peerID: ${info.peerID}`);
-							console.log(`    addresses: ${info.addresses?.length || 0}`);
-							info.addresses?.forEach(a => console.log(`      ${a}`));
-							console.log(`    connected: ${info.connected || 0}`);
-							if (info.connectedPeers && info.connectedPeers.length > 0) info.connectedPeers.forEach(p => console.log(`      ${p}`));
-							console.log(`    peersInStore: ${info.peersInStore || 0}`);
+							say(`    peerID: ${info.peerID}`);
+							say(`    addresses: ${info.addresses?.length || 0}`);
+							info.addresses?.forEach(a => say(`      ${a}`));
+							say(`    connected: ${info.connected || 0}`);
+							if (info.connectedPeers && info.connectedPeers.length > 0) info.connectedPeers.forEach(p => say(`      ${p}`));
+							say(`    peersInStore: ${info.peersInStore || 0}`);
 						}
-						console.log('');
+						say('');
 					}
 					break;
 				}
 
 				case 'lishnets.nodeInfo': {
 					const info = await api.lishnets.getNodeInfo();
-					console.log(`Peer ID: ${info.peerID}`);
-					console.log('Addresses:');
-					info.addresses.forEach(addr => console.log(`  ${addr}`));
+					say(`Peer ID: ${info.peerID}`);
+					say('Addresses:');
+					info.addresses.forEach(addr => say(`  ${addr}`));
 					break;
 				}
 
@@ -347,12 +341,12 @@ async function main(): Promise<void> {
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
 					const status = await api.lishnets.getStatus(networkID);
-					console.log(`Connected peers: ${status.connected}`);
-					console.log(`Peers in store: ${status.peersInStore}`);
-					console.log(`Datasets: ${status.datasets}`);
+					say(`Connected peers: ${status.connected}`);
+					say(`Peers in store: ${status.peersInStore}`);
+					say(`Datasets: ${status.datasets}`);
 					if (status.connectedPeers.length > 0) {
-						console.log('Connected:');
-						status.connectedPeers.forEach(p => console.log(`  ${p}`));
+						say('Connected:');
+						status.connectedPeers.forEach(p => say(`  ${p}`));
 					}
 					break;
 				}
@@ -361,9 +355,9 @@ async function main(): Promise<void> {
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
 					const peers = await api.lishnets.getPeers(networkID);
-					console.log('Peers:');
-					if (peers.length === 0) console.log('  (none)');
-					else peers.forEach(p => console.log(`  ${p}`));
+					say('Peers:');
+					if (peers.length === 0) say('  (none)');
+					else peers.forEach(p => say(`  ${p.peerID}`));
 					break;
 				}
 
@@ -371,40 +365,40 @@ async function main(): Promise<void> {
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
 					const addresses = await api.lishnets.getAddresses(networkID);
-					console.log('Addresses:');
-					if (addresses.length === 0) console.log('  (none)');
-					else addresses.forEach(a => console.log(`  ${a}`));
+					say('Addresses:');
+					if (addresses.length === 0) say('  (none)');
+					else addresses.forEach(a => say(`  ${a}`));
 					break;
 				}
 
 				// ============ LISHs ============
 				case 'lishs.list': {
 					const { items: lishs } = await api.lishs.list();
-					console.log('LISHs:');
-					if (lishs.length === 0) console.log('  (none)');
-					else lishs.forEach(m => console.log(`  ${m.id}`));
+					say('LISHs:');
+					if (lishs.length === 0) say('  (none)');
+					else lishs.forEach(m => say(`  ${m.id}`));
 					break;
 				}
 
 				case 'lishs.get': {
 					if (!arg) {
-						console.log('Usage: lishs.get <id>');
+						say('Usage: lishs.get <id>');
 						break;
 					}
 					const lish = await api.lishs.get(arg);
-					console.log(JSON.stringify(lish, null, 2));
+					console.log(json(lish, 2, hide));
 					break;
 				}
 
 				// ============ Datasets ============
 				case 'datasets.list': {
 					const datasets = await api.datasets.list();
-					console.log('Datasets:');
-					if (datasets.length === 0) console.log('  (none)');
+					say('Datasets:');
+					if (datasets.length === 0) say('  (none)');
 					else {
 						datasets.forEach(d => {
 							const status = d.complete ? '✓' : '⋯';
-							console.log(`  ${status} ${d.lishID} (${d.directory})`);
+							say(`  ${status} ${d.lishID} (${d.directory})`);
 						});
 					}
 					break;
@@ -412,17 +406,17 @@ async function main(): Promise<void> {
 
 				case 'datasets.get': {
 					if (!arg) {
-						console.log('Usage: datasets.get <id>');
+						say('Usage: datasets.get <id>');
 						break;
 					}
 					const dataset = await api.datasets.get(arg);
-					console.log(JSON.stringify(dataset, null, 2));
+					console.log(json(dataset, 2, hide));
 					break;
 				}
 
 				case 'datasets.import': {
 					if (!arg) {
-						console.log('Usage: datasets.import <path>');
+						say('Usage: datasets.import <path>');
 						break;
 					}
 					importsRunning++;
@@ -430,10 +424,10 @@ async function main(): Promise<void> {
 					importTail = importTail.then(async () => {
 						try {
 							const path = await serverPath(arg);
-							console.log(`Importing: ${path}`);
-							console.log(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
+							say(`Importing: ${path}`);
+							say(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
 						} catch (error) {
-							console.log(`✗ Error: ${failureText(error)}`);
+							say(`✗ Error: ${failureText(error)}`);
 							endUnknown ||= leaving && (client.connectionLost || (error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT);
 						}
 						if (--importsRunning === 0) {
@@ -449,24 +443,24 @@ async function main(): Promise<void> {
 				// ============ Filesystem ============
 				case 'fs.info': {
 					const info = await api.fs.info();
-					console.log(`Platform: ${info.platform}`);
-					console.log(`Separator: ${info.separator}`);
-					console.log(`Home: ${info.home}`);
-					console.log('Roots:');
-					info.roots.forEach(r => console.log(`  ${r}`));
+					say(`Platform: ${info.platform}`);
+					say(`Separator: ${info.separator}`);
+					say(`Home: ${info.home}`);
+					say('Roots:');
+					info.roots.forEach(r => say(`  ${r}`));
 					break;
 				}
 
 				case 'fs.list': {
 					const result = await api.fs.list(arg || undefined);
-					console.log(`Path: ${result.path}`);
-					console.log('Entries:');
-					if (result.entries.length === 0) console.log('  (empty)');
+					say(`Path: ${result.path}`);
+					say('Entries:');
+					if (result.entries.length === 0) say('  (empty)');
 					else {
 						result.entries.forEach(e => {
 							const icon = e.type === 'directory' ? '📁' : e.type === 'drive' ? '💾' : '📄';
 							const size = e.size !== undefined ? ` (${e.size})` : '';
-							console.log(`  ${icon} ${e.name}${size}`);
+							say(`  ${icon} ${e.name}${size}`);
 						});
 					}
 					break;
@@ -474,31 +468,31 @@ async function main(): Promise<void> {
 
 				case 'fs.read': {
 					if (!arg) {
-						console.log('Usage: fs.read <path>');
+						say('Usage: fs.read <path>');
 						break;
 					}
 					const content = await api.fs.readText(arg);
-					console.log(content);
+					console.log(hide(cleanLines(content)));
 					break;
 				}
 
 				case 'fs.mkdir': {
 					if (!arg) {
-						console.log('Usage: fs.mkdir <path>');
+						say('Usage: fs.mkdir <path>');
 						break;
 					}
 					await api.fs.mkdir(arg);
-					console.log(`✓ Directory created`);
+					say(`✓ Directory created`);
 					break;
 				}
 
 				case 'fs.delete': {
 					if (!arg) {
-						console.log('Usage: fs.delete <path>');
+						say('Usage: fs.delete <path>');
 						break;
 					}
 					await api.fs.delete(arg);
-					console.log(`✓ Deleted`);
+					say(`✓ Deleted`);
 					break;
 				}
 
@@ -507,21 +501,21 @@ async function main(): Promise<void> {
 					const acceptUnverified = parts[1] === ACCEPT_UNVERIFIED;
 					const lishPath = acceptUnverified ? unquoted(typed.slice(ACCEPT_UNVERIFIED.length).trimStart()) : arg;
 					if (!lishPath) {
-						console.log(`Usage: download [${ACCEPT_UNVERIFIED}] <lishPath>`);
+						say(`Usage: download [${ACCEPT_UNVERIFIED}] <lishPath>`);
 						break;
 					}
 					const networkID = await getFirstNetworkID();
 					if (!networkID) break;
-					console.log(`Downloading: ${lishPath}`);
+					say(`Downloading: ${lishPath}`);
 					try {
 						const result = await api.transfer.download(networkID, lishPath, acceptUnverified);
-						console.log(`✓ Download started. Directory: ${result.downloadDir}`);
+						say(`✓ Download started. Directory: ${result.downloadDir}`);
 					} catch (error) {
 						// The backend adds a LISH that is not verified only when told the user agreed.
 						const unverified = unverifiedLISHFromError(error);
 						if (!unverified) throw error;
-						console.log(`✗ Not downloaded: ${unverifiedReason(unverified)}`);
-						console.log(`  To download it anyway: download ${ACCEPT_UNVERIFIED} ${lishPath}`);
+						say(`✗ Not downloaded: ${unverifiedReason(unverified)}`);
+						say(`  To download it anyway: download ${ACCEPT_UNVERIFIED} ${lishPath}`);
 					}
 					break;
 				}
@@ -541,10 +535,10 @@ async function main(): Promise<void> {
 				}
 
 				default:
-					console.log(`Unknown command: ${command}. Type "help" for commands.`);
+					say(`Unknown command: ${command}. Type "help" for commands.`);
 			}
 		} catch (error: any) {
-			console.log(`✗ Error: ${failureText(error)}`);
+			say(`✗ Error: ${failureText(error)}`);
 		}
 	}
 
@@ -567,7 +561,17 @@ async function main(): Promise<void> {
 	});
 }
 
-main().catch(err => {
-	console.error('Fatal error:', err);
-	process.exit(1);
-});
+/**
+ * Run the console on a command line.
+ *
+ * @param program how the help names the program: the way it is started.
+ */
+export function runConsole(argv: string[], program = 'bun cli.ts'): Promise<void> {
+	readOptions(argv, program);
+	return main().catch(err => {
+		console.error('Fatal error:', err);
+		process.exit(1);
+	});
+}
+
+if (import.meta.main) void runConsole(process.argv.slice(2));

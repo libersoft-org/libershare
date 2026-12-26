@@ -65,6 +65,7 @@ it.each([
 	['--chunk', '2097152', 'Chunk size:\x1b[0m           2 MB'],
 	['--threads', '0', 'Threads:\x1b[0m              0 (auto detect)'],
 	['--threads', '8', 'Threads:\x1b[0m              8\n'],
+	['--output', 'film.lish.br', 'Compress:\x1b[0m              brotli\n'],
 ])('makelish: takes %s %s', async (option, value, printed) => {
 	const { out } = await run(MAKELISH, '--url', NOWHERE, '--input', 'data', '--add-to-sharing', option, value);
 	expect(out).toContain(printed);
