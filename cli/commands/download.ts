@@ -562,7 +562,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					// Of whole data that were taken over already, the second answer has nothing to add.
 					if (!whole || unproven || refused) response = again;
 				}
-				if (waits && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
+				if (waits && whole && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
 				if ((response?.success !== true || (overwrite && !running && !whole)) && strands) throw new Error(`The download of ${lish.id} waits for a network: ${offline ?? OWN_NETWORK}`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
 				if (!waits && !running && !unproven && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);

@@ -762,6 +762,30 @@ it('download resume during a verification says whether the download goes on afte
 	}
 });
 
+for (const [where, networks, answer, reason] of [
+	['with no network', [], {}, 'no network is joined'],
+	['with only another network joined', [{ networkID: 'other', name: 'Other', enabled: true, joined: true }], { waitsForNetwork: true }, 'the network it was started in is not joined'],
+] as const) {
+	for (const slow of [false, true]) {
+		it(`download resume --overwrite ${where} says so of data in the temporary directory a ${slow ? 'slow' : 'quick'} verification found damaged`, async () => {
+			let asked = 0;
+			let lists = 0;
+			const damaged = { ...FILM, verifiedChunks: FILM.totalChunks - 1 };
+			server.answer({
+				'lishs.get': { ...FILM, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' },
+				'lishs.list': () => (asked === 0 ? { ...LIST, items: [FILM] } : { ...LIST, items: [damaged], downloadEnabled: [], verifying: slow && ++lists < 3 ? FILM.id : null }),
+				'transfer.getActiveTransfers': [],
+				'transfer.enableDownload': () => ({ success: ++asked === 1, ...answer }),
+				'lishnets.infoAll': [...networks],
+			});
+			const resumed = await server.run('download', 'resume', FILM.id, '--overwrite');
+			expect(resumed.err).toContain(`waits for a network: ${reason}`);
+			expect(resumed.err).not.toContain('is complete');
+			expect(resumed.code).toBe(1);
+		});
+	}
+}
+
 it('download resume moves whole data that wait in the temporary directory', async () => {
 	const waiting = { 'lishs.get': { ...FILM, directory: '/data/temp/Film', finalDirectory: '/data/finished/Film' }, 'transfer.enableDownload': { success: true } };
 	let lists = 0;
