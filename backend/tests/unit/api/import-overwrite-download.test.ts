@@ -1,0 +1,504 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync, readdirSync } from 'node:fs';
+import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase } from '../../../src/db/database.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
+import { Settings } from '../../../src/settings.ts';
+import { initLISHsHandlers } from '../../../src/api/lishs.ts';
+import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
+import { isBusy } from '../../../src/api/busy.ts';
+import type { ILISH } from '@shared';
+
+/**
+ * An overwrite that downloads goes on in the dataset the item already has when the manifest
+ * describes the same content: a second copy could never be moved over a destination that exists.
+ * Everything else is downloaded into a new temporary directory.
+ */
+describe('overwrite import that downloads', () => {
+	let dataDir: string;
+	let base: string;
+	let temp: string;
+	let db: ReturnType<typeof openDatabase>;
+	let dataServer: DataServer;
+	let settings: Settings;
+	let handlers: ReturnType<typeof initLISHsHandlers>;
+	let transfer: ReturnType<typeof initTransferHandlers>;
+	let joined = true;
+	const events: string[] = [];
+
+	/** Start the backend over the database: nothing but what is stored there is known. */
+	const start = (): void => {
+		dataServer = new DataServer(db);
+		handlers = initLISHsHandlers(
+			dataServer,
+			() => {},
+			event => void events.push(event),
+			settings
+		);
+		initDownloadState(dataServer.getDownloadEnabledLishs(), (id, enabled) => dataServer.setDownloadEnabled(id as never, enabled));
+		const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
+		const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined };
+		transfer = initTransferHandlers(
+			networks as never,
+			dataServer,
+			dataDir,
+			() => {},
+			event => void events.push(event),
+			settings,
+			handlers.startVerification,
+			handlers.finalizeDownloadAdmitted
+		);
+	};
+
+	beforeAll(async () => {
+		dataDir = await mkdtemp(join(tmpdir(), 'lish-overwrite-dl-data-'));
+		db = openDatabase(dataDir);
+		settings = await Settings.create(dataDir);
+		start();
+	});
+
+	beforeEach(async () => {
+		base = await mkdtemp(join(tmpdir(), 'lish-overwrite-dl-base-'));
+		temp = await mkdtemp(join(tmpdir(), 'lish-overwrite-dl-temp-'));
+		await settings.set('storage.tempPath', temp);
+	});
+
+	afterEach(async () => {
+		// A move or a verification still holds the files open, which Windows does not let go of a directory with.
+		await until(() => !dataServer.list().some(({ id }) => isBusy(id)));
+		// The download flag is process-wide state the transfer tests of this suite read.
+		for (const { id } of dataServer.list()) await handlers.delete({ lishID: id, deleteLISH: true, deleteData: false });
+		for (const dir of [base, temp]) {
+			// The last look at the files on the disk runs on after the item is no longer busy.
+			for (let attempt = 0; existsSync(dir); attempt++) {
+				await rm(dir, { recursive: true, force: true }).catch(async error => {
+					if (attempt === 50) throw error;
+					await Bun.sleep(20);
+				});
+			}
+		}
+	});
+
+	afterAll(async () => {
+		await handlers.stopVerifyAll();
+		initDownloadState(new Set(), () => {});
+		db.close();
+		await rm(dataDir, { recursive: true, force: true });
+	});
+
+	const PAYLOAD = Buffer.alloc(1024, 7);
+	const sha256 = (data: Buffer): string => new Bun.CryptoHasher('sha256').update(data).digest('hex');
+	const until = async (done: () => boolean): Promise<void> => {
+		for (let waited = 0; !done() && waited < 500; waited++) await Bun.sleep(10);
+		expect(done()).toBe(true);
+	};
+	/** Store an item whose finished download still waits in the temporary directory. */
+	const waiting = (lish: ILISH): void => void dataServer.add({ ...lish, directory: join(temp, lish.id), finalDirectory: join(base, lish.id) });
+	const manifest = (id: string): ILISH => ({ id, name: id, created: '2026-01-01T00:00:00.000Z', chunkSize: 1024, checksumAlgo: 'sha256', files: [{ path: 'a.bin', size: 1024, checksums: [sha256(PAYLOAD)] }] });
+	const share = { enableSharing: false, enableDownloading: false, acceptUnverified: true };
+	const download = { enableSharing: false, enableDownloading: true, acceptUnverified: true };
+
+	it('goes on in place when the destination holds every file', async () => {
+		await mkdir(join(base, 'in-place'));
+		await writeFile(join(base, 'in-place', 'a.bin'), PAYLOAD);
+		await handlers.importManifest(manifest('in-place'), base, share);
+		const again = await handlers.importManifest(manifest('in-place'), base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'in-place'));
+		await until(() => !isBusy('in-place') && dataServer.getMissingChunks('in-place' as never).length === 0);
+		expect(dataServer.get('in-place' as never)?.finalDirectory).toBeUndefined();
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('goes on in place when the manifest lists the same files in another order', async () => {
+		const lish = manifest('order');
+		lish.files = ['a.bin', 'b.bin'].map(path => ({ ...lish.files![0]!, path }));
+		lish.directories = [{ path: 'one' }, { path: 'two' }];
+		for (const directory of ['one', 'two']) await mkdir(join(base, 'order', directory), { recursive: true });
+		for (const path of ['a.bin', 'b.bin']) await writeFile(join(base, 'order', path), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		const again = await handlers.importManifest({ ...lish, files: [...lish.files].reverse(), directories: [...lish.directories].reverse() }, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'order'));
+		await until(() => !isBusy('order'));
+	});
+
+	it('leaves data stored under a relative path alone when the backend runs in another folder', async () => {
+		const [first, second] = [join(base, 'first'), join(base, 'second')];
+		for (const folder of [first, second]) await mkdir(folder);
+		await mkdir(join(first, 'data', 'cwd'), { recursive: true });
+		await writeFile(join(first, 'data', 'cwd', 'a.bin'), PAYLOAD);
+		const cwd = process.cwd();
+		try {
+			process.chdir(first);
+			const lish = manifest('cwd');
+			dataServer.addDataset({ ...lish, directory: join('data', 'cwd') }, { kind: 'explicit', path: join(first, 'data', 'cwd') });
+			process.chdir(second);
+			const again = await handlers.importManifest(lish, 'data', { ...download, overwrite: true });
+			expect(again.directory).toBe(join(temp, 'cwd'));
+			await until(() => !isBusy('cwd'));
+		} finally {
+			process.chdir(cwd);
+		}
+		expect(await readFile(join(first, 'data', 'cwd', 'a.bin'))).toEqual(PAYLOAD);
+		expect(existsSync(join(second, 'data', 'cwd'))).toBe(false);
+	});
+
+	for (const waits of [false, true]) {
+		it(`knows the destination by another path to it${waits ? ' while the data still wait in the temporary directory' : ''}`, async () => {
+			await mkdir(join(base, 'Folder'));
+			// Windows takes another letter case for the same folder; elsewhere a link stands in for it.
+			const other = join(base, process.platform === 'win32' ? 'folder' : 'link');
+			if (process.platform !== 'win32') await symlink(join(base, 'Folder'), other);
+			const place = join(waits ? temp : join(base, 'Folder'), 'again');
+			await mkdir(place);
+			await writeFile(join(place, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...manifest('again'), directory: place, ...(waits ? { finalDirectory: join(base, 'Folder', 'again') } : {}) });
+			const again = await handlers.importManifest(manifest('again'), other, { ...download, overwrite: true });
+			expect(again.directory).toBe(place);
+			await until(() => !isBusy('again') && dataServer.getMissingChunks('again' as never).length === 0 && dataServer.get('again' as never)?.finalDirectory === undefined);
+			expect(await readFile(join(base, 'Folder', 'again', 'a.bin'))).toEqual(PAYLOAD);
+			expect(readdirSync(temp)).toEqual([]);
+		});
+	}
+
+	for (const listed of [true, false]) {
+		it(`goes on in place when only the ${listed ? 'stored' : 'new'} manifest lists the folder of a file`, async () => {
+			const lish = manifest('nested');
+			lish.files = [{ ...lish.files![0]!, path: 'sub/a.bin' }];
+			const withFolder = { ...lish, directories: [{ path: 'sub' }] };
+			await mkdir(join(base, 'nested', 'sub'), { recursive: true });
+			await writeFile(join(base, 'nested', 'sub', 'a.bin'), PAYLOAD);
+			await handlers.importManifest(listed ? withFolder : lish, base, share);
+			const again = await handlers.importManifest(listed ? lish : withFolder, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(join(base, 'nested'));
+			await until(() => !isBusy('nested'));
+		});
+	}
+
+	it('goes on in place when only an empty file is gone from the destination', async () => {
+		const lish = manifest('hollow');
+		lish.files = [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }];
+		await mkdir(join(base, 'hollow'));
+		await writeFile(join(base, 'hollow', 'a.bin'), PAYLOAD);
+		await writeFile(join(base, 'hollow', 'empty.txt'), '');
+		await handlers.importManifest(lish, base, share);
+		await rm(join(base, 'hollow', 'empty.txt'));
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'hollow'));
+		expect(existsSync(join(base, 'hollow', 'empty.txt'))).toBe(true);
+		await until(() => !isBusy('hollow'));
+		await Bun.sleep(100);
+		expect(dataServer.getMissingChunks('hollow' as never)).toEqual([]);
+	});
+
+	it('stays in place when a missing empty file cannot be created', async () => {
+		const lish = manifest('closed');
+		lish.files = [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }];
+		await mkdir(join(base, 'closed'));
+		await writeFile(join(base, 'closed', 'a.bin'), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		const prepare = SafeDataset.prototype.prepare;
+		const closed = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, manifest, options) {
+			if (options?.reserve) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+			return prepare.call(this, manifest, options);
+		});
+		try {
+			const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(join(base, 'closed'));
+			await until(() => !isBusy('closed'));
+			await Bun.sleep(100);
+			expect(dataServer.getMissingChunks('closed' as never)).toEqual([]);
+		} finally {
+			closed.mockRestore();
+		}
+	});
+
+	it('downloads aside when a file of the unfinished download was shortened', async () => {
+		const lish = manifest('cut');
+		lish.files = [{ path: 'a.bin', size: 2048, checksums: [sha256(PAYLOAD), sha256(Buffer.alloc(1024, 8))] }];
+		await mkdir(join(temp, 'cut'));
+		await writeFile(join(temp, 'cut', 'a.bin'), PAYLOAD);
+		waiting(lish);
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(temp, 'cut (1)'));
+		await until(() => !isBusy('cut'));
+		expect(dataServer.getMissingChunks('cut' as never)).toHaveLength(2);
+		expect(await readFile(join(temp, 'cut', 'a.bin'))).toEqual(PAYLOAD);
+	});
+
+	it('repairs a shared LISH that lost one file in place, downloading only the chunks of that file', async () => {
+		const lish = manifest('shared');
+		lish.files = Array.from({ length: 20 }, (_, i) => ({ path: `${i}.bin`, size: 1024, checksums: [sha256(Buffer.alloc(1024, i))] }));
+		await mkdir(join(base, 'shared'));
+		for (let i = 0; i < 20; i++) await writeFile(join(base, 'shared', `${i}.bin`), Buffer.alloc(1024, i));
+		await handlers.importManifest(lish, base, { ...share, enableSharing: true });
+		await until(() => !isBusy('shared') && dataServer.getMissingChunks('shared' as never).length === 0);
+		await rm(join(base, 'shared', '7.bin'));
+		await handlers.verify({ lishID: 'shared' });
+		await until(() => !isBusy('shared'));
+		expect(await transfer.enableDownload({ lishID: 'shared' })).toEqual({ success: true });
+		expect(dataServer.get('shared' as never)?.directory).toBe(join(base, 'shared'));
+		expect(dataServer.getMissingChunks('shared' as never).map(chunk => chunk.chunkID)).toEqual([sha256(Buffer.alloc(1024, 7))] as never);
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
+	it('goes on in the temporary directory of an unfinished download', async () => {
+		const first = await handlers.importManifest(manifest('unfinished'), base, download);
+		const again = await handlers.importManifest(manifest('unfinished'), base, { ...download, overwrite: true });
+		expect(again.directory).toBe(first.directory);
+		expect(dataServer.get('unfinished' as never)?.finalDirectory).toBe(join(base, 'unfinished'));
+		expect(readdirSync(temp)).toEqual(['unfinished']);
+	});
+
+	it('downloads a gone folder right to its place when the temporary directory is the destination', async () => {
+		await settings.set('storage.tempPath', base);
+		const lish = manifest('same');
+		await mkdir(join(base, 'same'));
+		await writeFile(join(base, 'same', 'a.bin'), PAYLOAD);
+		await handlers.importManifest(lish, base, share);
+		await rm(join(base, 'same'), { recursive: true });
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'same'));
+		expect(dataServer.get('same' as never)?.finalDirectory).toBeUndefined();
+		expect(dataServer.getDatasetRoot('same' as never, true)).toBeNull();
+	});
+
+	it('downloads into the temporary directory again once the stored directory is gone', async () => {
+		await handlers.importManifest(manifest('gone'), base, share);
+		await rm(join(base, 'gone'), { recursive: true });
+		const again = await handlers.importManifest(manifest('gone'), base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(temp, 'gone'));
+		expect(dataServer.get('gone' as never)?.finalDirectory).toBe(join(base, 'gone'));
+	});
+
+	it('leaves a destination with a file of another size, or without it, untouched and downloads aside', async () => {
+		await handlers.importManifest(manifest('edited'), base, share);
+		const missing = await handlers.importManifest(manifest('edited'), base, { ...download, overwrite: true });
+		expect(missing.directory).toBe(join(temp, 'edited'));
+		await handlers.importManifest(manifest('edited'), base, { ...share, overwrite: true });
+		await writeFile(join(base, 'edited', 'a.bin'), 'edited by the user');
+		const again = await handlers.importManifest(manifest('edited'), base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(temp, 'edited (1)'));
+		expect(await readFile(join(base, 'edited', 'a.bin'), 'utf8')).toBe('edited by the user');
+	});
+
+	it('downloads aside a manifest that names a file the stored item does not have', async () => {
+		await handlers.importManifest(manifest('grown'), base, share);
+		await writeFile(join(base, 'grown', 'a.bin'), Buffer.alloc(1024));
+		await writeFile(join(base, 'grown', 'notes.txt'), 'mine');
+		const newer = manifest('grown');
+		newer.files!.push({ path: 'notes.txt', size: 4, checksums: ['c1'] });
+		const again = await handlers.importManifest(newer, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(temp, 'grown'));
+		expect(await readFile(join(base, 'grown', 'notes.txt'), 'utf8')).toBe('mine');
+	});
+
+	it('downloads aside when the data in the destination may not be written to', async () => {
+		await handlers.importManifest(manifest('linked'), base, share);
+		await writeFile(join(base, 'linked', 'a.bin'), Buffer.alloc(1024));
+		await link(join(base, 'linked', 'a.bin'), join(base, 'second-name.bin'));
+		await handlers.importManifest(manifest('linked'), base, { ...download, overwrite: true });
+		await until(() => dataServer.get('linked' as never)?.directory === join(temp, 'linked'));
+		expect(await readFile(join(base, 'second-name.bin'))).toEqual(Buffer.alloc(1024));
+	});
+
+	it('moves whole data that waited in the temporary directory to their place, as the end of a download', async () => {
+		const whole = manifest('whole');
+		await mkdir(join(temp, 'whole'));
+		await writeFile(join(temp, 'whole', 'a.bin'), PAYLOAD);
+		waiting(whole);
+		dataServer.setError('whole' as never, 'LISH_ALREADY_EXISTS', 'an earlier move');
+		events.length = 0;
+		await handlers.importManifest(whole, base, { ...download, overwrite: true });
+		await until(() => events.includes('lishs:finalize'));
+		expect(events.filter(event => event === 'transfer.download:complete' || event === 'lishs:finalize')).toEqual(['transfer.download:complete', 'lishs:finalize']);
+		expect(await readFile(join(base, 'whole', 'a.bin'))).toEqual(PAYLOAD);
+		expect(dataServer.listSummaries().find(item => item.id === 'whole')?.errorCode).toBeUndefined();
+		expect(existsSync(join(temp, 'whole'))).toBe(false);
+		expect(dataServer.get('whole' as never)?.finalDirectory).toBeUndefined();
+	});
+
+	/** Stop the next move at its first file: with two names where a move links files, open where it copies them. */
+	const holdMove = (): { reached: Promise<void>; release: () => void } => {
+		const reached = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const method = process.platform === 'win32' ? 'openFile' : 'linkFileTo';
+		const original = SafeDataset.prototype[method] as (...args: unknown[]) => Promise<unknown>;
+		const spy = spyOn(SafeDataset.prototype, method as 'linkFileTo').mockImplementationOnce(async function (this: SafeDataset, ...args: unknown[]) {
+			const done = await original.apply(this, args);
+			spy.mockRestore();
+			reached.resolve();
+			await gate.promise;
+			return done as void;
+		});
+		return { reached: reached.promise, release: gate.resolve };
+	};
+	const outcomeOf = (run: Promise<unknown>): Promise<string> =>
+		run.then(
+			() => 'imported',
+			error => `${error.code}: ${error.detail}`
+		);
+	const refused = (id: string): string => `LISH_ALREADY_EXISTS: A dataset move is already running: ${id}`;
+
+	for (const kind of ['requested', 'final'] as const) {
+		for (const to of ['from', 'to', 'elsewhere'] as const) {
+			it(`is refused during a ${kind} move of the same data when it names ${to === 'elsewhere' ? 'another directory' : `the directory they move ${to}`}`, async () => {
+				const id = `${kind}-${to}`;
+				const lish = manifest(id);
+				const [source, target] = kind === 'final' ? [temp, base] : [join(base, 'a'), join(base, 'b')];
+				await mkdir(join(source, id), { recursive: true });
+				await writeFile(join(source, id, 'a.bin'), PAYLOAD);
+				if (kind === 'final') dataServer.add({ ...lish, directory: join(temp, id), finalDirectory: join(base, id), chunks: lish.files![0]!.checksums });
+				else await handlers.importManifest(lish, source, share);
+				await until(() => !isBusy(id));
+				const { reached, release } = holdMove();
+				const moving = kind === 'final' ? handlers.finalizeDownloadAdmitted(id) : handlers.move({ lishID: id, newDirectory: target, moveData: true });
+				await reached;
+				const before = readdirSync(temp);
+				try {
+					expect(await outcomeOf(handlers.importManifest(lish, to === 'from' ? source : to === 'to' ? target : join(base, 'c'), { ...download, overwrite: true }))).toBe(refused(id));
+					expect(readdirSync(temp)).toEqual(before);
+				} finally {
+					release();
+					await moving.catch(() => {});
+				}
+				expect(await moving).toEqual({ success: true });
+				expect(dataServer.get(id as never)?.directory).toBe(join(target, id));
+				expect(await readFile(join(target, id, 'a.bin'))).toEqual(PAYLOAD);
+			});
+		}
+	}
+
+	for (const ends of [false, true]) {
+		it(`is refused when a move of the same data starts${ends ? ' and may end' : ''} while it looks at them`, async () => {
+			const id = `meanwhile-${ends}`;
+			const [source, target] = [join(base, 'a'), join(base, 'b')];
+			await mkdir(join(source, id), { recursive: true });
+			await writeFile(join(source, id, 'a.bin'), PAYLOAD);
+			await handlers.importManifest(manifest(id), source, share);
+			await until(() => !isBusy(id));
+			const { reached, release } = holdMove();
+			let moving!: Promise<unknown>;
+			const original = SafeDataset.prototype.statFile;
+			const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementationOnce(async function (this: SafeDataset, path) {
+				look.mockRestore();
+				moving = handlers.move({ lishID: id, newDirectory: target, moveData: true });
+				await reached;
+				if (ends) {
+					release();
+					// Where a move waits for the imports that have begun, it is still under way after that.
+					await Promise.race([moving, Bun.sleep(500)]);
+				}
+				return original.call(this, path);
+			});
+			try {
+				expect(await outcomeOf(handlers.importManifest(manifest(id), source, { ...download, overwrite: true }))).toBe(refused(id));
+			} finally {
+				look.mockRestore();
+				release();
+				await moving?.catch(() => {});
+			}
+			expect(await moving).toEqual({ success: true });
+			expect(await readFile(join(target, id, 'a.bin'))).toEqual(PAYLOAD);
+			expect(readdirSync(temp)).toEqual([]);
+		});
+	}
+
+	/** Two items in one directory that have a file in common; `b` has one of its own too. */
+	const sharing = async (name: string): Promise<{ a: ILISH; b: ILISH; source: string; target: string }> => {
+		const [source, target] = [join(base, 'a'), join(base, 'b')];
+		const file = (path: string): NonNullable<ILISH['files']>[number] => ({ path, size: 1024, checksums: [sha256(PAYLOAD)] });
+		const b = { ...manifest(`${name}-b`), name, files: [file('common.bin'), file('own.bin')] };
+		const a = { ...manifest(`${name}-a`), name, files: [file('common.bin')] };
+		await handlers.importManifest(b, source, share);
+		await until(() => !isBusy(b.id));
+		const place = dataServer.get(b.id as never)!.directory!;
+		for (const path of ['common.bin', 'own.bin']) await writeFile(join(place, path), PAYLOAD);
+		dataServer.add({ ...a, directory: place, chunks: a.files[0]!.checksums });
+		return { a, b, source, target };
+	};
+
+	for (const when of ['before', 'during', 'only during'] as const) {
+		it(`is refused when another item with some of the same files is moved ${when} the look at them`, async () => {
+			const { a, b, source, target } = await sharing(`shared-${when.replace(' ', '-')}`);
+			const { reached, release } = holdMove();
+			let moving: Promise<unknown> | undefined;
+			const move = async (): Promise<void> => {
+				moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
+				await reached;
+			};
+			const original = SafeDataset.prototype.statFile;
+			const look = spyOn(SafeDataset.prototype, 'statFile');
+			if (when === 'before') {
+				look.mockRestore();
+				await move();
+			} else
+				look.mockImplementationOnce(async function (this: SafeDataset, path) {
+					look.mockRestore();
+					await move();
+					if (when === 'only during') {
+						release();
+						await Promise.race([moving, Bun.sleep(500)]);
+					}
+					return original.call(this, path);
+				});
+			try {
+				expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(refused(a.id));
+				expect(readdirSync(temp)).toEqual([]);
+			} finally {
+				look.mockRestore();
+				release();
+				await moving?.catch(() => {});
+			}
+		});
+	}
+
+	it('is not refused while an item with none of its files is moved out of the same directory', async () => {
+		const { a, b, source, target } = await sharing('apart');
+		const place = dataServer.get(b.id as never)!.directory!;
+		await writeFile(join(place, 'other.bin'), PAYLOAD);
+		dataServer.delete(a.id as never);
+		dataServer.add({ ...a, files: [{ ...a.files![0]!, path: 'other.bin' }], directory: place, chunks: a.files![0]!.checksums });
+		const { reached, release } = holdMove();
+		const moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
+		await reached;
+		try {
+			expect((await handlers.importManifest(b, source, { ...download, overwrite: true })).directory).toBe(place);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
+	for (const moved of ['itself', 'another with a file of it'] as const) {
+		for (const last of [false, true]) {
+			it(`stores nothing of a batch when ${moved} is moved and the item is ${last ? 'last' : 'first'}`, async () => {
+				const { a, b, source, target } = await sharing(`batch-${moved.length}-${last}`);
+				const added = manifest(`batch-new-${moved.length}-${last}`);
+				const busy = moved === 'itself' ? b.id : a.id;
+				const { reached, release } = holdMove();
+				const moving = handlers.move({ lishID: busy, newDirectory: target, moveData: true });
+				await reached;
+				try {
+					const json = JSON.stringify(last ? [added, b] : [b, added]);
+					expect(await outcomeOf(handlers.importFromJSON({ json, downloadPath: source, overwrite: true, ...download }))).toBe(refused(busy));
+					expect(dataServer.get(added.id as never)).toBeNull();
+					expect(readdirSync(temp)).toEqual([]);
+				} finally {
+					release();
+					await moving.catch(() => {});
+				}
+			});
+		}
+	}
+
+	it('downloads into the temporary directory when the destination is another one', async () => {
+		await handlers.importManifest(manifest('elsewhere'), base, share);
+		const other = join(base, 'other');
+		const again = await handlers.importManifest(manifest('elsewhere'), other, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(temp, 'elsewhere'));
+		expect(dataServer.get('elsewhere' as never)?.finalDirectory).toBe(join(other, 'elsewhere'));
+	});
+});

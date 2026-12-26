@@ -877,6 +877,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					} else {
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
+						// Whole, yet still in the temporary directory: no download will run to end with the move.
+						if (lish.finalDirectory && finalizeDownloadAdmitted) {
+							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
+							trackDownloadLifecycle(
+								finalizeDownloadAdmitted(p.lishID).then(
+									() => {},
+									err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err)
+								)
+							);
+						}
 						return { success: true };
 					}
 				} else {

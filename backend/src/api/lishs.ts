@@ -12,7 +12,9 @@ import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
-import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
+import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
+import { basename } from 'path';
+import { realpath } from 'node:fs/promises';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
@@ -35,6 +37,13 @@ interface CreateLISHParams {
 	/** Sign the new manifest as its publisher with the node identity. */
 	sign?: boolean;
 }
+/** The files of an item whose data are being moved or deleted. */
+interface TakenFiles {
+	readonly id: string;
+	/** Reads the manifest, so it is called only when an import has to know. */
+	readonly files: () => Promise<Set<string>>;
+}
+
 /** How a manifest already in hand is imported. */
 export interface ImportManifestOptions {
 	overwrite?: boolean | undefined;
@@ -44,6 +53,8 @@ export interface ImportManifestOptions {
 	expectedPublisher?: ExpectedPublisher;
 	/** The user already agreed to add the manifest even when it is not verified. */
 	acceptUnverified?: boolean | undefined;
+	/** Every manifest of the request, when it has more than one. */
+	batch?: readonly ILISH[];
 }
 interface ImportParams extends ImportManifestOptions {
 	downloadPath: string;
@@ -456,6 +467,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
+		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
+		if (overwrite && opts.enableDownloading && opts.batch?.[0] === lish) await refuseMovedData(opts.batch);
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -493,8 +506,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const finalRoot: DatasetRoot = { kind: 'derived', base: resolve(Utils.expandHome(downloadPath)), component: dirName };
 		const destinationBase = await openDataset({ kind: 'explicit', path: finalRoot.base }, true);
 		await destinationBase.close();
-		let root = finalRoot;
-		if (enableDownloading) {
+		let root: DatasetRoot = finalRoot;
+		const kept = enableDownloading && existing ? await keptRoot(existing, lish, finalRoot) : undefined;
+		if (kept) root = kept;
+		else if (enableDownloading) {
 			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
 			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
 			await tempBase.close();
@@ -513,6 +528,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await created.close();
 		}
 		const directory = datasetRootPath(root);
+		// The temporary directory may be the destination itself.
+		const moves = enableDownloading && !(await isSamePlace(root, finalRoot));
 		// Construct local state explicitly; imported root choices never grant authority.
 		const storedLISH: IStoredLISH = {
 			...(lish.version !== undefined ? { version: lish.version } : {}),
@@ -525,7 +542,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			files: lish.files ?? [],
 			directories: lish.directories ?? [],
 			directory,
-			...(enableDownloading ? { finalDirectory: datasetRootPath(finalRoot) } : {}),
+			...(moves ? { finalDirectory: datasetRootPath(finalRoot) } : {}),
 			// A signed manifest is stored as it came, whatever its checks found: the failed checks are
 			// kept beside it, and nothing in what the user accepted is changed.
 			...(checks.signed ? { publisher: lish.publisher!, nonce: lish.nonce!, signature: lish.signature! } : {}),
@@ -533,8 +550,122 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
+		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
 		return { lishID: lish.id, directory };
+	}
+
+	/**
+	 * The directory an overwrite goes on downloading into: that of the stored item, when the manifest
+	 * lists the same content for the same destination. A second copy could never be moved over a
+	 * destination that exists. Undefined means a new temporary directory, also for a destination that
+	 * lacks a file with data, and for either directory with a file of another size: the download would
+	 * write such a file anew, over the part of it that is right.
+	 *
+	 * @throws {CodedError} `LISH_ALREADY_EXISTS` while the data are being moved, wherever the manifest
+	 * is to go: they are neither here nor there, and would all be downloaded again. The same while
+	 * another item that has some of the files is moved.
+	 */
+	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
+		if (!goesOnWith(existing, lish)) return undefined;
+		const taken = new Set(takenFiles);
+		looks.add(taken);
+		try {
+			await refuseDuringMoves(existing, taken);
+			const root = await usableRoot(existing, lish, finalRoot);
+			// A move may have started meanwhile, and a linked file has two names until it ends, like one that is not to be written to.
+			await refuseDuringMoves(existing, taken);
+			return root;
+		} finally {
+			looks.delete(taken);
+		}
+	}
+
+	/** Whether the data of a stored item are those a manifest lists. */
+	function goesOnWith(existing: IStoredLISH, lish: ILISH): boolean {
+		return !!existing.directory && !isMetadataOnly(lish) && contentOf(existing) === contentOf(lish);
+	}
+
+	/** Where the files of an item are, in a form two items can be compared by. */
+	async function filesOf({ files = [] }: IStoredLISH, place: Promise<string>): Promise<Set<string>> {
+		const directory = await place;
+		return new Set(files.map(({ path }) => join(directory, path).normalize('NFC').toLowerCase()));
+	}
+
+	/** Where the data of an item really are, or its path as stored when there is nothing. */
+	async function placeOf(directory: string): Promise<string> {
+		return realpath(directory).catch(() => directory);
+	}
+
+	/** Refuse to replace an item while it is moved, or another one of `taken` or being moved now that has some of its files. */
+	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<TakenFiles>): Promise<void> {
+		refuseDuringMove(existing);
+		const starting = [...movingLISHs.keys()].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
+		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(lish!.directory!)) }))].filter(({ id }) => id !== existing.id);
+		if (others.length === 0) return;
+		const own = [...(await filesOf(existing, placeOf(existing.directory!)))];
+		for (const other of others) {
+			const { id } = other;
+			const files = await other.files();
+			if (own.some(file => files.has(file))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
+		}
+		refuseDuringMove(existing);
+	}
+
+	/** Refuse to replace an item whose data are being moved, or were since it was read. */
+	function refuseDuringMove({ id, directory }: IStoredLISH): void {
+		const now = dataServer.get(id);
+		if (now && (movingLISHs.has(id) || now.directory !== directory)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
+	}
+
+	/** Refuse manifests that would go on in data that a move is taking away. */
+	async function refuseMovedData(lishs: readonly ILISH[]): Promise<void> {
+		for (const lish of lishs) {
+			const existing = dataServer.get(lish.id);
+			if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenFiles);
+		}
+	}
+
+	/** The directory of the stored item when it is the one the manifest is to go to and all it holds can be kept. */
+	async function usableRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
+		const root = storedRoot(existing);
+		const inPlace = await isSamePlace(root, finalRoot);
+		if (!inPlace && (!existing.finalDirectory || !(await isSamePlace(storedRoot(existing, true), finalRoot)))) return undefined;
+		try {
+			const dataset = await openDataset(root);
+			try {
+				await dataset.prepare(lish, { reserve: false, writable: true });
+				for (const file of lish.files ?? []) {
+					const size = (await dataset.statFile(file.path))?.size ?? (inPlace ? 0 : file.size);
+					if (size !== file.size) return undefined;
+				}
+				// Made here where it can be: the start of the download makes it too, but takes a network for that.
+				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
+			} finally {
+				await dataset.close();
+			}
+		} catch {
+			return undefined;
+		}
+		return root;
+	}
+
+	/** Whether two roots are one place on the disk, whatever case or links their paths are written with. */
+	async function isSamePlace(a: DatasetRoot, b: DatasetRoot): Promise<boolean> {
+		const paths = [datasetRootPath(a), datasetRootPath(b)] as const;
+		if (paths[0] === paths[1]) return true;
+		const [one, other] = await Promise.all(paths.map(path => stat(path, { bigint: true }).catch(() => undefined)));
+		// Some network disks number no entry.
+		if (one && other) return one.ino !== 0n && one.dev === other.dev && one.ino === other.ino;
+		// A destination nothing was moved to yet is known by the directory it will be made in.
+		if (one || other || basename(paths[0]) !== basename(paths[1]) || paths.some(path => dirname(path) === path)) return false;
+		return isSamePlace({ kind: 'explicit', path: dirname(paths[0]) }, { kind: 'explicit', path: dirname(paths[1]) });
+	}
+
+	/** What a manifest says is on the disk, in a form two manifests can be compared by, whatever order they list it in and whether or not they list the folders of their files. */
+	function contentOf(lish: ILISH): string {
+		const { chunkSize, checksumAlgo, files = [] } = lish;
+		const listed = files.map(file => JSON.stringify([file.path, file.size, file.checksums])).sort();
+		return JSON.stringify([chunkSize, checksumAlgo, listed, directoriesOf(lish).sort()]);
 	}
 
 	/** Import every manifest of one request, in order. */
@@ -549,6 +680,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			return lastResponse;
 		};
 		if (lishs.length <= 1) return importAll(opts);
+		opts.batch = lishs;
 		// With several in a request nothing is added before the user answers, and one question stands
 		// for all of them. The manifests wait here as they were read: the file or the address could
 		// hold something else by the time the answer comes.
@@ -891,12 +1023,34 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await destroyActiveDownloader(lishID);
 	}
 
+	/** Files a move or a delete is taking away, as they were when it began. */
+	const takenFiles = new Set<TakenFiles>();
+	/** What each import that looks at the data of its item has to know of: also what began and ended during the look. */
+	const looks = new Set<Set<TakenFiles>>();
+
 	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. */
 	async function withChunkFilesClosed<T>(lishID: string, operation: () => Promise<T>): Promise<T> {
 		const release = await dataServer.holdChunkFiles(lishID as LISHid);
+		const root = dataServer.getDatasetRoot(lishID as LISHid);
+		// Taken now: the directory may be gone, or the item stored with another one, once somebody asks.
+		const place = root ? placeOf(datasetRootPath(root)) : undefined;
+		let files: Promise<Set<string>> | undefined;
+		const read = (): Promise<Set<string>> => {
+			const lish = dataServer.get(lishID);
+			return lish?.directory ? filesOf(lish, place ?? placeOf(lish.directory)) : Promise.resolve(new Set<string>());
+		};
+		const taken = { id: lishID, files: () => (files ??= read()) };
+		takenFiles.add(taken);
+		for (const look of looks) {
+			look.add(taken);
+			// A delete leaves no manifest to read once it ends.
+			void taken.files();
+		}
 		try {
+			await place;
 			return await operation();
 		} finally {
+			takenFiles.delete(taken);
 			release();
 		}
 	}
