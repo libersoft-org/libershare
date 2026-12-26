@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -369,6 +369,14 @@ describe('a verification that cannot read a file', () => {
 			expect(stored()).toEqual({ code: undefined, owed: false });
 		});
 	}
+
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('names a file nobody may read', async () => {
+		unreadable = false;
+		await chmod(join(dir, 'pair', '1.bin'), 0);
+		await verify(pair);
+		await ended();
+		expect(summary()?.errorDetail).toStartWith('1.bin: ');
+	});
 
 	it('keeps the error of something else when a verification succeeds', async () => {
 		unreadable = false;
