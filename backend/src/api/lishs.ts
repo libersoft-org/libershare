@@ -52,6 +52,8 @@ export interface ImportManifestOptions {
 	expectedPublisher?: ExpectedPublisher;
 	/** The user already agreed to add the manifest even when it is not verified. */
 	acceptUnverified?: boolean | undefined;
+	/** Every manifest of the request, when it has more than one. */
+	batch?: readonly ILISH[];
 }
 interface ImportParams extends ImportManifestOptions {
 	downloadPath: string;
@@ -464,6 +466,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
+		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
+		if (overwrite && opts.enableDownloading && opts.batch?.[0] === lish) await refuseMovedData(opts.batch);
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -609,7 +613,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Refuse manifests that would go on in data that a move is taking away. */
-	async function refuseMovedData(lishs: ILISH[]): Promise<void> {
+	async function refuseMovedData(lishs: readonly ILISH[]): Promise<void> {
 		for (const lish of lishs) {
 			const existing = dataServer.get(lish.id);
 			if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenFiles);
@@ -666,13 +670,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// import from JSON carries the whole text next to the manifests parsed from it.
 		const { downloadPath } = p;
 		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
-			// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-			if (each.overwrite && each.enableDownloading && lishs.length > 1) await refuseMovedData(lishs);
 			let lastResponse!: ImportLISHResponse;
 			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
 			return lastResponse;
 		};
 		if (lishs.length <= 1) return importAll(opts);
+		opts.batch = lishs;
 		// With several in a request nothing is added before the user answers, and one question stands
 		// for all of them. The manifests wait here as they were read: the file or the address could
 		// hold something else by the time the answer comes.
