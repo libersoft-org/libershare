@@ -477,11 +477,13 @@ export class ChunkDownloader {
 			// Read at every decision, so a settings change applies to running downloads.
 			const depth = (): number => pipelineDepth(lish.chunkSize);
 			// Ends every wait of this run: the download stopping (disable, error, destroy, a refused chunk) or this peer being stopped.
-			const waitSignal = AbortSignal.any([this.deps.abortSignal, pauseController.stopSignal(), peerAbort.signal, refused.signal]);
+			const pauseSignal = pauseController.stopSignal();
+			const waitSignal = AbortSignal.any([this.deps.abortSignal, pauseSignal, peerAbort.signal, refused.signal]);
 			// Nothing more is to be asked of this peer in this run. One test for the workers and for
 			// whoever starts them: a worker that leaves at once must never be started again, or
-			// topping up the pipeline would spin without ever yielding.
-			const ending = (): boolean => stopped || refused.signal.aborted || this.deps.isDestroyed() || this.deps.isDisabled();
+			// topping up the pipeline would spin without ever yielding. A pause ends this run for good:
+			// its waits stay cut short after a quick resume, and its old answers would rule the peer out.
+			const ending = (): boolean => stopped || refused.signal.aborted || pauseSignal.aborted || this.deps.isDestroyed() || this.deps.isDisabled();
 			// Workers of this run that have not decided to leave; see the idle exit below.
 			let activeWorkers = 0;
 			/** One request at a time; up to `depth` of these share the peer state above and pipeline on its stream. */
@@ -546,7 +548,7 @@ export class ChunkDownloader {
 							// Chunks are checked out by other peer loops. Poll only the cheap
 							// counters until one is requeued or all in-flight work settles; do not
 							// re-scan and rotate an unchanged large queue every 150ms.
-							while (inFlight > 0 && requeueVersion === observedRequeueVersion && (this.peerHaveUpdates.get(peerID)?.version ?? 0) === observedHaveVersion && !stopped && !this.deps.isDisabled() && !this.deps.isDestroyed()) {
+							while (inFlight > 0 && requeueVersion === observedRequeueVersion && (this.peerHaveUpdates.get(peerID)?.version ?? 0) === observedHaveVersion && !ending()) {
 								await new Promise(r => setTimeout(r, 150));
 							}
 							continue;
@@ -554,7 +556,7 @@ export class ChunkDownloader {
 						// A HAVE may have arrived after the queue scan but before this decision.
 						// Re-scan once so newly advertised chunks are not hidden by stale misses.
 						if ((this.peerHaveUpdates.get(peerID)?.version ?? 0) !== observedHaveVersion) continue;
-						if (onlyNotFoundLeft) {
+						if (onlyNotFoundLeft && !ending()) {
 							// Every remaining chunk is one this peer doesn't have — nothing useful.
 							// Same soft drop as before; peer can come back via HAVE broadcast or retry session.
 							console.log(`[DL] Peer ${peerID.slice(0, 12)} dropped: has none of the remaining chunks (${notFound.size} not-found)`);
@@ -626,6 +628,13 @@ export class ChunkDownloader {
 						// probes (an unbounded number for a partial seeder) don't accumulate phantom
 						// debt on the shared limiter and starve real transfers.
 						if (typeof result === 'string') downloadLimiter.refund(limiterReservation);
+						// A pause closes the streams itself, and the resume dials the peers again. A request that
+						// fails by it says nothing about the peer, also when the download already runs again:
+						// the peer may be connected anew by then, and is not this loop's to stop.
+						if ((result === 'peer-lost' || result === 'drop-peer') && pauseSignal.aborted) {
+							await requeueChunk(chunk, claim);
+							break;
+						}
 						if (result === 'peer-lost') {
 							// The connection died, not the peer's willingness to serve: no quarantine, the
 							// Downloader reconnects. Every pipelined request fails at once; one reports it.
@@ -656,7 +665,7 @@ export class ChunkDownloader {
 							globalNotAvailable++;
 							consecutiveNotAvailable = 0;
 							await requeueChunk(chunk, claim);
-							if (this.deps.isDisabled() || this.deps.isDestroyed()) break;
+							if (ending()) break;
 							continue;
 						}
 						if (result === 'skip-chunk') {
@@ -665,7 +674,7 @@ export class ChunkDownloader {
 							consecutiveNotAvailable++;
 							if (skippedChunks % 500 === 0) trace(`[DL] Peer ${peerID.slice(0, 12)} skipped ${skippedChunks} chunks (skip-chunk, consecutive: ${consecutiveNotAvailable}, global: ${globalNotAvailable}/${queue.length})`);
 							await requeueChunk(chunk, claim);
-							if (this.deps.isDisabled() || this.deps.isDestroyed()) break;
+							if (ending()) break;
 							// Per-peer: disconnect if peer keeps failing transiently (10 consecutive busy/IO skips)
 							if (consecutiveNotAvailable >= 10) {
 								console.log(`[DL] Peer ${peerID.slice(0, 12)} dropped: ${consecutiveNotAvailable} consecutive skip-chunk`);
@@ -943,7 +952,7 @@ export class ChunkDownloader {
 			// through has set its own error, and that one says what went wrong first.
 			if (budgetRefusal && !this.deps.isDestroyed() && !this.deps.isDisabled()) this.deps.onSetError(budgetRefusal.code, budgetRefusal.detail);
 			console.debug(`[DL] downloadChunks done: ${downloadedCount}/${totalChunks}`);
-			if (downloadedCount < totalChunks) {
+			if (downloadedCount < totalChunks && !this.deps.isDisabled()) {
 				console.log(`[DL] Peers exhausted at ${downloadedCount}/${totalChunks}, will retry`);
 			}
 		} finally {

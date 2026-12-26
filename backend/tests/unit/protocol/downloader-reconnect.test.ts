@@ -1,6 +1,10 @@
 import { describe, it, expect, afterEach } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
+import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings } from '../../../src/settings.ts';
 import type { ChunkID } from '@shared';
 import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv } from './downloader-test-helpers.ts';
 
@@ -11,6 +15,8 @@ import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv } from
 class DialingNetwork extends MockNetwork {
 	dials: Array<{ kind: 'addrs' | 'id'; target: string }> = [];
 	failDials = false;
+	/** The one peer no dial gets to. */
+	unreachable: string | undefined;
 	/** When set, every dial waits for it — a dial still in flight while the test changes the download. */
 	gate: Promise<void> | undefined;
 	aborted = 0;
@@ -30,18 +36,18 @@ class DialingNetwork extends MockNetwork {
 	override async dialProtocolByPeerId(peerID: string): Promise<never> {
 		this.dials.push({ kind: 'id', target: peerID });
 		await this.gate;
-		if (this.failDials) throw new Error('dial failed');
+		if (this.failDials || peerID === this.unreachable) throw new Error('dial failed');
 		return { stream: this.stream(), connectionType: 'DIRECT' } as never;
 	}
 }
 
 const RELAYED = '/ip4/198.51.100.7/tcp/9090/p2p/12D3KooWPvH1oQjQZS8TtucG4NsW2PsnW87jwMAiRLKgrNGS17fo/p2p-circuit';
 
-async function setup(): Promise<{ dl: Downloader; net: DialingNetwork }> {
+async function setup(directory = '/tmp/dl'): Promise<{ dl: Downloader; net: DialingNetwork }> {
 	const net = new DialingNetwork();
 	const ds = new MockDataServer();
 	ds.missingChunks = [];
-	const dl = new Downloader('/tmp/dl', net as never, ds as never, 'net-001');
+	const dl = new Downloader(directory, net as never, ds as never, 'net-001');
 	await dl.initFromManifest(makeLISH());
 	// No real chunk transfer: a reconnect only has to put the peer back.
 	(dl as any).doWork = async (): Promise<void> => {};
@@ -50,6 +56,14 @@ async function setup(): Promise<{ dl: Downloader; net: DialingNetwork }> {
 
 const lost = (dl: Downloader, peerID: string): void => (dl as any).onPeerConnectionLost(peerID);
 const peerManager = (dl: Downloader): { has(id: string): boolean; isDropped(id: string): boolean } => priv(dl)['peerManager'] as never;
+const directories: string[] = [];
+/** A directory a resume finds in place; removed after the test. */
+const resumeDirectory = (): string => {
+	const directory = mkdtempSync(join(tmpdir(), 'lish-resume-'));
+	directories.push(directory);
+	return directory;
+};
+const joined = (dl: Downloader, peerID: string): boolean => (priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd(peerID, Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
 const settle = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
 
 describe('Downloader – reconnecting a seeder after a lost connection', () => {
@@ -57,6 +71,450 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	afterEach(async () => {
 		await dl?.destroy();
 		dl = undefined;
+		for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+	});
+
+	it('dials on resume a seeder that was waiting to reconnect at the pause, and one that announced itself meanwhile', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		lost(dl, 'peer-reconnecting');
+		dl.disable();
+		await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-announced', multiaddrs: [RELAYED], chunks: 'all' });
+		expect(s.net.dials).toEqual([]);
+		await dl.enable();
+		await settle(50);
+		expect(peerManager(dl).has('peer-reconnecting')).toBe(true);
+		expect(peerManager(dl).has('peer-announced')).toBe(true);
+	});
+
+	describe('with every place taken', () => {
+		const network = (maxDownloadPeersPerLISH: number): never => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as never;
+		const remove = (dl: Downloader, peerID: string): void => (priv(dl)['peerManager'] as { remove(id: string, reason: string): void }).remove(peerID, 'drop');
+		const have = (dl: Downloader, peerID: string): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID, multiaddrs: [RELAYED], chunks: 'all' });
+		afterEach(() => useNetworkSettings(null));
+
+		for (const limit of [1, 30]) {
+			it(`dials the peer a resume found no place for once a faster one is dropped, with a limit of ${limit}`, async () => {
+				useNetworkSettings(() => network(limit));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				const fast = Array.from({ length: limit }, (_, i) => `peer-fast-${i}`);
+				(dl as any).transitionTo('downloading', 'test', true);
+				dl.disable();
+				for (const peerID of [...fast, 'peer-full']) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
+				await dl.enable();
+				await settle(80);
+				expect(fast.every(peerID => peerManager(dl!).has(peerID))).toBe(true);
+				expect(peerManager(dl).has('peer-full')).toBe(false);
+				remove(dl, fast[0]!);
+				await settle(60);
+				expect(peerManager(dl).has('peer-full')).toBe(true);
+			});
+		}
+
+		it('dials on resume no more peers than there are places, those the pause cut off first', async () => {
+			useNetworkSettings(() => network(3));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			for (let i = 0; i < 20; i++) await have(dl, `peer-announced-${i}`);
+			for (const peerID of ['peer-a', 'peer-b']) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
+			await dl.enable();
+			await settle(50);
+			expect(s.net.dials.map(({ kind, target }) => (kind === 'id' ? target : kind))).toEqual(['peer-a', 'peer-b', 'addrs']);
+			expect(s.net.aborted).toBe(0);
+			remove(dl, 'peer-a');
+			await settle(20);
+			expect(s.net.dials.length).toBe(4);
+		});
+
+		it('dials no more peers at once than there are places when failed dials are repeated', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			let running = 0;
+			let most = 0;
+			s.net.dialProtocolByPeerId = async (peerID: string): Promise<never> => {
+				s.net.dials.push({ kind: 'id', target: peerID });
+				most = Math.max(most, ++running);
+				await settle(s.net.dials.length <= 6 ? 10 : 200);
+				running--;
+				throw new Error('dial failed');
+			};
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			for (let i = 0; i < 6; i++) (priv(dl)['pausedPeers'] as Set<string>).add(`peer-${i}`);
+			await dl.enable();
+			await settle(1500);
+			expect(s.net.dials.length).toBeGreaterThan(7);
+			expect(most).toBe(1);
+		});
+
+		it('dials no more peers at once than there are places when others announce themselves meanwhile, and none twice', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			let open!: () => void;
+			s.net.gate = new Promise(resolve => (open = resolve));
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			(priv(dl)['pausedPeers'] as Set<string>).add('peer-0');
+			await dl.enable();
+			await settle(20);
+			const announced = Promise.all(Array.from({ length: 8 }, (_, i) => have(dl!, `peer-${i}`)));
+			await settle(20);
+			expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-0' }]);
+			open();
+			await announced;
+			await settle(20);
+			expect(s.net.dials.length).toBe(1);
+			expect(peerManager(dl).has('peer-0')).toBe(true);
+			remove(dl, 'peer-0');
+			await settle(20);
+			expect(peerManager(dl).has('peer-1')).toBe(true);
+		});
+
+		it('dials a peer that announces itself again during its dial no second time when another dial fails', async () => {
+			useNetworkSettings(() => network(2));
+			const s = await setup();
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			let running = 0;
+			let most = 0;
+			const fail: (() => void)[] = [];
+			s.net.dialProtocol = async (): Promise<never> => {
+				most = Math.max(most, ++running);
+				await new Promise<void>(resolve => fail.push(resolve));
+				running--;
+				throw new Error('dial failed');
+			};
+			for (const peerID of ['peer-a', 'peer-b', 'peer-a', 'peer-c']) void have(dl, peerID);
+			await settle(20);
+			expect(fail.length).toBe(2);
+			fail[1]!();
+			await settle(20);
+			expect(fail.length).toBe(3);
+			expect(most).toBe(2);
+			fail[0]!();
+			await settle(20);
+			// The dial of peer-a is over, so what it announced meanwhile counts.
+			expect(fail.length).toBe(4);
+			expect(most).toBe(2);
+			dl.disable();
+			for (const end of fail) end();
+		});
+
+		for (const announced of [false, true]) {
+			it(`dials no second peer after quick pauses while the dial of ${announced ? 'an announced one' : 'the first one'} still runs`, async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				let open!: () => void;
+				s.net.gate = new Promise(resolve => (open = resolve));
+				(dl as any).transitionTo('downloading', 'test', true);
+				if (announced) void have(dl, 'peer-a');
+				else joined(dl, 'peer-a');
+				for (let round = 0; round < 4; round++) {
+					dl.disable();
+					(priv(dl)['pausedPeers'] as Set<string>).add('peer-b');
+					await dl.enable();
+					await settle(10);
+				}
+				expect(s.net.dials.length).toBe(1);
+				open();
+				await settle(20);
+				// What the dial brought serves the resumed download.
+				expect(peerManager(dl).has('peer-a')).toBe(true);
+				expect(s.net.dials.length).toBe(1);
+			});
+		}
+
+		for (const first of ['resume', 'search'] as const) {
+			it(`dials one peer at a time when a search for peers ${first === 'resume' ? 'comes during the dial of a resume' : 'is under way and others announce themselves'}`, async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				let open!: () => void;
+				s.net.gate = new Promise(resolve => (open = resolve));
+				s.net.failDials = true;
+				s.net.getTopicPeers = (): string[] => ['peer-a', 'peer-b'];
+				(dl as any).transitionTo('downloading', 'test', true);
+				if (first === 'resume') {
+					joined(dl, 'peer-a');
+					dl.disable();
+					await dl.enable();
+					await settle(10);
+				}
+				for (let i = 0; i < 3; i++) dl.triggerPeerDiscovery();
+				await settle(20);
+				const announced = Promise.all([have(dl, 'peer-a'), have(dl, 'peer-b')]);
+				await settle(20);
+				expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-a' }]);
+				s.net.gate = undefined;
+				s.net.failDials = false;
+				open();
+				await announced;
+				await settle(50);
+				// Whoever was put off meanwhile gets the place.
+				expect(['peer-a', 'peer-b'].filter(peerID => peerManager(dl!).has(peerID)).length).toBe(1);
+			});
+		}
+
+		for (const paused of [false, true]) {
+			it(`dials a peer found while the only place was held once that dial fails${paused ? ', also after a pause' : ''}`, async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				let open!: () => void;
+				s.net.gate = new Promise(resolve => (open = resolve));
+				s.net.unreachable = 'peer-a';
+				s.net.getTopicPeers = (): string[] => ['peer-b'];
+				(dl as any).requestPeerManifest = async (): Promise<unknown> => makeLISH();
+				(dl as any).transitionTo('downloading', 'test', true);
+				joined(dl, 'peer-a');
+				dl.disable();
+				await dl.enable();
+				await settle(10);
+				dl.triggerPeerDiscovery();
+				await settle(20);
+				expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-a' }]);
+				if (paused) {
+					dl.disable();
+					await dl.enable();
+				}
+				s.net.gate = undefined;
+				open();
+				await settle(80);
+				expect(peerManager(dl).has('peer-b')).toBe(true);
+			});
+		}
+
+		it('goes on to the next peers when the dials of a resume fail', async () => {
+			useNetworkSettings(() => network(2));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			for (const peerID of ['gone-1', 'gone-2', 'gone-3', 'peer-a', 'peer-b']) (priv(dl)['pausedPeers'] as Set<string>).add(peerID);
+			const dial = s.net.dialProtocolByPeerId.bind(s.net);
+			s.net.dialProtocolByPeerId = async (peerID: string): Promise<never> => {
+				if (peerID.startsWith('gone')) throw new Error('dial failed');
+				return dial(peerID);
+			};
+			await dl.enable();
+			await settle(50);
+			expect(peerManager(dl).has('peer-a')).toBe(true);
+			expect(peerManager(dl).has('peer-b')).toBe(true);
+		});
+
+		it('offers the free place to the next peer when the dial of the first one fails', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup();
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			joined(dl, 'peer-partial');
+			await have(dl, 'peer-gone');
+			await have(dl, 'peer-full');
+			expect(s.net.dials).toEqual([]);
+			const dial = s.net.dialProtocol.bind(s.net);
+			let dials = 0;
+			s.net.dialProtocol = async (multiaddrs: unknown[]): Promise<never> => {
+				if (dials++ === 0) throw new Error('dial failed');
+				return dial(multiaddrs);
+			};
+			remove(dl, 'peer-partial');
+			await settle(50);
+			expect(peerManager(dl).has('peer-full')).toBe(true);
+		});
+
+		it('dials nobody for a place that a pause made free, and owes the peer to the resume', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			joined(dl, 'peer-partial');
+			await have(dl, 'peer-full');
+			dl.disable();
+			await settle(20);
+			expect(s.net.dials).toEqual([]);
+			expect((priv(dl)['pausedPeers'] as Set<string>).has('peer-full')).toBe(true);
+		});
+	});
+
+	for (const limit of [0, 1]) {
+		for (const paused of ['', 'during a pause', 'before a pause']) {
+			for (const answer of ['fails', 'finds nothing']) {
+				it(`dials a peer that announced itself ${paused || 'without a pause'} once an older question to it ${answer}, ${limit ? 'with one place' : 'without a limit'}`, async () => {
+					useNetworkSettings(() => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH: limit, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as never);
+					try {
+						const s = await setup(resumeDirectory());
+						dl = s.dl;
+						const asked = Promise.withResolvers<null>();
+						s.net.getTopicPeers = (): string[] => ['peer-a'];
+						(dl as any).requestPeerManifest = (): Promise<null> => asked.promise;
+						(dl as any).transitionTo('downloading', 'test', true);
+						dl.triggerPeerDiscovery();
+						await settle(20);
+						const announce = (): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+						if (paused !== 'during a pause') await announce();
+						if (paused) dl.disable();
+						if (paused === 'during a pause') await announce();
+						if (paused) await dl.enable();
+						await settle(20);
+						expect(peerManager(dl).has('peer-a')).toBe(false);
+						if (answer === 'fails') asked.reject(new Error('manifest request timed out'));
+						else asked.resolve(null);
+						await settle(50);
+						expect(peerManager(dl).has('peer-a')).toBe(true);
+						expect(s.net.dials.filter(({ kind }) => kind === 'addrs')).toHaveLength(1);
+					} finally {
+						useNetworkSettings(null);
+					}
+				});
+			}
+		}
+	}
+
+	it('still drops a peer that has nothing and said nothing since it was asked', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		// Announced long before, as by a seeder that has deleted the LISH since.
+		dl.disable();
+		await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+		(dl as any).disabled = false;
+		s.net.getTopicPeers = (): string[] => ['peer-a'];
+		(dl as any).requestPeerManifest = async (): Promise<null> => null;
+		dl.triggerPeerDiscovery();
+		await settle(50);
+		expect(peerManager(dl).isDropped('peer-a')).toBe(true);
+	});
+
+	it('counts no lost connection for a dial that fails after the peer announced itself again', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		const have = (): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+		(priv(dl)['reconnectAttempts'] as Map<string, number[]>).set('peer-a', [Date.now(), Date.now(), Date.now()]);
+		const gate = Promise.withResolvers<void>();
+		s.net.gate = gate.promise;
+		s.net.unreachable = 'peer-a';
+		(priv(dl)['turnedAway'] as Set<string>).add('peer-a');
+		(dl as any).offerFreePlaces();
+		await settle(10);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-a' }]);
+		await have();
+		s.net.gate = undefined;
+		gate.resolve();
+		await settle(50);
+		expect(peerManager(dl).has('peer-a')).toBe(true);
+	});
+
+	it('still owes a peer whose dial after a resume failed when the next pause comes', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		joined(dl, 'peer-paused');
+		(dl as any).transitionTo('downloading', 'test', true);
+		s.net.failDials = true;
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		s.net.failDials = false;
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		expect(peerManager(dl).has('peer-paused')).toBe(true);
+	});
+
+	it('owes to the resume a peer found by probing whose reconnect was being dialed at the pause', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		let open!: () => void;
+		s.net.gate = new Promise(resolve => (open = resolve));
+		s.net.failDials = true;
+		lost(dl, 'peer-probed');
+		await settle(1100);
+		expect(s.net.dials.length).toBe(1);
+		dl.disable();
+		open();
+		await settle(10);
+		s.net.gate = undefined;
+		s.net.failDials = false;
+		await dl.enable();
+		await settle(50);
+		expect(peerManager(dl).has('peer-probed')).toBe(true);
+	});
+
+	it('keeps a peer that is back when a dial begun before the last pause fails after it', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		joined(dl, 'peer-a');
+		const failures: Array<() => void> = [];
+		s.net.dialProtocolByPeerId = (): Promise<never> => new Promise((_resolve, reject) => failures.push(() => reject(new Error('dial failed'))));
+		for (let i = 0; i < 5; i++) {
+			dl.disable();
+			await dl.enable();
+			await settle(10);
+		}
+		// The first dial still runs, so no resume makes another. When it fails, the last resume does.
+		expect(failures.length).toBe(1);
+		failures[0]!();
+		await settle(10);
+		expect(failures.length).toBe(2);
+		dl.disable();
+		await dl.enable();
+		await settle(10);
+		expect(joined(dl, 'peer-a')).toBe(true);
+		failures[1]!();
+		await settle(10);
+		expect(peerManager(dl).has('peer-a')).toBe(true);
+		expect(peerManager(dl).isDropped('peer-a')).toBe(false);
+		expect((priv(dl)['reconnectAttempts'] as Map<string, number[]>).get('peer-a') ?? []).toEqual([]);
+	});
+
+	it('dials a paused peer once after several pauses during one busy run', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		joined(dl, 'peer-paused');
+		(dl as any).transitionTo('downloading', 'test', true);
+		const endRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+		for (let round = 0; round < 4; round++) {
+			dl.disable();
+			await dl.enable();
+		}
+		endRun();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+	});
+
+	it('starts nothing after a run that failed while it was paused and resumed', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		const net = new DialingNetwork();
+		dl = new Downloader(resumeDirectory(), net as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let fail!: (error: Error) => void;
+		let runs = 0;
+		(dl as any).chunkDownloader.run = (): Promise<void> => {
+			runs++;
+			return new Promise((_, reject) => (fail = reject));
+		};
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		joined(dl, 'peer-paused');
+		const work = dl.doWork().catch(error => error);
+		await settle(20);
+		dl.disable();
+		await dl.enable();
+		fail(new Error('file is locked'));
+		expect((await work).message).toBe('file is locked');
+		await settle(50);
+		expect(runs).toBe(1);
+		expect(net.dials).toEqual([]);
 	});
 
 	it('redials through the addresses of its last HAVE', async () => {
@@ -146,6 +604,178 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		await settle(1300);
 
 		expect(s.net.dials).toEqual([]);
+	});
+
+	it('dials again on resume the peer its pause closed, without waiting a minute for the next HAVE', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		const client = Object.assign(new MockLISHClient(), { abort(): void {} });
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', client, 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+
+		dl.disable();
+		// Disabling twice finds no peer the second time; the resume still owes the one of the first.
+		dl.disable();
+		expect(peerManager(dl).has('peer-paused')).toBe(false);
+		await dl.enable();
+		await settle(50);
+
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+		expect(peerManager(dl).has('peer-paused')).toBe(true);
+	});
+
+	it('dials on resume only after the run its pause interrupted has ended, as that run closes every peer on its way out', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+		const endInterruptedRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([]);
+
+		endInterruptedRun();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+	});
+
+	it('keeps the peers of a pause for the next resume when another pause comes before they were dialed', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+		const endInterruptedRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+
+		dl.disable();
+		await dl.enable();
+		dl.disable();
+		endInterruptedRun();
+		await settle(50);
+		expect(s.net.dials).toEqual([]);
+
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+	});
+
+	it('does not arm a retry, or lengthen the next one, when a pause ends the chunk run', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let endRun!: () => void;
+		(dl as any).chunkDownloader.run = (): Promise<void> => new Promise(resolve => (endRun = resolve));
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+
+		const work = dl.doWork();
+		await settle(20);
+		dl.disable();
+		endRun();
+		await work;
+
+		expect(priv(dl)['retryTimer']).toBeUndefined();
+		expect(priv(dl)['noPeersRetryCount']).toBe(0);
+	});
+
+	it('keeps a paused peer for the next resume when another pause interrupts its dial', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		(dl as any).transitionTo('downloading', 'test', true);
+		let openDial!: () => void;
+		s.net.gate = new Promise<void>(resolve => (openDial = resolve));
+
+		dl.disable();
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
+		dl.disable();
+		openDial();
+		await settle(50);
+		expect(peerManager(dl).has('peer-paused')).toBe(false);
+
+		s.net.gate = undefined;
+		await dl.enable();
+		await settle(50);
+		expect(s.net.dials).toEqual([
+			{ kind: 'id', target: 'peer-paused' },
+			{ kind: 'id', target: 'peer-paused' },
+		]);
+		expect(peerManager(dl).has('peer-paused')).toBe(true);
+	});
+
+	it('does not arm a retry when the download is resumed before the run its pause ended is over', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		const net = new DialingNetwork();
+		// The resume dials the paused peer once the run ends; a failed dial keeps that from starting another run.
+		net.failDials = true;
+		dl = new Downloader(resumeDirectory(), net as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let endRun!: () => void;
+		(dl as any).chunkDownloader.run = (): Promise<void> => new Promise(resolve => (endRun = resolve));
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-paused', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+
+		const work = dl.doWork();
+		await settle(20);
+		dl.disable();
+		await dl.enable();
+		endRun();
+		await work;
+
+		expect(priv(dl)['retryTimer']).toBeUndefined();
+		expect(priv(dl)['noPeersRetryCount']).toBe(0);
+	});
+
+	it('downloads from a peer that joined after the resume while the run its pause ended was still waiting', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader(resumeDirectory(), new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		let runs = 0;
+		(dl as any).chunkDownloader.run = (): Promise<void> => {
+			runs++;
+			return new Promise(() => {});
+		};
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+
+		const work = dl.doWork();
+		await settle(100);
+		dl.disable();
+		await dl.enable();
+		(priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean }).tryAdd('peer-new', Object.assign(new MockLISHClient(), { abort(): void {} }), 'DIRECT');
+		// What a HAVE does once its peer is connected; the old run still holds the mutex, so this start is skipped.
+		await dl.doWork();
+		await work;
+		await settle(50);
+
+		expect(runs).toBe(1);
+		// The run above never ends by itself, and destroying the download would wait for it.
+		(priv(dl)['activeLifecyclePromises'] as Set<Promise<unknown>>).clear();
+	});
+
+	it('does not arm a retry when the download is paused while it waits for peers to answer', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+
+		const work = dl.doWork();
+		await settle(100);
+		dl.disable();
+		await work;
+
+		expect(priv(dl)['retryTimer']).toBeUndefined();
+		expect(priv(dl)['noPeersRetryCount']).toBe(0);
 	});
 
 	it('cancels a pending reconnect when another seeder completes the download', async () => {
