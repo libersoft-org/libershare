@@ -771,6 +771,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
 		dataServer.setVerifyPending(lishID, true);
+		dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED);
 		verificationQueue.push(lishID);
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, queued: true });
 		processVerificationQueue();
@@ -794,6 +795,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				// An unsafe path is final; any other failure (permissions, disk) may be gone by the next start.
 				if (!(error instanceof CodedError && error.code === ErrorCodes.LISH_UNSAFE_PATH)) {
 					failed = true;
+					// What is stored about the chunks is from before, and says nothing of the data as they are now.
+					const reason = error instanceof Error ? error.message : String(error);
+					const detail = error?.path ? `${error.path}: ${reason}` : reason;
+					dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_FAILED, detail);
+					broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_FAILED, errorDetail: detail });
 				} else {
 					unsafe = true;
 					dataServer.setError(lishID, error.code, error.detail);
