@@ -548,9 +548,27 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * destination that exists. Undefined means a new temporary directory, also for a destination that
 	 * lacks a file with data, and for either directory with a file of another size: the download would
 	 * write such a file anew, over the part of it that is right.
+	 *
+	 * @throws {CodedError} `LISH_ALREADY_EXISTS` while the data are being moved, wherever the manifest
+	 * is to go: they are neither here nor there, and would all be downloaded again.
 	 */
 	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		if (!existing.directory || isMetadataOnly(lish) || contentOf(existing) !== contentOf(lish)) return undefined;
+		refuseDuringMove(existing);
+		const root = await usableRoot(existing, lish, finalRoot);
+		// A move may have started meanwhile, and a linked file has two names until it ends, like one that is not to be written to.
+		refuseDuringMove(existing);
+		return root;
+	}
+
+	/** Refuse to replace an item whose data are being moved, or were since it was read. */
+	function refuseDuringMove({ id, directory }: IStoredLISH): void {
+		const now = dataServer.get(id);
+		if (now && (movingLISHs.has(id) || now.directory !== directory)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
+	}
+
+	/** The directory of the stored item when it is the one the manifest is to go to and all it holds can be kept. */
+	async function usableRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
 		const root = storedRoot(existing);
 		const inPlace = await isSamePlace(root, finalRoot);
 		if (!inPlace && (!existing.finalDirectory || !(await isSamePlace(storedRoot(existing, true), finalRoot)))) return undefined;

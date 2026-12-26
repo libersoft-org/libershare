@@ -320,6 +320,91 @@ describe('overwrite import that downloads', () => {
 		expect(dataServer.get('whole' as never)?.finalDirectory).toBeUndefined();
 	});
 
+	/** Stop the next move at its first file: with two names where a move links files, open where it copies them. */
+	const holdMove = (): { reached: Promise<void>; release: () => void } => {
+		const reached = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const method = process.platform === 'win32' ? 'openFile' : 'linkFileTo';
+		const original = SafeDataset.prototype[method] as (...args: unknown[]) => Promise<unknown>;
+		const spy = spyOn(SafeDataset.prototype, method as 'linkFileTo').mockImplementationOnce(async function (this: SafeDataset, ...args: unknown[]) {
+			const done = await original.apply(this, args);
+			spy.mockRestore();
+			reached.resolve();
+			await gate.promise;
+			return done as void;
+		});
+		return { reached: reached.promise, release: gate.resolve };
+	};
+	const outcomeOf = (run: Promise<unknown>): Promise<string> =>
+		run.then(
+			() => 'imported',
+			error => `${error.code}: ${error.detail}`
+		);
+	const refused = (id: string): string => `LISH_ALREADY_EXISTS: A dataset move is already running: ${id}`;
+
+	for (const kind of ['requested', 'final'] as const) {
+		for (const to of ['from', 'to', 'elsewhere'] as const) {
+			it(`is refused during a ${kind} move of the same data when it names ${to === 'elsewhere' ? 'another directory' : `the directory they move ${to}`}`, async () => {
+				const id = `${kind}-${to}`;
+				const lish = manifest(id);
+				const [source, target] = kind === 'final' ? [temp, base] : [join(base, 'a'), join(base, 'b')];
+				await mkdir(join(source, id), { recursive: true });
+				await writeFile(join(source, id, 'a.bin'), PAYLOAD);
+				if (kind === 'final') dataServer.add({ ...lish, directory: join(temp, id), finalDirectory: join(base, id), chunks: lish.files![0]!.checksums });
+				else await handlers.importManifest(lish, source, share);
+				await until(() => !isBusy(id));
+				const { reached, release } = holdMove();
+				const moving = kind === 'final' ? handlers.finalizeDownloadAdmitted(id) : handlers.move({ lishID: id, newDirectory: target, moveData: true });
+				await reached;
+				const before = readdirSync(temp);
+				try {
+					expect(await outcomeOf(handlers.importManifest(lish, to === 'from' ? source : to === 'to' ? target : join(base, 'c'), { ...download, overwrite: true }))).toBe(refused(id));
+					expect(readdirSync(temp)).toEqual(before);
+				} finally {
+					release();
+					await moving.catch(() => {});
+				}
+				expect(await moving).toEqual({ success: true });
+				expect(dataServer.get(id as never)?.directory).toBe(join(target, id));
+				expect(await readFile(join(target, id, 'a.bin'))).toEqual(PAYLOAD);
+			});
+		}
+	}
+
+	for (const ends of [false, true]) {
+		it(`is refused when a move of the same data starts${ends ? ' and ends' : ''} while it looks at them`, async () => {
+			const id = `meanwhile-${ends}`;
+			const [source, target] = [join(base, 'a'), join(base, 'b')];
+			await mkdir(join(source, id), { recursive: true });
+			await writeFile(join(source, id, 'a.bin'), PAYLOAD);
+			await handlers.importManifest(manifest(id), source, share);
+			await until(() => !isBusy(id));
+			const { reached, release } = holdMove();
+			let moving!: Promise<unknown>;
+			const original = SafeDataset.prototype.statFile;
+			const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementationOnce(async function (this: SafeDataset, path) {
+				look.mockRestore();
+				moving = handlers.move({ lishID: id, newDirectory: target, moveData: true });
+				await reached;
+				if (ends) {
+					release();
+					await moving;
+				}
+				return original.call(this, path);
+			});
+			try {
+				expect(await outcomeOf(handlers.importManifest(manifest(id), source, { ...download, overwrite: true }))).toBe(refused(id));
+			} finally {
+				look.mockRestore();
+				release();
+				await moving?.catch(() => {});
+			}
+			expect(await moving).toEqual({ success: true });
+			expect(await readFile(join(target, id, 'a.bin'))).toEqual(PAYLOAD);
+			expect(readdirSync(temp)).toEqual([]);
+		});
+	}
+
 	it('downloads into the temporary directory when the destination is another one', async () => {
 		await handlers.importManifest(manifest('elsewhere'), base, share);
 		const other = join(base, 'other');
