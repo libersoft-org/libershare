@@ -109,6 +109,7 @@
 				if (method === 'system.updateStatus') return desktop ? (remote ?? { serverVersion: productVersion }) : web;
 				if (method === 'system.updateCheck') return { ...web, revision: 2 };
 				if (method === 'transfer.getActiveTransfers') return transfers();
+				if (method === 'lishs.get') return { id: params.lishID, files: [], directories: [], totalSize: 0, totalChunks: 0, verifiedChunks: 0 };
 				return true;
 			};
 			api.settings.set = async path => writes.push(path);
@@ -290,8 +291,8 @@
 				modal = mount(UpdateDialog, { target });
 				const { downloads, forgetTransfers, initDownloads, transfersLoaded } = await import('/src/scripts/downloads.ts');
 				const warning = () => ['transfers', 'transfersUnknown'].filter(name => target.innerText.includes(get(t)('updates.' + name))).join();
-				api.lishs.list = async () => ({ items: [{ id: 'one' }], verifying: null, pendingVerification: [], moving: [] });
-				api.lishs.get = async id => ({ id, files: [], directories: [], links: [], totalSize: 0, totalChunks: 0, verifiedChunks: 0 });
+				const item = { id: 'one', files: [], directories: [], fileCount: 0, directoryCount: 0, totalSize: 0, totalChunks: 0, verifiedChunks: 0 };
+				api.lishs.list = async () => ({ items: [item], verifying: null, pendingVerification: [], moving: [] });
 				let answer;
 				transfers = () => new Promise(resolve => (answer = resolve));
 				forgetTransfers();

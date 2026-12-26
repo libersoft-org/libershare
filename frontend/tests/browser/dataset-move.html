@@ -47,9 +47,10 @@
 		api.call = async (method, params) => {
 			if (method === 'events.subscribe') return !!params.events.forEach(event => subscriptions.add(event)) || true;
 			if (method === 'transfer.getActiveTransfers') return [];
+			if (method === 'lishs.get') return structuredClone(detail);
 			throw new Error(`Unexpected API request: ${method}`);
 		};
-		api.lishs.list = async () => ({ items: [{ id: detail.id }], verifying: null, pendingVerification: [], moving: [], downloadEnabled: [], uploadEnabled: [] });
+		api.lishs.list = async () => ({ items: [detail], verifying: null, pendingVerification: [], moving: [], downloadEnabled: [], uploadEnabled: [] });
 		api.lishs.get = async () => structuredClone(detail);
 		const results = [];
 		function assert(condition, message) {

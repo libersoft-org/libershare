@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, jest, mock, test } from 'bun:test';
 import { get } from 'svelte/store';
 
 type EventHandler = (data: any) => void;
@@ -31,20 +31,22 @@ const detail = {
 const foldersOnly = { ...detail, id: 'folders-only-test', totalSize: 0, totalChunks: 0, verifiedChunks: 0, files: [], directories: [{ path: 'Saves' }] };
 const placeholder = { ...foldersOnly, id: 'placeholder-test', directories: [] };
 const details = [detail, foldersOnly, placeholder];
+const summaries = details.map(({ files, directories, chunkSize, checksumAlgo, directory, ...summary }) => ({ ...summary, fileCount: files.length, directoryCount: directories.length }));
+const findDetail = async (id: string): Promise<any> => details.find(d => d.id === id) ?? null;
 
 const fakeApi = {
 	lishs: {
-		list: async () => ({ items: details.map(d => ({ id: d.id })), verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [detail.id] }),
-		get: async (id: string) => details.find(d => d.id === id) ?? null,
+		list: async () => ({ items: summaries, verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [detail.id] }),
+		get: findDetail,
 		delete: async () => true,
 	},
-	call: async (_method: string, _params?: Record<string, any>, _timeoutMs?: number): Promise<any> => [],
+	call: async (method: string, params?: Record<string, any>, _timeoutMs?: number): Promise<any> => (method === 'lishs.get' ? findDetail(params!['lishID']) : []),
 	on: (event: string, handler: EventHandler) => handlers.set(event, handler),
 };
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
 
-const { downloads, forgetTransfers, initDownloads, transfersLoaded, transferStats } = await import('../../src/scripts/downloads.ts');
+const { downloads, downloadsLoading, forgetTransfers, initDownloads, transfersLoaded, transferStats } = await import('../../src/scripts/downloads.ts');
 
 test('progress uses the backend cumulative byte count after a fresh database snapshot', async () => {
 	await initDownloads();
@@ -74,18 +76,18 @@ test('a LISH that lists only folders shows as complete, a placeholder without a 
 });
 
 /** Run `action` with a server that sends an event only to those who have subscribed to it. */
-async function withServer(overrides: { subscribe?: (timeoutMs?: number) => Promise<boolean>; get?: (id: string) => Promise<any>; call?: () => Promise<any> }, action: (emit: EventHandler, subscribed: Set<string>) => Promise<void>): Promise<void> {
-	const original = { ...fakeApi, lishs: { ...fakeApi.lishs } };
+async function withServer(overrides: { subscribe?: (timeoutMs?: number) => Promise<boolean>; get?: (id: string, timeoutMs?: number) => Promise<any>; call?: () => Promise<any> }, action: (emit: EventHandler, subscribed: Set<string>) => Promise<void>): Promise<void> {
+	const original = { ...fakeApi };
 	const subscribed = new Set<string>();
 	Object.assign(fakeApi, {
-		call: async (method: string, params?: { events: string[] }, timeoutMs?: number) => {
+		call: async (method: string, params?: any, timeoutMs?: number) => {
+			if (method === 'lishs.get') return (overrides.get ?? findDetail)(params.lishID, timeoutMs);
 			if (method !== 'events.subscribe') return overrides.call ? overrides.call() : [];
 			if (overrides.subscribe) return overrides.subscribe(timeoutMs);
 			for (const event of params!.events) subscribed.add(event);
 			return true;
 		},
 	});
-	fakeApi.lishs.get = overrides.get ?? original.lishs.get;
 	try {
 		forgetTransfers();
 		await action(({ event, data }) => {
@@ -93,7 +95,6 @@ async function withServer(overrides: { subscribe?: (timeoutMs?: number) => Promi
 		}, subscribed);
 	} finally {
 		Object.assign(fakeApi, original);
-		fakeApi.lishs = original.lishs;
 	}
 }
 
@@ -118,7 +119,7 @@ for (const step of ['details', 'transfers'] as const) {
 			{
 				get: async id => {
 					if (step === 'details') await pause();
-					return details.find(d => d.id === id) ?? null;
+					return findDetail(id);
 				},
 				call: async () => {
 					if (step === 'transfers') await pause();
@@ -175,6 +176,93 @@ test('an answer that belongs to an earlier connection does not make the transfer
 			proceed();
 			await loading;
 			expect(get(transfersLoaded)).toBe(false);
+		}
+	);
+});
+
+const row = (id: string): any => get(downloads).find(download => download.id === id);
+const progress = { lishID: detail.id, downloadedChunks: 2, totalChunks: 3, peers: 4, bytesPerSecond: 1, totalDownloadedBytes: 0 };
+
+test('changes are used at once while a detail is missing, and the detail does not undo them', async () => {
+	let answer = (_detail: any): void => {};
+	const late = new Promise<any>(resolve => (answer = resolve));
+	jest.useFakeTimers();
+	try {
+		await withServer({ get: async id => (id === detail.id ? late : findDetail(id)) }, async emit => {
+			downloads.set([]);
+			const loading = initDownloads();
+			for (let i = 0; i < 20; i++) await Promise.resolve();
+			for (let peers = 1; peers <= 4; peers++) {
+				emit({ event: 'transfer.download:progress', data: { ...progress, peers } });
+				expect(row(detail.id)).toMatchObject({ status: 'downloading', downloadPeers: peers });
+			}
+			expect(row(foldersOnly.id)).toMatchObject({ progress: 100, files: [{ name: 'Saves' }] });
+			expect(get(downloadsLoading)).toBe(true);
+			// The end of a session asks for the files, unless their detail is on its way already.
+			const asked = jest.spyOn(fakeApi.lishs, 'get');
+			emit({ event: 'transfer.download:progress', data: { ...progress, peers: 0 } });
+			expect(asked).not.toHaveBeenCalled();
+			asked.mockRestore();
+			jest.advanceTimersByTime(5000);
+			emit({ event: 'transfer.download:progress', data: progress });
+			jest.advanceTimersByTime(5000);
+			await loading;
+			// The row is there with what the list says, only its files are not known yet.
+			expect(get(downloadsLoading)).toBe(false);
+			expect(get(transfersLoaded)).toBe(true);
+			expect(row(detail.id)).toMatchObject({ name: detail.name, totalChunks: 3, downloadEnabled: true, downloadPeers: 4, files: [] });
+			answer(detail);
+			for (let i = 0; i < 20; i++) await Promise.resolve();
+			expect(row(detail.id)).toMatchObject({ status: 'downloading', downloadEnabled: true, downloadPeers: 4, directory: detail.directory, files: [{ name: 'payload.bin', verifiedChunks: 2 }] });
+		});
+	} finally {
+		jest.useRealTimers();
+	}
+});
+
+test('a detail that got no answer is asked for once more, and one that fails leaves the rest of the list', async () => {
+	const asked: string[] = [];
+	await withServer(
+		{
+			get: (id, timeoutMs) => {
+				asked.push(id);
+				if (id === placeholder.id) return Promise.reject(new Error('INTERNAL_ERROR'));
+				if (id !== detail.id || asked.filter(other => other === id).length > 1) return findDetail(id);
+				// Like the client: a request without a limit would wait for ever.
+				return new Promise((_resolve, reject) => timeoutMs && setTimeout(() => reject(new Error('REQUEST_TIMEOUT')), Math.min(timeoutMs, 20)));
+			},
+		},
+		async () => {
+			downloads.set([]);
+			await initDownloads();
+			expect(asked.sort()).toEqual([detail.id, detail.id, foldersOnly.id, placeholder.id, placeholder.id].sort());
+			expect(row(detail.id).files).toHaveLength(1);
+			expect(get(downloads).map(download => download.id)).toEqual(details.map(d => d.id));
+		}
+	);
+});
+
+test('a row keeps its files while the list loads again', async () => {
+	await initDownloads();
+	let reached = (): void => {};
+	let proceed = (): void => {};
+	const waiting = new Promise<void>(resolve => (reached = resolve));
+	const gate = new Promise<void>(resolve => (proceed = resolve));
+	await withServer(
+		{
+			get: async id => {
+				reached();
+				await gate;
+				return id === placeholder.id ? null : findDetail(id);
+			},
+		},
+		async () => {
+			const loading = initDownloads();
+			await waiting;
+			expect(row(detail.id)).toMatchObject({ directory: detail.directory, chunkSize: detail.chunkSize, files: [{ name: 'payload.bin' }] });
+			proceed();
+			await loading;
+			expect(row(placeholder.id)).toBeUndefined();
 		}
 	);
 });
