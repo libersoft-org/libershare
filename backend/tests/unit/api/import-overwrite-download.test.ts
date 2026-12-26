@@ -372,7 +372,7 @@ describe('overwrite import that downloads', () => {
 	}
 
 	for (const ends of [false, true]) {
-		it(`is refused when a move of the same data starts${ends ? ' and ends' : ''} while it looks at them`, async () => {
+		it(`is refused when a move of the same data starts${ends ? ' and may end' : ''} while it looks at them`, async () => {
 			const id = `meanwhile-${ends}`;
 			const [source, target] = [join(base, 'a'), join(base, 'b')];
 			await mkdir(join(source, id), { recursive: true });
@@ -388,7 +388,8 @@ describe('overwrite import that downloads', () => {
 				await reached;
 				if (ends) {
 					release();
-					await moving;
+					// Where a move waits for the imports that have begun, it is still under way after that.
+					await Promise.race([moving, Bun.sleep(500)]);
 				}
 				return original.call(this, path);
 			});
