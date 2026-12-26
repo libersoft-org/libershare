@@ -40,7 +40,8 @@ interface CreateLISHParams {
 /** The files of an item whose data are being moved or deleted. */
 interface TakenFiles {
 	readonly id: string;
-	readonly files: Promise<Set<string>>;
+	/** Reads the manifest, so it is called only when an import has to know. */
+	readonly files: () => Promise<Set<string>>;
 }
 
 /** How a manifest already in hand is imported. */
@@ -585,22 +586,26 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Where the files of an item are, in a form two items can be compared by. */
-	async function filesOf({ directory, files = [] }: IStoredLISH): Promise<Set<string>> {
-		if (!directory) return new Set();
-		const place = await realpath(directory).catch(() => directory);
-		return new Set(files.map(({ path }) => join(place, path).normalize('NFC').toLowerCase()));
+	async function filesOf({ files = [] }: IStoredLISH, place: Promise<string>): Promise<Set<string>> {
+		const directory = await place;
+		return new Set(files.map(({ path }) => join(directory, path).normalize('NFC').toLowerCase()));
+	}
+
+	/** Where the data of an item really are, or its path as stored when there is nothing. */
+	async function placeOf(directory: string): Promise<string> {
+		return realpath(directory).catch(() => directory);
 	}
 
 	/** Refuse to replace an item while it is moved, or another one of `taken` or being moved now that has some of its files. */
 	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<TakenFiles>): Promise<void> {
 		refuseDuringMove(existing);
-		const starting = [...movingLISHs.keys()].map(id => dataServer.get(id)).filter(lish => !!lish);
-		const others = [...taken, ...starting.map(lish => ({ id: lish.id, files: filesOf(lish) }))].filter(({ id }) => id !== existing.id);
+		const starting = [...movingLISHs.keys()].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
+		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(lish!.directory!)) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
-		const own = [...(await filesOf(existing))];
+		const own = [...(await filesOf(existing, placeOf(existing.directory!)))];
 		for (const other of others) {
 			const { id } = other;
-			const files = await other.files;
+			const files = await other.files();
 			if (own.some(file => files.has(file))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
 		}
 		refuseDuringMove(existing);
@@ -1026,12 +1031,23 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. */
 	async function withChunkFilesClosed<T>(lishID: string, operation: () => Promise<T>): Promise<T> {
 		const release = await dataServer.holdChunkFiles(lishID as LISHid);
-		const lish = dataServer.get(lishID);
-		const taken = { id: lishID, files: lish ? filesOf(lish) : Promise.resolve(new Set<string>()) };
+		const root = dataServer.getDatasetRoot(lishID as LISHid);
+		// Taken now: the directory may be gone, or the item stored with another one, once somebody asks.
+		const place = root ? placeOf(datasetRootPath(root)) : undefined;
+		let files: Promise<Set<string>> | undefined;
+		const read = (): Promise<Set<string>> => {
+			const lish = dataServer.get(lishID);
+			return lish?.directory ? filesOf(lish, place ?? placeOf(lish.directory)) : Promise.resolve(new Set<string>());
+		};
+		const taken = { id: lishID, files: () => (files ??= read()) };
 		takenFiles.add(taken);
-		for (const look of looks) look.add(taken);
+		for (const look of looks) {
+			look.add(taken);
+			// A delete leaves no manifest to read once it ends.
+			void taken.files();
+		}
 		try {
-			await taken.files;
+			await place;
 			return await operation();
 		} finally {
 			takenFiles.delete(taken);
