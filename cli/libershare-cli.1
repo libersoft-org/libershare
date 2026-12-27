@@ -208,6 +208,9 @@ The check runs in the backend after the command ends;
 shows whether it still runs.
 While the download of a LISH is on, the backend then downloads again what
 differs and may write over it, so move away changed files you want to keep first.
+A check that began and is stopped leaves the error
+.Er LISH_VERIFY_STOPPED :
+nothing tells whether the data are right until the LISH is verified to the end.
 .Bl -tag -width Ds
 .It Fl -stop
 Stop the check instead of queueing it.
@@ -255,7 +258,8 @@ is a download that runs, also while no peer has the data.
 .Dq starting
 is one whose data on the disk the backend looks at first.
 .Dq waiting
-is one that is on but does not run yet, as while the LISH is verified.
+is one that is on but does not run yet, as while the LISH is verified, or after
+a check of its data that did not come to its end, which shows an error.
 .Dq paused
 is one that is off, or waits for a network to be joined.
 .Dq incomplete ,

@@ -1381,6 +1381,28 @@ for (const network of [true, false]) {
 	}
 }
 
+for (const errorCode of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED']) {
+	for (const on of [true, false]) {
+		it(`keeps a download that is ${on ? 'on' : 'off'} among the unfinished ones after ${errorCode}, whatever is stored about its data`, async () => {
+			server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, errorCode }], uploadEnabled: [], downloadEnabled: on ? [WHOLE.id] : [] }, 'transfer.getActiveTransfers': [], 'transfer.disableDownload': { success: true } });
+			for (const flags of [[], ['--check-disk']]) {
+				const listed = await server.run('download', 'list', ...flags);
+				expect(listed.out).toContain(`error ${errorCode}, ${on ? 'waiting' : 'paused'}`);
+			}
+			const paused = await server.run('download', 'pause', WHOLE.id);
+			expect(paused.err).toBe('');
+			expect(paused.code).toBe(0);
+			expect(server.sent('transfer.disableDownload').map(({ params }) => params)).toEqual([{ lishID: WHOLE.id }]);
+			const all = await server.run('download', 'watch');
+			expect(all.out.includes(errorCode)).toBe(on);
+			expect(all.code).toBe(on ? 1 : 0);
+			const one = await server.run('download', 'watch', WHOLE.id);
+			expect(one.out).toContain(errorCode);
+			expect(one.code).toBe(1);
+		}, 30_000);
+	}
+}
+
 for (const checks of [0, 2]) {
 	it(`says after ${checks === 0 ? 'a quick' : 'a slow'} verification that a resume with --overwrite waits for a network`, async () => {
 		let asked = 0;

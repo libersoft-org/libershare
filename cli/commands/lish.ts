@@ -51,6 +51,11 @@ export function isUnplaced(lish: ILISHSummary): boolean {
 	return isComplete(lish) && lish.finalDirectory !== undefined;
 }
 
+/** Whether the last check of the data did not come to its end, so that what is stored about them may be wrong. */
+export function isUnproven({ errorCode }: Pick<ILISHSummary, 'errorCode'>): boolean {
+	return errorCode === 'LISH_VERIFY_FAILED' || errorCode === 'LISH_VERIFY_STOPPED';
+}
+
 /** What the list of the backend says about its LISHs in separate lists of IDs, ready to be asked about each LISH. */
 export interface ListSets {
 	readonly verifying: string | null;
@@ -315,7 +320,7 @@ const verify: Command = {
 	summary: 'Queue a check of the data against the checksums: of one LISH, or of all',
 	args: ['[lish]'],
 	options: [{ name: '--stop', summary: 'Stop the check instead of queueing it' }],
-	notes: ['The check runs in the backend after the command ends; "lish list" shows whether it still runs.', 'While the download of a LISH is on, the backend then downloads again what differs and may write over it, so move away changed files you want to keep first.', LISH_NOTE],
+	notes: ['The check runs in the backend after the command ends; "lish list" shows whether it still runs.', 'While the download of a LISH is on, the backend then downloads again what differs and may write over it, so move away changed files you want to keep first.', 'A check that began and is stopped leaves the error LISH_VERIFY_STOPPED: nothing tells whether the data are right until the LISH is verified to the end.', LISH_NOTE],
 	run: async invocation => {
 		const typed = invocation.args[0];
 		const stop = invocation.has('--stop');
