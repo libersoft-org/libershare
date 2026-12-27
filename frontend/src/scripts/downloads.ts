@@ -140,7 +140,7 @@ function detailToDownload(detail: Omit<ILISHDetail, 'checksumAlgo' | 'checks'> &
 	};
 }
 
-/** The row of a LISH from the list alone. What only the detail carries stays as it was `known`, until the detail comes. */
+/** The row of a LISH from the list alone. What only the detail carries is `known` just from the events of this connection. */
 function summaryToDownload(summary: ILISHSummary, known: DownloadData | undefined): DownloadData {
 	return {
 		...detailToDownload({ ...summary, chunkSize: known?.chunkSize ?? 0, directory: directories.get(summary.id) ?? known?.directory, checks: known?.checks, files: [], directories: [] }),
@@ -158,10 +158,7 @@ function withDetail(row: DownloadData, detail: ILISHDetail): DownloadData {
 	const allocation = allocations.get(row.id);
 	if (status === 'allocating' && allocation) return withAllocation(merged, allocation);
 	if (status !== 'moving') return merged;
-	const move = moves.get(row.id);
-	if (move) return withMove(merged, move);
-	const moved = new Map(row.files.map(f => [f.name, f.progress]));
-	return { ...merged, files: merged.files.map(f => (f.type === 'file' ? { ...f, progress: moved.get(f.name) ?? 0 } : f)) };
+	return withMove(merged, moves.get(row.id) ?? NOTHING_MOVED);
 }
 
 /** What an event says about a running move. */
@@ -229,7 +226,7 @@ let connection = 0;
 
 /**
  * Call on every change of the connection: what is known about the transfers belongs to the previous one.
- * So do the directories, since the data may move while the connection is down.
+ * So does all that comes with the details, since the data may change or move while the connection is down.
  */
 export function forgetTransfers(): void {
 	connection++;
@@ -237,7 +234,7 @@ export function forgetTransfers(): void {
 	allocations.clear();
 	directories.clear();
 	transfersLoaded.set(false);
-	downloads.update(list => list.map(d => ({ ...d, directory: undefined })));
+	downloads.update(list => list.map(d => ({ ...d, directory: undefined, checks: undefined, chunkSize: 0, files: [] })));
 }
 export const peerDetails = writable<Map<string, PeerDetail[]>>(new Map());
 export const peerSnapshotReceived = writable<Map<string, boolean>>(new Map());
@@ -884,15 +881,11 @@ export async function initDownloads(): Promise<void> {
 		// Stored before anything else is awaited, so every event after the list finds the row it changes.
 		downloads.set(
 			summaries.map(summary => {
-				const before = known.get(summary.id);
-				let entry = summaryToDownload(summary, before);
+				let entry = summaryToDownload(summary, known.get(summary.id));
 				entry.uploadEnabled = ulSet.has(summary.id);
 				entry.downloadEnabled = dlSet.has(summary.id);
 				if (moving.includes(summary.id)) {
-					const move = moves.get(summary.id);
-					// Until the first event, a move that was already shown stays where it was.
-					if (!move && before?.status === 'moving') entry.progress = before.progress;
-					else entry = withMove(entry, move ?? NOTHING_MOVED);
+					entry = withMove(entry, moves.get(summary.id) ?? NOTHING_MOVED);
 					entry.status = 'moving';
 				} else if (summary.id === verifying) entry.status = 'verifying';
 				else if (pendingVerification.includes(summary.id)) entry.status = 'pending-verification';

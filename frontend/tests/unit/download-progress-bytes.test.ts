@@ -243,7 +243,7 @@ test('a detail that got no answer is asked for once more, and one that fails lea
 	);
 });
 
-test('a row keeps its files while the list loads again', async () => {
+test('a row that was known before the connection waits for its detail', async () => {
 	await initDownloads();
 	let reached = (): void => {};
 	let proceed = (): void => {};
@@ -260,15 +260,54 @@ test('a row keeps its files while the list loads again', async () => {
 		async () => {
 			const loading = initDownloads();
 			await waiting;
-			expect(row(detail.id)).toMatchObject({ chunkSize: detail.chunkSize, files: [{ name: 'payload.bin' }] });
-			// The data may have moved while the connection was down, so the directory waits for the detail.
-			expect(row(detail.id).directory).toBeUndefined();
+			// All of it may have changed while the connection was down.
+			expect(row(detail.id)).toMatchObject({ name: detail.name, directory: undefined, checks: undefined, chunkSize: 0, files: [] });
 			proceed();
 			await loading;
-			expect(row(detail.id).directory).toBe(detail.directory);
+			expect(row(detail.id)).toMatchObject({ directory: detail.directory, chunkSize: detail.chunkSize, files: [{ name: 'payload.bin' }] });
 			expect(row(placeholder.id)).toBeUndefined();
 		}
 	);
+});
+
+for (const answered of [true, false]) {
+	test(`the files from before the connection do not come back when the detail ${answered ? 'comes' : 'fails'}`, async () => {
+		await initDownloads();
+		expect(row(detail.id).files).toMatchObject([{ name: 'payload.bin', progress: 66.67 }]);
+		const list = fakeApi.lishs.list;
+		const finished = { ...detail, verifiedChunks: 3, files: [{ path: 'other.bin', size: detail.totalSize, totalChunks: 3, verifiedChunks: 3 }] };
+		try {
+			fakeApi.lishs.list = async () => ({ ...(await list()), items: [{ ...summaries[0]!, verifiedChunks: 3 }] });
+			await withServer({ get: async () => (answered ? finished : Promise.reject(new Error('INTERNAL_ERROR'))) }, async () => {
+				await initDownloads();
+				expect(row(detail.id).progress).toBe(100);
+				expect(row(detail.id).files.map((f: any) => [f.name, f.progress])).toEqual(answered ? [['other.bin', 100]] : []);
+			});
+		} finally {
+			fakeApi.lishs.list = list;
+		}
+	});
+}
+
+test('a move that was shown before the connection starts from what this connection tells', async () => {
+	await initDownloads();
+	const list = fakeApi.lishs.list;
+	const move = { lishID: detail.id, type: 'chunk', path: 'payload.bin', completedFiles: 0, totalBytes: 10, completedBytes: 5, fileBytes: 5, fileSize: 10 };
+	handlers.get('lishs:move:status')!({ lishID: detail.id, moving: true });
+	handlers.get('lishs:move:progress')!(move);
+	expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 50, files: [{ progress: 50 }] });
+	try {
+		fakeApi.lishs.list = async () => ({ ...(await list()), moving: [detail.id] as any });
+		await withServer({}, async () => {
+			await initDownloads();
+			expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 0, files: [{ progress: 0 }] });
+			handlers.get('lishs:move:progress')!({ ...move, completedBytes: 7, fileBytes: 7 });
+			expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 70, files: [{ progress: 70 }] });
+		});
+	} finally {
+		fakeApi.lishs.list = list;
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
+	}
 });
 
 for (const event of ['lishs:move', 'transfer.download:complete']) {
