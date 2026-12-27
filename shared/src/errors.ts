@@ -23,6 +23,8 @@ const errorCodes = [
 	'LISH_UNSAFE_PATH',
 	// The data could not be read to the end, so what is stored about them is from before.
 	'LISH_VERIFY_FAILED',
+	// The user stopped the verification before its end, so the same holds.
+	'LISH_VERIFY_STOPPED',
 	// The .lish file shown in a preview was rewritten before a part of it was read on request.
 	'LISH_FILE_CHANGED',
 	'LISH_UNSUPPORTED_CHECKSUM',

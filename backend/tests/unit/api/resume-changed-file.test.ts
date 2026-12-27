@@ -22,6 +22,7 @@ let db: Database;
 let data: DataServer;
 let transfer: ReturnType<typeof initTransferHandlers>;
 let stop: () => Promise<unknown>;
+let handlers: ReturnType<typeof initLISHsHandlers>;
 let verify: (lishID: string) => Promise<unknown>;
 let joined: boolean;
 let events: string[];
@@ -71,6 +72,7 @@ beforeEach(async () => {
 		lishs.startVerification,
 		lishs.finalizeDownloadAdmitted
 	);
+	handlers = lishs;
 	stop = lishs.stopVerifyAll;
 	verify = lishID => lishs.verify({ lishID });
 	const checksums = [0, 1, 2, 3].map(index => new Bun.CryptoHasher('sha256').update(content.subarray(index * CHUNK, (index + 1) * CHUNK)).digest('hex'));
@@ -376,6 +378,84 @@ describe('a verification that cannot read a file', () => {
 		await verify(pair);
 		await ended();
 		expect(summary()?.errorDetail).toStartWith('1.bin: ');
+	});
+
+	it('does not take data for missing when the disk fails while they are read', async () => {
+		unreadable = false;
+		const original = open.getMockImplementation()!;
+		open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
+			const file = await original.apply(this, args);
+			if (args[0] === '0.bin') file.read = () => Promise.reject(Object.assign(new Error('input/output error'), { code: 'EIO' }));
+			return file;
+		});
+		await verify(pair);
+		await ended();
+		expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+		expect(summary()?.errorDetail).toBe('0.bin: input/output error');
+		expect(wanting()).toBe(0);
+	});
+
+	for (const [way, before] of [
+		['at its first run', false],
+		['after one that failed', true],
+	] as const) {
+		for (const all of [false, true]) {
+			it(`takes no data for right that a verification stopped ${way} did not get to${all ? ', stopped with all others' : ''}`, async () => {
+				const stopVerification = (): Promise<unknown> => (all ? handlers.cancelVerifyAll() : handlers.stopVerify({ lishID: pair }));
+				if (before) {
+					await verify(pair);
+					await ended();
+					expect(stored().code).toBe('LISH_VERIFY_FAILED');
+					// Nothing runs that could be stopped, and what failed stays so.
+					await stopVerification();
+					expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+				}
+				unreadable = false;
+				const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+				const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+				const original = open.getMockImplementation()!;
+				open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
+					if (args[0] === '1.bin') {
+						reach();
+						await gate;
+					}
+					return original.apply(this, args);
+				});
+				await verify(pair);
+				await reached;
+				const stopping = stopVerification();
+				release();
+				await stopping;
+				await ended();
+				expect(stored()).toEqual({ code: 'LISH_VERIFY_STOPPED', owed: true });
+				expect(events).toContain('transfer.download:error');
+				expect(data.getVerifyPendingLishs()).toEqual([]);
+				transfer.enableUpload({ lishID: pair });
+				expect(await transfer.enableDownload({ lishID: pair, unlessPaused: true })).toEqual({ success: false });
+				expect(stored().code).toBe('LISH_VERIFY_STOPPED');
+
+				open.mockImplementation(original);
+				expect((await transfer.enableDownload({ lishID: pair })).success).toBe(true);
+				await until(() => wanting() === 1 && !isBusy(pair));
+				expect(stored()).toEqual({ code: undefined, owed: false });
+			});
+		}
+	}
+
+	it('forgets a verification stopped before it began', async () => {
+		unreadable = false;
+		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+		const original = open.getMockImplementation()!;
+		open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
+			await gate;
+			return original.apply(this, args);
+		});
+		await verify(ID);
+		await verify(pair);
+		await handlers.stopVerify({ lishID: pair });
+		expect(stored()).toEqual({ code: undefined, owed: false });
+		release();
+		await until(() => !isBusy(ID));
 	});
 
 	it('keeps the error of something else when a verification succeeds', async () => {
