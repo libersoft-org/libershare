@@ -314,6 +314,32 @@ for (const event of ['lishs:move', 'transfer.download:complete']) {
 	}
 }
 
+for (const known of [true, false]) {
+	for (const [event, data] of [
+		['lishs:move', { directory: '/old/test' }],
+		['transfer.download:complete', { downloadDir: '/old/test', totalDownloadedBytes: 0 }],
+	] as const) {
+		test(`${known ? 'a known' : 'an unknown'} row that is added again while the list loads forgets the earlier ${event}`, async () => {
+			if (known) await initDownloads();
+			else downloads.set([]);
+			const list = fakeApi.lishs.list;
+			try {
+				fakeApi.lishs.list = async () => {
+					handlers.get(event)!({ lishID: detail.id, ...data });
+					handlers.get('lishs:add')!({ ...detail, directory: '/new/test' });
+					return list();
+				};
+				await withServer({ get: async id => (id === detail.id ? Promise.reject(new Error('INTERNAL_ERROR')) : findDetail(id)) }, async () => {
+					await initDownloads();
+					expect(row(detail.id)).toMatchObject({ directory: '/new/test', status: 'idling' });
+				});
+			} finally {
+				fakeApi.lishs.list = list;
+			}
+		});
+	}
+}
+
 test('the details of a long list are not requested all at once', async () => {
 	const list = fakeApi.lishs.list;
 	const items = Array.from({ length: 2500 }, (_, i) => ({ ...summaries[0]!, id: `long-${i}` }));

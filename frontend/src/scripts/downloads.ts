@@ -289,7 +289,7 @@ let awaitedDetails = new Set<string>();
 const moves = new Map<string, MoveProgress>();
 /** The same for each running allocation. */
 const allocations = new Map<string, AllocationProgress>();
-/** The directories the events of this connection told, for a row that waits for the list. */
+/** The last directory the events of this connection told of each LISH, for a row that waits for the list. */
 const directories = new Map<string, string>();
 
 /** Load the details into the rows of the list. One that fails is asked for once more. */
@@ -331,6 +331,9 @@ export async function initDownloads(): Promise<void> {
 		handlersRegistered = true;
 		// lishs:add — new LISH created or imported (broadcast from backend)
 		api.on('lishs:add', (detail: ILISHDetail) => {
+			// It may be a LISH that is added again, to another directory than the earlier events told.
+			if (detail.directory) directories.set(detail.id, detail.directory);
+			else directories.delete(detail.id);
 			downloads.update(list => {
 				const idx = list.findIndex(d => d.id === detail.id);
 				const entry = detailToDownload(detail);
