@@ -649,7 +649,7 @@ describe('download start — the lishnet window', () => {
 		const net = makeNetworks([NET_A]);
 		const handlers = initTransferHandlers(net.networks, makeDataServer(), tmpdir(), () => {}, undefined, settings);
 
-		const resuming = (handlers.enableDownload as (p: { lishID: string }, client?: any, manual?: boolean) => Promise<{ success: boolean }>)({ lishID: LISH_ID }, undefined, false);
+		const resuming = (handlers.enableDownload as (p: { lishID: string }, client?: any, manual?: boolean) => Promise<{ success: boolean; paused?: true }>)({ lishID: LISH_ID }, undefined, false);
 		handlers.disableDownload({ lishID: LISH_ID });
 
 		expect(await resuming).toEqual({ success: false, paused: true });
@@ -685,7 +685,7 @@ describe('download start — the lishnet window', () => {
 		// disable arriving last must not be undone by the re-ask.
 		const net = makeNetworks([NET_A]);
 		let handlers!: ReturnType<typeof initTransferHandlers>;
-		let second: Promise<{ success: boolean }> | null = null;
+		let second: Promise<{ success: boolean; paused?: true }> | null = null;
 		const dataServer = makeDataServer(() => {
 			second = handlers.enableDownload({ lishID: LISH_ID });
 			handlers.disableDownload({ lishID: LISH_ID });
