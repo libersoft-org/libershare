@@ -271,33 +271,47 @@ test('a row keeps its files while the list loads again', async () => {
 	);
 });
 
-for (const step of ['list', 'details'] as const) {
-	test(`a move that ends while the ${step} load keeps the new directory when the detail fails`, async () => {
-		await initDownloads();
-		const list = fakeApi.lishs.list;
-		const moved = (): void => handlers.get('lishs:move')!({ lishID: detail.id, directory: '/new/test' });
-		try {
-			fakeApi.lishs.list = async () => {
-				if (step === 'list') moved();
-				return list();
-			};
-			await withServer(
-				{
-					get: async id => {
-						if (id !== detail.id) return findDetail(id);
-						if (step === 'details') moved();
-						throw new Error('INTERNAL_ERROR');
+for (const event of ['lishs:move', 'transfer.download:complete']) {
+	for (const [step, known] of [
+		['list', true],
+		['list', false],
+		['details', true],
+	] as const) {
+		test(`the directory from ${event} while the ${step} load is kept for ${known ? 'a known' : 'an unknown'} row when the detail fails`, async () => {
+			if (known) await initDownloads();
+			else downloads.set([]);
+			const list = fakeApi.lishs.list;
+			let moving = true;
+			const moved = (): void => handlers.get(event)!({ lishID: detail.id, directory: '/new/test', downloadDir: '/new/test', totalDownloadedBytes: 0 });
+			try {
+				fakeApi.lishs.list = async () => {
+					if (step === 'list') moved();
+					return list();
+				};
+				await withServer(
+					{
+						get: async id => {
+							if (id !== detail.id) return findDetail(id);
+							if (step === 'details' && moving) moved();
+							throw new Error('INTERNAL_ERROR');
+						},
 					},
-				},
-				async () => {
-					await initDownloads();
-					expect(row(detail.id).directory).toBe('/new/test');
-				}
-			);
-		} finally {
-			fakeApi.lishs.list = list;
-		}
-	});
+					async () => {
+						await initDownloads();
+						expect(row(detail.id).directory).toBe('/new/test');
+						// It says nothing about the next connection.
+						forgetTransfers();
+						moving = false;
+						fakeApi.lishs.list = list;
+						await initDownloads();
+						expect(row(detail.id).directory).toBeUndefined();
+					}
+				);
+			} finally {
+				fakeApi.lishs.list = list;
+			}
+		});
+	}
 }
 
 test('the details of a long list are not requested all at once', async () => {

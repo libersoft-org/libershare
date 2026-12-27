@@ -143,7 +143,7 @@ function detailToDownload(detail: Omit<ILISHDetail, 'checksumAlgo' | 'checks'> &
 /** The row of a LISH from the list alone. What only the detail carries stays as it was `known`, until the detail comes. */
 function summaryToDownload(summary: ILISHSummary, known: DownloadData | undefined): DownloadData {
 	return {
-		...detailToDownload({ ...summary, chunkSize: known?.chunkSize ?? 0, directory: known?.directory, checks: known?.checks, files: [], directories: [] }),
+		...detailToDownload({ ...summary, chunkSize: known?.chunkSize ?? 0, directory: directories.get(summary.id) ?? known?.directory, checks: known?.checks, files: [], directories: [] }),
 		progress: overallProgress(summary.verifiedChunks, summary.totalChunks, summary.fileCount + summary.directoryCount),
 		files: known?.files ?? [],
 	};
@@ -214,6 +214,7 @@ let connection = 0;
 export function forgetTransfers(): void {
 	connection++;
 	moves.clear();
+	directories.clear();
 	transfersLoaded.set(false);
 	downloads.update(list => list.map(d => ({ ...d, directory: undefined })));
 }
@@ -265,6 +266,8 @@ const DETAILS_AT_ONCE = 16;
 let awaitedDetails = new Set<string>();
 /** The last event of each running move, for a row that waits for the list or for its files. */
 const moves = new Map<string, MoveProgress>();
+/** The directories the events of this connection told, for a row that waits for the list. */
+const directories = new Map<string, string>();
 
 /** Load the details into the rows of the list. One that fails is asked for once more. */
 async function loadDetails(lishIDs: string[]): Promise<void> {
@@ -432,6 +435,7 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		api.on('lishs:move', (data: { lishID: string; directory: string }) => {
+			directories.set(data.lishID, data.directory);
 			const lish = get(downloads).find(d => d.id === data.lishID);
 			if (lish) addNotification(tt('downloads.moveSuccess', { name: lish.name }), 'success');
 			downloads.update(list =>
@@ -619,6 +623,7 @@ export async function initDownloads(): Promise<void> {
 
 		// transfer.download:complete
 		api.on('transfer.download:complete', (data: { downloadDir: string; lishID: string; totalDownloadedBytes: number; name?: string }) => {
+			directories.set(data.lishID, data.downloadDir);
 			disabledDownloads.delete(data.lishID);
 			activeDownloads.delete(data.lishID);
 			const lish = get(downloads).find(d => d.id === data.lishID);
