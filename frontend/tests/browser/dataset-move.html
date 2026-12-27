@@ -128,11 +128,11 @@
 				const file = item().files[0].name;
 				// The backend sends events that come close together as an array.
 				callbacks.get('lishs:move:progress')([
-					{ lishID: detail.id, type: 'file-list', totalBytes: 4, completedBytes: 0 },
-					{ lishID: detail.id, type: 'chunk', path: file, totalBytes: 4, completedBytes: 2, fileBytes: 2, fileSize: 4 },
+					{ lishID: detail.id, type: 'file-list', completedFiles: 0, totalBytes: 4, completedBytes: 0 },
+					{ lishID: detail.id, type: 'chunk', path: file, completedFiles: 0, totalBytes: 4, completedBytes: 2, fileBytes: 2, fileSize: 4 },
 				]);
 				assert(item().progress === 50 && item().files[0].progress === 50, `Move progress is ${item().progress} / ${item().files[0].progress}`);
-				callbacks.get('lishs:move:progress')({ lishID: detail.id, type: 'file', path: file, totalBytes: 4, completedBytes: 4 });
+				callbacks.get('lishs:move:progress')({ lishID: detail.id, type: 'file', path: file, completedFiles: 1, totalBytes: 4, completedBytes: 4 });
 				assert(item().progress === 100 && item().files[0].progress === 100, 'A single event is no longer applied');
 				callbacks.get('lishs:verify')([
 					{ lishID: detail.id, filePath: file, verifiedChunks: 0 },

@@ -351,9 +351,9 @@ for (const known of [false, true]) {
 				await waiting;
 				const move = (data: object): void => emit({ event: 'lishs:move:progress', data: { lishID: detail.id, totalBytes: 30, ...data } });
 				emit({ event: 'lishs:move:status', data: { lishID: detail.id, moving: true } });
-				move({ type: 'file-list', completedBytes: 0, files: files.map(({ path, size }) => ({ path, size })) });
-				move({ type: 'file', completedBytes: 10, path: 'done.bin' });
-				move({ type: 'chunk', completedBytes: 15, path: 'half.bin', fileBytes: 5, fileSize: 10 });
+				move({ type: 'file-list', completedFiles: 0, completedBytes: 0, files: files.map(({ path, size }) => ({ path, size })) });
+				move({ type: 'file', completedFiles: 1, completedBytes: 10, path: 'done.bin' });
+				move({ type: 'chunk', completedFiles: 1, completedBytes: 15, path: 'half.bin', fileBytes: 5, fileSize: 10 });
 				proceed();
 				await loading;
 				expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 50 });
@@ -364,6 +364,45 @@ for (const known of [false, true]) {
 				]);
 			}
 		);
+	});
+}
+
+for (const when of ['before the list', 'before the detail', 'after the detail'] as const) {
+	test(`a connection in the middle of a move shows the files as they are, with an event ${when}`, async () => {
+		// Not in the order of their names: the move goes by the manifest.
+		const files = ['z.bin', 'm.bin', 'a.bin'].map(path => ({ path, size: 10, totalChunks: 1, verifiedChunks: 1 }));
+		const list = fakeApi.lishs.list;
+		const shown = (): any => Object.fromEntries(row(detail.id).files.map((f: any) => [f.name, f.progress]));
+		const copying = (): void => handlers.get('lishs:move:progress')!({ lishID: detail.id, type: 'chunk', path: 'm.bin', totalFiles: 3, completedFiles: 1, totalBytes: 30, completedBytes: 15, fileBytes: 5, fileSize: 10 });
+		downloads.set([]);
+		try {
+			fakeApi.lishs.list = async () => {
+				const answer = { ...(await list()), moving: [detail.id] as any };
+				if (when === 'before the list') copying();
+				return answer;
+			};
+			await withServer(
+				{
+					get: async id => {
+						if (id !== detail.id) return findDetail(id);
+						if (when === 'before the detail') copying();
+						return { ...detail, files, directories: [{ path: 'dir' }] };
+					},
+				},
+				async () => {
+					await initDownloads();
+					if (when === 'after the detail') {
+						expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 0 });
+						expect(shown()).toEqual({ 'z.bin': 0, 'm.bin': 0, 'a.bin': 0, dir: 100 });
+						copying();
+					}
+					expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 50 });
+					expect(shown()).toEqual({ 'z.bin': 100, 'm.bin': 50, 'a.bin': 0, dir: 100 });
+				}
+			);
+		} finally {
+			fakeApi.lishs.list = list;
+		}
 	});
 }
 

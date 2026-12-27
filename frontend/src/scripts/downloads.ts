@@ -155,11 +155,34 @@ function withDetail(row: DownloadData, detail: ILISHDetail): DownloadData {
 	const merged = { ...row, ...detailToDownload(detail), status, downloadEnabled, uploadEnabled, downloadPeers, uploadPeers, downloadSpeed, rawDownloadSpeed, uploadSpeed, rawUploadSpeed };
 	// During these two it is the progress of the move or of the allocation.
 	if (status === 'moving' || status === 'allocating') merged.progress = row.progress;
-	if (status === 'moving') {
-		const moved = row.files.length > 0 ? new Map(row.files.map(f => [f.name, f.progress])) : movedFiles.get(row.id);
-		merged.files = merged.files.map(f => ({ ...f, progress: moved?.get(f.name) ?? f.progress }));
-	}
-	return merged;
+	if (status !== 'moving') return merged;
+	const move = moves.get(row.id);
+	if (move) return withMove(merged, move);
+	const moved = new Map(row.files.map(f => [f.name, f.progress]));
+	return { ...merged, files: merged.files.map(f => (f.type === 'file' ? { ...f, progress: moved.get(f.name) ?? 0 } : f)) };
+}
+
+/** What an event says about a running move. */
+interface MoveProgress {
+	type: string;
+	completedFiles: number;
+	totalBytes: number;
+	completedBytes: number;
+	path?: string;
+	fileBytes?: number;
+	fileSize?: number;
+}
+const NOTHING_MOVED: MoveProgress = { type: 'file-list', completedFiles: 0, totalBytes: 0, completedBytes: 0 };
+
+/**
+ * Show the progress of a move in a row. The files move one after another in the order of the manifest,
+ * which their ids follow, so one event tells about all of them, also those that moved before the connection.
+ */
+function withMove(row: DownloadData, move: MoveProgress): DownloadData {
+	const percent = (done: number, total: number): number => (total > 0 ? Math.round((done / total) * 10000) / 100 : 0);
+	const current = percent(move.fileBytes ?? 0, move.fileSize ?? 0);
+	const files = row.files.map(f => (f.type === 'file' ? { ...f, progress: f.id < move.completedFiles ? 100 : f.name === move.path ? current : 0 } : f));
+	return { ...row, progress: percent(move.completedBytes, move.totalBytes), files };
 }
 
 // Stores
@@ -190,6 +213,7 @@ let connection = 0;
  */
 export function forgetTransfers(): void {
 	connection++;
+	moves.clear();
 	transfersLoaded.set(false);
 	downloads.update(list => list.map(d => ({ ...d, directory: undefined })));
 }
@@ -239,14 +263,13 @@ const DETAILS_AT_ONCE = 16;
 
 /** LISHs whose detail is on its way and will be newer than any event before it. */
 let awaitedDetails = new Set<string>();
-/** Progress of the files of a running move, by LISH and path, for a row that waits for its files. */
-const movedFiles = new Map<string, Map<string, number>>();
+/** The last event of each running move, for a row that waits for the list or for its files. */
+const moves = new Map<string, MoveProgress>();
 
 /** Load the details into the rows of the list. One that fails is asked for once more. */
 async function loadDetails(lishIDs: string[]): Promise<void> {
 	const loadedFor = connection;
 	const awaited = (awaitedDetails = new Set(lishIDs));
-	movedFiles.clear();
 	let missing = lishIDs;
 	for (let attempt = 0; attempt < 2 && missing.length > 0 && loadedFor === connection; attempt++) {
 		const failed: string[] = [];
@@ -259,7 +282,6 @@ async function loadDetails(lishIDs: string[]): Promise<void> {
 					if (loadedFor !== connection) return;
 					awaited.delete(id);
 					downloads.update(list => (detail ? list.map(d => (d.id === id ? withDetail(d, detail) : d)) : list.filter(d => d.id !== id)));
-					movedFiles.delete(id);
 				} catch {
 					failed.push(id);
 				}
@@ -269,9 +291,7 @@ async function loadDetails(lishIDs: string[]): Promise<void> {
 		missing = failed;
 	}
 	awaited.clear();
-	if (loadedFor !== connection) return;
-	movedFiles.clear();
-	if (missing.length > 0) console.error('Failed to load LISH details:', missing);
+	if (loadedFor === connection && missing.length > 0) console.error('Failed to load LISH details:', missing);
 }
 
 /**
@@ -424,6 +444,7 @@ export async function initDownloads(): Promise<void> {
 
 		// lishs:move:status — moving status change (broadcast from backend to all clients)
 		api.on('lishs:move:status', (data: { lishID: string; moving: boolean }) => {
+			moves.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
@@ -435,23 +456,10 @@ export async function initDownloads(): Promise<void> {
 		// lishs:move:progress — update move progress percentage (byte-weighted) + per-file progress
 		api.on(
 			'lishs:move:progress',
-			eachProgress((data: { lishID: string; type: string; totalBytes: number; completedBytes: number; path?: string; fileBytes?: number; fileSize?: number; files?: { path: string }[] }) => {
+			eachProgress((data: MoveProgress & { lishID: string }) => {
 				if (data.type !== 'file-list' && data.type !== 'file' && data.type !== 'chunk') return;
-				const fileProgress = data.type === 'file' ? 100 : data.fileSize && data.fileSize > 0 ? Math.round(((data.fileBytes ?? 0) / data.fileSize) * 10000) / 100 : 0;
-				if (awaitedDetails.has(data.lishID)) {
-					if (data.type === 'file-list' || !movedFiles.has(data.lishID)) movedFiles.set(data.lishID, new Map(data.files?.map(f => [f.path, 0])));
-					if (data.path) movedFiles.get(data.lishID)!.set(data.path, fileProgress);
-				}
-				const progress = data.totalBytes > 0 ? Math.round((data.completedBytes / data.totalBytes) * 10000) / 100 : 0;
-				downloads.update(list =>
-					list.map(d => {
-						if (d.id !== data.lishID) return d;
-						let files = d.files;
-						if (data.type === 'file-list') files = d.files.map(f => ({ ...f, progress: 0 }));
-						else if (data.path) files = d.files.map(f => (f.name === data.path ? { ...f, progress: fileProgress } : f));
-						return { ...d, progress, files };
-					})
-				);
+				moves.set(data.lishID, data);
+				downloads.update(list => list.map(d => (d.id === data.lishID ? withMove(d, data) : d)));
 			})
 		);
 
@@ -862,11 +870,17 @@ export async function initDownloads(): Promise<void> {
 		// Stored before anything else is awaited, so every event after the list finds the row it changes.
 		downloads.set(
 			summaries.map(summary => {
-				const entry = summaryToDownload(summary, known.get(summary.id));
+				const before = known.get(summary.id);
+				let entry = summaryToDownload(summary, before);
 				entry.uploadEnabled = ulSet.has(summary.id);
 				entry.downloadEnabled = dlSet.has(summary.id);
-				if (moving.includes(summary.id)) entry.status = 'moving';
-				else if (summary.id === verifying) entry.status = 'verifying';
+				if (moving.includes(summary.id)) {
+					const move = moves.get(summary.id);
+					// Until the first event, a move that was already shown stays where it was.
+					if (!move && before?.status === 'moving') entry.progress = before.progress;
+					else entry = withMove(entry, move ?? NOTHING_MOVED);
+					entry.status = 'moving';
+				} else if (summary.id === verifying) entry.status = 'verifying';
 				else if (pendingVerification.includes(summary.id)) entry.status = 'pending-verification';
 				if (summary.errorCode) {
 					entry.status = 'error';
