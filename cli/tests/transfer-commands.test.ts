@@ -1480,6 +1480,21 @@ for (const whole of [false, true]) {
 	});
 }
 
+for (const offline of [false, true]) {
+	it(`says that a download was paused while the backend looked at its files${offline ? ', not that it waits for a network' : ''}`, async () => {
+		server.answer({
+			'lishs.list': { ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [] },
+			'transfer.enableDownload': { success: false, paused: true },
+			...(offline ? { 'lishnets.infoAll': [] } : {}),
+		});
+		const resumed = await server.run('download', 'resume', ARCHIVE.id);
+		expect(resumed.err).toContain('was paused before it went on');
+		expect(resumed.err).not.toContain('network');
+		expect(resumed.code).toBe(1);
+		expect(server.sent('transfer.enableDownload')).toHaveLength(1);
+	});
+}
+
 it('leaves a download paused that was paused while the resume waited for the end of a verification', async () => {
 	let listed = 0;
 	server.answer({

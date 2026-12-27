@@ -523,6 +523,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const ask = (how: { verify?: true; unlessPaused?: true }): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> => api.call(method, { lishID: lish.id, ...how });
 			let response = await ask(overwrite ? { verify: true } : {});
 			if (name === 'resume') {
+				if (response?.paused) throw new Error(`The download of ${lish.id} was paused before it went on`);
 				const offline = await withoutNetwork(api);
 				// Only the end of the verification tells whether anything has to be downloaded, which nothing does without a network.
 				let strands = offline !== undefined || response?.waitsForNetwork === true;
