@@ -318,6 +318,7 @@ for (const known of [true, false]) {
 	for (const [event, data] of [
 		['lishs:move', { directory: '/old/test' }],
 		['transfer.download:complete', { downloadDir: '/old/test', totalDownloadedBytes: 0 }],
+		['transfer.download:progress', { downloadedChunks: 0, totalChunks: 3, peers: 0, totalDownloadedBytes: 0, filePath: '__allocating__', fileDownloadedChunks: 40, allocatingFile: 'payload.bin', allocatingFileProgress: 40 }],
 	] as const) {
 		test(`${known ? 'a known' : 'an unknown'} row that is added again while the list loads forgets the earlier ${event}`, async () => {
 			if (known) await initDownloads();

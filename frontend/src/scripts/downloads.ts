@@ -334,6 +334,8 @@ export async function initDownloads(): Promise<void> {
 			// It may be a LISH that is added again, to another directory than the earlier events told.
 			if (detail.directory) directories.set(detail.id, detail.directory);
 			else directories.delete(detail.id);
+			// Adding stops the running download, and no event tells about that.
+			allocations.delete(detail.id);
 			downloads.update(list => {
 				const idx = list.findIndex(d => d.id === detail.id);
 				const entry = detailToDownload(detail);
