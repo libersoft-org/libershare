@@ -964,9 +964,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
-						networkSuspended.delete(p.lishID);
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
+						networkSuspended.delete(p.lishID);
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
 						if (lish.finalDirectory && finalizeDownloadAdmitted) {
 							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
