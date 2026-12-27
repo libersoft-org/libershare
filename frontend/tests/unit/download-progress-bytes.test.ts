@@ -87,3 +87,27 @@ for (const [error, on] of [
 		expect(item()).toMatchObject({ status: 'error', errorCode: error, downloadEnabled: on });
 	});
 }
+
+for (const [error, stays] of [
+	['LISH_VERIFY_STOPPED', true],
+	['LISH_VERIFY_FAILED', true],
+	['IO_NOT_FOUND', false],
+] as const) {
+	test(`${error} ${stays ? 'stays' : 'is gone'} when only sharing is turned on`, async () => {
+		await initDownloads();
+		const item = () => get(downloads).find(download => download.id === detail.id);
+		handlers.get('transfer.download:error')!({ lishID: detail.id, error, errorDetail: 'a.bin' });
+		handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
+		expect(item()).toMatchObject({ uploadEnabled: true, status: stays ? 'error' : 'idling', errorCode: stays ? error : undefined, errorMessage: stays ? 'a.bin' : undefined });
+	});
+}
+
+test('a check that did not end is still told after an error of sharing and its recovery', async () => {
+	await initDownloads();
+	const item = () => get(downloads).find(download => download.id === detail.id);
+	handlers.get('transfer.download:error')!({ lishID: detail.id, error: 'LISH_VERIFY_STOPPED' });
+	handlers.get('transfer.upload:error')!({ lishID: detail.id, error: 'IO_NOT_FOUND' });
+	expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED', uploadEnabled: false });
+	handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
+	expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED', uploadEnabled: true });
+});

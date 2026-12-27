@@ -146,6 +146,11 @@ function isStatusLocked(status: DownloadStatus): boolean {
 	return status === 'verifying' || status === 'pending-verification' || status === 'moving' || status === 'allocating' || status === 'error' || status === 'retrying';
 }
 
+/** Whether an error tells only that a check of the data did not come to its end; it stays until one does. */
+function isCheckError(code: string | undefined): boolean {
+	return code === ErrorCodes.LISH_VERIFY_FAILED || code === ErrorCodes.LISH_VERIFY_STOPPED;
+}
+
 // Helper: compute combined status from download/upload activity flags
 function computeStatus(isDown: boolean, isUp: boolean): DownloadStatus {
 	if (isDown && isUp) return 'downloading-uploading';
@@ -622,7 +627,7 @@ export async function initDownloads(): Promise<void> {
 			const lish = get(downloads).find(d => d.id === data.lishID);
 			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
 			// A check of the data that did not come to its end leaves the download as it was: on, it goes on after the next one.
-			const checkOnly = data.error === ErrorCodes.LISH_VERIFY_FAILED || data.error === ErrorCodes.LISH_VERIFY_STOPPED;
+			const checkOnly = isCheckError(data.error);
 			if (!checkOnly) disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
 			downloads.update(list =>
@@ -695,12 +700,12 @@ export async function initDownloads(): Promise<void> {
 			});
 		});
 
-		// transfer.upload:enabled — set flag and clear error state if present
+		// transfer.upload:enabled — set flag and clear error state if present, but for one that sharing does not settle
 		api.on('transfer.upload:enabled', (data: { lishID: string }) => {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, uploadEnabled: true, ...(d.status === 'error' ? { status: 'idling' as DownloadStatus, errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
+					return { ...d, uploadEnabled: true, ...(d.status === 'error' && !isCheckError(d.errorCode) ? { status: 'idling' as DownloadStatus, errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
 		});
@@ -713,7 +718,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, errorCode: data.error, errorMessage: data.errorDetail || data.error };
+					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, ...(isCheckError(d.errorCode) ? {} : { errorCode: data.error, errorMessage: data.errorDetail || data.error }) };
 				})
 			);
 			peerDetails.update(map => {
