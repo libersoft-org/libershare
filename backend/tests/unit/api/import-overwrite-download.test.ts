@@ -494,6 +494,78 @@ describe('overwrite import that downloads', () => {
 		}
 	}
 
+	it('knows the files of another item that is moved also when they were stored under a relative path and the backend runs elsewhere', async () => {
+		const { a, b, source, target } = await sharing('relative');
+		const place = dataServer.get(b.id as never)!.directory!;
+		db.run('UPDATE lishs SET directory = ? WHERE lish_id = ?', [join('a', 'relative'), b.id]);
+		expect(dataServer.get(b.id as never)?.directory).toBe(join('a', 'relative'));
+		const { reached, release } = holdMove();
+		const moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
+		await reached;
+		try {
+			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(refused(a.id));
+			expect(dataServer.getDatasetRoot(b.id as never)).toMatchObject({ component: 'relative' });
+			expect(readdirSync(temp)).toEqual([]);
+			expect(existsSync(place)).toBe(true);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
+	for (const [what, start, holds] of [
+		['a move of the item', ({ b }, target) => handlers.move({ lishID: b.id, newDirectory: target, moveData: true }), ({ b }, target) => dataServer.get(b.id as never)?.directory === join(target, b.name!)],
+		['a move of another with a file of it', ({ a }, target) => handlers.move({ lishID: a.id, newDirectory: target, moveData: true }), ({ a }, target) => dataServer.get(a.id as never)?.directory === join(target, a.name!)],
+		['the final move of the item', ({ b }) => handlers.finalizeDownloadAdmitted(b.id), () => true],
+		['a delete of another with a file of it', ({ a }) => handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true }), ({ a }) => dataServer.get(a.id as never) === null],
+	] as [string, (items: { a: ILISH; b: ILISH }, target: string) => Promise<unknown>, (items: { a: ILISH; b: ILISH }, target: string) => boolean][]) {
+		// Windows does not delete a file that the download of the item just stored has open.
+		it.skipIf(process.platform === 'win32' && what.startsWith('a delete'))(`stores a whole batch before ${what} that begins meanwhile`, async () => {
+			const items = await sharing(`late-${what.replaceAll(' ', '-')}`);
+			const added = manifest(`new-${what.replaceAll(' ', '-')}`);
+			let acting: Promise<unknown> | undefined;
+			const original = dataServer.addDataset.bind(dataServer);
+			const store = spyOn(dataServer, 'addDataset').mockImplementationOnce((...args) => {
+				store.mockRestore();
+				const stored = original(...args);
+				acting = start(items, items.target);
+				return stored;
+			});
+			try {
+				const json = JSON.stringify([added, items.b]);
+				expect(await outcomeOf(handlers.importFromJSON({ json, downloadPath: items.source, overwrite: true, ...download }))).toBe('imported');
+				expect(dataServer.get(added.id as never)).not.toBeNull();
+				expect(acting).toBeDefined();
+			} finally {
+				store.mockRestore();
+				await acting?.catch(() => {});
+			}
+			await acting;
+			expect(holds(items, items.target)).toBe(true);
+			expect(existsSync(join(temp, items.b.name!))).toBe(false);
+		});
+	}
+
+	it('moves finished data to their place after a batch that failed before it came to them', async () => {
+		const lish = manifest('late-failed');
+		await mkdir(join(temp, lish.id));
+		await writeFile(join(temp, lish.id, 'a.bin'), PAYLOAD);
+		dataServer.add({ ...lish, directory: join(temp, lish.id), finalDirectory: join(base, lish.id), chunks: lish.files![0]!.checksums });
+		let moving: Promise<unknown> | undefined;
+		const store = spyOn(dataServer, 'addDataset').mockImplementationOnce(() => {
+			store.mockRestore();
+			moving = handlers.finalizeDownloadAdmitted(lish.id);
+			throw new Error('disk full');
+		});
+		try {
+			await expect(handlers.importFromJSON({ json: JSON.stringify([manifest('late-failing'), lish]), downloadPath: base, overwrite: true, ...download })).rejects.toThrow('disk full');
+		} finally {
+			store.mockRestore();
+		}
+		expect(await moving).toEqual({ success: true });
+		expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
+	});
+
 	it('downloads into the temporary directory when the destination is another one', async () => {
 		await handlers.importManifest(manifest('elsewhere'), base, share);
 		const other = join(base, 'other');

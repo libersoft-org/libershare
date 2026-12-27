@@ -44,6 +44,13 @@ interface TakenFiles {
 	readonly files: () => Promise<Set<string>>;
 }
 
+/** Several manifests of one request while they are being stored. */
+interface Batch {
+	/** IDs stored so far. */
+	readonly stored: Set<string>;
+	readonly ended: { readonly promise: Promise<void>; readonly resolve: () => void };
+}
+
 /** How a manifest already in hand is imported. */
 export interface ImportManifestOptions {
 	overwrite?: boolean | undefined;
@@ -389,7 +396,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function del(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
-		return runMutation(() => deleteAdmitted(p));
+		return runMutation(async () => {
+			await untilBatchesStored();
+			return deleteAdmitted(p);
+		});
 	}
 
 	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
@@ -591,18 +601,24 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return new Set(files.map(({ path }) => join(directory, path).normalize('NFC').toLowerCase()));
 	}
 
-	/** Where the data of an item really are, or its path as stored when there is nothing. */
+	/** Where the data of an item really are, or its path when there is nothing. */
 	async function placeOf(directory: string): Promise<string> {
 		return realpath(directory).catch(() => directory);
+	}
+
+	/** The path of the data of an item. Its `directory` may be relative to where the backend ran when the item was added. */
+	function pathOf({ id, directory }: IStoredLISH): string {
+		const root = dataServer.getDatasetRoot(id);
+		return root ? datasetRootPath(root) : directory!;
 	}
 
 	/** Refuse to replace an item while it is moved, or another one of `taken` or being moved now that has some of its files. */
 	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<TakenFiles>): Promise<void> {
 		refuseDuringMove(existing);
 		const starting = [...movingLISHs.keys()].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
-		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(lish!.directory!)) }))].filter(({ id }) => id !== existing.id);
+		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
-		const own = [...(await filesOf(existing, placeOf(existing.directory!)))];
+		const own = [...(await filesOf(existing, placeOf(pathOf(existing))))];
 		for (const other of others) {
 			const { id } = other;
 			const files = await other.files();
@@ -668,6 +684,20 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return JSON.stringify([chunkSize, checksumAlgo, listed, directoriesOf(lish).sort()]);
 	}
 
+	/** Batches being stored that a move or a delete which begins meanwhile would cut in half. */
+	const batches = new Set<Batch>();
+
+	/** Wait until no batch is being stored. Returns the IDs stored by those that were. */
+	async function untilBatchesStored(): Promise<Set<string>> {
+		const stored = new Set<string>();
+		while (batches.size > 0) {
+			const [batch] = batches;
+			await batch!.ended.promise;
+			for (const id of batch!.stored) stored.add(id);
+		}
+		return stored;
+	}
+
 	/** Import every manifest of one request, in order. */
 	async function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
 		const opts = importOptions(p);
@@ -676,7 +706,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const { downloadPath } = p;
 		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
 			let lastResponse!: ImportLISHResponse;
-			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
+			const batch: Batch = { stored: new Set(), ended: Promise.withResolvers<void>() };
+			// Only what goes on in the data of a stored item is refused because of a move.
+			if (each.batch && each.overwrite && each.enableDownloading) batches.add(batch);
+			try {
+				for (const lish of lishs) {
+					lastResponse = await importCommon(lish, downloadPath, each);
+					batch.stored.add(lish.id);
+				}
+			} finally {
+				batches.delete(batch);
+				batch.ended.resolve();
+			}
 			return lastResponse;
 		};
 		if (lishs.length <= 1) return importAll(opts);
@@ -1066,6 +1107,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const lish = dataServer.get(p.lishID);
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, p.lishID);
 		if (movingLISHs.has(p.lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, 'A dataset move is already running');
+		if (batches.size > 0) {
+			await untilBatchesStored();
+			return moveAdmitted(p);
+		}
 		const base = resolve(Utils.expandHome(p.newDirectory));
 		const root: DatasetRoot = p.createSubdirectory === false ? { kind: 'explicit', path: base } : { kind: 'derived', base, component: datasetRootName(lish) };
 		const newDir = datasetRootPath(root);
@@ -1142,6 +1187,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
+		// An item stored again meanwhile brings a download of its own, which ends with this move.
+		if (batches.size > 0) return (await untilBatchesStored()).has(lishID) ? { success: false } : finalizeDownloadAdmitted(lishID);
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
 		movingLISHs.add(lishID);
