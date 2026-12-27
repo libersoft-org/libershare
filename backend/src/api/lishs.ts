@@ -46,8 +46,10 @@ interface TakenFiles {
 
 /** Several manifests of one request while they are being stored. */
 interface Batch {
-	/** IDs stored so far. */
+	readonly lishs: readonly ILISH[];
+	/** IDs stored so far, and the one that is being stored. */
 	readonly stored: Set<string>;
+	storing?: string;
 	readonly ended: { readonly promise: Promise<void>; readonly resolve: () => void };
 }
 
@@ -61,7 +63,7 @@ export interface ImportManifestOptions {
 	/** The user already agreed to add the manifest even when it is not verified. */
 	acceptUnverified?: boolean | undefined;
 	/** Every manifest of the request, when it has more than one. */
-	batch?: readonly ILISH[];
+	batch?: Batch;
 }
 interface ImportParams extends ImportManifestOptions {
 	downloadPath: string;
@@ -478,7 +480,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-		if (overwrite && opts.enableDownloading && opts.batch?.[0] === lish) await refuseMovedData(opts.batch);
+		if (overwrite && opts.enableDownloading && opts.batch) await storeNext(opts.batch, lish.id);
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -698,30 +700,41 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return stored;
 	}
 
+	/** Go on to the next item of a batch. From its first one on, a move or a delete that begins waits for the last. */
+	async function storeNext(batch: Batch, lishID: string): Promise<void> {
+		if (batch.storing !== undefined) batch.stored.add(batch.storing);
+		batch.storing = lishID;
+		if (batches.has(batch)) return;
+		batches.add(batch);
+		await refuseMovedData(batch.lishs);
+	}
+
+	/** Import every manifest of one request, and let go what waited for the last one. */
+	async function importRequest(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
+		const batch: Batch = { lishs, stored: new Set(), ended: Promise.withResolvers<void>() };
+		try {
+			const response = await importEach(lishs, p, batch);
+			if (batch.storing !== undefined) batch.stored.add(batch.storing);
+			return response;
+		} finally {
+			batches.delete(batch);
+			batch.ended.resolve();
+		}
+	}
+
 	/** Import every manifest of one request, in order. */
-	async function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
+	async function importEach(lishs: ILISH[], p: ImportParams, batch: Batch): Promise<ImportLISHResponse> {
 		const opts = importOptions(p);
 		// Taken out of the request here: what waits for the answer must not keep `p`, which for an
 		// import from JSON carries the whole text next to the manifests parsed from it.
 		const { downloadPath } = p;
 		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
 			let lastResponse!: ImportLISHResponse;
-			const batch: Batch = { stored: new Set(), ended: Promise.withResolvers<void>() };
-			// Only what goes on in the data of a stored item is refused because of a move.
-			if (each.batch && each.overwrite && each.enableDownloading) batches.add(batch);
-			try {
-				for (const lish of lishs) {
-					lastResponse = await importCommon(lish, downloadPath, each);
-					batch.stored.add(lish.id);
-				}
-			} finally {
-				batches.delete(batch);
-				batch.ended.resolve();
-			}
+			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
 			return lastResponse;
 		};
 		if (lishs.length <= 1) return importAll(opts);
-		opts.batch = lishs;
+		opts.batch = batch;
 		// With several in a request nothing is added before the user answers, and one question stands
 		// for all of them. The manifests wait here as they were read: the file or the address could
 		// hold something else by the time the answer comes.
@@ -737,7 +750,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importFromFileAdmitted(p: ImportFromFileParams): Promise<ImportLISHResponse> {
 		assert(p, ['filePath', 'downloadPath']);
 		const lishs = await importLISHFromFile(Utils.expandHome(p.filePath));
-		return importEach(lishs, p);
+		return importRequest(lishs, p);
 	}
 
 	async function importFromJSON(p: ImportFromJSONParams): Promise<ImportLISHResponse> {
@@ -747,7 +760,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importFromJSONAdmitted(p: ImportFromJSONParams): Promise<ImportLISHResponse> {
 		assert(p, ['json', 'downloadPath']);
 		const lishs = parseLISHFromJSON(p.json);
-		return importEach(lishs, p);
+		return importRequest(lishs, p);
 	}
 
 	async function importFromURL(p: ImportFromURLParams): Promise<ImportLISHResponse> {
@@ -758,7 +771,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		assert(p, ['url', 'downloadPath']);
 		const content = await Utils.fetchURL(p.url);
 		const lishs = parseLISHFromJSON(content);
-		return importEach(lishs, p);
+		return importRequest(lishs, p);
 	}
 
 	/**
