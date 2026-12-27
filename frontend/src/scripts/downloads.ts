@@ -226,6 +226,8 @@ const SUBSCRIBE_TIMEOUT_MS = 5000;
 const DETAIL_TIMEOUT_MS = 60_000;
 /** How long the page waits for the details. Those that come later are added to the rows it already shows. */
 const DETAILS_WAIT_MS = 10_000;
+/** How many details are requested at a time. The desktop app queues 32 requests, and other pages need some of them. */
+const DETAILS_AT_ONCE = 16;
 
 /** LISHs whose detail is on its way and will be newer than any event before it. */
 let awaitedDetails = new Set<string>();
@@ -237,8 +239,10 @@ async function loadDetails(lishIDs: string[]): Promise<void> {
 	let missing = lishIDs;
 	for (let attempt = 0; attempt < 2 && missing.length > 0 && loadedFor === connection; attempt++) {
 		const failed: string[] = [];
-		await Promise.all(
-			missing.map(async id => {
+		const queue = missing.values();
+		const worker = async (): Promise<void> => {
+			for (const id of queue) {
+				if (loadedFor !== connection) return;
 				try {
 					const detail = await api.call<ILISHDetail | null>('lishs.get', { lishID: id }, DETAIL_TIMEOUT_MS);
 					if (loadedFor !== connection) return;
@@ -247,12 +251,18 @@ async function loadDetails(lishIDs: string[]): Promise<void> {
 				} catch {
 					failed.push(id);
 				}
-			})
-		);
+			}
+		};
+		await Promise.all(Array.from({ length: DETAILS_AT_ONCE }, worker));
 		missing = failed;
 	}
 	awaited.clear();
-	if (missing.length > 0 && loadedFor === connection) console.error('Failed to load LISH details:', missing);
+	if (loadedFor !== connection) return;
+	if (missing.length === 0) return;
+	console.error('Failed to load LISH details:', missing);
+	// The directory in these rows is from before the connection, and the data may have moved since.
+	const unknown = new Set(missing);
+	downloads.update(list => list.map(d => (unknown.has(d.id) ? { ...d, directory: undefined } : d)));
 }
 
 /**

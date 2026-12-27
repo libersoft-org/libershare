@@ -233,10 +233,11 @@ test('a detail that got no answer is asked for once more, and one that fails lea
 			},
 		},
 		async () => {
-			downloads.set([]);
 			await initDownloads();
 			expect(asked.sort()).toEqual([detail.id, detail.id, foldersOnly.id, placeholder.id, placeholder.id].sort());
 			expect(row(detail.id).files).toHaveLength(1);
+			// What the failed one had before the connection may no longer be true.
+			expect(row(placeholder.id).directory).toBeUndefined();
 			expect(get(downloads).map(download => download.id)).toEqual(details.map(d => d.id));
 		}
 	);
@@ -265,4 +266,32 @@ test('a row keeps its files while the list loads again', async () => {
 			expect(row(placeholder.id)).toBeUndefined();
 		}
 	);
+});
+
+test('the details of a long list are not requested all at once', async () => {
+	const list = fakeApi.lishs.list;
+	const items = Array.from({ length: 2500 }, (_, i) => ({ ...summaries[0]!, id: `long-${i}` }));
+	let running = 0;
+	let most = 0;
+	fakeApi.lishs.list = async () => ({ ...(await list()), items });
+	try {
+		await withServer(
+			{
+				get: async id => {
+					most = Math.max(most, ++running);
+					await Promise.resolve();
+					running--;
+					return { ...detail, id };
+				},
+			},
+			async () => {
+				await initDownloads();
+				// The desktop app queues 32 requests of the window, and other pages need some of them.
+				expect(most).toBeLessThanOrEqual(16);
+				expect(get(downloads).filter(download => download.files.length === 1)).toHaveLength(items.length);
+			}
+		);
+	} finally {
+		fakeApi.lishs.list = list;
+	}
 });
