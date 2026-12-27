@@ -477,9 +477,23 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
+		const { batch } = opts;
+		if (!batch || !opts.overwrite || !opts.enableDownloading) return importOne(lish, downloadPath, opts);
+		// Ended here and not by the request: after a question the rest is stored by the answer.
+		try {
+			// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
+			await storeNext(batch, lish.id);
+			const response = await importOne(lish, downloadPath, opts);
+			if (lish === batch[batch.length - 1]) endBatch(batch, true);
+			return response;
+		} catch (error) {
+			endBatch(batch, false);
+			throw error;
+		}
+	}
+
+	async function importOne(lish: ILISH, downloadPath: string, opts: ImportManifestOptions): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
-		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-		if (overwrite && opts.enableDownloading && opts.batch) await storeNext(opts.batch, lish.id);
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -712,20 +726,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await refuseMovedData(lishs);
 	}
 
-	/** Let go what waits for a batch once its import is over. */
-	function endingBatch(lishs: readonly ILISH[], run: Promise<ImportLISHResponse>): Promise<ImportLISHResponse> {
-		const end = (whole: boolean): void => {
-			const batch = batches.get(lishs);
-			if (!batch) return;
-			if (whole) batch.stored.add(batch.storing);
-			batches.delete(lishs);
-			batch.ended.resolve();
-		};
-		run.then(
-			() => end(true),
-			() => end(false)
-		);
-		return run;
+	/** Let go what waits for a batch: its last item is stored, or one failed and none follows. */
+	function endBatch(lishs: readonly ILISH[], whole: boolean): void {
+		const batch = batches.get(lishs);
+		if (!batch) return;
+		if (whole) batch.stored.add(batch.storing);
+		batches.delete(lishs);
+		batch.ended.resolve();
 	}
 
 	/** Import every manifest of one request, in order. */
@@ -756,7 +763,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importFromFileAdmitted(p: ImportFromFileParams): Promise<ImportLISHResponse> {
 		assert(p, ['filePath', 'downloadPath']);
 		const lishs = await importLISHFromFile(Utils.expandHome(p.filePath));
-		return endingBatch(lishs, importEach(lishs, p));
+		return importEach(lishs, p);
 	}
 
 	async function importFromJSON(p: ImportFromJSONParams): Promise<ImportLISHResponse> {
@@ -766,7 +773,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importFromJSONAdmitted(p: ImportFromJSONParams): Promise<ImportLISHResponse> {
 		assert(p, ['json', 'downloadPath']);
 		const lishs = parseLISHFromJSON(p.json);
-		return endingBatch(lishs, importEach(lishs, p));
+		return importEach(lishs, p);
 	}
 
 	async function importFromURL(p: ImportFromURLParams): Promise<ImportLISHResponse> {
@@ -777,7 +784,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		assert(p, ['url', 'downloadPath']);
 		const content = await Utils.fetchURL(p.url);
 		const lishs = parseLISHFromJSON(content);
-		return endingBatch(lishs, importEach(lishs, p));
+		return importEach(lishs, p);
 	}
 
 	/**
@@ -1206,8 +1213,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
-		// An item stored again meanwhile brings a download of its own, which ends with this move.
-		if (batches.size > 0) return (await untilBatchesStored()).has(lishID) ? { success: false } : finalizeDownloadAdmitted(lishID);
+		if (batches.size > 0) {
+			const stored = await untilBatchesStored();
+			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
+			const now = dataServer.get(lishID);
+			if (now && stored.has(lishID) && (dataServer.isVerifyPending(lishID) || !dataServer.isCompleteLISH(now))) return { success: false };
+			return finalizeDownloadAdmitted(lishID);
+		}
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
 		movingLISHs.add(lishID);

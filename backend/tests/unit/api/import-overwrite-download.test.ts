@@ -566,6 +566,46 @@ describe('overwrite import that downloads', () => {
 		expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
 	});
 
+	it('lets a delete and a move go on after a batch that the user was asked about', async () => {
+		const asked = [manifest('asked-a'), manifest('asked-b')];
+		const other = manifest('asked-other');
+		await handlers.importManifest(other, base, share);
+		await until(() => !isBusy(other.id));
+		const { acceptUnverified: _asked, ...ask } = download;
+		const question = await handlers.importFromJSON({ json: JSON.stringify(asked), downloadPath: base, overwrite: true, ...ask }).catch(error => error);
+		const { token } = JSON.parse(question.detail);
+		await handlers.answerUnverified({ token, accept: true });
+		for (const { id } of asked) expect(dataServer.get(id as never)).not.toBeNull();
+		const target = join(base, 'elsewhere');
+		await mkdir(target);
+		const late = Bun.sleep(3000).then(() => 'still waiting');
+		expect(await Promise.race([handlers.move({ lishID: other.id, newDirectory: target, moveData: false }), late])).toEqual({ success: true });
+		expect(await Promise.race([handlers.delete({ lishID: other.id, deleteLISH: true, deleteData: false }), late])).toBe(true);
+	});
+
+	it('moves the first item of a batch to its place when its data are whole before the next one is stored', async () => {
+		const [first, second] = [manifest('whole-first'), manifest('whole-second')];
+		await mkdir(join(temp, first.id));
+		await writeFile(join(temp, first.id, 'a.bin'), PAYLOAD);
+		waiting(first);
+		const prepare = SafeDataset.prototype.prepare;
+		const slow = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+			if ((args[0] as { id?: string }).id === second.id) {
+				await until(() => dataServer.isComplete(first.id as never) && !dataServer.isVerifyPending(first.id as never));
+				// The end of the verification starts the final move, which finds the batch still being stored.
+				await Bun.sleep(100);
+			}
+			return prepare.apply(this, args);
+		});
+		try {
+			await handlers.importFromJSON({ json: JSON.stringify([first, second]), downloadPath: base, overwrite: true, ...download });
+		} finally {
+			slow.mockRestore();
+		}
+		await until(() => dataServer.get(first.id as never)?.finalDirectory === undefined);
+		expect(await readFile(join(base, first.id, 'a.bin'))).toEqual(PAYLOAD);
+	});
+
 	it('downloads into the temporary directory when the destination is another one', async () => {
 		await handlers.importManifest(manifest('elsewhere'), base, share);
 		const other = join(base, 'other');
