@@ -718,7 +718,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, ...(isCheckError(d.errorCode) ? {} : { errorCode: data.error, errorMessage: data.errorDetail || data.error }) };
+					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, ...(d.status === 'error' && isCheckError(d.errorCode) ? {} : { errorCode: data.error, errorMessage: data.errorDetail || data.error }) };
 				})
 			);
 			peerDetails.update(map => {

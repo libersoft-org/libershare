@@ -493,7 +493,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Set enabled flags BEFORE verification — verify sets busy which blocks triggerEnableDownload.
 		// After verify completes, restartDownloadIfEnabled picks up the enabled flag automatically.
 		if (opts.enableSharing) enableUpload(lish.id);
-		if (opts.enableDownloading) markDownloadEnabled(lish.id);
+		if (opts.enableDownloading) {
+			markDownloadEnabled(lish.id);
+			broadcast('transfer.download:enabled', { lishID: lish.id });
+		}
 		enqueueVerification(lish.id);
 	}
 
@@ -848,10 +851,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		enqueueVerification(lishID);
 	}
 
+	/** Verify a LISH before its download goes on. What is stored about its chunks is not to be relied on until that ends, also when it is stopped before it began. */
 	function startVerification(lishID: string): void {
 		const leave = mutationAdmission.tryEnter();
 		if (!leave) return;
 		try {
+			unsettled.add(lishID);
 			restartVerification(lishID);
 		} finally {
 			leave();
@@ -861,7 +866,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function resumePendingVerifications(): void {
 		for (const lishID of dataServer.getVerifyPendingLishs()) {
 			console.log(`[Verify] ${lishID.slice(0, 8)}: resuming verification interrupted before restart`);
-			unsettled.add(lishID);
 			startVerification(lishID);
 		}
 	}
@@ -895,7 +899,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/**
 	 * Let go of a verification the user stops, so that the next start does not resume it. One that only
-	 * waited leaves the LISH as it was. One that began leaves an error: nobody knows whether the data are right.
+	 * waited leaves the LISH as it was, unless a download waited for it. That one, and one that began, leaves
+	 * an error: nobody knows whether the data are right.
 	 */
 	function forgetVerification(lishID: string): void {
 		// One that failed is over, and stays owed.
