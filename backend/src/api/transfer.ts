@@ -954,8 +954,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						// Only a folder is gone: fall through, the download creates it again and the files keep their state.
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but a folder is missing on disk, creating it again`);
 					} else {
-						// Asked of the disk about an item that may have been stored again since, with nothing of it there.
-						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt) return { success: false };
+						// The disk was asked about an item that may have been added again since, to a place with nothing there yet.
+						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
