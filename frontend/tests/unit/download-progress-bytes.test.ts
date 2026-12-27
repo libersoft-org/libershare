@@ -102,6 +102,16 @@ for (const [error, stays] of [
 	});
 }
 
+test('an error of sharing is told once a later check came to its end', async () => {
+	await initDownloads();
+	const item = () => get(downloads).find(download => download.id === detail.id);
+	handlers.get('transfer.download:error')!({ lishID: detail.id, error: 'LISH_VERIFY_STOPPED' });
+	handlers.get('lishs:verify')!({ lishID: detail.id, filePath: '', verifiedChunks: 0, queued: true });
+	handlers.get('transfer.download:enabled')!({ lishID: detail.id });
+	handlers.get('transfer.upload:error')!({ lishID: detail.id, error: 'IO_NOT_FOUND' });
+	expect(item()).toMatchObject({ status: 'error', errorCode: 'IO_NOT_FOUND', downloadEnabled: true });
+});
+
 test('a check that did not end is still told after an error of sharing and its recovery', async () => {
 	await initDownloads();
 	const item = () => get(downloads).find(download => download.id === detail.id);
