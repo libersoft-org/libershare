@@ -455,6 +455,67 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	for (const moved of ['itself', 'another with a file of it'] as const) {
+		for (const ends of [false, true]) {
+			it(`is refused when ${moved} ${ends ? 'was' : 'is being'} moved right before the item is stored`, async () => {
+				const { a, b, source, target } = await sharing(`late-${moved === 'itself'}-${ends}`);
+				const lish = moved === 'itself' ? b : a;
+				const place = dataServer.get(b.id as never)!.directory!;
+				joined = false;
+				await transfer.enableDownload({ lishID: b.id });
+				const { reached, release } = holdMove();
+				let moving: Promise<unknown> | undefined;
+				const prepare = SafeDataset.prototype.prepare;
+				const last = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+					await prepare.apply(this, args);
+					// Only the item about to be stored has a directory of its own by then.
+					if (moving || (args[0] as { id?: string }).id !== b.id || !('directory' in args[0])) return;
+					moving = handlers.move({ lishID: lish.id, newDirectory: target, moveData: true });
+					if (ends) release();
+					// Where a move waits for the imports that have begun, it does not get that far.
+					await Promise.race([ends ? moving : reached, Bun.sleep(500)]);
+				});
+				try {
+					expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(refused(lish.id));
+				} finally {
+					last.mockRestore();
+					release();
+					await moving?.catch(() => {});
+					joined = true;
+				}
+				expect(await moving).toEqual({ success: true });
+				const directory = dataServer.get(lish.id as never)!.directory!;
+				expect(directory).not.toBe(place);
+				expect(await readFile(join(directory, 'common.bin'))).toEqual(PAYLOAD);
+				if (moved !== 'itself') expect(dataServer.get(b.id as never)!.directory).toBe(place);
+				await until(() => !isBusy(a.id) && !isBusy(b.id));
+			});
+		}
+	}
+
+	it('goes on with the stored download when the item could not be stored again', async () => {
+		const lish = manifest('kept-on');
+		await mkdir(join(temp, lish.id));
+		await writeFile(join(temp, lish.id, 'a.bin'), Buffer.alloc(1024));
+		waiting(lish);
+		expect(await transfer.enableDownload({ lishID: lish.id })).toEqual({ success: true });
+		const running = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === lish.id && type === 'downloading');
+		await until(running);
+		const prepare = SafeDataset.prototype.prepare;
+		const full = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+			await prepare.apply(this, args);
+			if (!('directory' in args[0]) || (args[0] as { id?: string }).id !== lish.id) return;
+			full.mockRestore();
+			throw Object.assign(new Error('disk trouble'), { code: 'EIO', detail: 'disk trouble' });
+		});
+		try {
+			expect(await outcomeOf(handlers.importManifest(lish, base, { ...download, overwrite: true }))).toBe('EIO: disk trouble');
+		} finally {
+			full.mockRestore();
+		}
+		await until(() => !isBusy(lish.id) && running());
+	});
+
 	it('is not refused while an item with none of its files is moved out of the same directory', async () => {
 		const { a, b, source, target } = await sharing('apart');
 		const place = dataServer.get(b.id as never)!.directory!;
