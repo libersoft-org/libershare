@@ -956,6 +956,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					} else {
 						// The disk was asked about an item that may have been added again since, to a place with nothing there yet.
 						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
+						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
+						if (lastManualIntent.get(p.lishID) === false) return { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
