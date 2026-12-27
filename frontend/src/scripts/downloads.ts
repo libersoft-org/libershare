@@ -155,6 +155,8 @@ function withDetail(row: DownloadData, detail: ILISHDetail): DownloadData {
 	const merged = { ...row, ...detailToDownload(detail), status, downloadEnabled, uploadEnabled, downloadPeers, uploadPeers, downloadSpeed, rawDownloadSpeed, uploadSpeed, rawUploadSpeed };
 	// During these two it is the progress of the move or of the allocation.
 	if (status === 'moving' || status === 'allocating') merged.progress = row.progress;
+	const allocation = allocations.get(row.id);
+	if (status === 'allocating' && allocation) return withAllocation(merged, allocation);
 	if (status !== 'moving') return merged;
 	const move = moves.get(row.id);
 	if (move) return withMove(merged, move);
@@ -183,6 +185,24 @@ function withMove(row: DownloadData, move: MoveProgress): DownloadData {
 	const current = percent(move.fileBytes ?? 0, move.fileSize ?? 0);
 	const files = row.files.map(f => (f.type === 'file' ? { ...f, progress: f.id < move.completedFiles ? 100 : f.name === move.path ? current : 0 } : f));
 	return { ...row, progress: percent(move.completedBytes, move.totalBytes), files };
+}
+
+/** What an event says about a running allocation: the percentage of all of it and of the current file. */
+interface AllocationProgress {
+	fileDownloadedChunks?: number;
+	allocatingFile?: string;
+	allocatingFileProgress?: number;
+}
+
+/**
+ * Show the progress of an allocation in a row; the files go in the order of the manifest, like in a move.
+ * It has a field of its own and never overwrites the real download `progress`, or files that receive no
+ * further progress events keep allocation placeholders (e.g. "0 B — 100%").
+ */
+function withAllocation(row: DownloadData, allocation: AllocationProgress): DownloadData {
+	const current = row.files.find(f => f.name === allocation.allocatingFile);
+	const files = current ? row.files.map(f => (f.type === 'file' ? { ...f, allocProgress: f.id < current.id ? 100 : f.id === current.id ? (allocation.allocatingFileProgress ?? 0) : 0 } : f)) : row.files;
+	return { ...row, status: 'allocating', progress: allocation.fileDownloadedChunks ?? 0, files };
 }
 
 // Stores
@@ -214,6 +234,7 @@ let connection = 0;
 export function forgetTransfers(): void {
 	connection++;
 	moves.clear();
+	allocations.clear();
 	directories.clear();
 	transfersLoaded.set(false);
 	downloads.update(list => list.map(d => ({ ...d, directory: undefined })));
@@ -266,6 +287,8 @@ const DETAILS_AT_ONCE = 16;
 let awaitedDetails = new Set<string>();
 /** The last event of each running move, for a row that waits for the list or for its files. */
 const moves = new Map<string, MoveProgress>();
+/** The same for each running allocation. */
+const allocations = new Map<string, AllocationProgress>();
 /** The directories the events of this connection told, for a row that waits for the list. */
 const directories = new Map<string, string>();
 
@@ -482,32 +505,11 @@ export async function initDownloads(): Promise<void> {
 					clearTimeout(prevTimer);
 					downloadStaleTimeouts.delete(data.lishID);
 				}
-				downloads.update(list =>
-					list.map(d => {
-						if (d.id !== data.lishID) return d;
-						if (d.status !== 'allocating' && d.status !== 'retrying' && isStatusLocked(d.status)) return d;
-						const allocProgress = data.fileDownloadedChunks ?? 0;
-						// Track per-file allocation progress in the separate allocProgress field —
-						// never overwrite the real download `progress`, or files that receive no
-						// further progress events keep allocation placeholders (e.g. "0 B — 100%").
-						let files = d.files;
-						if (data.allocatingFile) {
-							let pastCurrent = false;
-							files = d.files.map(f => {
-								if (f.type !== 'file') return f;
-								if (f.name === data.allocatingFile) {
-									pastCurrent = true;
-									return { ...f, allocProgress: data.allocatingFileProgress ?? 0 };
-								}
-								if (!pastCurrent) return { ...f, allocProgress: 100 }; // already allocated
-								return { ...f, allocProgress: 0 }; // not yet allocated
-							});
-						}
-						return { ...d, status: 'allocating' as DownloadStatus, progress: allocProgress, files };
-					})
-				);
+				allocations.set(data.lishID, data);
+				downloads.update(list => list.map(d => (d.id !== data.lishID || (d.status !== 'allocating' && d.status !== 'retrying' && isStatusLocked(d.status)) ? d : withAllocation(d, data))));
 				return;
 			}
+			allocations.delete(data.lishID);
 			// Verifying signal (file deletion recovery — backend verifies all checksums)
 			if (data.filePath === '__verifying__') {
 				disabledDownloads.delete(data.lishID);
@@ -601,6 +603,7 @@ export async function initDownloads(): Promise<void> {
 		api.on('transfer.download:disabled', (data: { lishID: string }) => {
 			disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
+			allocations.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
@@ -649,6 +652,7 @@ export async function initDownloads(): Promise<void> {
 			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
 			disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
+			allocations.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
@@ -887,6 +891,7 @@ export async function initDownloads(): Promise<void> {
 					entry.status = 'moving';
 				} else if (summary.id === verifying) entry.status = 'verifying';
 				else if (pendingVerification.includes(summary.id)) entry.status = 'pending-verification';
+				else if (allocations.has(summary.id)) entry = withAllocation(entry, allocations.get(summary.id)!);
 				if (summary.errorCode) {
 					entry.status = 'error';
 					entry.errorCode = summary.errorCode;

@@ -420,6 +420,53 @@ for (const when of ['before the list', 'before the detail', 'after the detail'] 
 	});
 }
 
+for (const [when, known] of [
+	['before the list', false],
+	['before the detail', false],
+	['before the detail', true],
+	['after the detail', false],
+] as const) {
+	test(`the files of ${known ? 'a known' : 'an unknown'} row keep the progress of their allocation, with an event ${when}`, async () => {
+		// Not in the order of their names: the allocation goes by the manifest.
+		const files = ['z.bin', 'm.bin', 'a.bin'].map(path => ({ path, size: 10, totalChunks: 1, verifiedChunks: 0 }));
+		const list = fakeApi.lishs.list;
+		const shown = (): any => Object.fromEntries(row(detail.id).files.map((f: any) => [f.name, f.allocProgress]));
+		const send = (data: object): void => handlers.get('transfer.download:progress')!({ lishID: detail.id, downloadedChunks: 0, totalChunks: 3, peers: 0, totalDownloadedBytes: 0, ...data });
+		const allocating = (): void => send({ filePath: '__allocating__', fileDownloadedChunks: 47, allocatingFile: 'm.bin', allocatingFileProgress: 40 });
+		const answer = { ...detail, files, directories: [{ path: 'dir' }] };
+		let gets = async (): Promise<any> => answer;
+		try {
+			await withServer({ get: async id => (id === detail.id ? gets() : findDetail(id)) }, async () => {
+				downloads.set([]);
+				if (known) {
+					await initDownloads();
+					forgetTransfers();
+				}
+				gets = async () => {
+					if (when === 'before the detail') allocating();
+					return answer;
+				};
+				fakeApi.lishs.list = async () => {
+					if (when === 'before the list') allocating();
+					return list();
+				};
+				await initDownloads();
+				if (when === 'after the detail') allocating();
+				expect(row(detail.id)).toMatchObject({ status: 'allocating', progress: 47 });
+				expect(shown()).toEqual({ 'z.bin': 100, 'm.bin': 40, 'a.bin': 0, dir: undefined });
+				// The end of the allocation shows what is downloaded, also after the detail comes again.
+				send({ peers: 1 });
+				expect(row(detail.id).status).toBe('downloading');
+				expect(shown()).toEqual({ 'z.bin': undefined, 'm.bin': undefined, 'a.bin': undefined, dir: undefined });
+			});
+		} finally {
+			fakeApi.lishs.list = list;
+			downloads.set([]);
+			send({ peers: 0 });
+		}
+	});
+}
+
 test('a verification that runs before the detail comes does not reset the progress of the row', async () => {
 	let reached = (): void => {};
 	let proceed = (): void => {};
