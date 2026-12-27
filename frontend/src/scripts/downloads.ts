@@ -1,5 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
-import { eachProgress, type ILISHDetail, type LISHChecks } from '@shared';
+import { ErrorCodes, eachProgress, type ILISHDetail, type LISHChecks } from '@shared';
 import { api } from './api.ts';
 import { formatSize } from './utils.ts';
 import { navigateBack } from './navigation.ts';
@@ -621,12 +621,14 @@ export async function initDownloads(): Promise<void> {
 		api.on('transfer.download:error', (data: { error: string; errorDetail?: string; lishID: string }) => {
 			const lish = get(downloads).find(d => d.id === data.lishID);
 			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
-			disabledDownloads.add(data.lishID);
+			// A check of the data that did not come to its end leaves the download as it was: on, it goes on after the next one.
+			const checkOnly = data.error === ErrorCodes.LISH_VERIFY_FAILED || data.error === ErrorCodes.LISH_VERIFY_STOPPED;
+			if (!checkOnly) disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: 'error' as DownloadStatus, downloadEnabled: false, downloadPeers: 0, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, errorCode: data.error, errorMessage: data.errorDetail || data.error };
+					return { ...d, status: 'error' as DownloadStatus, downloadEnabled: checkOnly && d.downloadEnabled, downloadPeers: 0, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, errorCode: data.error, errorMessage: data.errorDetail || data.error };
 				})
 			);
 			peerDetails.update(map => {

@@ -73,3 +73,17 @@ test('a LISH that lists only folders shows as complete, a placeholder without a 
 	handlers.get('transfer.download:progress')!({ lishID: foldersOnly.id, downloadedChunks: 0, totalChunks: 0, peers: 0, bytesPerSecond: 0, totalDownloadedBytes: 0 });
 	expect(progressOf(foldersOnly.id)).toBe(100);
 });
+
+for (const [error, on] of [
+	['LISH_VERIFY_STOPPED', true],
+	['LISH_VERIFY_FAILED', true],
+	['DISK_FULL', false],
+] as const) {
+	test(`a download that is on is shown ${on ? 'on' : 'off'} after ${error}`, async () => {
+		await initDownloads();
+		const item = () => get(downloads).find(download => download.id === detail.id);
+		expect(item()?.downloadEnabled).toBe(true);
+		handlers.get('transfer.download:error')!({ lishID: detail.id, error });
+		expect(item()).toMatchObject({ status: 'error', errorCode: error, downloadEnabled: on });
+	});
+}
