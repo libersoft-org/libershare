@@ -195,7 +195,7 @@ describe('download start — the lishnet window', () => {
 
 		const result = await handlers.enableDownload({ lishID: LISH_ID });
 
-		expect(result).toEqual({ success: false });
+		expect(result).toEqual({ success: false, paused: true });
 		expect(handlers.getActiveTransfers()).toEqual([]);
 		// The rejoin must find nothing to resume.
 		net.join(NET_A);
@@ -298,7 +298,7 @@ describe('download start — the lishnet window', () => {
 			handlers.disableDownload({ lishID: LISH_ID });
 			release();
 
-			expect(await enabling).toEqual({ success: false });
+			expect(await enabling).toEqual({ success: false, paused: true });
 			expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 			const writes = persisted.filter(e => e.lishID === LISH_ID);
 			expect(writes[writes.length - 1]).toEqual({ lishID: LISH_ID, enabled: false });
@@ -636,7 +636,7 @@ describe('download start — the lishnet window', () => {
 		const enabling = handlers.enableDownload({ lishID: LISH_ID });
 		expect(handlers.disableDownload({ lishID: LISH_ID })).toEqual({ success: true });
 
-		expect(await enabling).toEqual({ success: false });
+		expect(await enabling).toEqual({ success: false, paused: true });
 		expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 		const writes = persisted.filter(e => e.lishID === LISH_ID);
 		expect(writes[writes.length - 1]).toEqual({ lishID: LISH_ID, enabled: false });
@@ -652,7 +652,7 @@ describe('download start — the lishnet window', () => {
 		const resuming = (handlers.enableDownload as (p: { lishID: string }, client?: any, manual?: boolean) => Promise<{ success: boolean }>)({ lishID: LISH_ID }, undefined, false);
 		handlers.disableDownload({ lishID: LISH_ID });
 
-		expect(await resuming).toEqual({ success: false });
+		expect(await resuming).toEqual({ success: false, paused: true });
 		expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 		const writes = persisted.filter(e => e.lishID === LISH_ID);
 		expect(writes[writes.length - 1]).toEqual({ lishID: LISH_ID, enabled: false });
@@ -694,7 +694,7 @@ describe('download start — the lishnet window', () => {
 
 		await handlers.enableDownload({ lishID: LISH_ID });
 
-		expect(await second!).toEqual({ success: false });
+		expect(await second!).toEqual({ success: false, paused: true });
 		expect(handlers.getActiveTransfers()).toEqual([]);
 	});
 
