@@ -34,7 +34,7 @@ const details = [detail, foldersOnly, placeholder];
 
 const fakeApi = {
 	lishs: {
-		list: async () => ({ items: details.map(d => ({ id: d.id })), verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [detail.id] }),
+		list: async () => ({ items: details.map(d => ({ id: d.id })), verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [detail.id], waitingForNetwork: [foldersOnly.id] }),
 		get: async (id: string) => details.find(d => d.id === id) ?? null,
 		delete: async () => true,
 	},
@@ -120,4 +120,14 @@ test('a check that did not end is still told after an error of sharing and its r
 	expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED', uploadEnabled: false });
 	handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
 	expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED', uploadEnabled: true });
+});
+
+test('a download that waits for a network is shown on, a paused one is not', async () => {
+	await initDownloads();
+	const isOn = (id: string): boolean | undefined => get(downloads).find(download => download.id === id)?.downloadEnabled;
+	expect([detail, foldersOnly, placeholder].map(({ id }) => isOn(id))).toEqual([true, true, false]);
+	handlers.get('transfer.download:disabled')!({ lishID: detail.id, waitsForNetwork: true });
+	expect(isOn(detail.id)).toBe(true);
+	handlers.get('transfer.download:disabled')!({ lishID: detail.id });
+	expect(isOn(detail.id)).toBe(false);
 });

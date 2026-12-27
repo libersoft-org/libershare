@@ -496,6 +496,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (opts.enableDownloading) {
 			markDownloadEnabled(lish.id);
 			broadcast('transfer.download:enabled', { lishID: lish.id });
+			// The download waits for the verification, so one stopped before it began has to leave the reason why nothing goes on.
+			unsettled.add(lish.id);
 		}
 		enqueueVerification(lish.id);
 	}

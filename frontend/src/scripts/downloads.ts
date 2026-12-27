@@ -210,12 +210,13 @@ export async function initDownloads(): Promise<void> {
 	let ulEnabled: string[] = [];
 	let dlEnabled: string[] = [];
 	try {
-		const { items: summaries, verifying: v, pendingVerification: pv, moving: mv, uploadEnabled: ue, downloadEnabled: de } = await api.lishs.list(undefined, 'desc');
+		const { items: summaries, verifying: v, pendingVerification: pv, moving: mv, uploadEnabled: ue, downloadEnabled: de, waitingForNetwork: wn } = await api.lishs.list(undefined, 'desc');
 		verifying = v;
 		pendingVerification = pv;
 		moving = mv;
 		ulEnabled = ue ?? [];
-		dlEnabled = de ?? [];
+		// One that waits for a lishnet goes on by itself, so it is on: a pause of all has to turn it off too.
+		dlEnabled = [...(de ?? []), ...(wn ?? [])];
 		const ulSet = new Set(ulEnabled);
 		const dlSet = new Set(dlEnabled);
 		const summaryMap = new Map(summaries.map(s => [s.id, s]));
@@ -578,14 +579,14 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// transfer.download:disabled
-		api.on('transfer.download:disabled', (data: { lishID: string }) => {
+		api.on('transfer.download:disabled', (data: { lishID: string; waitsForNetwork?: boolean }) => {
 			disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
 					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
-					return { ...d, status, downloadEnabled: false, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
+					return { ...d, status, downloadEnabled: data.waitsForNetwork === true, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
 				})
 			);
 		});

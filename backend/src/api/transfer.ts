@@ -351,8 +351,8 @@ export function handleLeftDownloader(deps: LeftDownloaderDeps, networkID: string
 		});
 	}
 	// dl.disable() alone emits nothing over WS — tell the FE the download
-	// stopped.
-	deps.broadcast?.('transfer.download:disabled', { lishID });
+	// stopped, and whether it goes on by itself: a pause of all must not leave that one out.
+	deps.broadcast?.('transfer.download:disabled', { lishID, ...(wasEnabled ? { waitsForNetwork: true } : {}) });
 	return cleanup;
 }
 
@@ -688,6 +688,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (verified) return waitsForNetwork(p.lishID) ? { ...verified, waitsForNetwork: true } : verified;
 			}
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
+			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
+			if (manual && !started.success && networkSuspended.has(p.lishID)) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
 			return !started.success && waitsForNetwork(p.lishID) ? { ...started, waitsForNetwork: true } : started;
 		} finally {
 			leave();
@@ -956,6 +958,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					} else {
 						// The disk was asked about an item that may have been added again since, to a place with nothing there yet.
 						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
+						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
+						if (lastManualIntent.get(p.lishID) === false) return { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
