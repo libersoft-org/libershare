@@ -26,6 +26,8 @@ let handlers: ReturnType<typeof initLISHsHandlers>;
 let verify: (lishID: string) => Promise<unknown>;
 let joined: boolean;
 let events: string[];
+/** Whether each download the backend said does not run waits for a network. */
+let waiting: (true | undefined)[];
 /** Downloads the backend said are on. */
 let enabled: string[];
 let leaveNetwork: () => void;
@@ -56,6 +58,7 @@ beforeEach(async () => {
 	joined = true;
 	events = [];
 	enabled = [];
+	waiting = [];
 	leaveNetwork = (): void => {
 		joined = false;
 		networks.onNetworkLeft!('network-a');
@@ -73,6 +76,7 @@ beforeEach(async () => {
 		() => {},
 		(event, report) => {
 			if (event === 'transfer.download:enabled') enabled.push(report.lishID);
+			if (event === 'transfer.download:disabled') waiting.push(report.waitsForNetwork);
 		},
 		settings,
 		lishs.startVerification,
@@ -317,6 +321,53 @@ it('moves whole data that waited in the temporary directory to their place', asy
 	expect(await readFile(join(place, 'film.bin'))).toEqual(content);
 });
 
+for (const again of [false, true]) {
+	it(`${again ? 'moves' : 'does not move'} whole data that were paused${again ? ' and resumed' : ''} while the disk was asked about them`, async () => {
+		const id = 'whole-in-temp';
+		const [temp, final] = [join(dir, 'temp'), join(dir, 'final')];
+		await mkdir(temp);
+		const { checksums } = data.get(ID as never)!.files![0]!;
+		await writeFile(join(temp, '0.bin'), content.subarray(0, CHUNK));
+		data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory: temp, finalDirectory: final, files: [{ path: '0.bin', size: CHUNK, checksums: [checksums[0]!] }] });
+		data.markChunkDownloaded(id as never, checksums[0] as never);
+		enabled = [];
+		let second: Promise<unknown> | undefined;
+		const statFile = SafeDataset.prototype.statFile;
+		const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementationOnce(async function (this: SafeDataset, path) {
+			expect(transfer.disableDownload({ lishID: id })).toEqual({ success: true });
+			if (again) second = transfer.enableDownload({ lishID: id });
+			return statFile.call(this, path);
+		});
+		try {
+			expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: again });
+		} finally {
+			look.mockRestore();
+		}
+		await second;
+		if (!again) {
+			await Bun.sleep(100);
+			expect(enabled).toEqual([]);
+			expect(data.get(id as never)!.finalDirectory).toBe(final);
+			expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+		}
+		await until(() => data.get(id as never)!.finalDirectory === undefined);
+		expect(await readFile(join(final, '0.bin'))).toEqual(Buffer.from(content.subarray(0, CHUNK)));
+	});
+}
+
+it('says that a download waits when its network is left and when it is resumed without one', async () => {
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	waiting = [];
+	leaveNetwork();
+	expect(waiting).toEqual([true]);
+	transfer.disableDownload({ lishID: ID });
+	expect((await transfer.enableDownload({ lishID: ID })).success).toBe(false);
+	expect(waiting).toEqual([true, undefined, true]);
+	enabled = [];
+	joinNetwork();
+	await until(() => enabled.length > 0 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
 it('starts nothing for a resume that is not to undo a pause, once the download was paused', async () => {
 	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
 	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
@@ -490,6 +541,29 @@ describe('a verification that cannot read a file', () => {
 				expect(await transfer.enableDownload({ lishID: pair, unlessPaused: true })).toEqual({ success: false });
 			});
 		}
+	}
+
+	for (const all of [false, true]) {
+		it(`leaves an error when the verification of an added LISH that is to be downloaded is stopped before it began${all ? ' with all others' : ''}`, async () => {
+			unreadable = false;
+			const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+			await verify(ID);
+			const original = open.getMockImplementation()!;
+			open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
+				await gate;
+				return original.apply(this, args);
+			});
+			const { directory: _directory, ...manifest } = { ...data.get(pair as never)!, id: 'added' };
+			await handlers.importManifest(manifest as never, dir, { enableDownloading: true, acceptUnverified: true });
+			const stopping = all ? handlers.cancelVerifyAll() : handlers.stopVerify({ lishID: 'added' });
+			release();
+			await stopping;
+			expect(getDownloadEnabledLishs().has('added')).toBe(true);
+			expect(data.listSummaries().find(({ id }) => id === 'added')?.errorCode).toBe('LISH_VERIFY_STOPPED');
+			await until(() => !isBusy(ID));
+			expect(await transfer.enableDownload({ lishID: 'added' })).toEqual({ success: true });
+			await until(() => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === 'added' && type === 'downloading'));
+		});
 	}
 
 	it('says that the download of an added LISH is on before its data are verified', async () => {
