@@ -26,6 +26,8 @@ let handlers: ReturnType<typeof initLISHsHandlers>;
 let verify: (lishID: string) => Promise<unknown>;
 let joined: boolean;
 let events: string[];
+/** Downloads the backend said are on. */
+let enabled: string[];
 let leaveNetwork: () => void;
 let joinNetwork: () => void;
 /** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
@@ -44,6 +46,7 @@ beforeEach(async () => {
 		(event, report) => {
 			if (event === 'lishs:verify' && report.started) events.push('started');
 			if (event === 'transfer.download:error') events.push(event);
+			if (event === 'transfer.download:enabled') enabled.push(report.lishID);
 		},
 		settings
 	);
@@ -52,6 +55,7 @@ beforeEach(async () => {
 	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
 	joined = true;
 	events = [];
+	enabled = [];
 	leaveNetwork = (): void => {
 		joined = false;
 		networks.onNetworkLeft!('network-a');
@@ -67,7 +71,9 @@ beforeEach(async () => {
 		data,
 		dir,
 		() => {},
-		() => {},
+		(event, report) => {
+			if (event === 'transfer.download:enabled') enabled.push(report.lishID);
+		},
 		settings,
 		lishs.startVerification,
 		lishs.finalizeDownloadAdmitted
@@ -456,6 +462,44 @@ describe('a verification that cannot read a file', () => {
 		expect(stored()).toEqual({ code: undefined, owed: false });
 		release();
 		await until(() => !isBusy(ID));
+	});
+
+	for (const all of [false, true]) {
+		for (const network of [true, false]) {
+			it(`takes no data for right when the verification a resume asked for is stopped before it began${all ? ' with all others' : ''}${network ? '' : ', without a network'}`, async () => {
+				unreadable = false;
+				if (!network) leaveNetwork();
+				const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+				const original = open.getMockImplementation()!;
+				open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
+					await gate;
+					return original.apply(this, args);
+				});
+				await verify(ID);
+				enabled = [];
+				expect((await transfer.enableDownload({ lishID: pair, verify: true })).success).toBe(true);
+				// An open window has to know before the verification ends, or a pause of all would leave this one out.
+				expect(enabled).toEqual([pair]);
+				const stopping = all ? handlers.cancelVerifyAll() : handlers.stopVerify({ lishID: pair });
+				release();
+				await stopping;
+				expect(stored()).toEqual({ code: 'LISH_VERIFY_STOPPED', owed: true });
+				expect(events).toContain('transfer.download:error');
+				expect(getDownloadEnabledLishs().has(pair)).toBe(true);
+				await until(() => !isBusy(ID));
+				expect(await transfer.enableDownload({ lishID: pair, unlessPaused: true })).toEqual({ success: false });
+			});
+		}
+	}
+
+	it('says that the download of an added LISH is on before its data are verified', async () => {
+		unreadable = false;
+		const lish = { ...data.get(pair as never)!, id: 'added' };
+		const { directory: _directory, ...manifest } = lish;
+		enabled = [];
+		await handlers.importManifest(manifest as never, dir, { enableDownloading: true, acceptUnverified: true });
+		expect(enabled[0]).toBe('added');
+		await until(() => !isBusy('added'));
 	});
 
 	it('keeps the error of something else when a verification succeeds', async () => {
