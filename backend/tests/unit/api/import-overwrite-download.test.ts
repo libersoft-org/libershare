@@ -673,6 +673,38 @@ describe('overwrite import that downloads', () => {
 		}
 	}
 
+	for (const deleteLISH of [true, false]) {
+		for (const moves of [true, false]) {
+			it(`${moves ? 'refuses' : 'carries out'} a delete ${deleteLISH ? '' : 'of the data only '}asked for while an import looks at the data, which it ${moves ? 'then downloads elsewhere' : 'goes on in'}`, async () => {
+				const item = manifest(`look-${deleteLISH}-${moves}`);
+				const place = join(base, item.id);
+				await mkdir(place);
+				await writeFile(join(place, 'a.bin'), moves ? PAYLOAD.subarray(1) : PAYLOAD);
+				await handlers.importManifest(item, base, share);
+				await until(() => !isBusy(item.id));
+				let deleting: Promise<string> | undefined;
+				const statFile = SafeDataset.prototype.statFile;
+				const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+					deleting ??= outcomeOf(handlers.delete({ lishID: item.id, deleteLISH, deleteData: true }));
+					return statFile.call(this, path);
+				});
+				try {
+					expect(await outcomeOf(handlers.importManifest(item, base, { ...download, overwrite: true }))).toBe('imported');
+				} finally {
+					look.mockRestore();
+				}
+				expect(await deleting).toBe(moves ? `LISH_ALREADY_EXISTS: Added again meanwhile, with other data or in another place: ${item.id}` : 'imported');
+				await until(() => !isBusy(item.id));
+				// What was deleted for a download that is on is there again at once, empty.
+				if (moves) expect(await readFile(join(place, 'a.bin'))).toEqual(PAYLOAD.subarray(1));
+				else if (deleteLISH) expect(existsSync(join(place, 'a.bin'))).toBe(false);
+				else expect(dataServer.getMissingChunks(item.id as never).length).toBeGreaterThan(0);
+				if (moves) expect(dataServer.get(item.id as never)?.directory).toBe(join(temp, item.id));
+				else if (deleteLISH) expect(dataServer.get(item.id as never)).toBeNull();
+			});
+		}
+	}
+
 	it('does not report or move data that were added again to another place while the disk was asked about them', async () => {
 		const item: ILISH = { ...manifest('replaced'), directories: [{ path: 'folder' }] };
 		await mkdir(join(temp, item.id, 'folder'), { recursive: true });

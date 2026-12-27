@@ -402,18 +402,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function del(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		return runMutation(async () => {
-			if (batches.size === 0) return deleteAdmitted(p);
 			assert(p, ['lishID']);
 			const asked = placedItem(p.lishID);
-			if (!asked) return false;
-			await untilBatchesStored();
+			if (batches.size > 0) {
+				if (!asked) return false;
+				await untilBatchesStored();
+			}
 			return deleteAdmitted(p, asked);
 		});
 	}
 
-	/** `asked` is the item the delete was asked for when it had to wait. */
-	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, asked?: PlacedItem): Promise<boolean> {
-		assert(p, ['lishID']);
+	/** `asked` is the item the delete was asked for: until the ID is owned, an import may store it again elsewhere. */
+	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, asked: PlacedItem | undefined): Promise<boolean> {
 		return withLISHOwnership(p.lishID, () => {
 			if (asked) refuseOtherItem(p.lishID, asked);
 			return deleteOwned(p);
