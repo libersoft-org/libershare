@@ -10,7 +10,7 @@ import { Settings } from '../../../src/settings.ts';
 import { isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
-import { forceDisableDownload, getDownloadEnabledLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
+import { forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 
 const CHUNK = 1024;
@@ -155,7 +155,7 @@ it('leaves a LISH alone that replaced the resumed one while its files were looke
 	data.add({ ...stored, directory: join(dir, 'whole') });
 	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
 	await forceDisableDownload(ID);
-	expect(await resuming).toEqual({ success: false });
+	expect(await resuming).toMatchObject({ success: false });
 	expect(missing()).toBe(0);
 	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 });
@@ -339,7 +339,7 @@ for (const again of [false, true]) {
 			return statFile.call(this, path);
 		});
 		try {
-			expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: again });
+			expect(await transfer.enableDownload({ lishID: id })).toEqual(again ? { success: true } : { success: false, paused: true });
 		} finally {
 			look.mockRestore();
 		}
@@ -354,6 +354,16 @@ for (const again of [false, true]) {
 		expect(await readFile(join(final, '0.bin'))).toEqual(Buffer.from(content.subarray(0, CHUNK)));
 	});
 }
+
+it('says that a download was paused, not that it waits for a network, when the pause comes while its files are looked at', async () => {
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	leaveNetwork();
+	const resuming = transfer.enableDownload({ lishID: ID });
+	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+	expect(transfer.disableDownload({ lishID: ID })).toEqual({ success: true });
+	expect(await resuming).toEqual({ success: false, paused: true });
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false, waitsForNetwork: true });
+});
 
 it('says that a download waits when its network is left and when it is resumed without one', async () => {
 	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
@@ -566,6 +576,72 @@ describe('a verification that cannot read a file', () => {
 		});
 	}
 
+	/** Have verifications read nothing until the returned release. */
+	const holdReads = (): (() => void) => {
+		unreadable = false;
+		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+		const original = open.getMockImplementation()!;
+		open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
+			await gate;
+			return original.apply(this, args);
+		});
+		return release;
+	};
+
+	for (const back of [true, false]) {
+		it(`goes on with a download whose network was left during its verification${back ? ' and joined again before the end of it' : ' once it is joined again'}`, async () => {
+			const running = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === ID && type === 'downloading');
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			const release = holdReads();
+			await verify(ID);
+			leaveNetwork();
+			if (back) joinNetwork();
+			await Bun.sleep(20);
+			expect(running()).toBe(false);
+			release();
+			await until(() => !isBusy(ID));
+			if (!back) {
+				await Bun.sleep(50);
+				expect(running()).toBe(false);
+				expect(getNetworkSuspendedLishs()).toEqual([ID]);
+				joinNetwork();
+			}
+			await until(running);
+			expect(getNetworkSuspendedLishs()).toEqual([]);
+			expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+		});
+	}
+
+	it('does not start a download paused during a verification in which its network was left and joined', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		const release = holdReads();
+		await verify(ID);
+		leaveNetwork();
+		transfer.disableDownload({ lishID: ID });
+		joinNetwork();
+		release();
+		await until(() => !isBusy(ID));
+		await Bun.sleep(50);
+		expect(transfer.getActiveTransfers()).toEqual([]);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	});
+
+	for (const removed of [true, false]) {
+		it(`leaves no error when a LISH only shared now, whose download was ${removed ? 'removed' : 'replaced'} before its verification began, is not verified either`, async () => {
+			const release = holdReads();
+			await verify(ID);
+			const { directory: _directory, ...manifest } = { ...data.get(pair as never)!, id: 'added' };
+			await handlers.importManifest(manifest as never, dir, { enableDownloading: true, acceptUnverified: true });
+			if (removed) await handlers.delete({ lishID: 'added', deleteLISH: true, deleteData: false });
+			await handlers.importManifest(manifest as never, dir, { enableSharing: true, overwrite: !removed, acceptUnverified: true });
+			await handlers.stopVerify({ lishID: 'added' });
+			expect(data.listSummaries().find(({ id }) => id === 'added')?.errorCode).toBeUndefined();
+			expect(data.isVerifyPending('added' as never)).toBe(false);
+			release();
+			await until(() => !isBusy(ID));
+		});
+	}
+
 	it('says that the download of an added LISH is on before its data are verified', async () => {
 		unreadable = false;
 		const lish = { ...data.get(pair as never)!, id: 'added' };
@@ -635,7 +711,10 @@ it('stays off when the pause comes last, also after a verification that waited f
 	for (let turn = 0; turn < 20; turn++) await Promise.resolve();
 	const second = transfer.enableDownload({ lishID: ID, verify: true });
 	transfer.disableDownload({ lishID: ID });
-	expect(await Promise.all([first, second])).toEqual([{ success: false }, { success: false }]);
+	expect(await Promise.all([first, second])).toEqual([
+		{ success: false, paused: true },
+		{ success: false, paused: true },
+	]);
 	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 	expect(data.isVerifyPending(ID as never)).toBe(false);
 });

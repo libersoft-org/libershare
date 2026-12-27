@@ -261,13 +261,13 @@ export function stopRecoveryForLISH(lishID: string): void {
 	_stopRecoveryFn?.(lishID);
 }
 
-/** Restart download for a LISH if it was enabled. Called after busy state clears. */
+/** Restart download for a LISH if it is on or waits for a lishnet, which may have been joined while the LISH was busy. Called after busy state clears. */
 let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>) | null = null;
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
 }
 export function restartDownloadIfEnabled(lishID: string): void {
-	if (downloadEnabledLishs.has(lishID) && _enableDownloadFn) {
+	if ((downloadEnabledLishs.has(lishID) || _networkSuspended?.has(lishID)) && _enableDownloadFn) {
 		_enableDownloadFn({ lishID }).catch((err: any) => {
 			console.error(`[Transfer] restartDownloadIfEnabled(${lishID.slice(0, 8)}) failed:`, err?.message ?? err);
 		});
@@ -677,20 +677,24 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) lastManualIntent.set(p.lishID, true);
+		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
+		const refused = (): { success: false; paused?: true } => ({ success: false, ...(lastManualIntent.get(p.lishID) === false ? { paused: true } : {}) });
 		try {
 			// One that runs or waits for its turn is left to end; the download follows it.
 			if ((p.verify === true || (owed && getBusyReason(p.lishID) !== 'verifying')) && triggerVerification) {
 				// A start under way would answer for this request too, but it verifies nothing.
 				const asked = requestEpoch.get(p.lishID) ?? 0;
 				while (pendingDownloads.has(p.lishID)) await Bun.sleep(10);
-				if ((requestEpoch.get(p.lishID) ?? 0) !== asked) return { success: false };
+				if ((requestEpoch.get(p.lishID) ?? 0) !== asked) return refused();
 				const verified = enableOnceVerified(p.lishID, triggerVerification);
 				if (verified) return waitsForNetwork(p.lishID) ? { ...verified, waitsForNetwork: true } : verified;
 			}
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
 			if (manual && !started.success && networkSuspended.has(p.lishID)) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
-			return !started.success && waitsForNetwork(p.lishID) ? { ...started, waitsForNetwork: true } : started;
+			if (started.success) return started;
+			const refusal = refused();
+			return !refusal.paused && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
 		} finally {
 			leave();
 		}
@@ -960,6 +964,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
+						networkSuspended.delete(p.lishID);
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
