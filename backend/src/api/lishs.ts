@@ -493,7 +493,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Set enabled flags BEFORE verification — verify sets busy which blocks triggerEnableDownload.
 		// After verify completes, restartDownloadIfEnabled picks up the enabled flag automatically.
 		if (opts.enableSharing) enableUpload(lish.id);
-		if (opts.enableDownloading) markDownloadEnabled(lish.id);
+		if (opts.enableDownloading) {
+			markDownloadEnabled(lish.id);
+			broadcast('transfer.download:enabled', { lishID: lish.id });
+		}
 		enqueueVerification(lish.id);
 	}
 

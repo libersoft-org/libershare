@@ -710,6 +710,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		verify(lishID);
 		// A verification that was not taken on leaves the reason why one is owed.
 		if (getBusyReason(lishID) === 'verifying') dataServer.clearError(lishID);
+		// Said now: should the verification not come to its end, nothing else tells that the download is on.
+		broadcast?.('transfer.download:enabled', { lishID });
 		return { success: true };
 	}
 
@@ -952,6 +954,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						// Only a folder is gone: fall through, the download creates it again and the files keep their state.
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but a folder is missing on disk, creating it again`);
 					} else {
+						// Asked of the disk about an item that may have been stored again since, with nothing of it there.
+						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt) return { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
