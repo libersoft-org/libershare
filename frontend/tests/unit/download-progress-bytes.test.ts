@@ -295,3 +295,67 @@ test('the details of a long list are not requested all at once', async () => {
 		fakeApi.lishs.list = list;
 	}
 });
+
+for (const known of [false, true]) {
+	test(`the progress of a move survives the detail of a row ${known ? 'with' : 'without'} files`, async () => {
+		await initDownloads();
+		if (!known) downloads.set([]);
+		let reached = (): void => {};
+		let proceed = (): void => {};
+		const waiting = new Promise<void>(resolve => (reached = resolve));
+		const gate = new Promise<void>(resolve => (proceed = resolve));
+		const files = ['done.bin', 'half.bin', 'next.bin'].map(path => ({ path, size: 10, totalChunks: 1, verifiedChunks: 1 }));
+		await withServer(
+			{
+				get: async id => {
+					reached();
+					await gate;
+					return id === detail.id ? { ...detail, files } : findDetail(id);
+				},
+			},
+			async emit => {
+				if (known) downloads.update(list => list.map(d => (d.id === detail.id ? { ...d, files: files.map((f, id) => ({ id, name: f.path, type: 'file' as const, progress: 100, size: '', rawSize: 10, totalChunks: 1, verifiedChunks: 1 })) } : d)));
+				const loading = initDownloads();
+				await waiting;
+				const move = (data: object): void => emit({ event: 'lishs:move:progress', data: { lishID: detail.id, totalBytes: 30, ...data } });
+				emit({ event: 'lishs:move:status', data: { lishID: detail.id, moving: true } });
+				move({ type: 'file-list', completedBytes: 0, files: files.map(({ path, size }) => ({ path, size })) });
+				move({ type: 'file', completedBytes: 10, path: 'done.bin' });
+				move({ type: 'chunk', completedBytes: 15, path: 'half.bin', fileBytes: 5, fileSize: 10 });
+				proceed();
+				await loading;
+				expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 50 });
+				expect(row(detail.id).files.map((f: any) => [f.name, f.progress])).toEqual([
+					['done.bin', 100],
+					['half.bin', 50],
+					['next.bin', 0],
+				]);
+			}
+		);
+	});
+}
+
+test('a verification that runs before the detail comes does not reset the progress of the row', async () => {
+	let reached = (): void => {};
+	let proceed = (): void => {};
+	const waiting = new Promise<void>(resolve => (reached = resolve));
+	const gate = new Promise<void>(resolve => (proceed = resolve));
+	downloads.set([]);
+	await withServer(
+		{
+			get: async id => {
+				reached();
+				await gate;
+				return findDetail(id);
+			},
+		},
+		async emit => {
+			const loading = initDownloads();
+			await waiting;
+			emit({ event: 'lishs:verify', data: { lishID: detail.id, filePath: 'payload.bin', verifiedChunks: 1 } });
+			expect(row(detail.id)).toMatchObject({ status: 'verifying', verifiedChunks: 2, progress: 66.67 });
+			proceed();
+			await loading;
+		}
+	);
+});

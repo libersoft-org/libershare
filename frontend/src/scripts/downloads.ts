@@ -155,6 +155,10 @@ function withDetail(row: DownloadData, detail: ILISHDetail): DownloadData {
 	const merged = { ...row, ...detailToDownload(detail), status, downloadEnabled, uploadEnabled, downloadPeers, uploadPeers, downloadSpeed, rawDownloadSpeed, uploadSpeed, rawUploadSpeed };
 	// During these two it is the progress of the move or of the allocation.
 	if (status === 'moving' || status === 'allocating') merged.progress = row.progress;
+	if (status === 'moving') {
+		const moved = row.files.length > 0 ? new Map(row.files.map(f => [f.name, f.progress])) : movedFiles.get(row.id);
+		merged.files = merged.files.map(f => ({ ...f, progress: moved?.get(f.name) ?? f.progress }));
+	}
 	return merged;
 }
 
@@ -231,11 +235,14 @@ const DETAILS_AT_ONCE = 16;
 
 /** LISHs whose detail is on its way and will be newer than any event before it. */
 let awaitedDetails = new Set<string>();
+/** Progress of the files of a running move, by LISH and path, for a row that waits for its files. */
+const movedFiles = new Map<string, Map<string, number>>();
 
 /** Load the details into the rows of the list. One that fails is asked for once more. */
 async function loadDetails(lishIDs: string[]): Promise<void> {
 	const loadedFor = connection;
 	const awaited = (awaitedDetails = new Set(lishIDs));
+	movedFiles.clear();
 	let missing = lishIDs;
 	for (let attempt = 0; attempt < 2 && missing.length > 0 && loadedFor === connection; attempt++) {
 		const failed: string[] = [];
@@ -248,6 +255,7 @@ async function loadDetails(lishIDs: string[]): Promise<void> {
 					if (loadedFor !== connection) return;
 					awaited.delete(id);
 					downloads.update(list => (detail ? list.map(d => (d.id === id ? withDetail(d, detail) : d)) : list.filter(d => d.id !== id)));
+					movedFiles.delete(id);
 				} catch {
 					failed.push(id);
 				}
@@ -258,6 +266,7 @@ async function loadDetails(lishIDs: string[]): Promise<void> {
 	}
 	awaited.clear();
 	if (loadedFor !== connection) return;
+	movedFiles.clear();
 	if (missing.length === 0) return;
 	console.error('Failed to load LISH details:', missing);
 	// The directory in these rows is from before the connection, and the data may have moved since.
@@ -373,6 +382,8 @@ export async function initDownloads(): Promise<void> {
 				downloads.update(list =>
 					list.map(d => {
 						if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
+						// Without its files the row keeps what the list said until the detail comes.
+						if (d.files.length === 0) return { ...d, status: 'verifying' as DownloadStatus };
 						let overallVerified = 0;
 						const files = d.files.map(f => {
 							const fVerified = f.name === data.filePath ? data.verifiedChunks : f.verifiedChunks;
@@ -424,18 +435,20 @@ export async function initDownloads(): Promise<void> {
 		// lishs:move:progress — update move progress percentage (byte-weighted) + per-file progress
 		api.on(
 			'lishs:move:progress',
-			eachProgress((data: { lishID: string; type: string; totalBytes: number; completedBytes: number; path?: string; fileBytes?: number; fileSize?: number }) => {
+			eachProgress((data: { lishID: string; type: string; totalBytes: number; completedBytes: number; path?: string; fileBytes?: number; fileSize?: number; files?: { path: string }[] }) => {
 				if (data.type !== 'file-list' && data.type !== 'file' && data.type !== 'chunk') return;
+				const fileProgress = data.type === 'file' ? 100 : data.fileSize && data.fileSize > 0 ? Math.round(((data.fileBytes ?? 0) / data.fileSize) * 10000) / 100 : 0;
+				if (awaitedDetails.has(data.lishID)) {
+					if (data.type === 'file-list' || !movedFiles.has(data.lishID)) movedFiles.set(data.lishID, new Map(data.files?.map(f => [f.path, 0])));
+					if (data.path) movedFiles.get(data.lishID)!.set(data.path, fileProgress);
+				}
 				const progress = data.totalBytes > 0 ? Math.round((data.completedBytes / data.totalBytes) * 10000) / 100 : 0;
 				downloads.update(list =>
 					list.map(d => {
 						if (d.id !== data.lishID) return d;
 						let files = d.files;
 						if (data.type === 'file-list') files = d.files.map(f => ({ ...f, progress: 0 }));
-						else if (data.type === 'chunk' && data.path) {
-							const fp = data.fileSize && data.fileSize > 0 ? Math.round(((data.fileBytes ?? 0) / data.fileSize) * 10000) / 100 : 0;
-							files = d.files.map(f => (f.name === data.path ? { ...f, progress: fp } : f));
-						} else if (data.type === 'file' && data.path) files = d.files.map(f => (f.name === data.path ? { ...f, progress: 100 } : f));
+						else if (data.path) files = d.files.map(f => (f.name === data.path ? { ...f, progress: fileProgress } : f));
 						return { ...d, progress, files };
 					})
 				);
