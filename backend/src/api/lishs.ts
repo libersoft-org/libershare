@@ -44,11 +44,10 @@ interface TakenFiles {
 	readonly files: () => Promise<string[]>;
 }
 
-/** An import that goes on in the data of a stored item. */
-interface DataLook extends Disposable {
-	readonly existing: IStoredLISH;
-	/** Throws when the files are being moved, or any were taken away since the look began. */
-	readonly refuseTaken: () => Promise<void>;
+/** What an import that replaces a stored item goes on in, held in place until the item is stored. */
+interface KeptRoot extends Disposable {
+	/** Undefined when the data are to be downloaded into a new directory. */
+	readonly root: DatasetRoot | undefined;
 }
 
 /** The data an ID stands for, and where they are. */
@@ -476,7 +475,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * broadcasts, applies sharing/downloading flags, and starts verification.
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; beforeStored?: (() => Promise<void>) | undefined }): Promise<void> {
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
@@ -485,7 +484,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			await dataset.close();
 		}
-		await opts.beforeStored?.();
 		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
@@ -544,9 +542,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const destinationBase = await openDataset({ kind: 'explicit', path: finalRoot.base }, true);
 		await destinationBase.close();
 		let root: DatasetRoot = finalRoot;
-		using look = enableDownloading && existing && goesOnWith(existing, lish) ? lookAtData(existing) : undefined;
-		const kept = look ? await keptRoot(look, lish, finalRoot) : undefined;
-		if (kept) root = kept;
+		using kept = enableDownloading && existing ? await keptRoot(existing, lish, finalRoot) : undefined;
+		if (kept?.root) root = kept.root;
 		else if (enableDownloading) {
 			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
 			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
@@ -585,17 +582,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// kept beside it, and nothing in what the user accepted is changed.
 			...(checks.signed ? { publisher: lish.publisher!, nonce: lish.nonce!, signature: lish.signature! } : {}),
 		};
-		const worked = dataServer.isVerifyPending(lish.id) || getDownloadEnabledLishs().has(lish.id);
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		try {
-			await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, beforeStored: look?.refuseTaken });
-		} catch (error) {
-			// The stored item stays, and what was stopped for the new one goes on. A move of it does that by itself.
-			if (look && worked && !movingLISHs.has(lish.id) && dataServer.get(lish.id)?.directory === existing!.directory) enqueueVerification(lish.id);
-			throw error;
-		}
+		await addLISH(storedLISH, { root, ...(moves ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
 		return { lishID: lish.id, directory };
 	}
 
@@ -604,25 +594,32 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * lists the same content for the same destination. A second copy could never be moved over a
 	 * destination that exists. Undefined means a new temporary directory, also for a destination that
 	 * lacks a file with data, and for either directory with a file of another size: the download would
-	 * write such a file anew, over the part of it that is right.
+	 * write such a file anew, over the part of it that is right. Moves and deletes that begin later
+	 * wait until what is returned is disposed of: the item is to be stored with what was found here.
 	 *
 	 * @throws {CodedError} `LISH_ALREADY_EXISTS` while the data are being moved, wherever the manifest
 	 * is to go: they are neither here nor there, and would all be downloaded again. The same while
 	 * another item that has some of the files is moved.
 	 */
-	async function keptRoot(look: DataLook, lish: ILISH, finalRoot: DatasetRoot): Promise<DatasetRoot | undefined> {
-		await look.refuseTaken();
-		const root = await usableRoot(look.existing, lish, finalRoot);
-		// A move may have started meanwhile, and a linked file has two names until it ends, like one that is not to be written to.
-		await look.refuseTaken();
-		return root;
-	}
-
-	/** Know of every move and delete that takes files of a stored item away, from now until the item that replaces it is stored. */
-	function lookAtData(existing: IStoredLISH): DataLook {
+	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<KeptRoot | undefined> {
+		if (!goesOnWith(existing, lish)) return undefined;
 		const taken = new Set(takenFiles);
 		looks.add(taken);
-		return { existing, refuseTaken: () => refuseDuringMoves(existing, taken), [Symbol.dispose]: () => void looks.delete(taken) };
+		try {
+			await refuseDuringMoves(existing, taken);
+			const root = await usableRoot(existing, lish, finalRoot);
+			const release = holdMoves();
+			try {
+				// A move may have started meanwhile, and a linked file has two names until it ends, like one that is not to be written to.
+				await refuseDuringMoves(existing, taken);
+			} catch (error) {
+				release();
+				throw error;
+			}
+			return { root, [Symbol.dispose]: release };
+		} finally {
+			looks.delete(taken);
+		}
 	}
 
 	/** Whether the data of a stored item are those a manifest lists. */
@@ -764,6 +761,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Batches being stored that a move or a delete which begins meanwhile would cut in half. */
 	const batches = new Map<readonly ILISH[], ReturnType<typeof Promise.withResolvers<void>>>();
+
+	/** Have every move and delete that begins from now on wait for the returned release, as for a batch. */
+	function holdMoves(): () => void {
+		const held: ILISH[] = [];
+		const stored = Promise.withResolvers<void>();
+		batches.set(held, stored);
+		return () => {
+			batches.delete(held);
+			stored.resolve();
+		};
+	}
 
 	/** Wait until no batch is being stored. What is stored under an ID may be another item then. */
 	async function untilBatchesStored(): Promise<void> {
