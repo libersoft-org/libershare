@@ -1403,6 +1403,22 @@ for (const errorCode of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED']) {
 	}
 }
 
+for (const paused of [false, true]) {
+	it(`asks again after a quick new verification of data whose last one did not end${paused ? ', and tells of a pause meanwhile' : ' without a network'}`, async () => {
+		const asked = (): number => server.sent('transfer.enableDownload').length;
+		server.answer({
+			'lishs.list': () => ({ ...LIST, items: [asked() === 0 ? { ...WHOLE, errorCode: 'LISH_VERIFY_STOPPED' } : { ...WHOLE, verifiedChunks: 1 }], uploadEnabled: [], downloadEnabled: paused && asked() > 0 ? [] : [WHOLE.id] }) as never,
+			'transfer.getActiveTransfers': [],
+			'transfer.enableDownload': () => (asked() === 1 ? { success: true } : { success: false, ...(paused ? { paused: true } : {}) }),
+			'lishnets.infoAll': paused ? [{ networkID: 'net', name: 'Net', enabled: true, joined: true }] : [],
+		});
+		const resumed = await server.run('download', 'resume', WHOLE.id);
+		expect(resumed.err).toContain(paused ? 'was paused while its data were verified' : 'waits for a network: no network is joined');
+		expect(resumed.code).toBe(1);
+		expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([{ lishID: WHOLE.id }, { lishID: WHOLE.id, unlessPaused: true }]);
+	});
+}
+
 for (const checks of [0, 2]) {
 	it(`says after ${checks === 0 ? 'a quick' : 'a slow'} verification that a resume with --overwrite waits for a network`, async () => {
 		let asked = 0;

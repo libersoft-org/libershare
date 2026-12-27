@@ -533,7 +533,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					return again;
 				};
 				// Without a network a refusal looks the same whether it came from that or from a verification that is over by now.
-				if (strands && ((await verified(api, lish.id)) || overwrite || response?.success !== true)) {
+				if (strands && ((await verified(api, lish.id)) || overwrite || isUnproven(lish) || response?.success !== true)) {
 					response = await askAgain();
 					strands = offline !== undefined || response?.waitsForNetwork === true;
 				}
@@ -557,7 +557,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				const unproven = isChecked(lish.id, sets);
 				// A resume refused during a verification that is over by now is asked for again too.
 				const refused = response?.success !== true;
-				if (!strands && !sets.moving.has(lish.id) && (refused || (!running && !sets.downloadEnabled.has(lish.id) && (overwrite || unproven || isChecked(lish.id, setsOf(list)))))) {
+				if (!strands && !sets.moving.has(lish.id) && (refused || (!running && !sets.downloadEnabled.has(lish.id) && (overwrite || unproven || isUnproven(lish) || isChecked(lish.id, setsOf(list)))))) {
 					const again = await askAgain();
 					// Of whole data that were taken over already, the second answer has nothing to add.
 					if (!whole || unproven || refused) response = again;
