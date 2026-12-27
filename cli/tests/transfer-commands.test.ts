@@ -1403,6 +1403,22 @@ for (const errorCode of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED']) {
 	}
 }
 
+for (const joined of [true, false]) {
+	it(`does not call data whole when the verification that --overwrite asked for was stopped while it waited${joined ? '' : ', without a network'}`, async () => {
+		const asked = (): boolean => server.sent('transfer.enableDownload').length > 0;
+		server.answer({
+			'lishs.list': () => ({ ...LIST, items: [asked() ? { ...WHOLE, errorCode: 'LISH_VERIFY_STOPPED' } : WHOLE], uploadEnabled: [], downloadEnabled: asked() ? [WHOLE.id] : [] }) as never,
+			'transfer.getActiveTransfers': [],
+			'transfer.enableDownload': ({ unlessPaused }: Record<string, unknown>) => ({ success: !unlessPaused }),
+			'lishnets.infoAll': joined ? [{ networkID: 'net', name: 'Net', enabled: true, joined: true }] : [],
+		});
+		const resumed = await server.run('download', 'resume', WHOLE.id, '--overwrite');
+		expect(resumed.err).toContain('LISH_VERIFY_STOPPED');
+		expect(resumed.out).not.toContain('complete');
+		expect(resumed.code).toBe(1);
+	});
+}
+
 for (const paused of [false, true]) {
 	it(`asks again after a quick new verification of data whose last one did not end${paused ? ', and tells of a pause meanwhile' : ' without a network'}`, async () => {
 		const asked = (): number => server.sent('transfer.enableDownload').length;
