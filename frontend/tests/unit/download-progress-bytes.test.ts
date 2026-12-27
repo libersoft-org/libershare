@@ -260,13 +260,45 @@ test('a row keeps its files while the list loads again', async () => {
 		async () => {
 			const loading = initDownloads();
 			await waiting;
-			expect(row(detail.id)).toMatchObject({ directory: detail.directory, chunkSize: detail.chunkSize, files: [{ name: 'payload.bin' }] });
+			expect(row(detail.id)).toMatchObject({ chunkSize: detail.chunkSize, files: [{ name: 'payload.bin' }] });
+			// The data may have moved while the connection was down, so the directory waits for the detail.
+			expect(row(detail.id).directory).toBeUndefined();
 			proceed();
 			await loading;
+			expect(row(detail.id).directory).toBe(detail.directory);
 			expect(row(placeholder.id)).toBeUndefined();
 		}
 	);
 });
+
+for (const step of ['list', 'details'] as const) {
+	test(`a move that ends while the ${step} load keeps the new directory when the detail fails`, async () => {
+		await initDownloads();
+		const list = fakeApi.lishs.list;
+		const moved = (): void => handlers.get('lishs:move')!({ lishID: detail.id, directory: '/new/test' });
+		try {
+			fakeApi.lishs.list = async () => {
+				if (step === 'list') moved();
+				return list();
+			};
+			await withServer(
+				{
+					get: async id => {
+						if (id !== detail.id) return findDetail(id);
+						if (step === 'details') moved();
+						throw new Error('INTERNAL_ERROR');
+					},
+				},
+				async () => {
+					await initDownloads();
+					expect(row(detail.id).directory).toBe('/new/test');
+				}
+			);
+		} finally {
+			fakeApi.lishs.list = list;
+		}
+	});
+}
 
 test('the details of a long list are not requested all at once', async () => {
 	const list = fakeApi.lishs.list;

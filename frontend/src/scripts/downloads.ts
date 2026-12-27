@@ -184,10 +184,14 @@ export const downloadsLoading = writable<boolean>(true);
 export const transfersLoaded = writable<boolean>(false);
 let connection = 0;
 
-/** Call on every change of the connection: what is known about the transfers belongs to the previous one. */
+/**
+ * Call on every change of the connection: what is known about the transfers belongs to the previous one.
+ * So do the directories, since the data may move while the connection is down.
+ */
 export function forgetTransfers(): void {
 	connection++;
 	transfersLoaded.set(false);
+	downloads.update(list => list.map(d => ({ ...d, directory: undefined })));
 }
 export const peerDetails = writable<Map<string, PeerDetail[]>>(new Map());
 export const peerSnapshotReceived = writable<Map<string, boolean>>(new Map());
@@ -267,11 +271,7 @@ async function loadDetails(lishIDs: string[]): Promise<void> {
 	awaited.clear();
 	if (loadedFor !== connection) return;
 	movedFiles.clear();
-	if (missing.length === 0) return;
-	console.error('Failed to load LISH details:', missing);
-	// The directory in these rows is from before the connection, and the data may have moved since.
-	const unknown = new Set(missing);
-	downloads.update(list => list.map(d => (unknown.has(d.id) ? { ...d, directory: undefined } : d)));
+	if (missing.length > 0) console.error('Failed to load LISH details:', missing);
 }
 
 /**
