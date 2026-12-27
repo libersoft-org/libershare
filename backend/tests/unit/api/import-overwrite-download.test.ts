@@ -605,6 +605,81 @@ describe('overwrite import that downloads', () => {
 		expect(await Promise.race([handlers.delete({ lishID: other.id, deleteLISH: true, deleteData: false }), late])).toBe(true);
 	});
 
+	for (const [what, act] of [
+		['delete', id => handlers.delete({ lishID: id, deleteLISH: true, deleteData: true })],
+		['delete of the data only', id => handlers.delete({ lishID: id, deleteLISH: false, deleteData: true })],
+		['move', id => handlers.move({ lishID: id, newDirectory: join(base, 'target'), moveData: true })],
+	] as [string, (id: string) => Promise<unknown>][]) {
+		for (const again of [true, false]) {
+			it(`${again ? 'refuses' : 'carries out'} a ${what} that waited for a batch when its item was ${again ? '' : 'not '}added again from another place meanwhile`, async () => {
+				const id = `waited-${what.replaceAll(' ', '-')}-${again}`;
+				const item = manifest(id);
+				const [old, fresh] = [join(base, 'old'), join(base, 'new')];
+				for (const dir of [join(old, id), join(fresh, id)]) {
+					await mkdir(dir, { recursive: true });
+					await writeFile(join(dir, 'a.bin'), PAYLOAD);
+				}
+				await handlers.importManifest(item, old, share);
+				await until(() => !isBusy(id));
+				const batch = [manifest(`${id}-1`), manifest(`${id}-2`)];
+				const prepare = SafeDataset.prototype.prepare;
+				let acting: Promise<string> | undefined;
+				const slow = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+					if ((args[0] as { id?: string }).id === batch[1]!.id && !acting) {
+						acting = outcomeOf(act(id));
+						if (again) await handlers.importManifest(item, fresh, { ...share, overwrite: true });
+					}
+					return prepare.apply(this, args);
+				});
+				try {
+					await handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+				} finally {
+					slow.mockRestore();
+				}
+				expect(await acting).toBe(again ? `LISH_ALREADY_EXISTS: Added again meanwhile, with other data or in another place: ${id}` : 'imported');
+				expect(existsSync(join(fresh, id, 'a.bin'))).toBe(true);
+				expect(existsSync(join(old, id, 'a.bin'))).toBe(again);
+				if (again) expect(dataServer.get(id as never)?.directory).toBe(join(fresh, id));
+			});
+		}
+	}
+
+	it('does not report or move data that were added again to another place while the disk was asked about them', async () => {
+		const item: ILISH = { ...manifest('replaced'), directories: [{ path: 'folder' }] };
+		await mkdir(join(temp, item.id, 'folder'), { recursive: true });
+		await writeFile(join(temp, item.id, 'a.bin'), PAYLOAD);
+		dataServer.add({ ...item, directory: join(temp, item.id), finalDirectory: join(base, item.id), chunks: item.files![0]!.checksums });
+		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const statDirectory = SafeDataset.prototype.statDirectory;
+		let looks = 0;
+		const look = spyOn(SafeDataset.prototype, 'statDirectory').mockImplementation(async function (this: SafeDataset, path) {
+			const found = await statDirectory.call(this, path);
+			// The first two are of the checks of the names that come before the files and before the folders.
+			if (path === 'folder' && ++looks === 3) {
+				reached.resolve();
+				await gate.promise;
+			}
+			return found;
+		});
+		joined = false;
+		try {
+			const enabling = transfer.enableDownload({ lishID: item.id });
+			await reached.promise;
+			const adding = handlers.importManifest(item, join(base, 'other'), { ...download, overwrite: true });
+			await until(() => dataServer.get(item.id as never)?.finalDirectory === join(base, 'other', item.id));
+			events.length = 0;
+			gate.resolve();
+			expect(await enabling).toEqual({ success: false });
+			await adding;
+			await until(() => !isBusy(item.id));
+		} finally {
+			look.mockRestore();
+			joined = true;
+		}
+		expect(events.filter(event => event === 'transfer.download:complete' || event.startsWith('lishs:finalize'))).toEqual([]);
+		expect(dataServer.listSummaries().find(({ id }) => id === item.id)?.errorCode).toBeUndefined();
+	});
+
 	it('moves the first item of a batch to its place when its data are whole before the next one is stored', async () => {
 		const [first, second] = [manifest('whole-first'), manifest('whole-second')];
 		await mkdir(join(temp, first.id));

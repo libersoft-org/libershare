@@ -44,12 +44,10 @@ interface TakenFiles {
 	readonly files: () => Promise<string[]>;
 }
 
-/** Several manifests of one request while they are being stored. */
-interface Batch {
-	/** IDs stored so far, and the one that is being stored. */
-	readonly stored: Set<string>;
-	storing: string;
-	readonly ended: { readonly promise: Promise<void>; readonly resolve: () => void };
+/** The data an ID stands for, and where they are. */
+interface PlacedItem {
+	readonly path: string | undefined;
+	readonly content: string;
 }
 
 /** How a manifest already in hand is imported. */
@@ -398,14 +396,34 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function del(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		return runMutation(async () => {
+			if (batches.size === 0) return deleteAdmitted(p);
+			assert(p, ['lishID']);
+			const asked = placedItem(p.lishID);
+			if (!asked) return false;
 			await untilBatchesStored();
-			return deleteAdmitted(p);
+			return deleteAdmitted(p, asked);
 		});
 	}
 
-	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
+	/** `asked` is the item the delete was asked for when it had to wait. */
+	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, asked?: PlacedItem): Promise<boolean> {
 		assert(p, ['lishID']);
-		return withLISHOwnership(p.lishID, () => deleteOwned(p));
+		return withLISHOwnership(p.lishID, () => {
+			if (asked) refuseOtherItem(p.lishID, asked);
+			return deleteOwned(p);
+		});
+	}
+
+	/** What a request that has to wait is about, or nothing when no such item is stored. */
+	function placedItem(lishID: string): PlacedItem | undefined {
+		const lish = dataServer.get(lishID);
+		return lish ? { path: lish.directory ? pathOf(lish) : undefined, content: contentOf(lish) } : undefined;
+	}
+
+	/** Refuse a request once its ID stands for other data, or data elsewhere, than when it was asked: the user meant the ones from then. */
+	function refuseOtherItem(lishID: string, asked: PlacedItem): void {
+		const now = placedItem(lishID);
+		if (now && (now.path !== asked.path || now.content !== asked.content)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `Added again meanwhile, with other data or in another place: ${lishID}`);
 	}
 
 	async function deleteOwned(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
@@ -479,7 +497,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-		if (overwrite && opts.enableDownloading && opts.batch) await storeNext(opts.batch, lish.id);
+		if (overwrite && opts.enableDownloading && opts.batch) await storeNext(opts.batch);
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -729,45 +747,28 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Batches being stored that a move or a delete which begins meanwhile would cut in half. */
-	const batches = new Map<readonly ILISH[], Batch>();
+	const batches = new Map<readonly ILISH[], ReturnType<typeof Promise.withResolvers<void>>>();
 
-	/** Wait until no batch is being stored. Returns the IDs stored by those that were. */
-	async function untilBatchesStored(): Promise<Set<string>> {
-		const stored = new Set<string>();
-		while (batches.size > 0) {
-			for (const batch of [...batches.values()]) {
-				await batch.ended.promise;
-				for (const id of batch.stored) stored.add(id);
-			}
-		}
-		return stored;
+	/** Wait until no batch is being stored. What is stored under an ID may be another item then. */
+	async function untilBatchesStored(): Promise<void> {
+		while (batches.size > 0) await Promise.all([...batches.values()].map(({ promise }) => promise));
 	}
 
 	/** Go on to the next item of a batch. From its first one on, a move or a delete that begins waits for the last. */
-	async function storeNext(lishs: readonly ILISH[], lishID: string): Promise<void> {
-		const batch = batches.get(lishs);
-		if (batch) {
-			batch.stored.add(batch.storing);
-			batch.storing = lishID;
-			return;
-		}
-		batches.set(lishs, { stored: new Set(), storing: lishID, ended: Promise.withResolvers<void>() });
+	async function storeNext(lishs: readonly ILISH[]): Promise<void> {
+		if (batches.has(lishs)) return;
+		batches.set(lishs, Promise.withResolvers<void>());
 		await refuseMovedData(lishs);
 	}
 
 	/** Let go what waits for a batch once its import is over. One that ends with a question is stored by the answer. */
 	function endingBatch(lishs: readonly ILISH[], run: Promise<ImportLISHResponse>): Promise<ImportLISHResponse> {
-		const end = (whole: boolean): void => {
+		const end = (): void => {
 			const batch = batches.get(lishs);
-			if (!batch) return;
-			if (whole) batch.stored.add(batch.storing);
 			batches.delete(lishs);
-			batch.ended.resolve();
+			batch?.resolve();
 		};
-		run.then(
-			() => end(true),
-			() => end(false)
-		);
+		run.then(end, end);
 		return run;
 	}
 
@@ -1170,7 +1171,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, p.lishID);
 		if (movingLISHs.has(p.lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, 'A dataset move is already running');
 		if (batches.size > 0) {
+			const asked = placedItem(p.lishID)!;
 			await untilBatchesStored();
+			refuseOtherItem(p.lishID, asked);
 			return moveAdmitted(p);
 		}
 		const base = resolve(Utils.expandHome(p.newDirectory));
@@ -1250,10 +1253,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
 		if (batches.size > 0) {
-			const stored = await untilBatchesStored();
+			await untilBatchesStored();
 			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
 			const now = dataServer.get(lishID);
-			if (now && stored.has(lishID) && (dataServer.isVerifyPending(lishID) || !dataServer.isCompleteLISH(now))) return { success: false };
+			if (now && (dataServer.isVerifyPending(lishID) || !dataServer.isCompleteLISH(now))) return { success: false };
 			return finalizeDownloadAdmitted(lishID);
 		}
 		const targetRoot = storedRoot(lish, true);
