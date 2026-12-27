@@ -538,7 +538,9 @@ export async function initDownloads(): Promise<void> {
 					// Skip updates when status is locked — except allocating→downloading transition
 					// (allocating ends when backend sends normal progress without __allocating__ filePath)
 					if (isStatusLocked(d.status) && !(d.status === 'allocating' && data.filePath !== '__allocating__')) return d;
-					const progress = overallProgress(data.downloadedChunks, data.totalChunks, d.files.length);
+					// Without chunks the entries decide, and a row that waits for them keeps what the list said.
+					const waits = data.totalChunks === 0 && d.files.length === 0 && d.status !== 'allocating';
+					const progress = waits ? d.progress : overallProgress(data.downloadedChunks, data.totalChunks, d.files.length);
 					const downloadedSize = d.rawTotalSize > 0 && data.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * data.downloadedChunks) / data.totalChunks)) : '?';
 					const downloadSpeed = data.bytesPerSecond ? formatSize(data.bytesPerSecond) + '/s' : data.peers === 0 ? '0 B/s' : d.downloadSpeed;
 					const status = computeStatus(hasPeers, activeUploadLishs.has(data.lishID));

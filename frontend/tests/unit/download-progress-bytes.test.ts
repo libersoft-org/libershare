@@ -262,6 +262,9 @@ test('a row that was known before the connection waits for its detail', async ()
 			await waiting;
 			// All of it may have changed while the connection was down.
 			expect(row(detail.id)).toMatchObject({ name: detail.name, directory: undefined, checks: undefined, chunkSize: 0, files: [] });
+			// An event without chunks says nothing new about a row that has only folders.
+			handlers.get('transfer.download:progress')!({ lishID: foldersOnly.id, downloadedChunks: 0, totalChunks: 0, peers: 0, bytesPerSecond: 0, totalDownloadedBytes: 0 });
+			expect(row(foldersOnly.id)).toMatchObject({ progress: 100, files: [] });
 			proceed();
 			await loading;
 			expect(row(detail.id)).toMatchObject({ directory: detail.directory, chunkSize: detail.chunkSize, files: [{ name: 'payload.bin' }] });
