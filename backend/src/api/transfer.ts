@@ -261,13 +261,13 @@ export function stopRecoveryForLISH(lishID: string): void {
 	_stopRecoveryFn?.(lishID);
 }
 
-/** Restart download for a LISH if it was enabled. Called after busy state clears. */
+/** Restart download for a LISH if it is on or waits for a lishnet, which may have been joined while the LISH was busy. Called after busy state clears. */
 let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>) | null = null;
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
 }
 export function restartDownloadIfEnabled(lishID: string): void {
-	if (downloadEnabledLishs.has(lishID) && _enableDownloadFn) {
+	if ((downloadEnabledLishs.has(lishID) || _networkSuspended?.has(lishID)) && _enableDownloadFn) {
 		_enableDownloadFn({ lishID }).catch((err: any) => {
 			console.error(`[Transfer] restartDownloadIfEnabled(${lishID.slice(0, 8)}) failed:`, err?.message ?? err);
 		});
@@ -964,6 +964,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
+						networkSuspended.delete(p.lishID);
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
