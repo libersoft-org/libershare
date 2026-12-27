@@ -223,7 +223,7 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 		case 'error':
 			return `error ${failureOf(data)}`;
 		case 'disabled':
-			return 'paused';
+			return data['waitsForNetwork'] === true ? 'waiting for a network' : 'paused';
 		case 'retrying':
 			return `retrying after ${String(data['errorCode'])} (${String(data['retryCount'])} of ${String(data['maxRetries'])})`;
 		case 'resumed':

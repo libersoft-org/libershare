@@ -340,6 +340,10 @@ it('download watch fails when the download stops on an error or is paused', asyn
 	const paused = await server.run('download', 'watch', ARCHIVE.id);
 	expect(paused.out.trim()).toBe('Archive (bbbb2222): paused');
 	expect(paused.code).toBe(1);
+	emitAfterList(['transfer.download:disabled', { lishID: ARCHIVE.id, waitsForNetwork: true }]);
+	const left = await server.run('download', 'watch', ARCHIVE.id);
+	expect(left.out.trim()).toBe('Archive (bbbb2222): waiting for a network');
+	expect(left.code).toBe(1);
 });
 
 it('download watch fails for complete data that keep the error of a failed move', async () => {
