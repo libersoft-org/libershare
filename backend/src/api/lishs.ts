@@ -14,7 +14,7 @@ import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot 
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { basename } from 'path';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
@@ -41,7 +41,7 @@ interface CreateLISHParams {
 interface TakenFiles {
 	readonly id: string;
 	/** Reads the manifest, so it is called only when an import has to know. */
-	readonly files: () => Promise<Set<string>>;
+	readonly files: () => Promise<string[]>;
 }
 
 /** Several manifests of one request while they are being stored. */
@@ -596,10 +596,43 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return !!existing.directory && !isMetadataOnly(lish) && contentOf(existing) === contentOf(lish);
 	}
 
-	/** Where the files of an item are, in a form two items can be compared by. */
-	async function filesOf({ files = [] }: IStoredLISH, place: Promise<string>): Promise<Set<string>> {
+	/** Where the files of an item are. */
+	async function filesOf({ files = [] }: IStoredLISH, place: Promise<string>): Promise<string[]> {
 		const directory = await place;
-		return new Set(files.map(({ path }) => join(directory, path).normalize('NFC').toLowerCase()));
+		return files.map(({ path }) => join(directory, path));
+	}
+
+	/** A path in the form that two names of one entry share on a disk that ignores case or Unicode form. */
+	function foldedPath(path: string): string {
+		return path.normalize('NFC').toLowerCase();
+	}
+
+	/** Whether two paths with the same {@link foldedPath} name one entry, which depends on the disk. When in doubt they do. `known` keeps the answers. */
+	async function isSameEntry(a: string, b: string, known: Map<string, boolean>): Promise<boolean> {
+		// The letter of a drive has no case.
+		if (a === b || dirname(a) === a) return true;
+		const key = `${a}\0${b}`;
+		let same = known.get(key);
+		if (same === undefined) {
+			same = (await isSameEntry(dirname(a), dirname(b), known)) && (basename(a) === basename(b) || !(await areTwoEntries(a, b)));
+			known.set(key, same);
+		}
+		return same;
+	}
+
+	/** Whether the disk surely has two entries for two names in one directory that differ in case or Unicode form. */
+	async function areTwoEntries(a: string, b: string): Promise<boolean> {
+		const names = new Set(await readdir(dirname(a)).catch(() => []));
+		const [hasA, hasB] = [names.has(basename(a)), names.has(basename(b))];
+		if (hasA && hasB) return true;
+		if (!hasA && !hasB) return false;
+		const [there, other] = hasA ? [a, b] : [b, a];
+		const isGone = await lstat(other).then(
+			() => false,
+			error => error.code === 'ENOENT'
+		);
+		// One that was moved away meanwhile is gone by either name.
+		return isGone && (await readdir(dirname(there)).catch(() => [] as string[])).includes(basename(there));
 	}
 
 	/** Where the data of an item really are, or its path when there is nothing. */
@@ -619,11 +652,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const starting = [...movingLISHs.keys()].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
 		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
-		const own = [...(await filesOf(existing, placeOf(pathOf(existing))))];
+		const own = new Map<string, string[]>();
+		for (const file of await filesOf(existing, placeOf(pathOf(existing)))) {
+			const key = foldedPath(file);
+			const same = own.get(key);
+			if (same) same.push(file);
+			else own.set(key, [file]);
+		}
+		const known = new Map<string, boolean>();
 		for (const other of others) {
 			const { id } = other;
-			const files = await other.files();
-			if (own.some(file => files.has(file))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
+			for (const file of await other.files()) {
+				for (const mine of own.get(foldedPath(file)) ?? []) {
+					if (await isSameEntry(mine, file, known)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
+				}
+			}
 		}
 		refuseDuringMove(existing);
 	}
@@ -1094,10 +1137,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const root = dataServer.getDatasetRoot(lishID as LISHid);
 		// Taken now: the directory may be gone, or the item stored with another one, once somebody asks.
 		const place = root ? placeOf(datasetRootPath(root)) : undefined;
-		let files: Promise<Set<string>> | undefined;
-		const read = (): Promise<Set<string>> => {
+		let files: Promise<string[]> | undefined;
+		const read = (): Promise<string[]> => {
 			const lish = dataServer.get(lishID);
-			return lish?.directory ? filesOf(lish, place ?? placeOf(lish.directory)) : Promise.resolve(new Set<string>());
+			return lish?.directory ? filesOf(lish, place ?? placeOf(lish.directory)) : Promise.resolve([]);
 		};
 		const taken = { id: lishID, files: () => (files ??= read()) };
 		takenFiles.add(taken);

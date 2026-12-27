@@ -472,6 +472,28 @@ describe('overwrite import that downloads', () => {
 		}
 	});
 
+	for (const differs of ['folder', 'file'] as const) {
+		it(`asks the disk whether another item that is moved has the same files when the name of a ${differs} differs in case`, async () => {
+			const { a, b, source, target } = await sharing(`case-${differs}`);
+			const place = dataServer.get(b.id as never)!.directory!;
+			const [other, name] = differs === 'folder' ? [join(base, 'A', b.name!), 'common.bin'] : [place, 'COMMON.bin'];
+			await mkdir(other, { recursive: true });
+			await writeFile(join(other, name), PAYLOAD);
+			const ignoresCase = readdirSync(differs === 'folder' ? base : place).filter(entry => entry.toLowerCase() === (differs === 'folder' ? 'a' : 'common.bin')).length === 1;
+			dataServer.delete(a.id as never);
+			dataServer.add({ ...a, files: [{ ...a.files![0]!, path: name }], directory: other, chunks: a.files![0]!.checksums });
+			const { reached, release } = holdMove();
+			const moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
+			await reached;
+			try {
+				expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(ignoresCase ? refused(a.id) : 'imported');
+			} finally {
+				release();
+				await moving.catch(() => {});
+			}
+		});
+	}
+
 	for (const moved of ['itself', 'another with a file of it'] as const) {
 		for (const last of [false, true]) {
 			it(`stores nothing of a batch when ${moved} is moved and the item is ${last ? 'last' : 'first'}`, async () => {
