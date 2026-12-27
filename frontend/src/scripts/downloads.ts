@@ -342,7 +342,7 @@ export async function initDownloads(): Promise<void> {
 				}
 				if (data.done) {
 					const lish = get(downloads).find(d => d.id === data.lishID);
-					if (lish && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
+					if (lish && lish.status !== 'error' && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
 					// Refresh from backend to restore correct per-file progress after verify.
 					// Always apply fresh per-file state — a new downloader may have already started
 					// (restartDownloadIfEnabled runs after verify done) and set status=downloading,
@@ -363,7 +363,7 @@ export async function initDownloads(): Promise<void> {
 									...(fresh.downloadedSize !== undefined ? { downloadedSize: fresh.downloadedSize } : {}),
 									verifiedChunks: fresh.verifiedChunks,
 									totalChunks: fresh.totalChunks,
-									status: d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating' ? d.status : ('idling' as DownloadStatus),
+									status: d.status === 'error' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating' ? d.status : ('idling' as DownloadStatus),
 								};
 							})
 						);
@@ -372,7 +372,7 @@ export async function initDownloads(): Promise<void> {
 				}
 				downloads.update(list =>
 					list.map(d => {
-						if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
+						if (d.id !== data.lishID || d.status === 'error' || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
 						let overallVerified = 0;
 						const files = d.files.map(f => {
 							const fVerified = f.name === data.filePath ? data.verifiedChunks : f.verifiedChunks;

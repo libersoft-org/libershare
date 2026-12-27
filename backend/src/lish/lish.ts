@@ -599,12 +599,8 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 					const offset = index * meta.chunkSize;
 					let matches = false;
 					if (offset < size) {
-						try {
-							const bytes = await readDatasetRange(file, offset, Math.min(meta.chunkSize, size - offset));
-							matches = new Bun.CryptoHasher(meta.checksumAlgo as any).update(bytes).digest('hex') === fileEntry.checksums[index];
-						} catch (error: any) {
-							if (error.code === ErrorCodes.LISH_UNSAFE_PATH) throw error;
-						}
+						const bytes = await readDatasetRange(file, offset, Math.min(meta.chunkSize, size - offset));
+						matches = new Bun.CryptoHasher(meta.checksumAlgo as any).update(bytes).digest('hex') === fileEntry.checksums[index];
 					}
 					if (signal?.aborted) return;
 					if (matches) {
@@ -617,6 +613,9 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 					}
 					onProgress({ lishID, filePath: fileEntry.path, verifiedChunks: fileVerified });
 				}
+			} catch (error: any) {
+				// Data that cannot be read are not known to be wrong, and must not be downloaded over.
+				throw Object.assign(error, { path: fileEntry.path });
 			} finally {
 				await file.close();
 			}

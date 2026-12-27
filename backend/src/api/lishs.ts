@@ -760,6 +760,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	let currentVerification: VerificationRun | null = null;
 	const activeVerificationRuns = new Set<VerificationRun>();
 	const verificationQueue: string[] = [];
+	/** LISHs with a verification that began and has not come to its end since: what is stored about their data may be wrong. */
+	const unsettled = new Set<string>();
 	let stoppingAllVerifications = false;
 
 	// Track LISHs currently being moved
@@ -771,7 +773,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
 		dataServer.setVerifyPending(lishID, true);
-		dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED);
+		if (dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED) || dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_STOPPED)) unsettled.add(lishID);
 		verificationQueue.push(lishID);
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, queued: true });
 		processVerificationQueue();
@@ -783,6 +785,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const ac = new AbortController();
 		const run: VerificationRun = { lishID, ac, promise: Promise.resolve() };
 		currentVerification = run;
+		unsettled.add(lishID);
 		setBusy(lishID, 'verifying');
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, started: true });
 		let unsafe = false;
@@ -817,7 +820,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (isOwner) {
 					// Only a run that reached its end settles the LISH; an aborted or failed one is
 					// finished by the next start.
-					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
+					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) {
+						unsettled.delete(lishID);
+						dataServer.setVerifyPending(lishID, false);
+					}
 					if (!verificationQueue.includes(lishID)) {
 						clearBusy(lishID);
 						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
@@ -855,6 +861,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function resumePendingVerifications(): void {
 		for (const lishID of dataServer.getVerifyPendingLishs()) {
 			console.log(`[Verify] ${lishID.slice(0, 8)}: resuming verification interrupted before restart`);
+			unsettled.add(lishID);
 			startVerification(lishID);
 		}
 	}
@@ -886,6 +893,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return { success: true };
 	}
 
+	/**
+	 * Let go of a verification the user stops, so that the next start does not resume it. One that only
+	 * waited leaves the LISH as it was. One that began leaves an error: nobody knows whether the data are right.
+	 */
+	function forgetVerification(lishID: string): void {
+		// One that failed is over, and stays owed.
+		if (!getBusyReason(lishID) || !dataServer.isVerifyPending(lishID)) return;
+		dataServer.setVerifyPending(lishID, false);
+		if (!unsettled.has(lishID)) return;
+		dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_STOPPED);
+		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
+	}
+
 	async function stopVerify(p: { lishID: string }): Promise<SuccessResponse> {
 		return runMutation(() => stopVerifyAdmitted(p));
 	}
@@ -893,8 +913,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function stopVerifyAdmitted(p: { lishID: string }): Promise<SuccessResponse> {
 		assert(p, ['lishID']);
 		moveRecoveryTokens.delete(p.lishID);
+		forgetVerification(p.lishID);
 		clearBusy(p.lishID);
-		dataServer.setVerifyPending(p.lishID, false);
 		// Stop if currently running
 		if (currentVerification?.lishID === p.lishID) currentVerification.ac.abort();
 		// Remove from queue if pending
@@ -932,7 +952,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function cancelVerifyAll(): Promise<SuccessResponse> {
 		// Cleared before the wait for running verifications: one requested during that wait marks
 		// itself afterwards and must keep its mark.
-		dataServer.clearAllVerifyPending();
+		for (const lishID of dataServer.getVerifyPendingLishs()) forgetVerification(lishID);
 		return stopVerifyAll();
 	}
 
