@@ -6,7 +6,7 @@ import { Downloader } from '../../../src/protocol/downloader.ts';
 import { setPeerEmit, startPeerEmitter, stopPeerEmitter, subscribePeers, unsubscribeAllPeers } from '../../../src/protocol/peer-tracker.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings } from '../../../src/settings.ts';
-import type { ChunkID } from '@shared';
+import { CodedError, ErrorCodes, type ChunkID } from '@shared';
 import { MockDataServer, MockLISHClient, makeLISH, makeMissingChunk, priv } from './downloader-test-helpers.ts';
 
 /**
@@ -207,6 +207,48 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			remove(dl, 'peer-0');
 			await settle(20);
 			expect(peerManager(dl).has('peer-1')).toBe(true);
+		});
+
+		it('owes no dial to a neighbour that was only asked at the pause and has nothing', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			const asked = Promise.withResolvers<void>();
+			(dl as any).requestPeerManifest = async (): Promise<never> => {
+				await asked.promise;
+				throw new CodedError(ErrorCodes.PEER_LISH_NOT_SHARED, 'not shared');
+			};
+			s.net.getTopicPeers = (): string[] => ['peer-neighbour'];
+			dl.triggerPeerDiscovery();
+			await settle(20);
+			s.net.getTopicPeers = (): string[] => [];
+			dl.disable();
+			asked.resolve();
+			await settle(20);
+			await dl.enable();
+			await settle(20);
+			expect(peerManager(dl).has('peer-neighbour')).toBe(false);
+			await have(dl, 'peer-seeder');
+			await settle(20);
+			expect(peerManager(dl).has('peer-seeder')).toBe(true);
+		});
+
+		it('gives nobody a place in a run that a pause interrupted, and dials them all once it has ended', async () => {
+			useNetworkSettings(() => network(3));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			const endRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+			dl.disable();
+			(priv(dl)['pausedPeers'] as Set<string>).add('peer-cut-off');
+			await dl.enable();
+			await have(dl, 'peer-announced');
+			await settle(20);
+			expect(peerManager(dl).has('peer-announced')).toBe(false);
+			endRun();
+			await settle(50);
+			expect(['peer-cut-off', 'peer-announced'].map(peerID => peerManager(dl!).has(peerID))).toEqual([true, true]);
 		});
 
 		it('gives the place of a lost peer to the one that waits, not to the one that announced itself twice before it got in', async () => {
