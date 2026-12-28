@@ -1,4 +1,4 @@
-import { lstat, mkdir, open, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
@@ -27,11 +27,15 @@ async function networkNameIn(path: string): Promise<string | undefined> {
 
 /** Write the file the user named, whatever it holds. One that only this run made goes when it cannot be written whole. */
 async function writeOver(path: string, content: string): Promise<void> {
-	const there = await lstat(path).catch(() => undefined);
+	const there = await stat(path).catch(() => undefined);
 	try {
 		await Bun.write(path, content);
 	} catch (error) {
-		if (!there) await rm(path, { force: true }).catch(() => {});
+		// Where a link led to no file yet, the file goes and the link stays.
+		if (!there)
+			await realpath(path)
+				.then(made => rm(made))
+				.catch(() => {});
 		throw error;
 	}
 }

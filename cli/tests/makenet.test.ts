@@ -192,13 +192,15 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 	const dir = mkdtempSync(join(fixture, 'full-plain-'));
 	for (const [output, left] of [
 		['new.lishnet', []],
-		['there.lishnet', ['there.lishnet']],
+		['link.lishnet', ['link.lishnet']],
+		['there.lishnet', ['link.lishnet', 'there.lishnet']],
 	] as const) {
-		if (left.length > 0) writeFileSync(join(dir, output), 'old');
+		if (output === 'link.lishnet') symlinkSync('net', join(dir, output));
+		if (output === 'there.lishnet') writeFileSync(join(dir, output), 'old');
 		// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
 		const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
 		expect(run.exitCode).toBe(1);
-		expect(readdirSync(dir)).toEqual([...left]);
+		expect(readdirSync(dir).sort()).toEqual([...left]);
 	}
 });
 
