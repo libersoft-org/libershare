@@ -245,12 +245,18 @@ export class JSONStorage<T extends Record<string, any>> extends BaseStorage<T> {
 		return result;
 	}
 
+	/**
+	 * Read the value at a dotted path, or the whole document without one.
+	 *
+	 * A path names keys the document itself holds. Anything else is `undefined`: a member every
+	 * object inherits (`constructor`, `toString`), or a step into a text or a number.
+	 */
 	get(path?: string): any {
 		if (!path) return this.data;
 		const keys = path.split('.');
 		let value: any = this.data;
 		for (const key of keys) {
-			if (value === undefined || value === null) return undefined;
+			if (value === null || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, key)) return undefined;
 			value = value[key];
 		}
 		return value;
@@ -271,7 +277,8 @@ export class JSONStorage<T extends Record<string, any>> extends BaseStorage<T> {
 		let obj: any = target;
 		for (let i = 0; i < keys.length - 1; i++) {
 			const key = keys[i]!;
-			if (obj[key] === undefined) obj[key] = {};
+			// A group of its own, never a member every object inherits: that one belongs to the whole process.
+			if (obj[key] === undefined || !Object.prototype.hasOwnProperty.call(obj, key)) obj[key] = {};
 			obj = obj[key];
 		}
 		obj[keys[keys.length - 1]!] = value;
