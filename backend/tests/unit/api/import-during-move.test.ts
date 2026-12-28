@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1604,6 +1605,39 @@ describe('overwrite import of a download that is being moved to its place', () =
 		await handlers.delete({ lishID: 'staying', deleteLISH: true, deleteData: true });
 		expect(existsSync(join(place, 'payload.bin'))).toBe(false);
 	});
+
+	for (const what of ['deleted', 'moved'] as const)
+		it(`an item elsewhere can be ${what} while the move of another one comes to its commit`, async () => {
+			const place = join(base, 'elsewhere');
+			await mkdir(place);
+			await writeFile(join(place, 'payload.bin'), PAYLOAD);
+			dataServer.addDataset({ ...manifest, id: 'far', name: 'far', directory: place, chunks: manifest.files![0]!.checksums }, { kind: 'derived', base, component: 'elsewhere' });
+			const { moving, release } = await heldBeforeCommit();
+			const reached = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const { realpath } = fsPromises;
+			const looking = spyOn(fsPromises, 'realpath').mockImplementation((async (path: string) => {
+				if (path === join(base, 'moving')) {
+					reached.resolve();
+					await gate.promise;
+				}
+				return realpath(path);
+			}) as typeof realpath);
+			const removing = (what === 'deleted' ? handlers.delete({ lishID: 'far', deleteLISH: true, deleteData: true }) : handlers.move({ lishID: 'far', newDirectory: join(base, 'asked'), moveData: true })).catch(error => error);
+			try {
+				await reached.promise;
+				release();
+				expect(await moving).toEqual({ success: true });
+				gate.resolve();
+				expect(await removing).toEqual(what === 'deleted' ? true : { success: true });
+			} finally {
+				release();
+				gate.resolve();
+				await Promise.allSettled([moving, removing]);
+				looking.mockRestore();
+			}
+			expect(existsSync(place)).toBe(false);
+		});
 
 	it('removes the files of two items that are deleted at once', async () => {
 		const place = join(base, 'shared');

@@ -970,7 +970,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// Not waited for, as it may itself wait for the place this removal has.
 			const written = [...movingLISHs].find(([id, move]) => move.writes && !awaited.has(move) && (id !== lishID || move.version !== version))?.[1];
 			if (written) {
-				await usage.add(await realPathOf(written.places[0]!), written.writes!);
+				// Its commit, which may come during the wait, takes the manifest from the move.
+				const manifest = written.writes!;
+				await usage.add(await realPathOf(written.places[0]!), manifest);
 				awaited.add(written);
 				continue;
 			}
