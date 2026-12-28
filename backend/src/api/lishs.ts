@@ -316,21 +316,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const owner = client ?? null;
 		activeCreations.add(ac);
 		currentCreation.set(owner, ac);
-		let creation: Arrival | undefined;
+		let reading: ReturnType<typeof startReading> | undefined;
 		try {
 			assert(p, ['dataPath']);
-			const path = resolve(Utils.expandHome(p.dataPath));
-			const ended = createWithController(p, client, ac);
-			creating.add((creation = { places: [path], ended }));
-			return await ended;
+			reading = startReading(resolve(Utils.expandHome(p.dataPath)), ac.signal);
+			return await createWithController(p, client, ac, reading.ready);
 		} finally {
-			if (creation) creating.delete(creation);
+			reading?.end();
 			activeCreations.delete(ac);
 			if (currentCreation.get(owner) === ac) currentCreation.delete(owner);
 		}
 	}
 
-	async function createWithController(p: CreateLISHParams, client: any, ac: AbortController): Promise<CreateLISHResponse> {
+	async function createWithController(p: CreateLISHParams, client: any, ac: AbortController, ready: () => Promise<void>): Promise<CreateLISHResponse> {
 		if (p.sign !== undefined && typeof p.sign !== 'boolean') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'sign must be a boolean');
 		const addToSharing = p.addToSharing ?? false;
 		const addToDownloading = p.addToDownloading ?? false;
@@ -349,7 +347,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const compressionAlgorithm = p.compressionAlgorithm ?? 'gzip';
 		// TODO: check that dataPath is not already in datasets.
 		const dataPath = Utils.expandHome(p.dataPath);
-		await untilRemoved(dataPath);
+		await ready();
 		// Check that the path exists and is not an empty directory
 		const dataPathStat = await stat(dataPath);
 		// A stop arriving during that stat used to be noticed only further down, after this
@@ -820,8 +818,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * items being pointed, and none of those waits for a claim.
 	 */
 	const claims = new Set<{ readonly place: string; readonly over: Promise<void> }>();
-	/** Creations in progress, with the path they read. */
+	/** Creations in progress, with the path they read. One that waits for a move to write its files is not among them. */
 	const creating = new Set<Arrival>();
+	/** Destinations of moves, from right before they are made until the commit or the end of the move. */
+	const writings = new Set<{ readonly place: string; readonly over: Promise<void> }>();
 
 	function trackImport<T>(lishID: string, run: Promise<T>): Promise<T> {
 		let runs = importsRunning.get(lishID);
@@ -845,6 +845,45 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function untilRemoved(directory: string): Promise<void> {
 		const place = await realPathOf(directory);
 		for (let other; (other = overlapping(removals, place));) await other.over;
+	}
+
+	/** Register a creation that reads `path` until its `end` is called. `ready` settles once no files are being removed or written there. */
+	function startReading(path: string, signal: AbortSignal): { ready: () => Promise<void>; end: () => void } {
+		const stopped = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+		let end = (): void => {};
+		const register = (): void => {
+			const { promise: ended, resolve } = Promise.withResolvers<void>();
+			const creation: Arrival = { places: [path], ended };
+			creating.add(creation);
+			end = () => {
+				creating.delete(creation);
+				resolve();
+			};
+		};
+		register();
+		return {
+			ready: async () => {
+				const place = await realPathOf(path);
+				for (;;) {
+					if (signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+					const writing = overlapping(writings, place);
+					const other = writing ?? overlapping(removals, place);
+					if (!other) return;
+					// It has read nothing yet, and the move may wait for it, or for somebody who does.
+					if (writing) end();
+					await Promise.race([other.over, stopped]);
+					if (writing) register();
+				}
+			},
+			end: () => end(),
+		};
+	}
+
+	/** Register that a move writes to `place` once no creation reads there, until the returned function is called. */
+	async function startWritingTo(place: string): Promise<() => void> {
+		const looked = new Set<Arrival>();
+		for (let creation; (creation = [...creating].find(one => !looked.has(one))); looked.add(creation)) if (mayOverlap(await realPathOf(creation.places[0]!), place)) await creation.ended;
+		return take(writings, place);
 	}
 
 	/** Claim `place` once nobody else has a claim that overlaps it, until the returned function is called. */
@@ -1021,6 +1060,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, places: [destination], ended: promise, released, arrived: new Set() };
 		let endClaim = (): void => {};
+		let endWriting = (): void => {};
 		movingLISHs.set(lishID, move);
 		return {
 			// Asked with every progress report, so without reading the manifest.
@@ -1028,13 +1068,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			isWanted: () => !move.unwanted,
 			startWriting: async lish => {
 				// Until the destination is made, a deletion there must neither begin nor spare files for a move that may be refused.
-				endClaim = await claim(await realPathOf(destination));
+				const place = await realPathOf(destination);
+				endClaim = await claim(place);
+				endWriting = await startWritingTo(place);
 				return () => {
 					move.writes = lish;
 					endClaim();
 				};
 			},
-			committed: () => void delete move.writes,
+			committed: () => {
+				delete move.writes;
+				endWriting();
+			},
 			findUsed: async (lish, directory) => {
 				// A move that failed goes on to its copy; what waited for its last claim may be what it now waits for.
 				endClaim();
@@ -1048,6 +1093,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			end: () => {
 				movingLISHs.delete(lishID);
 				endClaim();
+				endWriting();
 				release();
 				ended();
 				// The item that moved is verified by whoever moved it; another one with its ID came meanwhile.

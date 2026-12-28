@@ -1409,29 +1409,14 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 		});
 
-		it('keeps no copy for a creation from the destination that stores nothing', async () => {
-			const [written, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
-				written.resolve();
-				await gate.promise;
-			});
+		it('keeps no copy for a creation from the destination, which waits for the move and finds nothing', async () => {
 			let creating: Promise<unknown> | undefined;
-			try {
-				const failed = failedMove(
-					async () => {
-						creating = handlers.create({ dataPath: place, lishFile: join(base, 'new.lish') }, null);
-						await written.promise;
-					},
-					async () => {}
-				);
-				await Promise.race([failed, Bun.sleep(300)]);
-				gate.resolve();
-				expect(await failed).toBe('IO_NOT_FOUND');
-				await creating;
-			} finally {
-				gate.resolve();
-				writing.mockRestore();
-			}
+			const failed = failedMove(
+				async () => void (creating = handlers.create({ dataPath: place, addToSharing: true }, null).catch(error => error.code)),
+				async () => {}
+			);
+			expect(await failed).toBe('IO_NOT_FOUND');
+			expect(await creating).toBe('ENOENT');
 			expect(existsSync(place)).toBe(false);
 			expect(await readdir(source)).toEqual(['payload.bin']);
 			expect(await readFile(join(source, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
@@ -1726,6 +1711,105 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(existsSync(join(place, 'payload.bin'))).toBe(false);
 		});
 	}
+
+	describe('a creation and a move that writes where it reads', () => {
+		let source: string;
+		let target: string;
+		let half: ReturnType<typeof Promise.withResolvers<void>>;
+		let gate: ReturnType<typeof Promise.withResolvers<void>>;
+		let restore: () => void;
+
+		/** Store an item in `source`, whose move is to copy its file and waits for `gate` when half of it is written. */
+		beforeEach(async () => {
+			[source, target] = [join(base, 'moving'), join(base, 'asked', 'moving')];
+			[half, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			await mkdir(source);
+			await writeFile(join(source, 'payload.bin'), PAYLOAD);
+			dataServer.addDataset({ ...manifest, directory: source, chunks: manifest.files![0]!.checksums }, { kind: 'derived', base, component: 'moving' });
+			const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+			const { openFile } = SafeDataset.prototype;
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+				const file = await openFile.call(this, path, mode);
+				if (mode === 'read' || placeOf(this) !== target) return file;
+				const write = file.write.bind(file);
+				file.write = async (buffer, position) => {
+					if (position > 0) return write(buffer, position);
+					const count = await write(buffer.slice(0, 5), position);
+					half.resolve();
+					await gate.promise;
+					return count;
+				};
+				return file;
+			});
+			restore = () => {
+				gate.resolve();
+				opening.mockRestore();
+				linking.mockRestore();
+			};
+		});
+		afterEach(() => restore());
+
+		const move = (): Promise<unknown> => handlers.move({ lishID: 'moving', newDirectory: join(base, 'asked'), moveData: true }).catch(error => error);
+		const create = (dataPath: string): Promise<{ lishID: string }> => handlers.create({ dataPath, addToSharing: true, chunkSize: 1024, threads: 1 }, null);
+
+		// The move waits in turn for whoever reads its old directory, which the one above both does.
+		for (const [what, from] of [
+			['the destination', () => target],
+			['a file of it', () => join(target, 'payload.bin')],
+			['a directory above it and the old one', () => base],
+		] as const)
+			it(`lists the whole file when it is asked for ${what} during the move`, async () => {
+				const moving = move();
+				await half.promise;
+				const creating = create(from());
+				await Promise.race([creating, Bun.sleep(300)]);
+				gate.resolve();
+				expect(await moving).toEqual({ success: true });
+				const { files } = dataServer.get((await creating).lishID as never)!;
+				expect(files!.map(({ size, checksums }) => ({ size, checksums }))).toEqual([{ size: PAYLOAD.length, checksums: manifest.files![0]!.checksums }]);
+			});
+
+		it('ends at once when it is stopped while it waits, and the move goes on', async () => {
+			const moving = move();
+			await half.promise;
+			const creating = create(base).then(
+				() => 'created',
+				error => error.code
+			);
+			await Bun.sleep(50);
+			await handlers.stopCreate();
+			expect(await Promise.race([creating, Bun.sleep(3_000)])).toBe('LISH_CREATE_CANCELLED');
+			gate.resolve();
+			expect(await moving).toEqual({ success: true });
+			expect(await readdir(base)).toEqual(['asked']);
+		});
+
+		it('begun first is over before the move makes its destination', async () => {
+			await writeFile(join(base, 'left.bin'), PAYLOAD);
+			const [reached, written] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+				reached.resolve();
+				await written.promise;
+			});
+			const creating = handlers.create({ dataPath: base, lishFile: join(temp, 'new.lish') }, null);
+			let moving: Promise<unknown> | undefined;
+			try {
+				await reached.promise;
+				moving = move();
+				await Promise.race([half.promise, Bun.sleep(300)]);
+				expect(existsSync(join(base, 'asked'))).toBe(false);
+				written.resolve();
+				gate.resolve();
+				await creating;
+				expect(await moving).toEqual({ success: true });
+			} finally {
+				written.resolve();
+				gate.resolve();
+				await Promise.allSettled([creating, moving]);
+				writing.mockRestore();
+			}
+		});
+	});
 
 	it('moves the files out of a directory the user chose once a LISH was created from the whole of it', async () => {
 		const place = join(base, 'shared');
