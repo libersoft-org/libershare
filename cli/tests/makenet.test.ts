@@ -215,6 +215,9 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says why th
 it.skipIf(process.platform === 'win32')('makes the file a link of its name leads to', async () => {
 	const dir = mkdtempSync(join(fixture, 'dangling-'));
 	symlinkSync('net', join(dir, 'Lab.lishnet'));
+	const full = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+	expect(full.exitCode).toBe(1);
+	expect(readdirSync(dir)).toEqual(['Lab.lishnet']);
 	expect((await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'))).code).toBe(0);
 	expect(lstatSync(join(dir, 'Lab.lishnet')).isSymbolicLink()).toBe(true);
 	expect(written(dir, 'net')['name']).toBe('Lab');
