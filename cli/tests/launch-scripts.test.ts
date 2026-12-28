@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -53,3 +53,28 @@ for (const script of ['makelish', 'makenet', 'cli']) {
 		30_000
 	);
 }
+
+it.if(windows && existsSync(gitShell))(
+	'makenet: its shell script keeps Git Bash from rewriting a peer address',
+	async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+		try {
+			const id = 'QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
+			const peers = [`/ip4/203.0.113.5/tcp/9090/p2p/${id}`, `/ip6/2001:db8::5/tcp/9090/p2p/${id}`, `/dns4/bootstrap.example.com/tcp/9090/p2p/${id}`];
+			const env = environment();
+			delete env['MSYS_NO_PATHCONV'];
+			delete env['MSYS2_ARG_CONV_EXCL'];
+			const script = join(BACKEND, 'makenet.sh').replaceAll('\\', '/');
+			// Called from a command line of the shell, as typed: only there would the addresses be rewritten.
+			const command = `"${script}" --name Lab ${peers.map(peer => `--bootstrap ${peer}`).join(' ')} --output net.lishnet`;
+			const proc = Bun.spawn([gitShell, '-c', command], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+			const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+			expect(out + err).toContain('created successfully');
+			expect(code).toBe(0);
+			expect(JSON.parse(readFileSync(join(dir, 'net.lishnet'), 'utf8')).bootstrapPeers).toEqual(peers);
+		} finally {
+			rmSync(dir, { recursive: true });
+		}
+	},
+	30_000
+);
