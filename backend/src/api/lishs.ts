@@ -562,7 +562,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		if (existing) refuseDuringFinalMove(lish.id);
 		// Registered before the first await, so a move that ends a download meanwhile waits for it.
-		const run = storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading);
+		if (existing) replacing.add(lish.id);
+		const run = storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading).finally(() => replacing.delete(lish.id));
 		// The temporary directory as a whole, as the name in it is found only on the way.
 		const arrival: Arrival = { places: [join(resolve(Utils.expandHome(downloadPath)), datasetRootName(lish)), ...(enableDownloading ? [tempDirectory()] : []), ...(existing?.directory ? [existing.directory] : [])], ended: run };
 		storing.add(arrival);
@@ -808,6 +809,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
 	const importsRunning = new Map<string, Set<Promise<unknown>>>();
+	/** Items an import is about to replace. A requested move of one ends before its commit: its copy would be left without an item. */
+	const replacing = new Set<string>();
 	/** Imports that have begun to store their item. */
 	const storing = new Set<Arrival>();
 	/** Places files are being removed from, by a move or a deletion. */
@@ -1337,7 +1340,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		moveRecoveryTokens.set(p.lishID, recoveryToken);
 		const currentMove = startMove(p.lishID, p.moveData && lish.directory ? 'requested' : 'pointed', newDir);
 		const assertOwner = (): void => {
-			if (moveRecoveryTokens.get(p.lishID) !== recoveryToken || dataServer.get(p.lishID)?.directory !== lish.directory) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
+			if (replacing.has(p.lishID) || moveRecoveryTokens.get(p.lishID) !== recoveryToken || dataServer.get(p.lishID)?.directory !== lish.directory) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 		};
 		try {
 			if (!p.moveData || !lish.directory) await untilRemoved(newDir);

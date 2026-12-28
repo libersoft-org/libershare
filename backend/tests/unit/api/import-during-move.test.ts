@@ -1216,6 +1216,76 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	}
 
+	for (const sharing of [false, true])
+		it(`an import over an item that is being moved, into the directory it leaves${sharing ? ' and shares' : ''}, ends the move and keeps the files`, async () => {
+			const paths = ['a.bin', 'b.bin', 'c.bin'];
+			const several: ILISH = { ...manifest, files: paths.map(path => ({ ...manifest.files![0]!, path })) };
+			const source = join(temp, 'moving');
+			await mkdir(source);
+			for (const path of paths) await writeFile(join(source, path), PAYLOAD);
+			dataServer.add({ ...several, directory: source, chunks: manifest.files![0]!.checksums });
+			if (sharing) dataServer.add({ ...several, id: 'other', name: 'other', files: [several.files![2]!], directory: source, chunks: manifest.files![0]!.checksums });
+			const [held, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const { linkFileTo, openFile } = SafeDataset.prototype;
+			const wait = async (path: string): Promise<void> => {
+				if (path !== 'b.bin') return;
+				held.resolve();
+				await gate.promise;
+			};
+			const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['linkFileTo']>) {
+				await wait(args[0]);
+				return linkFileTo.apply(this, args);
+			});
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+				if (args[1] !== 'read') await wait(args[0]);
+				return openFile.apply(this, args);
+			});
+			const moving = handlers.move({ lishID: 'moving', newDirectory: join(base, 'asked'), moveData: true }).catch(error => error);
+			let importing: Promise<unknown> | undefined;
+			try {
+				await held.promise;
+				importing = handlers.importManifest(several, temp, { enableSharing: false, enableDownloading: false, acceptUnverified: true, overwrite: true });
+				await Promise.race([importing, Bun.sleep(300)]);
+				gate.resolve();
+				expect(await moving).toMatchObject({ detail: 'Dataset changed while its move was in progress' });
+				await importing;
+			} finally {
+				gate.resolve();
+				await Promise.allSettled([moving, importing]);
+				opening.mockRestore();
+				linking.mockRestore();
+			}
+			for (let waited = 0; (isBusy('moving') || dataServer.isVerifyPending('moving' as never)) && waited < 300; waited++) await Bun.sleep(10);
+			expect(dataServer.get('moving' as never)?.directory).toBe(source);
+			expect(dataServer.getMissingChunks('moving' as never)).toEqual([]);
+			expect(existsSync(join(base, 'asked', 'moving'))).toBe(false);
+			for (const path of paths) expect((await stat(join(source, path))).nlink).toBe(1);
+		});
+
+	it.skipIf(process.platform === 'win32')('a move that finds a linked file of another item in its place says that it exists', async () => {
+		const source = join(temp, 'moving');
+		const place = join(base, 'asked');
+		await mkdir(source);
+		for (const path of ['a.bin', 'b.bin']) await writeFile(join(source, path), PAYLOAD);
+		const [first, second] = ['a.bin', 'b.bin'].map(path => ({ ...manifest.files![0]!, path }));
+		dataServer.add({ ...manifest, files: [first!, second!], directory: source, chunks: manifest.files![0]!.checksums });
+		dataServer.add({ ...manifest, id: 'other', name: 'other', files: [first!], directory: source });
+		const linkFileTo = SafeDataset.prototype.linkFileTo;
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['linkFileTo']>) {
+			await linkFileTo.apply(this, args);
+			await writeFile(join(temp, 'elsewhere'), 'of another item');
+			await link(join(temp, 'elsewhere'), join(place, 'a.bin'));
+		});
+		try {
+			await expect(handlers.move({ lishID: 'moving', newDirectory: place, moveData: true, createSubdirectory: false })).rejects.toMatchObject({ code: 'FS_ALREADY_EXISTS' });
+		} finally {
+			linking.mockRestore();
+		}
+		expect(dataServer.get('moving' as never)?.directory).toBe(source);
+		expect(await readdir(place)).toEqual(['a.bin']);
+		expect(await readFile(join(place, 'a.bin'), 'utf8')).toBe('of another item');
+	});
+
 	it.skipIf(process.platform === 'win32')('can move on an item whose files kept a second name because there was no space to copy them', async () => {
 		await mkdir(join(temp, 'moving'));
 		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
