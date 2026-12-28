@@ -95,8 +95,15 @@ describe('LISH files', () => {
 		await writeFile(data, 'film');
 		const { lishFile } = await handlers.create({ dataPath: data, lishFile: join(dir, 'packed.lish'), compress: true, compressionAlgorithm: 'gzip' }, null);
 		expect(lishFile).toBe(join(dir, 'packed.lish.gz'));
-		const named = await handlers.create({ dataPath: data, lishFile: join(dir, 'named.lish.GZ'), compress: true, compressionAlgorithm: 'gzip' }, null);
-		expect(named.lishFile).toBe(join(dir, 'named.lish.GZ'));
+		for (const [name, compressionAlgorithm] of [
+			['named.lish.GZ', 'gzip'],
+			['named.lish.gzip', 'gzip'],
+			['named.lish.zstd', 'zstd'],
+		] as const) {
+			const named = await handlers.create({ dataPath: data, lishFile: join(dir, name), compress: true, compressionAlgorithm }, null);
+			expect(named.lishFile).toBe(join(dir, name));
+			expect((await handlers.parseFromFile({ filePath: named.lishFile! })).map(({ id }) => id)).toEqual([named.lishID]);
+		}
 		const added = await handlers.importFromFile({ filePath: lishFile!, downloadPath: join(dir, 'data'), enableSharing: false, enableDownloading: false, acceptUnverified: true });
 		expect(added?.lishID).toBeString();
 	});
