@@ -664,6 +664,14 @@ it('cli: runs imports in the order they were typed and says which path an ID bel
 	expect(cli.output()).toContain(`LISH ID: id-of-two (${join(fixture, 'two')})`);
 }, 30_000);
 
+it('makelish: shows the reason the server gave for refusing the subscription', async () => {
+	onRequest = (ws, request) => void ws.send(JSON.stringify({ id: request.id, error: 'INTERNAL_ERROR', errorDetail: 'The backend is shutting down' }));
+	const { code, output } = await run(MAKELISH, makelishArgs());
+	expect(code).toBe(1);
+	expect(output).toContain('Error: INTERNAL_ERROR: The backend is shutting down');
+	expect(sent('lishs.create')).toEqual([]);
+}, 30_000);
+
 it('cli: sends a path as typed to a server with another disk, and the reason of a failure is shown', async () => {
 	onRequest = (ws, request) => {
 		if (request.method === 'fs.info') return answer(ws, request, { ...FS_INFO, localFilesystem: false });
