@@ -798,6 +798,88 @@ describe('overwrite import of a download that is being moved to its place', () =
 				expect(existsSync(place)).toBe(false);
 			});
 
+			it(`keeps the file a ${kind} move ${how} has written when an item added with it is deleted with its data`, async () => {
+				const refusing = await store();
+				const place = join(target(), 'moving');
+				const held = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				const openFile = SafeDataset.prototype.openFile;
+				const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+					if (args[0] === 'b.bin' && existsSync(join(place, 'a.bin'))) {
+						held.resolve();
+						await gate.promise;
+					}
+					return openFile.apply(this, args);
+				});
+				// A linked file is opened only to be verified, which a requested move leaves out.
+				const linkFileTo = SafeDataset.prototype.linkFileTo;
+				const linking = refusing
+					? undefined
+					: spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['linkFileTo']>) {
+							if (args[0] === 'b.bin') {
+								held.resolve();
+								await gate.promise;
+							}
+							return linkFileTo.apply(this, args);
+						});
+				const moving = start().catch(error => error);
+				let deleting: Promise<unknown> | undefined;
+				try {
+					await held.promise;
+					await handlers.importManifest({ ...manifest, id: 'part', name: 'moving', files: [several.files![0]!] }, target(), share);
+					deleting = handlers.delete({ lishID: 'part', deleteLISH: true, deleteData: true });
+					// The deletion of a linked file waits for the move.
+					await Promise.race([deleting, Bun.sleep(300)]);
+					gate.resolve();
+					expect(await moving).toEqual({ success: true });
+					expect(await deleting).toBe(true);
+				} finally {
+					gate.resolve();
+					await Promise.allSettled([moving, deleting]);
+					opening.mockRestore();
+					linking?.mockRestore();
+					refusing?.mockRestore();
+				}
+				for (const path of paths) expect(await readFile(join(place, path), 'utf8')).toBe(PAYLOAD);
+				expect(existsSync(join(temp, 'moving'))).toBe(false);
+			});
+
+			it(`has a ${kind} move ${how} write only once a deletion in its destination is over`, async () => {
+				const refusing = await store();
+				const place = join(target(), 'moving');
+				dataServer.addDataset({ ...manifest, id: 'above', files: [{ ...manifest.files![0]!, path: 'moving/a.bin' }], directory: target() }, { kind: 'explicit', path: target() });
+				await mkdir(target(), { recursive: true });
+				const held = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				const prepare = SafeDataset.prototype.prepare;
+				let calls = 0;
+				const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+					// The first one finds out what the files are, the second one begins to remove them.
+					if (++calls === 2) {
+						held.resolve();
+						await gate.promise;
+					}
+					return prepare.apply(this, args);
+				});
+				const deleting = handlers.delete({ lishID: 'above', deleteLISH: true, deleteData: true });
+				let moving: Promise<unknown> | undefined;
+				try {
+					await held.promise;
+					moving = start().catch(error => error);
+					await Promise.race([moving, Bun.sleep(300)]);
+					expect(existsSync(place)).toBe(false);
+					gate.resolve();
+					expect(await deleting).toBe(true);
+					expect(await moving).toEqual({ success: true });
+				} finally {
+					gate.resolve();
+					await Promise.allSettled([moving, deleting]);
+					preparing.mockRestore();
+					refusing?.mockRestore();
+				}
+				for (const path of paths) expect(await readFile(join(place, path), 'utf8')).toBe(PAYLOAD);
+			});
+
 			it(`can repeat a ${kind} move ${how} that had no space for the copy of a file another item has`, async () => {
 				const refusing = await store();
 				dataServer.add({ ...several, id: 'other', name: 'other', files: [several.files![1]!], directory: join(temp, 'moving') });

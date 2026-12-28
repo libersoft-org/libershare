@@ -186,6 +186,8 @@ interface DatasetMove extends Arrival {
 	readonly ended: Promise<void>;
 	/** Items added or pointed anywhere since it began: those in its destination were verified before all files were there. */
 	readonly arrived: Set<string>;
+	/** The dataset whose files it puts in its destination, from the moment it begins to. They are stored nowhere before its commit. */
+	writes?: ILISH;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
 	/** It ended because of such a deletion; says so when the deletion fails, as the data are still not in their place. */
@@ -903,6 +905,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				awaited.add(arrival);
 				continue;
 			}
+			// Not waited for, as it may itself wait for the place this removal has.
+			const written = [...movingLISHs].find(([id, move]) => move.writes && !awaited.has(move) && (id !== lishID || move.version !== version))?.[1];
+			if (written) {
+				await usage.add(await realPathOf(written.places[0]!), written.writes!);
+				awaited.add(written);
+				continue;
+			}
 			const items = dataServer
 				.getDatasetDirectories()
 				.map(item => ({ ...item, version: itemVersions.get(item.lishID) }))
@@ -944,7 +953,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<void>; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, places: [destination], ended: promise, arrived: new Set() };
@@ -954,6 +963,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
 			isWanted: () => !move.unwanted,
+			startWriting: async lish => {
+				// First, so that a removal that begins during the wait leaves the files.
+				move.writes = lish;
+				await untilRemoved(destination);
+			},
 			findUsed: async (lish, directory) => {
 				// A move that failed goes on to its copy; what waited for the source may be what it now waits for.
 				endRemoval();
@@ -1222,7 +1236,22 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, directory => currentMove.findUsed(lish, directory), currentMove.isWanted)));
+				const result = await withChunkFilesClosed(p.lishID, () =>
+					withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress =>
+						moveDatasetData(
+							lish,
+							storedRoot(lish),
+							root,
+							commit,
+							progress,
+							'source',
+							assertOwner,
+							directory => currentMove.findUsed(lish, directory),
+							currentMove.isWanted,
+							() => currentMove.startWriting(lish)
+						)
+					)
+				);
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -1309,7 +1338,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 							if (!isDownloaded() || !currentMove.isWanted()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 						},
 						place => currentMove.findUsed(lish, place),
-						currentMove.isWanted
+						currentMove.isWanted,
+						() => currentMove.startWriting(lish)
 					)
 				)
 			);

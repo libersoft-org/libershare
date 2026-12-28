@@ -247,9 +247,10 @@ export async function holdDatasetFiles(manifest: ILISH, root: DatasetRoot): Prom
  * while a `commit` that fails leaves both copies, since its outcome is not known. `findUsed` is asked
  * about the directory whose files are to be removed: the source before the commit, or the copy when
  * there is none. What other items use there stays. Once `isWanted` says no, the move ends at the next
- * progress or before the commit, whichever comes first, with the copy taken back.
+ * progress or before the commit, whichever comes first, with the copy taken back. `beforeWrite` runs
+ * before anything is made in the destination.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetUse>, isWanted?: () => boolean): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetUse>, isWanted?: () => boolean, beforeWrite?: () => Promise<void>): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const progress = (event: DatasetMoveProgress): void => {
 		if (isWanted?.() === false) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
@@ -357,6 +358,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		}
 		const destination = targetRoot.kind === 'derived' ? targetRoot : conservativeDatasetRoot(datasetRootPath(targetRoot));
 		if (destination.kind !== 'derived') throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Copy destination needs a parent directory');
+		await beforeWrite?.();
 		const base = await openDataset({ kind: 'explicit', path: destination.base }, true);
 		await base.close();
 		if (targetRoot.kind === 'explicit') {
