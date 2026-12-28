@@ -192,6 +192,18 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 	}
 });
 
+it('keeps the file of the network when it cannot be written over', async () => {
+	const dir = mkdtempSync(join(fixture, 'closed-'));
+	const before = JSON.stringify({ name: 'Lab', networkID: 'old' });
+	const write = async (...before: string[]): Promise<number> => await Bun.spawn([...before, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exited;
+	writeFileSync(join(dir, 'Lab.lishnet'), before, { mode: 0o444 });
+	// The administrator writes also over a file that is only for reading.
+	if (process.getuid?.() !== 0) expect(await write()).toBe(1);
+	// No file may grow past one block, which holds what was there but not the new network.
+	if (process.platform !== 'win32') expect(await write('bash', '-c', `chmod 644 Lab.lishnet; trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`)).toBe(1);
+	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
+});
+
 it.skipIf(process.platform === 'win32')('keeps the link and the permissions of the file of the network it writes over', async () => {
 	const dir = mkdtempSync(join(fixture, 'linked-'));
 	mkdirSync(join(dir, 'real'));
