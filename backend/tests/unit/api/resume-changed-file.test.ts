@@ -13,6 +13,7 @@ import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
 import { forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { encode } from '../../../src/protocol/codec.ts';
+import { Downloader } from '../../../src/protocol/downloader.ts';
 import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
 
 const CHUNK = 1024;
@@ -437,6 +438,43 @@ describe('a folder that is away while something reads it', () => {
 			expect(error()).toBeUndefined();
 			expect(missing()).toBe(0);
 			expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+		}, 15_000);
+	}
+
+	for (const what of ['folder', 'disk'] as const) {
+		it(`keeps the progress when the ${what} goes away while a chunk is downloaded, and goes on once it is back`, async () => {
+			await place(2);
+			const gone = what === 'folder' ? own : disk;
+			const { checksums } = data.get(ID as never)!.files![0]!;
+			const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => {
+				await rename(gone, away).catch(() => {});
+				const index = checksums.indexOf(chunk as never);
+				return new Uint8Array(content.subarray(index * CHUNK, (index + 1) * CHUNK));
+			};
+			const { download } = Downloader.prototype;
+			const starting = spyOn(Downloader.prototype, 'download').mockImplementationOnce(function (this: Downloader) {
+				(this as any).peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort() {} }, 'DIRECT');
+				return download.call(this);
+			});
+			// The waits before the recovery and between its attempts, 7 s and more, take a fiftieth of their time.
+			const wait = globalThis.setTimeout;
+			const attempts = spyOn(ErrorRecovery.prototype as unknown as { attempt(): Promise<void> }, 'attempt');
+			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+			try {
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				await until(() => error() === 'IO_NOT_FOUND');
+				await until(() => attempts.mock.calls.length >= 2);
+				expect(await stat(gone).catch(() => null)).toBeNull();
+				expect(missing()).toBe(2);
+				await rename(away, gone);
+				await until(() => error() === undefined && downloading());
+			} finally {
+				sooner.mockRestore();
+				attempts.mockRestore();
+				starting.mockRestore();
+			}
+			expect(missing()).toBe(2);
+			expect(await readFile(join(own, 'film.bin'))).toEqual(Buffer.concat([content.subarray(0, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
 		}, 15_000);
 	}
 

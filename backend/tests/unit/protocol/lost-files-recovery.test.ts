@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -106,6 +106,47 @@ it('downloads a file again that is lost before a download goes on', async () => 
 		await dl.destroy();
 	}
 }, 10000);
+
+it('makes the folder of a running download again when it has no data yet', async () => {
+	data.resetVerification(ID);
+	const dl = await downloaderIn('initialized');
+	let asked = 0;
+	const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => {
+		if (asked++ === 0) await rm(dir, { recursive: true });
+		return new Uint8Array(parts[checksums.indexOf(chunk)]!);
+	};
+	dl.peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort: () => {} }, 'DIRECT');
+	try {
+		await dl.download();
+	} finally {
+		await dl.destroy();
+	}
+	expect(missingFiles()).toEqual([]);
+	for (const [index, part] of parts.entries()) expect(await readFile(join(dir, `${index}.bin`))).toEqual(part);
+}, 10000);
+
+for (const phase of ['before', 'after'] as const) {
+	it(`keeps the progress and makes no folder when it is gone ${phase} the transfer of the last chunk`, async () => {
+		if (phase === 'before') data.markChunkDownloaded(ID, checksums[2] as never);
+		const dl = await downloaderIn('downloading');
+		if (phase === 'before') await rm(dir, { recursive: true });
+		else {
+			dl.peerManager.size = () => 1;
+			dl.chunkDownloader.run = async () => {
+				data.markChunkDownloaded(ID, checksums[2] as never);
+				await rm(dir, { recursive: true });
+			};
+		}
+		try {
+			await dl.doWork();
+			expect(dl.getError()).toEqual({ code: 'IO_NOT_FOUND', detail: dir });
+			expect(missingFiles()).toEqual([]);
+			expect(await stat(dir).catch(() => null)).toBeNull();
+		} finally {
+			await dl.destroy();
+		}
+	});
+}
 
 for (const phase of ['before', 'after'] as const) {
 	it(`does not take a lost file for downloaded when the download ends right after allocating it ${phase} the transfer`, async () => {
