@@ -666,9 +666,9 @@ it('cli: sends a path as typed to a server with another disk, and the reason of 
 		answer(ws, request, true);
 	};
 	const cli = start(CLI, ['--url', url], { cwd: fixture });
-	cli.send('datasets.import /srv/data\ndatasets.import data/set');
+	cli.send('datasets.import /srv/data\ndatasets.import C:\\data\\x\ndatasets.import data/set');
 	expect(await cli.exit()).toBe(0);
-	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(['/srv/data', join(fixture, 'data', 'set')]);
+	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(['/srv/data', 'C:\\data\\x', join(fixture, 'data', 'set')]);
 	expect(cli.output()).toContain('Error: INTERNAL_ERROR: ENOENT: no such file');
 }, 30_000);
 
@@ -753,6 +753,26 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 	for (let waited = 0; sent('lishs.stopCreate').length === 0 && waited < 300; waited++) await Bun.sleep(10);
 	expect(await cli.exit()).toBe(130);
 	expect(sent('lishs.stopCreate').length).toBe(1);
+	expect(sent('lishs.create').length).toBe(1);
+}, 30_000);
+
+it('cli: takes no command typed after Ctrl+C, and does not warn about one', async () => {
+	onRequest = (ws, request) => {
+		if (request.method === 'lishs.create') return;
+		if (request.method !== 'lishs.stopCreate') return answer(ws, request, true);
+		cli.send(`datasets.import ${join(fixture, 'late')}`);
+		void cli.waitFor(join(fixture, 'late')).then(() => {
+			answer(ws, request, true);
+			ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+		});
+	};
+	const cli = start(CLI, ['--url', url]);
+	cli.send(`datasets.import ${input}`);
+	for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+	cli.press('\x03');
+	await cli.waitFor('LISH_CREATE_CANCELLED');
+	expect(await cli.exit()).toBe(130);
+	expect(cli.output()).not.toContain('may still import');
 	expect(sent('lishs.create').length).toBe(1);
 }, 30_000);
 
