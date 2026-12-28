@@ -673,6 +673,40 @@ describe('overwrite import that downloads', () => {
 		}
 	}
 
+	for (const [what, change] of [
+		['its manifest arrived', (id, dir) => dataServer.add({ ...manifest(id), directory: dir })],
+		['it was moved', (id, dir) => dataServer.relocateDataset(id as never, { kind: 'explicit', path: dir })],
+	] as [string, (id: string, dir: string) => void][]) {
+		it(`carries out a delete that waited for a batch when ${what} meanwhile`, async () => {
+			const id = `waited-${what.replaceAll(' ', '-')}`;
+			const [old, now] = [join(base, 'old', id), join(base, 'now', id)];
+			for (const dir of [old, now]) {
+				await mkdir(dir, { recursive: true });
+				await writeFile(join(dir, 'a.bin'), PAYLOAD);
+			}
+			const arrives = what === 'its manifest arrived';
+			dataServer.add({ ...(arrives ? { ...manifest(id), files: [] } : manifest(id)), directory: old });
+			const batch = [manifest(`${id}-1`), manifest(`${id}-2`)];
+			const prepare = SafeDataset.prototype.prepare;
+			let deleting: Promise<string> | undefined;
+			const slow = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+				if ((args[0] as { id?: string }).id === batch[1]!.id && !deleting) {
+					deleting = outcomeOf(handlers.delete({ lishID: id, deleteLISH: true, deleteData: true }));
+					change(id, arrives ? old : now);
+				}
+				return prepare.apply(this, args);
+			});
+			try {
+				await handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+			} finally {
+				slow.mockRestore();
+			}
+			expect(await deleting).toBe('imported');
+			expect(dataServer.get(id as never)).toBeNull();
+			expect(existsSync(join(arrives ? old : now, 'a.bin'))).toBe(false);
+		});
+	}
+
 	for (const deleteLISH of [true, false]) {
 		for (const moves of [true, false]) {
 			it(`${moves ? 'refuses' : 'carries out'} a delete ${deleteLISH ? '' : 'of the data only '}asked for while an import looks at the data, which it ${moves ? 'then downloads elsewhere' : 'goes on in'}`, async () => {

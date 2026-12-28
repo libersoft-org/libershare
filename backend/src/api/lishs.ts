@@ -54,6 +54,8 @@ interface KeptRoot extends Disposable {
 interface PlacedItem {
 	readonly path: string | undefined;
 	readonly content: string;
+	/** How often a request had added the item by then. */
+	readonly added: number;
 }
 
 /** How a manifest already in hand is imported. */
@@ -400,6 +402,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}
 
+	/** How often each LISH was added by a request since the start. */
+	const additions = new Map<string, number>();
+
 	async function del(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		return runMutation(async () => {
 			assert(p, ['lishID']);
@@ -424,11 +429,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** What a request that has to wait is about, or nothing when no such item is stored. */
 	function placedItem(lishID: string): PlacedItem | undefined {
 		const lish = dataServer.get(lishID);
-		return lish ? { path: lish.directory ? pathOf(lish) : undefined, content: contentOf(lish) } : undefined;
+		return lish ? { path: lish.directory ? pathOf(lish) : undefined, content: contentOf(lish), added: additions.get(lishID) ?? 0 } : undefined;
 	}
 
-	/** Refuse a request once its ID stands for other data, or data elsewhere, than when it was asked: the user meant the ones from then. */
+	/**
+	 * Refuse a request once its ID was added again with other data, or data elsewhere, than when it was
+	 * asked: the user meant the ones from then. A manifest that arrived and a move that ended leave the item the same.
+	 */
 	function refuseOtherItem(lishID: string, asked: PlacedItem): void {
+		if ((additions.get(lishID) ?? 0) === asked.added) return;
 		const now = placedItem(lishID);
 		if (now && (now.path !== asked.path || now.content !== asked.content)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `Added again meanwhile, with other data or in another place: ${lishID}`);
 	}
@@ -485,6 +494,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			await dataset.close();
 		}
+		additions.set(lish.id, (additions.get(lish.id) ?? 0) + 1);
 		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
