@@ -326,6 +326,12 @@ const layouts = {
 		// Not joined, which would drop the link: `link/..` is the folder `real`.
 		return `${out}/link/../out.lish`;
 	},
+	'by two paths, one of them back from a folder that is not there and through a link': async (out: string): Promise<string> => {
+		await mkdir(join(out, 'real'));
+		await symlink('real', join(out, 'link'));
+		await writeFile(join(out, 'real', 'out.lish'), 'mine');
+		return `${out}/new/../link/out.lish`;
+	},
 	'through a link that leads nowhere': async (out: string): Promise<string> => {
 		await symlink(join(out, 'target.lish'), join(out, 'out.lish'));
 		return join(out, 'out.lish');
@@ -344,10 +350,12 @@ for (const layout of Object.keys(layouts) as (keyof typeof layouts)[]) {
 	it.skipIf(process.platform === 'win32' && layout !== 'a file')(`leaves what was there when two creations that write ${layout} are stopped`, async () => {
 		const out = await tempDir('lish-stopped-both-out-');
 		const lishFile = await layouts[layout](out);
-		const content = (): Promise<string | undefined> => readFile(lishFile, 'utf8').catch(() => undefined);
-		const original = await content();
 		// The first creation names a file that is there by its real path.
-		const paths = [await fsPromises.realpath(lishFile).catch(() => lishFile), lishFile];
+		const there = join(out, 'real', 'out.lish');
+		const first = existsSync(there) ? there : lishFile;
+		const content = (): Promise<string | undefined> => readFile(first, 'utf8').catch(() => undefined);
+		const original = await content();
+		const paths = [first, lishFile];
 		const handler = initLISHsHandlers(
 			dataServer,
 			() => {},
