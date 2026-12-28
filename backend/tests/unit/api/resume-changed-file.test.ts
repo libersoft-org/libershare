@@ -1095,6 +1095,35 @@ describe('a verification that cannot read a file', () => {
 		expect(data.isVerifyPending(ID as never)).toBe(false);
 	});
 
+	for (const what of ['deletion of its data', 'replacement'] as const) {
+		it(`goes on with a download after a ${what} that failed`, async () => {
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			unreadable = false;
+			const release = holdReads();
+			await verify(pair);
+			await verify(ID);
+			const { directory: _directory, ...manifest } = data.get(ID as never)!;
+			const failure = new Error('permission denied');
+			const prepare = SafeDataset.prototype.prepare;
+			const failing =
+				what === 'replacement'
+					? spyOn(SafeDataset.prototype, 'prepare').mockImplementation(function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+							return args[1]?.writable ? Promise.reject(failure) : prepare.apply(this, args);
+						})
+					: spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(failure);
+			try {
+				const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: false, deleteData: true });
+				await expect(failed).rejects.toThrow('permission denied');
+			} finally {
+				failing.mockRestore();
+				release();
+			}
+			await until(running);
+			expect(data.isVerifyPending(ID as never)).toBe(false);
+			expect(missing()).toBe(2);
+		});
+	}
+
 	it('says that a download waits each time its network is left during its verification', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		const release = holdReads();

@@ -500,7 +500,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			try {
 				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			} catch (error) {
-				clearBusy(p.lishID);
+				// Some of the data may be gone.
+				dataServer.setVerifyUnsettled(p.lishID);
+				enqueueVerification(p.lishID);
 				throw error;
 			}
 			dataServer.resetVerification(p.lishID);
@@ -635,7 +637,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
+		try {
+			await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
+		} catch (error) {
+			// The item that stays goes on with what was stopped for the new one.
+			if (existing) enqueueVerification(lish.id);
+			throw error;
+		}
 		return { lishID: lish.id, directory };
 	}
 
