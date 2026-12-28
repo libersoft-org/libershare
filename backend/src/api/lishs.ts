@@ -309,14 +309,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return writePlace(isAbsolute(target) ? target : `${folder}/${target}`, hops);
 	}
 
+	/** Where a write to the path the user typed ends. Windows drops a `..` with the name before it, other systems follow a link there first. */
+	function writePlaceOf(typed: string): Promise<string> {
+		return writePlace(process.platform === 'win32' ? resolve(typed) : typed);
+	}
+
 	/**
 	 * Run `action` as the only one that writes the LISH file `path`. A creation holds it until it is
 	 * over, so that it can give back what it wrote over. A stop by `signal` ends the wait.
 	 */
 	async function withLISHFile(path: string, action: () => Promise<void>, signal?: AbortSignal): Promise<void> {
-		const typed = Utils.expandHome(path);
-		// Windows drops a `..` with the name before it, other systems follow a link there first.
-		const place = await writePlace(process.platform === 'win32' ? resolve(typed) : typed);
+		const place = await writePlaceOf(Utils.expandHome(path));
 		let begun = false;
 		const run = (): Promise<void> => {
 			begun = true;
@@ -441,7 +444,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					// Without its LISH the creation leaves no file, also when another client has added the LISH from it meanwhile. One written over gets back what it had; a device has nothing to take back.
 					const ours = began && (!info || before) && !kept && (written === undefined || (await fileVersion(lishFilePath)) === written);
 					// Through a link that led nowhere the file was made where the link leads, and the link is the user's.
-					const takeBack = async (): Promise<void> => (before ? writeFile(lishFilePath, before) : rm(await writePlace(lishFilePath), { force: true }));
+					const takeBack = async (): Promise<void> => (before ? writeFile(lishFilePath, before) : rm(await writePlaceOf(lishFilePath), { force: true }));
 					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;
 				}
