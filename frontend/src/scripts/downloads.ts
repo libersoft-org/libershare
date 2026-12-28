@@ -439,15 +439,15 @@ export async function initDownloads(): Promise<void> {
 				if (data.done) {
 					const lish = get(downloads).find(d => d.id === data.lishID);
 					if (lish && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
+					// Only this event ends a verification: what it already passed counts together with the files it
+					// has not reached yet, so the progress can say 100 % long before.
+					downloads.update(list => list.map(d => (d.id === data.lishID && (d.status === 'verifying' || d.status === 'pending-verification') ? { ...d, status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id)) } : d)));
 					// Refresh from backend to restore correct per-file progress after verify.
 					// Always apply fresh per-file state — a new downloader may have already started
 					// (restartDownloadIfEnabled runs after verify done) and set status=downloading,
 					// but only updates the currently-downloading file. Other files would otherwise
 					// keep stale progress=100 from the prior transfer.download:complete event.
 					api.lishs.get(data.lishID).then(detail => {
-					// Only this event ends a verification: what it already passed counts together with the files it
-					// has not reached yet, so the progress can say 100 % long before.
-					downloads.update(list => list.map(d => (d.id === data.lishID && (d.status === 'verifying' || d.status === 'pending-verification') ? { ...d, status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id)) } : d)));
 						if (!detail) return;
 						// The activity stays: another one may have started since.
 						downloads.update(list => list.map(d => (d.id === data.lishID ? withDetail(d, detail) : d)));
