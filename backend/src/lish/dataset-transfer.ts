@@ -318,15 +318,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						const output = await source.openFile(copy, 'create');
 						try {
 							created = (await output.stat()).identity;
-							await copyFile(
-								input,
-								output,
-								file,
-								manifest,
-								verification,
-								() => {},
-								() => {}
-							);
+							await copyFile(input, output, file, manifest, verification, assertWanted, assertWanted);
 						} finally {
 							await output.close();
 						}
@@ -544,7 +536,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		if (target && !commitStarted) {
 			try {
 				await target.prepare({ files: [] }, { reserve: false, writable: false });
-				if (removal && linkedPaths.size) await separate(target, removal).catch(error => console.warn('A file another item uses stays linked to its old copy:', error));
+				// Data that are being deleted need no files of their own.
+				if (removal && linkedPaths.size && isWanted?.() !== false) await separate(target, removal).catch(error => console.warn('A file another item uses stays linked to its old copy:', error));
 				const isUsed = (await findUsed?.(datasetRootPath(targetRoot)))?.isUsed;
 				const rollbackIdentities = new Map(targetIdentities);
 				// The only name a file is left with is never removed.

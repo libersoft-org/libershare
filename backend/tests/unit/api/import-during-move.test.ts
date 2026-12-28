@@ -1369,6 +1369,31 @@ describe('overwrite import of a download that is being moved to its place', () =
 			for (const directory of [source, place]) expect((await stat(join(directory, 'payload.bin'))).nlink).toBe(1);
 		});
 
+		for (const when of ['before the move fails', 'while it copies'] as const)
+			it(`copies nothing more once the data are deleted ${when}`, async () => {
+				let deleting: Promise<boolean> | undefined;
+				let writes = 0;
+				const remove = (): void => void (deleting ??= handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true }));
+				await failedMove(
+					async () => {
+						await handlers.importManifest({ ...small, id: 'arrived' }, base, share);
+						if (when === 'before the move fails') remove();
+					},
+					async () => {
+						writes++;
+						remove();
+					}
+				);
+				expect(await deleting).toBe(true);
+				await settled();
+				expect(writes).toBe(when === 'before the move fails' ? 0 : 1);
+				expect(existsSync(source)).toBe(false);
+				expect(await readdir(place)).toEqual(['payload.bin']);
+				expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+				expect((await stat(join(place, 'payload.bin'))).nlink).toBe(1);
+				expect(dataServer.getMissingChunks('arrived' as never)).toEqual([]);
+			});
+
 		it('leaves the source as it was when there is no space for a whole copy', async () => {
 			await failedMove(
 				() => handlers.importManifest({ ...small, id: 'arrived' }, base, share),
