@@ -1109,6 +1109,21 @@ describe('a verification that cannot read a file', () => {
 		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 	});
 
+	it('lets a running download go on when it is resumed once more during its verification', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+		const release = holdReads();
+		await verify(ID);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		expect(running()).toBe(true);
+		const stopping = handlers.stopVerify({ lishID: ID });
+		release();
+		await stopping;
+		await until(() => !isBusy(ID));
+		expect(running()).toBe(true);
+		expect(data.isVerifyPending(ID as never)).toBe(false);
+	});
+
 	for (const { removed, stopped } of [{ removed: true }, { removed: false }, { removed: false, stopped: true }]) {
 		it(`leaves no error when a LISH only shared now, whose download was ${removed ? 'removed' : 'replaced'} before its verification began${stopped ? ' and after that was stopped' : ''}, is not verified either`, async () => {
 			const release = holdReads();

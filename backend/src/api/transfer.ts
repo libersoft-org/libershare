@@ -759,12 +759,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const busy = getBusyReason(lishID);
 		if (busy && busy !== 'verifying') return { success: false };
 		verify(lishID);
+		activeDownloaders.get(lishID)?.disable();
 		turnOnUntilVerified(lishID);
 		return { success: true };
 	}
 
 	function turnOnUntilVerified(lishID: string): void {
-		activeDownloaders.get(lishID)?.disable();
 		markDownloadEnabled(lishID);
 		// A verification that was not taken on leaves the reason why one is owed.
 		if (getBusyReason(lishID) === 'verifying') dataServer.clearError(lishID);
