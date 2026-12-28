@@ -149,9 +149,12 @@ export function setActiveDownloadersRef(ref: Map<string, any>): void {
 export function setNetworkSuspendedRef(ref: Map<string, Set<string>>): void {
 	_networkSuspended = ref;
 }
-/** The downloads that go on by themselves once a lishnet they belong to is joined. */
+/**
+ * The downloads that go on by themselves once a lishnet they belong to is joined. One that is on
+ * may still be kept for that, such as whole data that waited for a verification: it waits for nothing.
+ */
 export function getNetworkSuspendedLishs(): string[] {
-	return [...(_networkSuspended?.keys() ?? [])];
+	return [...(_networkSuspended?.keys() ?? [])].filter(lishID => !downloadEnabledLishs.has(lishID));
 }
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 	_lastManualIntent = ref;

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { removeDownloadState, setNetworkSuspendedRef, setActiveDownloadersRef } from '../../../src/api/transfer.ts';
+import { getDownloadEnabledLishs, removeDownloadState, setNetworkSuspendedRef, setActiveDownloadersRef } from '../../../src/api/transfer.ts';
 
 /**
  * A download suspended by leaving its last lishnet keeps a resume claim so a re-join
@@ -46,6 +46,12 @@ describe('removeDownloadState — suspended resume claim', () => {
 		expect((await list({})).waitingForNetwork).toEqual(['lish-left', 'lish-kept']);
 		await removeDownloadState('lish-left');
 		expect((await list({})).waitingForNetwork).toEqual(['lish-kept']);
+		getDownloadEnabledLishs().add('lish-kept');
+		try {
+			expect((await list({})).waitingForNetwork).toEqual([]);
+		} finally {
+			getDownloadEnabledLishs().delete('lish-kept');
+		}
 	});
 
 	it('is a no-op for a LISH that was never suspended', async () => {
