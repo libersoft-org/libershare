@@ -30,9 +30,11 @@ it('every Dockerfile builds on the pinned Bun', () => {
 	expect(read('docker/README.md').match(/oven\/bun:[^\s]+/g) ?? []).toEqual([`oven/bun:${pinned}-debian`]);
 });
 
-it('@types/bun follows the pinned Bun', () => {
+it('the checked types are those of the pinned Bun', () => {
 	for (const dir of ['backend', 'frontend', 'cli']) {
-		const range = (JSON.parse(read(`${dir}/package.json`)) as { devDependencies?: Record<string, string> }).devDependencies?.['@types/bun'];
-		expect(range, dir).toBe(`^${pinned}`);
+		const types = (JSON.parse(read(`${dir}/package.json`)) as { devDependencies?: Record<string, string> }).devDependencies?.['@types/bun'];
+		expect(types, dir).toBe(pinned);
+		const lockfile = read(`${dir}/bun.lock`);
+		expect(lockfile.match(/"(@types\/bun|bun-types)@[^"]+"/g)?.sort(), dir).toEqual([`"@types/bun@${pinned}"`, `"bun-types@${pinned}"`]);
 	}
 });

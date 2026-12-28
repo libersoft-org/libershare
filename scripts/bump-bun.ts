@@ -61,7 +61,8 @@ edit('app/Dockerfile', [
 edit('docker/Dockerfile', [[/^ARG BUN_VERSION=.*$/m, `ARG BUN_VERSION=${version}`]]);
 edit('docker/frontend.Dockerfile', [[/^ARG BUN_VERSION=.*$/m, `ARG BUN_VERSION=${version}`]]);
 edit('docker/README.md', [[/oven\/bun:[0-9.]+-debian/, `oven/bun:${version}-debian`]]);
-for (const dir of typesPackages) edit(`${dir}/package.json`, [[/"@types\/bun": "[^"]+"/, `"@types/bun": "^${version}"`]]);
+// Exact, because a range would take newer types, which let through calls that the pinned Bun does not have.
+for (const dir of typesPackages) edit(`${dir}/package.json`, [[/"@types\/bun": "[^"]+"/, `"@types/bun": "${version}"`]]);
 
 pending.set('.bun-version', `${version}\n`);
 
