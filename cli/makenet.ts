@@ -1,6 +1,5 @@
-import { constants } from 'node:fs';
-import { access, chmod, lstat, mkdir, open, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
 
@@ -41,27 +40,23 @@ async function refuseOther(path: string, name: string): Promise<void> {
 	if (taken !== undefined && taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
 }
 
-/** Put new content in the place of a file at once, so that runs at the same time do not mix theirs and a failed write leaves the old one. */
-async function replaceWhole(path: string, content: string): Promise<void> {
-	const target = await realpath(path);
-	// A rename would replace a write-protected file too.
-	await access(target, constants.W_OK);
-	const whole = join(dirname(target), `.${crypto.randomUUID()}.tmp`);
-	try {
-		await writeFile(whole, content, { flag: 'wx' });
-		await chmod(whole, (await stat(target)).mode);
-		for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
-			try {
-				return await rename(whole, target);
-			} catch (error) {
-				// Windows refuses it while another run reads the file.
-				if (process.platform !== 'win32' || Date.now() >= deadline) throw error;
-			}
+/** Write over the file of the same network. Runs at once can mix their contents, so each reads it back; the last one to write is also the last to look. */
+async function writeAgain(path: string, content: string): Promise<void> {
+	const isWhole = async (): Promise<boolean> => {
+		try {
+			return JSON.parse(await readFile(path, 'utf8')) !== null;
+		} catch {
+			return false;
 		}
-	} catch (error) {
-		await rm(whole, { force: true }).catch(() => {});
-		throw error;
+	};
+	for (let tries = 0; tries < 20; tries++) {
+		await writeFile(path, content);
+		if (await isWhole()) return;
+		// Another run may be about to write a whole one.
+		await Bun.sleep(Math.random() * 50);
+		if (await isWhole()) return;
 	}
+	throw new Error(`${path} is being written by other programs`);
 }
 
 /** Write a file named after its network. It is created only when it is not there, so that of two runs at once the later one sees the file of the other. */
@@ -72,12 +67,13 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 		if (error.code !== 'EEXIST') throw error;
 		await refuseOther(path, name);
 	});
-	if (!file) return replaceWhole(path, content);
 	try {
-		await file.writeFile(content);
-		await file.close();
+		if (file) {
+			await file.writeFile(content);
+			await file.close();
+		} else await writeAgain(path, content);
 	} catch (error) {
-		await file.close().catch(() => {});
+		await file?.close().catch(() => {});
 		// What a full disk left of it would be taken for the file of another network by the next run.
 		await rm(path, { force: true }).catch(() => {});
 		throw error;
