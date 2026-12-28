@@ -370,6 +370,43 @@ describe('overwrite import that downloads', () => {
 		});
 		return { reached: reached.promise, release: gate.resolve };
 	};
+	/** Stop the next start of a download at the end of its look at the data, which need a folder named `folder`. */
+	const holdLook = (): { reached: Promise<void>; release: () => void } => {
+		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const statDirectory = SafeDataset.prototype.statDirectory;
+		let looks = 0;
+		const look = spyOn(SafeDataset.prototype, 'statDirectory').mockImplementation(async function (this: SafeDataset, path) {
+			const found = await statDirectory.call(this, path);
+			// The first two are of the checks of the names that come before the files and before the folders.
+			if (path === 'folder' && ++looks === 3) {
+				look.mockRestore();
+				reached.resolve();
+				await gate.promise;
+			}
+			return found;
+		});
+		const release = (): void => {
+			look.mockRestore();
+			gate.resolve();
+		};
+		return { reached: reached.promise, release };
+	};
+	/** Stop the next call of a method of the dataset before it does anything. */
+	const holdCall = (method: 'openFile' | 'removeFile'): { reached: Promise<void>; release: () => void } => {
+		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const original = SafeDataset.prototype[method] as (...args: unknown[]) => Promise<unknown>;
+		const spy = spyOn(SafeDataset.prototype, method as 'removeFile').mockImplementationOnce(async function (this: SafeDataset, ...args: unknown[]) {
+			spy.mockRestore();
+			reached.resolve();
+			await gate.promise;
+			return (await original.apply(this, args)) as void;
+		});
+		const release = (): void => {
+			spy.mockRestore();
+			gate.resolve();
+		};
+		return { reached: reached.promise, release };
+	};
 	const outcomeOf = (run: Promise<unknown>): Promise<string> =>
 		run.then(
 			() => 'imported',
@@ -866,36 +903,60 @@ describe('overwrite import that downloads', () => {
 		await mkdir(join(temp, item.id, 'folder'), { recursive: true });
 		await writeFile(join(temp, item.id, 'a.bin'), PAYLOAD);
 		dataServer.add({ ...item, directory: join(temp, item.id), finalDirectory: join(base, item.id), chunks: item.files![0]!.checksums });
-		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-		const statDirectory = SafeDataset.prototype.statDirectory;
-		let looks = 0;
-		const look = spyOn(SafeDataset.prototype, 'statDirectory').mockImplementation(async function (this: SafeDataset, path) {
-			const found = await statDirectory.call(this, path);
-			// The first two are of the checks of the names that come before the files and before the folders.
-			if (path === 'folder' && ++looks === 3) {
-				reached.resolve();
-				await gate.promise;
-			}
-			return found;
-		});
+		const look = holdLook();
 		joined = false;
 		try {
 			const enabling = transfer.enableDownload({ lishID: item.id });
-			await reached.promise;
+			await look.reached;
 			const adding = handlers.importManifest(item, join(base, 'other'), { ...download, overwrite: true });
 			await until(() => dataServer.get(item.id as never)?.finalDirectory === join(base, 'other', item.id));
 			events.length = 0;
-			gate.resolve();
+			look.release();
 			expect(await enabling).toEqual({ success: false });
 			await adding;
 			await until(() => !isBusy(item.id));
 		} finally {
-			look.mockRestore();
+			look.release();
 			joined = true;
 		}
 		expect(events.filter(event => event === 'transfer.download:complete' || event.startsWith('lishs:finalize'))).toEqual([]);
 		expect(dataServer.listSummaries().find(({ id }) => id === item.id)?.errorCode).toBeUndefined();
 	});
+
+	for (const [what, method, act] of [
+		['deleted', 'removeFile', id => handlers.delete({ lishID: id, deleteLISH: false, deleteData: true })],
+		['verified', 'openFile', id => handlers.verify({ lishID: id })],
+	] as [string, 'openFile' | 'removeFile', (id: string) => Promise<unknown>][]) {
+		it(`does not report or move data that began to be ${what} while the disk was asked about them`, async () => {
+			const item: ILISH = { ...manifest(`busy-${what}`), directories: [{ path: 'folder' }] };
+			await mkdir(join(temp, item.id, 'folder'), { recursive: true });
+			await writeFile(join(temp, item.id, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...item, directory: join(temp, item.id), finalDirectory: join(base, item.id), chunks: item.files![0]!.checksums });
+			const [look, work] = [holdLook(), holdCall(method)];
+			let acting: Promise<unknown> | undefined;
+			try {
+				const enabling = transfer.enableDownload({ lishID: item.id });
+				await look.reached;
+				events.length = 0;
+				acting = act(item.id);
+				await work.reached;
+				look.release();
+				expect(await enabling).toEqual({ success: false });
+				expect(events.filter(event => event.startsWith('transfer.download:') || event.startsWith('lishs:finalize'))).toEqual([]);
+			} finally {
+				look.release();
+				work.release();
+				await acting;
+			}
+			// The end of the verification turns the download on: whole data go to their place, deleted ones are downloaded.
+			await until(() => events.includes('transfer.download:enabled') && !isBusy(item.id));
+			expect(events).not.toContain('lishs:finalize:error');
+			if (what === 'verified') {
+				await until(() => dataServer.get(item.id as never)?.directory === join(base, item.id));
+				expect(await readFile(join(base, item.id, 'a.bin'))).toEqual(PAYLOAD);
+			} else expect(dataServer.get(item.id as never)?.directory).toBe(join(temp, item.id));
+		});
+	}
 
 	for (const [what, isFree, toDestination] of [
 		['another place while the destination is free', true, false],
