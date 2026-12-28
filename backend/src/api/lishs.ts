@@ -298,11 +298,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * `hops` bounds the links followed that lead nowhere, all of them together, so that a loop of them ends.
 	 */
 	async function writePlace(path: string, hops = { left: 40 }): Promise<string> {
-		const real = await realpath(path).catch(() => undefined);
 		const parent = dirname(path);
-		if (real !== undefined || parent === path) return real ?? path;
+		if (parent === path) return realpath(path).catch(() => path);
+		// Name by name: Bun before 1.4.5 drops a `..` together with a link before it when it is asked for the whole path.
 		const folder = await writePlace(parent, hops);
-		// Back from where the folder leads, which a link before the `..` can put elsewhere.
 		const place = join(folder, basename(path));
 		const target = hops.left > 0 ? await readlink(place).catch(() => undefined) : undefined;
 		if (target === undefined) return realpath(place).catch(() => place);
@@ -311,14 +310,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return writePlace(isAbsolute(target) ? target : `${folder}/${target}`, hops);
 	}
 
+	/** Where a write to the path the user typed ends. Windows drops a `..` with the name before it, other systems follow a link there first. */
+	function writePlaceOf(typed: string): Promise<string> {
+		return writePlace(process.platform === 'win32' ? resolve(typed) : typed);
+	}
+
 	/**
 	 * Run `action` as the only one that writes the LISH file `path`. A creation holds it until it is
 	 * over, so that it can give back what it wrote over. A stop by `signal` ends the wait.
 	 */
 	async function withLISHFile(path: string, action: () => Promise<void>, signal?: AbortSignal): Promise<void> {
-		const typed = Utils.expandHome(path);
-		// Windows drops a `..` with the name before it, other systems follow a link there first.
-		const place = await writePlace(process.platform === 'win32' ? resolve(typed) : typed);
+		const place = await writePlaceOf(Utils.expandHome(path));
 		let begun = false;
 		const run = (): Promise<void> => {
 			begun = true;
@@ -429,7 +431,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (!lishFilePath.toLowerCase().endsWith(ending)) lishFilePath += ending;
 			// Held until the LISH is stored or given up: a second creation of the same file would take this one's for what was there before.
 			const write = async (): Promise<void> => {
-				const info = await stat(lishFilePath).catch(() => undefined);
+				let missing = false;
+				const info = await stat(lishFilePath).catch(error => {
+					missing = error.code === 'ENOENT';
+					return undefined;
+				});
 				// One that cannot be read, or is too large for that, is written over all the same and stays as written.
 				const before = info?.isFile() ? await readFile(lishFilePath).catch(() => undefined) : undefined;
 				let began = false;
@@ -444,9 +450,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					await store();
 				} catch (error) {
 					// Without its LISH the creation leaves no file, also when another client has added the LISH from it meanwhile. One written over gets back what it had; a device has nothing to take back.
-					const ours = began && (!info || before) && !kept && (written === undefined || (await fileVersion(lishFilePath)) === written);
+					const ours = began && (missing || before) && !kept && (written === undefined || (await fileVersion(lishFilePath)) === written);
 					// Through a link that led nowhere the file was made where the link leads, and the link is the user's.
-					const takeBack = async (): Promise<void> => (before ? writeFile(lishFilePath, before) : rm(await realpath(lishFilePath), { force: true }));
+					const takeBack = async (): Promise<void> => (before ? writeFile(lishFilePath, before) : rm(await writePlaceOf(lishFilePath), { force: true }));
 					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;
 				}
