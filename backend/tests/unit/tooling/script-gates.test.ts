@@ -35,7 +35,7 @@ function scratch(failOn: string | null): { root: string; env: Record<string, str
 }
 
 function run(root: string, script: string, env: Record<string, string>): number {
-	return Bun.spawnSync(['sh', join(root, script)], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' }).exitCode;
+	return Bun.spawnSync(['sh', join(root, script)], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' }).exitCode ?? -1;
 }
 
 describe('shell gates propagate failures', () => {

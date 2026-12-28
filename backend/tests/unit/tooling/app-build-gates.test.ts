@@ -91,8 +91,47 @@ printf 'archive' > "$3"`
 	const env = { ...process.env, APPLE_SIGNING_IDENTITY: '', FAIL_STAGE: failure, PATH: [join(root, 'bin'), dirname(Bun.which('sh')!), process.env['PATH']].join(delimiter) };
 	const result = Bun.spawnSync(['sh', join(root, 'app/build.sh'), '--docker-inner', '--inner-os', 'macos', '--inner-arch', 'aarch64', '--format', 'zip'], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
 	const results = join(root, 'app/build/release/bundle/.build-results-macos-aarch64');
-	return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
+	return { code: result.exitCode ?? -1, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
 }
+
+it('a changed Dockerfile, for example with a new Bun, never reuses the builder image of an older one', () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), 'lish-image-gate-')));
+	roots.push(root);
+	const source = readFileSync(join(repo, 'app/build.sh'), 'utf8').replaceAll('\r', '');
+	// A stand-in for Docker: the image is a file that holds the label of the last build.
+	const script = `set -e
+SCRIPT_DIR=. DOCKER_IMAGE=demo DOCKER_REBUILD=0
+docker() {
+	case "$1" in
+	image) cat image 2>/dev/null ;;
+	build)
+		while [ "$1" != --label ]; do shift; done
+		printf '%s' "\${2#*=}" >image
+		echo built >>builds
+		;;
+	esac
+}
+${/^build_docker_image\(\) \{\n[\s\S]*?^\}/m.exec(source)![0]}
+build_docker_image`;
+	const builds = (): number => {
+		const result = Bun.spawnSync(['sh', '-c', script], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+		expect(result.exitCode, result.stderr.toString()).toBe(0);
+		return readFileSync(join(root, 'builds'), 'utf8').trim().split('\n').length;
+	};
+	writeFileSync(join(root, 'Dockerfile'), 'ARG BUN_VERSION=1.4.4\n');
+	expect([builds(), builds()]).toEqual([1, 1]);
+	writeFileSync(join(root, 'Dockerfile'), 'ARG BUN_VERSION=1.4.5\n');
+	expect([builds(), builds()]).toEqual([2, 2]);
+	writeFileSync(join(root, 'image'), '');
+	expect(builds()).toBe(3);
+
+	const batch = readFileSync(join(repo, 'app/build.bat'), 'utf8').split(/\r?\n/);
+	const commands = batch.filter(line => /^\s*docker build /.test(line));
+	expect(commands).toHaveLength(2);
+	for (const command of commands) expect(command).toContain('--label "org.libershare.dockerfile-sha256=!_dockerfile_sum!"');
+	const cached = batch.findIndex(line => line.includes('already exists ^(cached^)'));
+	expect(batch[cached - 1]!.trim()).toBe('if "!_image_sum!"=="!_dockerfile_sum!" (');
+});
 
 for (const stage of ['compile', 'sign', 'copy', 'zip']) {
 	it(`reports failure when the macOS ${stage} step fails`, () => {

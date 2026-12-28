@@ -34,6 +34,18 @@ git clone https://github.com/libersoft-org/libershare.git
 cd libershare
 ```
 
+CI and the Docker images use the Bun release named in `.bun-version`, and so do the Linux packages, which are always built in Docker. A native Windows or macOS build and a run from source use the Bun on your `PATH`. Install the same release there before you build a package for others, from the repository folder:
+
+```sh
+curl -fsSL https://bun.sh/install | bash -s "bun-v$(cat .bun-version)"
+```
+
+```powershell
+iex "& {$(irm https://bun.sh/install.ps1)} -Version $(Get-Content .bun-version)"
+```
+
+`bun scripts/bump-bun.ts [version]` moves every pin in the repository to a newer release (the latest one without an argument).
+
 ## 2. Build and use the app
 
 ### a) Native application
@@ -68,7 +80,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
 cargo binstall tauri-cli --no-confirm
-curl -fsSL https://bun.sh/install | bash
+curl -fsSL https://bun.sh/install | bash -s "bun-v$(cat .bun-version)"
 brew install librsvg imagemagick jq
 cd app
 ```
