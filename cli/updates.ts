@@ -36,7 +36,7 @@ export function startUpdateNotices(api: IRpcClient, rl: Interface): () => void {
 	return () => stop(false);
 }
 
-/** Print the installed versions and the result of a fresh check. The client decides how long to wait, so a limit set by the user applies here too. */
+/** Print the installed versions and the result of a fresh check. */
 export async function printUpdateStatus(api: IRpcClient): Promise<void> {
 	console.log('CLI version:', productVersion);
 	try {
