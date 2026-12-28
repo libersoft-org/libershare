@@ -422,6 +422,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const lish = dataServer.get(p.lishID);
 		if (!lish) return false;
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
+		// Before the first await, so the move cannot take the data to their new place any more.
+		const ownMove = movingLISHs.get(p.lishID);
+		if (p.deleteData && ownMove) ownMove.unwanted = true;
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
 			stopRecoveryForLISH(p.lishID);
@@ -539,7 +542,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Refuse to replace an item whose finished data are being moved to their place: they would end up with no item. */
 	function refuseDuringFinalMove(lishID: string): void {
-		if (movingLISHs.get(lishID)?.kind === 'final') throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
+		const move = movingLISHs.get(lishID);
+		// The move of an item deleted since has nothing to do with the one added in its place.
+		if (move?.kind === 'final' && move.version === itemVersions.get(lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
 	}
 
 	function tempBase(): string {
@@ -896,8 +901,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Remove the files of an item but those another one uses, and then run `forget`. */
 	async function removeData(lishID: string, forget: () => void): Promise<void> {
-		const ownMove = movingLISHs.get(lishID);
-		if (ownMove) ownMove.unwanted = true;
 		for (let removed = false; !removed;) {
 			const lish = dataServer.get(lishID);
 			if (!lish?.directory) return forget();
@@ -1228,10 +1231,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			currentMove.end();
-			if (getBusyReason(p.lishID) === 'moving') {
-				clearBusy(p.lishID);
-				broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
-			}
+			if (getBusyReason(p.lishID) === 'moving') clearBusy(p.lishID);
+			// Also when a verification asked for meanwhile has made the item busy with that.
+			if (currentMove.isCurrent()) broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
 			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) enqueueVerification(p.lishID);
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
@@ -1307,10 +1309,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			currentMove.end();
 			// An item added meanwhile may be busy with work of its own.
-			if (getBusyReason(lishID) === 'moving') {
-				clearBusy(lishID);
-				broadcast('lishs:move:status', { lishID, moving: false });
-			}
+			if (getBusyReason(lishID) === 'moving') clearBusy(lishID);
+			if (currentMove.isCurrent()) broadcast('lishs:move:status', { lishID, moving: false });
 		}
 	}
 
