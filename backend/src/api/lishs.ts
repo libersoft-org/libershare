@@ -8,7 +8,7 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, realpath, rm, stat, access, writeFile } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -813,6 +813,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					// What is stored about the chunks is from before, and says nothing of the data as they are now.
 					const reason = error instanceof Error ? error.message : String(error);
 					const detail = error?.path ? `${error.path}: ${reason}` : reason;
+					holdDownload(lishID);
 					dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_FAILED, detail);
 					broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_FAILED, errorDetail: detail });
 				} else {
@@ -909,12 +910,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/**
 	 * Let go of a verification the user stops, so that the next start does not resume it. One that only
 	 * waited leaves the LISH as it was, unless a download waited for it. That one, and one that began, leaves
-	 * an error: nobody knows whether the data are right.
+	 * an error: nobody knows whether the data are right. A download that runs meanwhile just goes on.
 	 */
 	function forgetVerification(lishID: string): void {
 		// One that failed is over, and stays owed.
 		if (!getBusyReason(lishID) || !dataServer.isVerifyPending(lishID)) return;
 		dataServer.setVerifyPending(lishID, false);
+		if (isDownloadRunning(lishID)) unsettled.delete(lishID);
 		if (!unsettled.has(lishID)) return;
 		dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_STOPPED);
 		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
