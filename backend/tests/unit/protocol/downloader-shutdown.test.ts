@@ -51,7 +51,7 @@ for (const phase of ['probe dial', 'manifest read', 'stream close', 'announcemen
 			return { stream, connectionType: 'DIRECT' };
 		};
 		const network = { getTopicPeers: () => ['peer-test'], dialProtocolByPeerId: dial, dialProtocol: dial };
-		const downloader: any = new Downloader('.', network as never, { getAllChunkCount: () => 1 } as never, 'network-test');
+		const downloader: any = new Downloader('.', network as never, { getAllChunkCount: () => 1, getMissingChunks: () => [] } as never, 'network-test');
 		downloader.lishID = 'lish-test';
 		const probing = phase === 'announcement dial' ? downloader.onHaveAnnouncement({ peerID: 'peer-test', lishID: 'lish-test', chunks: 'all', multiaddrs: ['/ip4/192.0.2.1/tcp/1234'] }) : downloader.probeTopicPeers();
 		const { shutdown } = createProcessShutdown({
