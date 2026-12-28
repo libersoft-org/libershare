@@ -1088,6 +1088,53 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
 
+	// Windows opens and removes the files of one disk one after another, and lets others read what it removes.
+	for (const what of ['deleted', 'moved', 'verified', 'sent to a peer'] as const) {
+		it.skipIf(process.platform === 'win32')(`an item can be ${what} while a move removes the old copy of a file they share under two names`, async () => {
+			const chunk = new Uint8Array(1024 * 1024);
+			const checksum = new Bun.CryptoHasher('sha256').update(chunk).digest('hex');
+			const count = 64;
+			const large: ILISH = { ...manifest, chunkSize: chunk.length, files: [{ path: 'payload.bin', size: count * chunk.length, checksums: Array(count).fill(checksum) }] };
+			const [own, other] = [join(temp, 'moving'), join(temp, 'other')];
+			for (const directory of [own, other]) await mkdir(directory);
+			await writeFile(join(own, 'payload.bin'), new Uint8Array(count * chunk.length));
+			await link(join(own, 'payload.bin'), join(other, 'linked.bin'));
+			dataServer.add({ ...large, directory: own, chunks: [checksum] });
+			dataServer.add({ ...large, id: 'other', name: 'other', files: [{ ...large.files![0]!, path: 'linked.bin' }], directory: other, chunks: [checksum] });
+			const use = async (): Promise<unknown> => {
+				if (what === 'deleted') return handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: true });
+				if (what === 'moved') return handlers.move({ lishID: 'other', newDirectory: join(base, 'asked'), moveData: true });
+				if (what === 'sent to a peer') return dataServer.getChunk('other' as never, checksum as never);
+				await handlers.verify({ lishID: 'other' });
+				for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
+				return dataServer.isVerifyPending('other' as never);
+			};
+			let used: Promise<unknown> | undefined;
+			const removeFile = SafeDataset.prototype.removeFile;
+			const removal = spyOn(SafeDataset.prototype, 'removeFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['removeFile']>) {
+				let removed = false;
+				const removing = removeFile.apply(this, args).finally(() => (removed = true));
+				if (placeOf(this) === own && !used) {
+					// The name is put aside before the content is looked at.
+					while (!removed && existsSync(join(own, 'payload.bin'))) await new Promise(setImmediate);
+					used = use().catch(error => error);
+				}
+				return removing;
+			});
+			try {
+				expect(await handlers.move({ lishID: 'moving', newDirectory: base, moveData: true })).toEqual({ success: true });
+				const outcome = await used;
+				if (what === 'sent to a peer') expect(outcome).toEqual(chunk);
+				else expect(outcome).toEqual({ deleted: true, moved: { success: true }, verified: false }[what]);
+			} finally {
+				removal.mockRestore();
+				await used;
+			}
+			expect(existsSync(own)).toBe(false);
+			expect(existsSync(join(other, 'linked.bin'))).toBe(what === 'verified' || what === 'sent to a peer');
+		});
+	}
+
 	for (const deleteLISH of [true, false]) {
 		it(`${deleteLISH ? 'an item deleted with its data' : 'the data of an item, deleted alone,'} leaves the files another item has`, async () => {
 			const place = join(base, 'shared');

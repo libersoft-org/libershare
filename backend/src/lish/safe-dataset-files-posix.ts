@@ -90,9 +90,11 @@ async function removeCaptured(parent: number, name: Buffer, kind: 'file' | 'dire
 		try {
 			const info = await file.stat();
 			if (info.kind !== kind || info.identity !== expectedIdentity) throw failure('LISH_UNSAFE_PATH', 'Dataset entry changed before removal');
-			if (guard) {
+			if (guard && (info.size !== guard.size || info.modified !== guard.modified)) throw failure('FS_FILE_CHANGED', 'Source file changed');
+			// Content with another name outlives this one, and a lease would keep that name from being opened.
+			// No await from this look to the removal, so that no other name can go in between.
+			if (guard && fstatSync(fd).nlink === 1) {
 				if (process.platform === 'linux') lease = acquireMoveLease(fd);
-				if (info.size !== guard.size || info.modified !== guard.modified) throw failure('FS_FILE_CHANGED', 'Source file changed');
 				const hash = new Bun.CryptoHasher('sha256');
 				const buffer = new Uint8Array(256 * 1024);
 				let position = 0;
