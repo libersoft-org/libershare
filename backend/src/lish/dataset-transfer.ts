@@ -186,10 +186,10 @@ async function verifyLinkedFile(handle: DatasetFileHandle, file: NonNullable<ILI
 	return after;
 }
 
-async function checkCopySources(source: SafeDataset, contents: ILISH, identities: ReadonlyMap<string, string>): Promise<void> {
-	// A deletion or move of another item opens a file it shares with this one for a moment to identify it.
+async function checkCopySources(source: SafeDataset, files: NonNullable<ILISH['files']>, identities: ReadonlyMap<string, string>): Promise<void> {
+	// Another program may have a file open for a moment.
 	let retries = 20;
-	for (const file of contents.files ?? []) {
+	for (const file of files) {
 		const identity = identities.get(file.path);
 		if (!identity) continue;
 		for (;;) {
@@ -403,7 +403,10 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		if (rootInfo) targetIdentities.set('', rootInfo.identity);
 		destinationTaken?.();
 		linkedMove = process.platform !== 'win32' && uniqueSources && rootInfo?.device !== undefined && sourceDevices.size === 1 && sourceDevices.has(rootInfo.device);
-		if (!linkedMove && process.platform !== 'win32') await checkCopySources(source, manifest, sourceIdentities);
+		// Content that stays under another name, or for another item, is not lost with a write that comes late, and
+		// whoever keeps it open, such as an upload, need not let go of it.
+		const leaving = (isUsed?: DatasetUse): typeof files => files.filter(({ path }) => !isUsed?.(path) && sourceInfos.get(path)!.links <= ownedCounts.get(sourceIdentities.get(path)!)!);
+		if (!linkedMove && process.platform !== 'win32') await checkCopySources(source, leaving(await look?.(datasetRootPath(sourceRoot))), sourceIdentities);
 		// A move within one filesystem links the files instead of copying them, so it needs no space.
 		const copyBytes = (copied = files): bigint => copied.reduce((bytes, file) => bytes + BigInt(sizes.get(file.path)!), 0n);
 		await checkDatasetCopySpace(datasetRootPath(destination), linkedMove ? 0n : copyBytes());
@@ -443,7 +446,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					await source.linkFileTo(file.path, target, sourceIdentities.get(file.path)!);
 				} catch (error) {
 					if (!(error instanceof CodedError) || error.code !== ErrorCodes.FS_MOVE_UNSUPPORTED || linkedPaths.size !== 0) throw error;
-					await checkCopySources(source, manifest, sourceIdentities);
+					await checkCopySources(source, leaving(removal?.isUsed), sourceIdentities);
 					await checkDatasetCopySpace(datasetRootPath(destination), copyBytes());
 					await target.prepare(manifest, { reserve: false, writable: true });
 					linkedMove = false;

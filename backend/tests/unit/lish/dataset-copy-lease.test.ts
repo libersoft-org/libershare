@@ -9,7 +9,7 @@ import { openDataset } from '../../../src/lish/safe-dataset-files.ts';
 
 const crossFilesystem = process.platform === 'linux' && existsSync('/dev/shm') && statSync(tmpdir()).dev !== statSync('/dev/shm').dev;
 
-test.skipIf(process.platform === 'win32')('a file with a second name is moved as a copy, unless a program keeps it open for writing through that name', async () => {
+test.skipIf(process.platform === 'win32')('a file with a second name is moved as a copy, also while a program has it open for writing through that name', async () => {
 	const base = await mkdtemp(join(tmpdir(), 'lish-second-name-'));
 	const source = join(base, 'source');
 	await mkdir(source);
@@ -26,22 +26,19 @@ test.skipIf(process.platform === 'win32')('a file with a second name is moved as
 			() => {}
 		);
 	try {
-		if (process.platform === 'linux') {
-			const writer = await open(second, 'r+');
-			try {
-				await expect(move()).rejects.toMatchObject({ code: 'FS_BUSY' });
-			} finally {
-				await writer.close();
-			}
-			expect(await readFile(join(source, 'data.bin'), 'utf8')).toBe('abcd');
-			// One that has it open only for a moment, as a deletion of another item does, is waited for.
-			const reader = await open(second, 'r+');
-			setTimeout(() => void reader.close(), 100);
+		const writer = await open(second, 'r+');
+		try {
+			expect((await move()).cleanupWarnings).toEqual([]);
+			await writer.write(Buffer.from('LATE'), 0, 4, 4);
+		} finally {
+			await writer.close();
 		}
-		expect((await move()).cleanupWarnings).toEqual([]);
 		await expect(stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
-		for (const path of [second, join(base, 'target', 'data.bin')]) {
-			expect(await readFile(path, 'utf8')).toBe('abcd');
+		for (const [path, content] of [
+			[second, 'abcdLATE'],
+			[join(base, 'target', 'data.bin'), 'abcd'],
+		] as const) {
+			expect(await readFile(path, 'utf8')).toBe(content);
 			expect((await stat(path)).nlink).toBe(1);
 		}
 	} finally {
@@ -49,8 +46,8 @@ test.skipIf(process.platform === 'win32')('a file with a second name is moved as
 	}
 });
 
-for (const writerOpen of [false, true])
-	test.skipIf(!crossFilesystem)(`cross-filesystem move with existing writer=${writerOpen}`, async () => {
+for (const writerOpen of ['never', 'for a moment', 'all the time'] as const)
+	test.skipIf(!crossFilesystem)(`cross-filesystem move with a writer open ${writerOpen}`, async () => {
 		const base = await mkdtemp(join(tmpdir(), 'lish-copy-lease-'));
 		let targetBase: string | undefined;
 		const source = join(base, 'source');
@@ -61,7 +58,7 @@ for (const writerOpen of [false, true])
 			targetBase = await mkdtemp('/dev/shm/lish-copy-lease-');
 			expect((await stat(base)).dev).not.toBe((await stat(targetBase)).dev);
 			const manifest: ILISH = { id: 'cross-filesystem', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'data.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('abcd').digest('hex')] }] };
-			if (writerOpen) writer = await open(join(source, 'data.bin'), 'r+');
+			if (writerOpen !== 'never') writer = await open(join(source, 'data.bin'), 'r+');
 			let committed = false;
 			const moved = moveDatasetData(
 				manifest,
@@ -72,7 +69,8 @@ for (const writerOpen of [false, true])
 				},
 				() => {}
 			);
-			if (writerOpen) {
+			if (writerOpen === 'for a moment') setTimeout(() => void writer!.close(), 100);
+			if (writerOpen === 'all the time') {
 				await expect(moved).rejects.toMatchObject({ code: 'FS_BUSY' });
 				expect(committed).toBe(false);
 				await writer!.write(Buffer.from('NEW'), 0, 3, 4);

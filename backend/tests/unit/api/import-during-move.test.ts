@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1516,6 +1516,38 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 			expect(existsSync(own)).toBe(false);
 			expect(existsSync(join(other, 'linked.bin'))).toBe(what === 'verified' || what === 'sent to a peer');
+		});
+	}
+
+	for (const where of ['under a second name', 'in the same directory, to a disk that has no links', 'in the same directory, to another disk'] as const) {
+		const skipped = process.platform === 'win32' || (where.endsWith('another disk') && (process.platform !== 'linux' || !existsSync('/dev/shm') || statSync('/dev/shm').dev === statSync(tmpdir()).dev));
+		it.skipIf(skipped)(`moves an item whose file another item ${where}, has just sent to a peer`, async () => {
+			const [own, chunks] = [join(temp, 'moving'), manifest.files![0]!.checksums];
+			const other = where === 'under a second name' ? join(temp, 'other') : own;
+			for (const directory of new Set([own, other])) await mkdir(directory);
+			// The one only the item itself has is what a disk with no links is found out with.
+			for (const path of ['payload.bin', 'own.bin']) await writeFile(join(own, path), PAYLOAD);
+			if (other !== own) await link(join(own, 'payload.bin'), join(other, 'payload.bin'));
+			dataServer.add({ ...manifest, files: ['payload.bin', 'own.bin'].map(path => ({ ...manifest.files![0]!, path })), directory: own, chunks });
+			dataServer.add({ ...manifest, id: 'other', name: 'other', directory: other, chunks });
+			const far = where.endsWith('another disk') ? await mkdtemp('/dev/shm/lish-import-move-') : base;
+			const refusing = where.endsWith('no links') ? spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED)) : undefined;
+			// Keeps the file open for the next chunk.
+			const reader = dataServer.createChunkReader(60_000);
+			try {
+				await reader.getChunk('other' as never, chunks[0] as never);
+				expect(await handlers.move({ lishID: 'moving', newDirectory: far, moveData: true })).toEqual({ success: true });
+				for (const path of ['payload.bin', 'own.bin']) expect(await readFile(join(far, 'moving', path), 'utf8')).toBe(PAYLOAD);
+				expect(existsSync(join(own, 'own.bin'))).toBe(false);
+				expect(await readFile(join(other, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+				expect(existsSync(join(own, 'payload.bin'))).toBe(other === own);
+				expect(events.filter(event => event.startsWith('lishs:move:cleanup'))).toEqual([]);
+			} finally {
+				await reader.close();
+				refusing?.mockRestore();
+				for (let waited = 0; isBusy('moving') && waited < 300; waited++) await Bun.sleep(10);
+				if (far !== base) await rm(far, { recursive: true, force: true });
+			}
 		});
 	}
 
