@@ -455,7 +455,6 @@ mod tests {
 		assert!(!super::inside(&exe, &tmp.path().join("gone")));
 	}
 
-	#[cfg(target_os = "linux")]
 	#[test]
 	fn a_restart_repeats_the_switch_of_an_extracted_appimage() {
 		for (appdir, expected) in [
