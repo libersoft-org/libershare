@@ -8,8 +8,8 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, readFile, realpath, rm, stat, access, writeFile } from 'fs/promises';
-import { basename, join, dirname, resolve } from 'path';
+import { readdir, readFile, readlink, realpath, rm, stat, access, writeFile } from 'fs/promises';
+import { basename, join, dirname, isAbsolute, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
@@ -293,12 +293,25 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/**
+	 * Where a write to `path` ends, the same before the file and its folders are made as after.
+	 * `hops` bounds the links followed that lead nowhere, so that a loop of them ends.
+	 */
+	async function writePlace(path: string, hops = 40): Promise<string> {
+		const real = await realpath(path).catch(() => undefined);
+		const parent = dirname(path);
+		if (real !== undefined || parent === path) return real ?? path;
+		const target = hops > 0 ? await readlink(path).catch(() => undefined) : undefined;
+		if (target === undefined) return join(await writePlace(parent, hops), basename(path));
+		// Not joined: that would drop a `..` together with the link before it, and the system follows the link first.
+		return writePlace(isAbsolute(target) ? target : `${parent}/${target}`, hops - 1);
+	}
+
+	/**
 	 * Run `action` as the only one that writes the LISH file `path`. A creation holds it until it is
 	 * over, so that it can give back what it wrote over. A stop by `signal` ends the wait.
 	 */
 	async function withLISHFile(path: string, action: () => Promise<void>, signal?: AbortSignal): Promise<void> {
-		const file = resolve(Utils.expandHome(path));
-		const place = await realpath(file).catch(async () => join(await realpath(dirname(file)).catch(() => dirname(file)), basename(file)));
+		const place = await writePlace(resolve(Utils.expandHome(path)));
 		let begun = false;
 		const run = (): Promise<void> => {
 			begun = true;
