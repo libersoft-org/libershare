@@ -245,17 +245,17 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	}
 
-	it('moves data downloaded again once the move of the deleted ones is over', async () => {
+	it('moves data downloaded again after a deletion that waited for their move', async () => {
 		const { moving, release } = await heldBeforeCommit();
 		try {
-			expect(await handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true })).toBe(true);
-			await mkdir(join(temp, 'moving'), { recursive: true });
-			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
-			const second = handlers.finalizeDownloadAdmitted('moving');
+			const deleting = handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true });
 			await Bun.sleep(50);
 			release();
+			expect(await deleting).toBe(true);
 			expect(await moving).toEqual({ success: false });
-			expect(await second).toEqual({ success: true });
+			await mkdir(join(temp, 'moving'), { recursive: true });
+			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+			expect(await handlers.finalizeDownloadAdmitted('moving')).toEqual({ success: true });
 			expect(dataServer.get('moving' as never)?.directory).toBe(join(base, 'moving'));
 			expect(await readFile(join(base, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		} finally {
