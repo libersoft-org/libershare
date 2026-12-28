@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { standIn } from './stand-in.ts';
+import { Failure, standIn } from './stand-in.ts';
 
 /** The `network` commands: what each asks the backend for and what it prints. */
 
@@ -224,4 +224,24 @@ it('network import says which added network the running node did not join', asyn
 	const { code, err } = await server.run('network', 'import', 'lab.lishnet');
 	expect(err.trim()).toBe(`Error: Saved, but the running node has not applied it yet: Lab (${networkID})`);
 	expect(code).toBe(1);
+});
+
+it('network import that fails at a later network says which one, and which it added before it', async () => {
+	const other = { ...OFFERED, networkID: HOME.networkID, name: 'Home' };
+	const answers = { 'lishnets.infoAll': [], 'lishnets.parseFromFile': [OFFERED, other], 'lishnets.add': (params: Record<string, unknown>) => ((params['network'] as typeof OFFERED).networkID === networkID ? ADDED : new Failure('INTERNAL_ERROR', 'cannot be stored')) };
+	server.answer(answers);
+	const { code, out, err } = await server.run('network', 'import', 'two.lishnet');
+	expect(out.trim()).toBe(`Imported: Lab (${networkID})`);
+	expect(err.trim()).toBe(`Error: Stopped at Home (${HOME.networkID}): INTERNAL_ERROR: cannot be stored`);
+	expect(code).toBe(1);
+	server.answer(answers);
+	const asJSON = await server.run('network', 'import', 'two.lishnet', '--json');
+	expect(JSON.parse(asJSON.out)).toMatchObject({ stored: false, applied: false, items: [{ networkID, stored: true, applied: true }] });
+	expect(asJSON.code).toBe(1);
+});
+
+it('network list and show tell an enabled network the node is not in', async () => {
+	server.answer({ 'lishnets.infoAll': [{ ...LAB, joined: false }] });
+	expect((await server.run('network', 'list')).out).toContain('enabled, not joined');
+	expect((await server.run('network', 'show', '1111')).out).toContain('State:           enabled, not joined');
 });
