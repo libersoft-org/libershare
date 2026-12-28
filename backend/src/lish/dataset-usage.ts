@@ -8,9 +8,12 @@ function comparable(path: string): string {
 	return path.normalize('NFC').toLowerCase();
 }
 
-/** The real path of a directory, or the path as it is when there is nothing. */
+/** The real path of a directory. What does not exist keeps its name in the real path of what is above it. */
 export function realPathOf(directory: string): Promise<string> {
-	return realpath(directory).catch(() => directory);
+	return realpath(directory).catch(async () => {
+		const parent = dirname(directory);
+		return parent === directory ? directory : join(await realPathOf(parent), basename(directory));
+	});
 }
 
 /** Whether a real path may be `directory` or lie in it: names that differ only in case count as one. */

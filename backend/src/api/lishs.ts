@@ -1,4 +1,3 @@
-import { Mutex } from 'async-mutex';
 import { type DataServer } from '../lish/data-server.ts';
 import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
@@ -169,14 +168,22 @@ export class LISHMutationGate {
 /** Signs a manifest as its publisher; supplied by the running network, absent in tests without one. */
 export type ManifestSigner = (lish: ILISH) => Promise<ILISH>;
 
+/** Work on the disk that gives an item a place or reads one. A removal that overlaps it waits for its end. */
+interface Arrival {
+	readonly places: readonly string[];
+	readonly ended: Promise<unknown>;
+}
+
 /** A move of a dataset that is running. */
-interface DatasetMove {
+interface DatasetMove extends Arrival {
 	/** Asked for by the user, with the data or only pointing the item to another directory, or the last step of a download. */
 	kind: 'requested' | 'pointed' | 'final';
 	/** The stored item it began with. */
 	version: object | undefined;
+	/** Where it moves the item. */
+	readonly places: readonly string[];
 	/** Settles once the move no longer touches the disk. */
-	ended: Promise<void>;
+	readonly ended: Promise<void>;
 	/** Items added or pointed anywhere since it began: those in its destination were verified before all files were there. */
 	readonly arrived: Set<string>;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
@@ -303,12 +310,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const owner = client ?? null;
 		activeCreations.add(ac);
 		currentCreation.set(owner, ac);
-		let creation: { path: string; ended: Promise<unknown> } | undefined;
+		let creation: Arrival | undefined;
 		try {
 			assert(p, ['dataPath']);
 			const path = resolve(Utils.expandHome(p.dataPath));
 			const ended = createWithController(p, client, ac);
-			creating.add((creation = { path, ended }));
+			creating.add((creation = { places: [path], ended }));
 			return await ended;
 		} finally {
 			if (creation) creating.delete(creation);
@@ -522,8 +529,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) refuseDuringFinalMove(lish.id);
 		// Registered before the first await, so a move that ends a download meanwhile waits for it.
 		const run = storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading);
-		storing.add(run);
-		const stored = (): void => void storing.delete(run);
+		// The temporary directory as a whole, as the name in it is found only on the way.
+		const arrival: Arrival = { places: [join(resolve(Utils.expandHome(downloadPath)), datasetRootName(lish)), ...(enableDownloading ? [tempBase()] : []), ...(existing?.directory ? [existing.directory] : [])], ended: run };
+		storing.add(arrival);
+		const stored = (): void => void storing.delete(arrival);
 		run.then(stored, stored);
 		return trackImport(lish.id, run);
 	}
@@ -531,6 +540,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Refuse to replace an item whose finished data are being moved to their place: they would end up with no item. */
 	function refuseDuringFinalMove(lishID: string): void {
 		if (movingLISHs.get(lishID)?.kind === 'final') throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
+	}
+
+	function tempBase(): string {
+		return resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
 	}
 
 	async function storeImported(lish: ILISH, checks: LISHChecks, downloadPath: string, existing: IStoredLISH | null, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
@@ -542,9 +555,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await destinationBase.close();
 		let root = finalRoot;
 		if (enableDownloading) {
-			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
-			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
-			await tempBase.close();
+			const base = tempBase();
+			const opened = await openDataset({ kind: 'explicit', path: base }, true);
+			await opened.close();
 			for (let suffix = 0; ; suffix++) {
 				root = { kind: 'derived', base, component: suffix ? `${dirName} (${suffix})` : dirName };
 				try {
@@ -757,14 +770,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
 	const importsRunning = new Map<string, Set<Promise<unknown>>>();
-	/** Imports that have begun to store their item; a move waits for them before it removes files they may be about to use. */
-	const storing = new Set<Promise<unknown>>();
+	/** Imports that have begun to store their item. */
+	const storing = new Set<Arrival>();
 	/** Places files are being removed from, by a move or a deletion. */
 	const removals = new Set<{ readonly place: string; readonly over: Promise<void> }>();
-	/** Held by a deletion or a move from the moment it asks who else uses the files until they are removed. */
-	const removing = new Mutex();
-	/** Creations in progress with the path they read; a move waits for those that read the files it is to remove. */
-	const creating = new Set<{ readonly path: string; readonly ended: Promise<unknown> }>();
+	/** Places a deletion or a move has for itself, from the moment it asks who else uses the files there until they are removed. */
+	const claims = new Set<{ readonly place: string; readonly over: Promise<void> }>();
+	/** Creations in progress, with the path they read. */
+	const creating = new Set<Arrival>();
 
 	function trackImport<T>(lishID: string, run: Promise<T>): Promise<T> {
 		let runs = importsRunning.get(lishID);
@@ -786,8 +799,23 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Wait for everything that is removing files in a directory an item is about to be given. */
 	async function untilRemoved(directory: string): Promise<void> {
-		const place = await realPathOf(directory);
-		for (let leaving; (leaving = [...removals].find(removal => mayOverlap(removal.place, place)));) await leaving.over;
+		await untilFree(removals, await realPathOf(directory));
+	}
+
+	/** Wait until none of `taken` overlaps `place`. */
+	async function untilFree(taken: ReadonlySet<{ readonly place: string; readonly over: Promise<void> }>, place: string): Promise<void> {
+		for (let other; (other = [...taken].find(one => mayOverlap(one.place, place)));) await other.over;
+	}
+
+	/** Add `place` to `taken` until the returned function is called. */
+	function take(taken: Set<{ readonly place: string; readonly over: Promise<void> }>, place: string): () => void {
+		const { promise: over, resolve } = Promise.withResolvers<void>();
+		const entry = { place, over };
+		taken.add(entry);
+		return () => {
+			taken.delete(entry);
+			resolve();
+		};
 	}
 
 	/** Tell the running moves of an item that was given a directory. */
@@ -814,24 +842,41 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * Tell which files of `lish` in `directory` have to stay when those of the item are removed, and
 	 * register the removal until its `end` is called. An item added, created or pointed there
 	 * meanwhile may have found its data in them, and those stay. One that is to be given the
-	 * directory later waits from here on until the others are gone.
+	 * directory later waits from here on until the others are gone. Another removal that overlaps
+	 * this one waits until the end too: two items with the same files, removed at once, would each
+	 * leave them to the other.
 	 */
 	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<{ isUsed: DatasetUse; end: () => void }> {
 		const place = await realPathOf(directory);
+		await untilFree(claims, place);
+		const release = take(claims, place);
+		try {
+			const { isUsed, over } = await registerRemoval(lishID, version, lish, place);
+			return {
+				isUsed,
+				end: () => {
+					over();
+					release();
+				},
+			};
+		} catch (error) {
+			release();
+			throw error;
+		}
+	}
+
+	/** Ask everybody who may use the files, and register the removal in the same step in which nobody is left to ask. */
+	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: string): Promise<{ isUsed: DatasetUse; over: () => void }> {
 		const usage = new DatasetUsage(place, lish);
-		const ended = new Set<object>();
-		// The items looked at. Every look takes time in which another one can come.
+		// What was looked at. Every look takes time in which another one can come.
+		const awaited = new Set<Arrival>();
 		const passed = new Map<string, { directory: string; version: object | undefined }>();
 		for (;;) {
-			const arriving = [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed').map(({ ended }) => ended)];
-			if (arriving.length > 0) {
-				await Promise.allSettled(arriving);
-				continue;
-			}
-			const creation = [...creating].find(one => !ended.has(one));
-			if (creation) {
-				if (mayOverlap(await realPathOf(creation.path), place)) await Promise.allSettled([creation.ended]);
-				ended.add(creation);
+			const arrival = [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed'), ...creating].find(one => !awaited.has(one));
+			if (arrival) {
+				const places = await Promise.all(arrival.places.map(realPathOf));
+				if (places.some(path => mayOverlap(path, place))) await Promise.allSettled([arrival.ended]);
+				awaited.add(arrival);
 				continue;
 			}
 			const items = dataServer
@@ -839,16 +884,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				.map(item => ({ ...item, version: itemVersions.get(item.lishID) }))
 				.filter(item => item.lishID !== lishID || item.version !== version);
 			const unknown = items.filter(item => passed.get(item.lishID)?.directory !== item.directory || passed.get(item.lishID)?.version !== item.version);
-			if (unknown.length === 0) {
-				const { promise: over, resolve } = Promise.withResolvers<void>();
-				const removal = { place, over };
-				removals.add(removal);
-				const end = (): void => {
-					removals.delete(removal);
-					resolve();
-				};
-				return { isUsed: usage.isUsed, end };
-			}
+			if (unknown.length === 0) return { isUsed: usage.isUsed, over: take(removals, place) };
 			for (const item of unknown) {
 				const root = await realPathOf(item.directory);
 				const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
@@ -866,22 +902,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const lish = dataServer.get(lishID);
 			if (!lish?.directory) return forget();
 			const root = storedRoot(lish);
-			// Before `removing`, which a move takes while it holds its files.
+			// Before the place is claimed, which a move does while it holds its files.
 			const releaseFiles = await holdDatasetFiles(lish, root);
 			try {
-				// One at a time: two items with the same files, removed at once, would each leave them to the other.
-				await removing.runExclusive(async () => {
+				const { isUsed, end } = await startRemoval(lishID, itemVersions.get(lishID), lish, datasetRootPath(root));
+				try {
 					// A move of the item that was past its last check has taken the data elsewhere meanwhile.
-					if (dataServer.getDirectory(lishID) !== lish.directory) return;
-					const { isUsed, end } = await startRemoval(lishID, itemVersions.get(lishID), lish, datasetRootPath(root));
-					try {
-						await deleteDatasetData(lish, root, isUsed);
-						forget();
-						removed = true;
-					} finally {
-						end();
-					}
-				});
+					if (dataServer.getDirectory(lishID) !== lish.directory) continue;
+					await deleteDatasetData(lish, root, isUsed);
+					forget();
+					removed = true;
+				} finally {
+					end();
+				}
 			} finally {
 				releaseFiles();
 			}
@@ -892,7 +925,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
-		const move: DatasetMove = { kind, version, ended: promise, arrived: new Set() };
+		const move: DatasetMove = { kind, version, places: [destination], ended: promise, arrived: new Set() };
 		let endRemoval = (): void => {};
 		movingLISHs.set(lishID, move);
 		return {
@@ -902,14 +935,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			findUsed: async (lish, directory) => {
 				// A move that failed goes on to its copy; what waited for the source may be what it now waits for.
 				endRemoval();
-				// No other removal until this one is over: it would leave the files to an item that is about to leave them itself.
-				const release = await removing.acquire();
-				endRemoval = release;
 				const removal = await startRemoval(lishID, version, lish, directory);
-				endRemoval = () => {
-					removal.end();
-					release();
-				};
+				endRemoval = removal.end;
 				return removal.isUsed;
 			},
 			end: () => {

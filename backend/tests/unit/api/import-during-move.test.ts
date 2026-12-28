@@ -830,6 +830,45 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(existsSync(join(place, 'payload.bin'))).toBe(false);
 	});
 
+	it('makes a deletion wait for another one of the same files, and for nothing elsewhere', async () => {
+		const [shared, elsewhere] = [join(base, 'shared'), join(base, 'elsewhere')];
+		for (const [id, directory] of [
+			['one', shared],
+			['two', shared],
+			['far', elsewhere],
+		] as const) {
+			await mkdir(directory, { recursive: true });
+			await writeFile(join(directory, 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, id, directory, chunks: manifest.files![0]!.checksums });
+		}
+		const removing = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const removeFile = SafeDataset.prototype.removeFile;
+		const removal = spyOn(SafeDataset.prototype, 'removeFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['removeFile']>) {
+			removing.resolve();
+			await gate.promise;
+			return removeFile.apply(this, args);
+		});
+		const ended: string[] = [];
+		const remove = (lishID: string): Promise<unknown> => handlers.delete({ lishID, deleteLISH: true, deleteData: true }).then(() => ended.push(lishID));
+		// The files of the first one stay with the second, so what is held is the removal of the second.
+		await remove('one');
+		const second = remove('two');
+		await removing.promise;
+		dataServer.add({ ...manifest, id: 'again', directory: shared, chunks: manifest.files![0]!.checksums });
+		const third = remove('again');
+		try {
+			await Promise.race([remove('far'), Bun.sleep(3_000)]);
+			expect(ended).toEqual(['one', 'far']);
+		} finally {
+			gate.resolve();
+			await Promise.all([second, third]);
+			removal.mockRestore();
+		}
+		expect(ended.slice(2)).toEqual(['two', 'again']);
+		expect(existsSync(shared)).toBe(false);
+	});
+
 	it('reads no manifest of the items stored elsewhere', async () => {
 		for (let i = 0; i < 20; i++) dataServer.add({ ...manifest, id: `far-${i}`, name: `far-${i}`, directory: join(base, `far-${i}`) });
 		await mkdir(join(temp, 'moving'));
