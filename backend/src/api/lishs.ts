@@ -494,10 +494,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			await dataset.close();
 		}
-		additions.set(lish.id, (additions.get(lish.id) ?? 0) + 1);
 		dataServer.addDataset(lish, opts.root, opts.finalRoot, { requireNew: opts.requireNew ?? false, ...(opts.checks ? { checks: opts.checks } : {}) });
 		moveRecoveryTokens.delete(lish.id);
 		stopRecoveryForLISH(lish.id);
+		additions.set(lish.id, (additions.get(lish.id) ?? 0) + 1);
 		dataServer.setUploadEnabled(lish.id, false);
 		dataServer.setDownloadEnabled(lish.id, false);
 		removeUploadState(lish.id);
