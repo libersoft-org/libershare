@@ -546,7 +546,8 @@ export function resetVerification(dataServer: DataServer, lishID: string): void 
 
 /**
  * Run verification of all chunks (call after resetVerification).
- * Unsafe paths abort verification; callers must preserve that error.
+ * Unsafe paths abort verification; callers must preserve that error. So does a dataset folder
+ * that is gone while some of its chunks are stored as present.
  * Pass an AbortSignal to allow cancellation.
  */
 export async function runVerification(dataServer: DataServer, lishID: string, onProgress: (progress: VerifyFileProgress) => void, signal?: AbortSignal): Promise<void> {
@@ -559,6 +560,8 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 		dataset = await dataServer.openDataset(lishID);
 	} catch (error: any) {
 		if (error.code !== 'ENOENT') throw error;
+		// The folder may only be on a disk that is not connected now: that says nothing of the data stored as present.
+		if (dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length) throw Object.assign(error, { path: dataServer.getDataPath(lishID) });
 		for (const fileEntry of files) {
 			if (signal?.aborted || !dataServer.get(lishID)) return;
 			dataServer.markAllFileChunksFailed(fileEntry.fileInternalID);
