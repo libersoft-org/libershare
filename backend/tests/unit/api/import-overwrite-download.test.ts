@@ -273,16 +273,35 @@ describe('overwrite import that downloads', () => {
 		expect(dataServer.get('gone' as never)?.finalDirectory).toBe(join(base, 'gone'));
 	});
 
-	it('leaves a destination with a file of another size, or without it, untouched and downloads aside', async () => {
-		await handlers.importManifest(manifest('edited'), base, share);
-		const missing = await handlers.importManifest(manifest('edited'), base, { ...download, overwrite: true });
+	it('leaves a destination with a file of another size, or with only some of the files, untouched and downloads aside', async () => {
+		const lish = manifest('edited');
+		lish.files!.push({ ...lish.files![0]!, path: 'b.bin' });
+		await handlers.importManifest(lish, base, share);
+		await writeFile(join(base, 'edited', 'b.bin'), PAYLOAD);
+		const missing = await handlers.importManifest(lish, base, { ...download, overwrite: true });
 		expect(missing.directory).toBe(join(temp, 'edited'));
-		await handlers.importManifest(manifest('edited'), base, { ...share, overwrite: true });
+		await handlers.importManifest(lish, base, { ...share, overwrite: true });
 		await writeFile(join(base, 'edited', 'a.bin'), 'edited by the user');
-		const again = await handlers.importManifest(manifest('edited'), base, { ...download, overwrite: true });
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
 		expect(again.directory).toBe(join(temp, 'edited (1)'));
 		expect(await readFile(join(base, 'edited', 'a.bin'), 'utf8')).toBe('edited by the user');
 	});
+
+	for (const first of ['only added', 'downloaded, with the destination as the temporary directory,'] as const) {
+		it(`downloads right to its place a LISH first ${first} of which no file is there yet`, async () => {
+			joined = false;
+			try {
+				if (first !== 'only added') await settings.set('storage.tempPath', base);
+				await handlers.importManifest(manifest('empty'), base, first === 'only added' ? share : download);
+				const again = await handlers.importManifest(manifest('empty'), base, { ...download, overwrite: true });
+				expect(again.directory).toBe(join(base, 'empty'));
+				expect(dataServer.get('empty' as never)?.finalDirectory).toBeUndefined();
+				expect(readdirSync(base)).toEqual(['empty']);
+			} finally {
+				joined = true;
+			}
+		});
+	}
 
 	it('downloads aside a manifest that names a file the stored item does not have', async () => {
 		await handlers.importManifest(manifest('grown'), base, share);

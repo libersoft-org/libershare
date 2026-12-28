@@ -604,9 +604,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * The directory an overwrite goes on downloading into: that of the stored item, when the manifest
 	 * lists the same content for the same destination. A second copy could never be moved over a
 	 * destination that exists. Undefined means a new temporary directory, also for a destination that
-	 * lacks a file with data, and for either directory with a file of another size: the download would
-	 * write such a file anew, over the part of it that is right. Moves and deletes that begin later
-	 * wait until what is returned is disposed of: the item is to be stored with what was found here.
+	 * lacks only some of the files with data, and for either directory with a file of another size: the
+	 * download would write such a file anew, over the part of it that is right. Moves and deletes that
+	 * begin later wait until what is returned is disposed of: the item is to be stored with what was
+	 * found here.
 	 *
 	 * @throws {CodedError} `LISH_ALREADY_EXISTS` while the data are being moved, wherever the manifest
 	 * is to go: they are neither here nor there, and would all be downloaded again. The same while
@@ -736,10 +737,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const dataset = await openDataset(root);
 			try {
 				await dataset.prepare(lish, { reserve: false, writable: true });
+				let present = false;
+				let missing = false;
 				for (const file of lish.files ?? []) {
-					const size = (await dataset.statFile(file.path))?.size ?? (inPlace ? 0 : file.size);
-					if (size !== file.size) return undefined;
+					if (file.size === 0) continue;
+					const size = (await dataset.statFile(file.path))?.size;
+					if (size !== undefined && size !== file.size) return undefined;
+					if (size === undefined) missing = true;
+					else present = true;
 				}
+				// With none of them there, as before the first allocation, the whole download goes there.
+				if (inPlace && present && missing) return undefined;
 				// Made here where it can be: the start of the download makes it too, but takes a network for that.
 				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
 			} finally {
