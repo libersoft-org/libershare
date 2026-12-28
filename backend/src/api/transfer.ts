@@ -1113,6 +1113,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// Pre-validate download directory (check dir itself for resume, parent for fresh)
 			if (stored) {
 				const failure = await directoryFailure(p.lishID, downloadDir);
+				// Moved or verified by now: the verification either ends with starts the download again.
+				if (isBusy(p.lishID)) return { success: false };
 				if (failure) {
 					persistDownloadEnabled?.(p.lishID, false);
 					failOnDirectory(p.lishID, failure, downloadDir, client);
