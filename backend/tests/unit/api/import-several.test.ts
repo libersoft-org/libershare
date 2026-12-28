@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import type { ILISH } from '@shared';
+import { unverifiedLISHFromError, type ILISH } from '@shared';
 
 /** LISH files with several manifests, and those the backend compresses itself. */
 describe('LISH files', () => {
@@ -89,6 +90,19 @@ describe('LISH files', () => {
 			expect((await handlers.parseFromFile({ filePath: lishFile! })).map(({ id }) => id)).toEqual([lishID]);
 		});
 	}
+
+	it('makes no file for a compressed one asked for as a folder that is not there', async () => {
+		const data = join(dir, 'data.bin');
+		await writeFile(data, 'content');
+		await expect(handlers.create({ dataPath: data, lishFile: `${join(dir, 'missing')}/`, compress: true, compressionAlgorithm: 'gzip' }, null)).rejects.toThrow();
+		expect(existsSync(join(dir, 'missing', '.gz'))).toBe(false);
+	});
+
+	it('names a LISH added after the user confirmed it', async () => {
+		const refused = await handlers.importFromJSON({ json: JSON.stringify(manifest('asked')), downloadPath: join(dir, 'data'), enableSharing: false, enableDownloading: false }).catch(error => error);
+		const token = unverifiedLISHFromError(refused)!.token!;
+		expect(await handlers.answerUnverified({ token, accept: true })).toMatchObject({ lishID: 'asked', lishIDs: ['asked'] });
+	});
 
 	it('gives a compressed LISH file the ending an import knows it by', async () => {
 		const data = join(dir, 'film.bin');
