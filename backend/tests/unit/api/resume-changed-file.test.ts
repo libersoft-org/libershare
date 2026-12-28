@@ -225,6 +225,53 @@ it('keeps what is downloaded when the network comes back while the folder of the
 	expect(missing()).toBe(2);
 });
 
+/** A LISH of two files in `directory`, both stored as whole, or only the first one. */
+async function addPair(directory: string, whole = true): Promise<{ id: string; lost: string[] }> {
+	await mkdir(directory, { recursive: true });
+	const files = ['kept.bin', 'lost.bin'].map((path, index) => {
+		const part = content.subarray(index * 2 * CHUNK, (index + 1) * 2 * CHUNK);
+		return { path, size: part.length, part, checksums: [0, 1].map(at => new Bun.CryptoHasher('sha256').update(part.subarray(at * CHUNK, (at + 1) * CHUNK)).digest('hex')) };
+	});
+	for (const { path, part } of files) await writeFile(join(directory, path), part);
+	const id = 'two-whole-files';
+	data.add({ id, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory, files: files.map(({ part: _part, ...file }) => file) });
+	for (const { checksums } of whole ? files : files.slice(0, 1)) for (const checksum of checksums) data.markChunkDownloaded(id as never, checksum as never);
+	return { id, lost: files[1]!.checksums };
+}
+
+it('wants only the file that is gone when the transfers are restored', async () => {
+	const directory = join(dir, 'pair');
+	const { id, lost } = await addPair(directory);
+	await rm(join(directory, 'lost.bin'));
+	await transfer.clearAll();
+	transfer.resumeAll();
+	await transfer.restoreAll(new Set([id]));
+	await until(() => transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === id));
+	expect(
+		data
+			.getMissingChunks(id as never)
+			.map(({ chunkID }) => chunkID as string)
+			.sort()
+	).toEqual([...lost].sort());
+});
+
+for (const whole of [true, false]) {
+	it(`restores the other downloads when the folder of one with ${whole ? 'all' : 'some'} of its data is not there, and leaves that one to wait for it`, async () => {
+		const directory = join(dir, 'pair');
+		const { id } = await addPair(directory, whole);
+		data.setDownloadEnabled(id as never, true);
+		await rename(directory, join(dir, 'away'));
+		await transfer.clearAll();
+		transfer.resumeAll();
+		await transfer.restoreAll(new Set([id, ID]));
+		await until(() => transfer.getActiveTransfers().some(({ type, lishID }) => type === 'downloading' && lishID === ID));
+		expect(data.listSummaries().find(item => item.id === id)!.errorCode).toBe('IO_NOT_FOUND');
+		expect(data.getMissingChunks(id as never).length).toBe(whole ? 0 : 2);
+		expect(await stat(directory).catch(() => null)).toBeNull();
+		expect(data.getDownloadEnabledLishs().has(id as never)).toBe(true);
+	});
+}
+
 it('keeps whole data whose folder is not there at a start that is not of the user', async () => {
 	const own = join(dir, 'gone');
 	const stored = data.get(ID as never)!;
@@ -377,6 +424,15 @@ it('says that a download waits when its network is left and when it is resumed w
 	enabled = [];
 	joinNetwork();
 	await until(() => enabled.length > 0 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+it('takes for a pause only what the user turned off, and that no longer once the LISH is replaced', async () => {
+	await forceDisableDownload(ID);
+	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: true });
+	transfer.disableDownload({ lishID: ID });
+	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+	await removeDownloadState(ID);
+	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: true });
 });
 
 it('starts nothing for a resume that is not to undo a pause, once the download was paused', async () => {
@@ -610,6 +666,23 @@ describe('a verification that cannot read a file', () => {
 			await until(running);
 			expect(getNetworkSuspendedLishs()).toEqual([]);
 			expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+		});
+	}
+
+	for (const owed of [true, false]) {
+		it(`starts a download that was paused and resumed again during a verification ${owed ? 'its first resume' : 'the user'} started`, async () => {
+			if (owed) data.setVerifyPending(ID as never, true);
+			const release = holdReads();
+			if (owed) expect((await transfer.enableDownload({ lishID: ID })).success).toBe(true);
+			else await verify(ID);
+			expect(isBusy(ID)).toBe(true);
+			const started = events.filter(event => event === 'started').length;
+			transfer.disableDownload({ lishID: ID });
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			expect(data.getDownloadEnabledLishs().has(ID as never)).toBe(true);
+			release();
+			await until(() => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === ID && type === 'downloading'));
+			expect(events.filter(event => event === 'started').length).toBe(started);
 		});
 	}
 

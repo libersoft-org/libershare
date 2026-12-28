@@ -141,21 +141,29 @@ let _lastManualIntent: Map<string, boolean> | null = null;
  * start would read it as "nobody objects" and re-enable the download it was told to forget.
  */
 let _requestEpoch: Map<string, number> | null = null;
+/** Same indirection for the pauses of the user: an item that is deleted or replaced takes them along. */
+let _pausedByUser: Set<string> | null = null;
 export function setActiveDownloadersRef(ref: Map<string, any>): void {
 	_activeDownloaders = ref;
 }
 export function setNetworkSuspendedRef(ref: Map<string, Set<string>>): void {
 	_networkSuspended = ref;
 }
-/** The downloads that go on by themselves once a lishnet they belong to is joined. */
+/**
+ * The downloads that go on by themselves once a lishnet they belong to is joined. One that is on
+ * may still be kept for that, such as whole data that waited for a verification: it waits for nothing.
+ */
 export function getNetworkSuspendedLishs(): string[] {
-	return [...(_networkSuspended?.keys() ?? [])];
+	return [...(_networkSuspended?.keys() ?? [])].filter(lishID => !downloadEnabledLishs.has(lishID));
 }
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 	_lastManualIntent = ref;
 }
 export function setRequestEpochRef(ref: Map<string, number>): void {
 	_requestEpoch = ref;
+}
+export function setPausedByUserRef(ref: Set<string>): void {
+	_pausedByUser = ref;
 }
 /** Void every start for this LISH that has already been scheduled but has not run yet. */
 function revokeScheduledStarts(lishID: string): void {
@@ -167,6 +175,7 @@ export async function forceDisableDownload(lishID: string): Promise<void> {
 	// The download is off now; an enable still waiting on an in-flight attempt must read
 	// that and not restart it.
 	_lastManualIntent?.set(lishID, false);
+	_pausedByUser?.delete(lishID);
 	revokeScheduledStarts(lishID);
 	persistDownloadEnabled?.(lishID, false);
 	await destroyActiveDownloader(lishID);
@@ -221,6 +230,7 @@ export async function removeDownloadState(lishID: string): Promise<void> {
 	// on an in-flight attempt, which would otherwise wake up, read "the user wants this
 	// on", and start a fresh download into a directory that is being deleted.
 	_lastManualIntent?.delete(lishID);
+	_pausedByUser?.delete(lishID);
 	revokeScheduledStarts(lishID);
 	await destroyActiveDownloader(lishID);
 }
@@ -520,8 +530,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	function disableDownload(p: { lishID: string }): { success: boolean } {
 		assert(p, ['lishID']);
 		if (transferAdmission.isClosed) return { success: false };
-		// Off already means that something else turned it off, such as an import that replaced the LISH, and this only carries that out.
-		if (lastManualIntent.get(p.lishID) !== false) pausedByUser.add(p.lishID);
+		pausedByUser.add(p.lishID);
+		return turnOffDownload(p);
+	}
+
+	function turnOffDownload(p: { lishID: string }): { success: boolean } {
 		lastManualIntent.set(p.lishID, false);
 		revokeScheduledStarts(p.lishID);
 		networkSuspended.delete(p.lishID);
@@ -557,6 +570,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	setLastManualIntentRef(lastManualIntent);
 	/** Downloads the user turned off since they last asked for them, which is what a start that comes to nothing then says. */
 	const pausedByUser = new Set<string>();
+	setPausedByUserRef(pausedByUser);
 	const requestEpoch = new Map<string, number>();
 	setRequestEpochRef(requestEpoch);
 	/**
@@ -673,7 +687,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 * must not stop recovery, which would supersede the very attempt that is running.
 	 */
 	async function enableDownload(p: { lishID: string; verify?: boolean; unlessPaused?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean, byUser = manual): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> {
-		if (p.unlessPaused === true && lastManualIntent.get(p.lishID) === false) return { success: false, paused: true };
+		if (p.unlessPaused === true && pausedByUser.has(p.lishID)) return { success: false, paused: true };
 		// A verification that failed before its end stays owed; only the user may have it run again.
 		const owed = dataServer.isVerifyPending(p.lishID);
 		if (owed && (!byUser || p.unlessPaused === true)) return { success: false };
@@ -697,6 +711,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				const verified = enableOnceVerified(p.lishID, triggerVerification);
 				if (verified) return waitsForNetwork(p.lishID) ? { ...verified, waitsForNetwork: true } : verified;
 			}
+			// Its end starts the download, which only has to be on by then.
+			if (byUser && p.unlessPaused !== true && getBusyReason(p.lishID) === 'verifying') {
+				turnOnUntilVerified(p.lishID);
+				return { success: true, ...(waitsForNetwork(p.lishID) ? { waitsForNetwork: true } : {}) };
+			}
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
 			if (manual && !started.success && networkSuspended.has(p.lishID)) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
@@ -719,14 +738,18 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (!dataServer.get(lishID)?.directory) return undefined;
 		const busy = getBusyReason(lishID);
 		if (busy && busy !== 'verifying') return { success: false };
+		verify(lishID);
+		turnOnUntilVerified(lishID);
+		return { success: true };
+	}
+
+	function turnOnUntilVerified(lishID: string): void {
 		activeDownloaders.get(lishID)?.disable();
 		markDownloadEnabled(lishID);
-		verify(lishID);
 		// A verification that was not taken on leaves the reason why one is owed.
 		if (getBusyReason(lishID) === 'verifying') dataServer.clearError(lishID);
 		// Said now: should the verification not come to its end, nothing else tells that the download is on.
 		broadcast?.('transfer.download:enabled', { lishID });
-		return { success: true };
 	}
 
 	async function enableDownloadAdmitted(p: { lishID: string; byUser: boolean }, client?: any, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
@@ -813,7 +836,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// the user has already taken back — disableDownload stops the downloader the start
 		// just brought up and broadcasts the state the UI should be showing.
 		if (intent === false) {
-			disableDownload({ lishID });
+			turnOffDownload({ lishID });
 			return { success: false };
 		}
 		if (!downloadEnabledLishs.has(lishID)) {
@@ -867,6 +890,24 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (!canBeMade) return;
 		}
 		await forgetResizedFiles(dataServer, lish, withdrawn);
+	}
+
+	/** Why a download cannot use its directory now. One that has no data yet makes the directory itself, and needs only its parent. */
+	async function directoryFailure(lishID: string, directory: string): Promise<string | undefined> {
+		const hasChunks = dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length;
+		return access(hasChunks ? directory : dirname(directory), constants.R_OK | constants.W_OK).then(
+			() => undefined,
+			error => (error.code === 'EACCES' || error.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.IO_NOT_FOUND)
+		);
+	}
+
+	function failOnDirectory(lishID: string, code: string, directory: string, client?: any): void {
+		console.warn(`[Transfer] ${lishID.slice(0, 8)}: download dir inaccessible (${code}): ${directory}`);
+		const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
+		dataServer.setError(lishID, code, directory);
+		downloadEnabledLishs.delete(lishID);
+		send('transfer.download:error', { error: code, errorDetail: directory, lishID });
+		startRecoveryIfEnabled(lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
 	}
 
 	/**
@@ -1035,19 +1076,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			const downloadDir = stored ?? join(dataDir, 'downloads', Date.now().toString());
 			// Pre-validate download directory (check dir itself for resume, parent for fresh)
 			if (stored) {
-				const hasChunks = dataServer.getAllChunkCount(p.lishID) > dataServer.getMissingChunks(p.lishID).length;
-				const checkPath = hasChunks ? downloadDir : dirname(downloadDir);
-				try {
-					await access(checkPath, constants.R_OK | constants.W_OK);
-				} catch (err: any) {
-					const code = err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.IO_NOT_FOUND;
-					console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: download dir inaccessible (${code}): ${downloadDir}`);
-					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
-					dataServer.setError(p.lishID, code, downloadDir);
-					downloadEnabledLishs.delete(p.lishID);
+				const failure = await directoryFailure(p.lishID, downloadDir);
+				if (failure) {
 					persistDownloadEnabled?.(p.lishID, false);
-					send('transfer.download:error', { error: code, errorDetail: downloadDir, lishID: p.lishID });
-					startRecoveryIfEnabled(p.lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(p.lishID) });
+					failOnDirectory(p.lishID, failure, downloadDir, client);
 					return { success: false };
 				}
 			}
@@ -1334,13 +1366,20 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					}
 					// A missing folder alone leaves the files as they are: the resumed download only creates it again.
 					if (onDisk && (!lish.directory || (await storedDatasetFoldersPresent(dataServer, lish).catch(() => false)))) return { kind: 'complete' };
-					if (!onDisk) dataServer.resetVerification(lishID);
+					if (!onDisk) await forgetChangedFiles(lish, false, () => false);
 				}
 				const joined = getJoinedEnabledNetworkIDs(networks);
 				if (joined.length === 0) return { kind: 'suspend', networkIDs: [] };
 				return { kind: 'resume', networkIDs: joined, originalNetworkIDs: joined };
 			},
 			prepare: async (lishID, plan) => {
+				// One whose folder is away waits for it like any other download; the others go on.
+				const directory = dataServer.getDataPath(lishID);
+				const failure = directory && (await directoryFailure(lishID, directory));
+				if (failure) {
+					failOnDirectory(lishID, failure, directory);
+					return null;
+				}
 				try {
 					return await prepareStoredDownloader(lishID, plan.networkIDs, plan.originalNetworkIDs, false);
 				} catch (err) {

@@ -160,11 +160,12 @@ async function main(): Promise<void> {
 
 	/**
 	 * The path to import as the server is to read it. Windows completes a path that starts with a
-	 * separator with the drive of this machine; a server that has another disk gets it as typed.
+	 * separator with the drive of this machine, and elsewhere a path with a drive is an ordinary
+	 * file name; a server that has another disk gets either as typed.
 	 */
 	async function serverPath(typed: string): Promise<string> {
 		const resolved = resolvePath(typed);
-		if (resolved === typed || !/^[\\/]/.test(typed)) return resolved;
+		if (resolved === typed || !/^([A-Za-z]:)?[\\/]/.test(typed)) return resolved;
 		const info = await api.fs.info().catch(() => undefined);
 		return info?.localFilesystem === false ? typed : resolved;
 	}
@@ -543,6 +544,8 @@ async function main(): Promise<void> {
 	}
 
 	rl.on('line', (line: string) => {
+		// Interrupted: only what runs already is waited for.
+		if (leaving) return;
 		const command = run(line);
 		running.add(command);
 		void command.finally(() => running.delete(command));

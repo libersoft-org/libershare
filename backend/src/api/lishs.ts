@@ -9,7 +9,7 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, readFile, rm, stat, access, writeFile } from 'fs/promises';
+import { readdir, readFile, realpath, rm, stat, access, writeFile } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
@@ -394,7 +394,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// Held until the LISH is stored or given up: a second creation of the same file would take this one's for what was there before.
 			await lishFiles.runExclusive(async () => {
 				const info = await stat(lishFilePath).catch(() => undefined);
-				const before = info?.isFile() ? await readFile(lishFilePath) : undefined;
+				// One that cannot be read, or is too large for that, is written over all the same and stays as written.
+				const before = info?.isFile() ? await readFile(lishFilePath).catch(() => undefined) : undefined;
 				let began = false;
 				let written: string | undefined;
 				try {
@@ -408,7 +409,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				} catch (error) {
 					// Without its LISH the creation leaves no file, also when another client has added the LISH from it meanwhile. One written over gets back what it had; a device has nothing to take back.
 					const ours = began && (!info || before) && !kept && (written === undefined || (await fileVersion(lishFilePath)) === written);
-					if (ours) await (before ? writeFile(lishFilePath, before) : rm(lishFilePath, { force: true })).catch(failure => console.error(`Could not take back ${lishFilePath}:`, failure));
+					// Through a link that led nowhere the file was made where the link leads, and the link is the user's.
+					const takeBack = async (): Promise<void> => (before ? writeFile(lishFilePath, before) : rm(await realpath(lishFilePath), { force: true }));
+					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;
 				}
 			});

@@ -230,6 +230,9 @@ function storagePath(envName: string, defaultRelative: string, fallback: string)
 	return `${root.replace(/[\\/]+$/, '')}/${defaultRelative}/`;
 }
 
+/** The longest delay a timer takes, in milliseconds. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 /** The network values that count bytes; half a byte is none. */
 const WHOLE_BYTES: ReadonlySet<string> = new Set(['maxChunkSize', 'maxMessageSize', 'chunkWindowBytes', 'chunkInflightBudgetBytes']);
 
@@ -500,11 +503,12 @@ export class Settings {
 		if (key === 'announceAddresses') {
 			if (!Array.isArray(value)) return 'network.announceAddresses takes a list of multiaddrs';
 			for (const address of value) {
+				let parts = 0;
 				try {
-					multiaddr(address);
-				} catch {
-					return `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`;
-				}
+					// Nothing, an empty text and a bare slash pass for an address without a single part.
+					if (typeof address === 'string') parts = multiaddr(address).getComponents().length;
+				} catch {}
+				if (parts === 0) return `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`;
 			}
 			return undefined;
 		}
@@ -515,7 +519,9 @@ export class Settings {
 		if (kind !== 'number' && typeof value !== 'number') return undefined;
 		if (WHOLE_BYTES.has(key) && !Number.isSafeInteger(value)) return `network.${key} takes a whole number of bytes`;
 		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;
-		return Number.isFinite(value) && (value as number) >= least ? undefined : `network.${key} takes a number from ${least} up`;
+		if (!Number.isFinite(value) || (value as number) < least) return `network.${key} takes a number from ${least} up`;
+		// A timer takes a longer one for no wait at all.
+		return key === 'mdnsInterval' && (value as number) > MAX_TIMER_MS ? `network.${key} takes a number up to ${MAX_TIMER_MS}` : undefined;
 	}
 
 	/** The network values a write changes to one that cannot be saved. A value that was there before is left alone. */

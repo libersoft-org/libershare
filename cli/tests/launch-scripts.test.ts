@@ -1,4 +1,5 @@
 import { expect, it } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -36,4 +37,19 @@ for (const [script, usage] of scripts) {
 			expect(code).toBe(0);
 		}
 	}, 30_000);
+}
+
+const gitShell = join(process.env['ProgramFiles'] ?? '', 'Git', 'bin', 'sh.exe');
+for (const script of ['makelish', 'makenet', 'cli']) {
+	it.if(windows && existsSync(gitShell))(
+		`${script}: its shell script starts the program in Git Bash with the path conversion turned off`,
+		async () => {
+			const path = `/${join(BACKEND, `${script}.sh`).replace(':', '').replaceAll('\\', '/')}`;
+			const proc = Bun.spawn([gitShell, '-c', `"${path}" --help`], { cwd: tmpdir(), env: { ...environment(), MSYS_NO_PATHCONV: '1' }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+			const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+			expect(out + err).toContain('Usage:');
+			expect(code).toBe(0);
+		},
+		30_000
+	);
 }
