@@ -10,6 +10,7 @@ import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { setActiveDownloadersRef, setEnableDownloadFn } from '../../../src/api/transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
+import { lishOwnershipUsers } from '../../../src/lish/lish-ownership.ts';
 import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy.ts';
 import type { ILISH } from '@shared';
 
@@ -176,6 +177,60 @@ describe('overwrite import of a download that is being moved to its place', () =
 		};
 	}
 
+	const placeOf = (dataset: SafeDataset): string => datasetRootPath((dataset as unknown as { selection: DatasetRoot }).selection);
+
+	/** Everywhere as on Windows: nothing is removed from a dataset that something else holds open. */
+	function refuseRemovalWhileOpen(): () => void {
+		const open = new Set<SafeDataset>();
+		const { prepare, close, removeFile, removeDirectory } = SafeDataset.prototype;
+		const check = (dataset: SafeDataset): void => {
+			if ([...open].some(other => other !== dataset && placeOf(other) === placeOf(dataset))) throw Object.assign(new Error('The file is open'), { code: 'EACCES' });
+		};
+		const spies = [
+			spyOn(SafeDataset.prototype, 'prepare').mockImplementation(function (this: SafeDataset, ...args) {
+				open.add(this);
+				return prepare.apply(this, args);
+			}),
+			spyOn(SafeDataset.prototype, 'close').mockImplementation(async function (this: SafeDataset) {
+				await close.call(this);
+				open.delete(this);
+			}),
+			spyOn(SafeDataset.prototype, 'removeFile').mockImplementation(async function (this: SafeDataset, ...args) {
+				check(this);
+				return removeFile.apply(this, args);
+			}),
+			spyOn(SafeDataset.prototype, 'removeDirectory').mockImplementation(async function (this: SafeDataset, ...args) {
+				check(this);
+				return removeDirectory.apply(this, args);
+			}),
+		];
+		return () => {
+			for (const spy of spies) spy.mockRestore();
+		};
+	}
+
+	/** Keep the next removal of a file from the directory waiting. */
+	function holdRemovalFrom(directory: string): { reached: Promise<void>; release: () => void } {
+		const reached = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const removeFile = SafeDataset.prototype.removeFile;
+		// Not a spy: a second one of the same method would take the place of the one above.
+		SafeDataset.prototype.removeFile = async function (this: SafeDataset, ...args) {
+			if (placeOf(this) === directory) {
+				reached.resolve();
+				await gate.promise;
+			}
+			return removeFile.apply(this, args);
+		};
+		return {
+			reached: reached.promise,
+			release: () => {
+				gate.resolve();
+				SafeDataset.prototype.removeFile = removeFile;
+			},
+		};
+	}
+
 	const share = { enableSharing: true, enableDownloading: false, acceptUnverified: true };
 
 	for (const requested of [false, true]) {
@@ -193,18 +248,56 @@ describe('overwrite import of a download that is being moved to its place', () =
 
 		for (const deleteLISH of [true, false]) {
 			it(`${deleteLISH ? 'an item' : 'the data of an item'} deleted during a ${kind} move leave nothing in the destination`, async () => {
+				const allowRemoval = refuseRemovalWhileOpen();
 				const { moving, release } = await heldBeforeCommit(requested);
-				const deleting = handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true });
-				await Bun.sleep(50);
-				release();
-				await moving.catch(() => {});
-				expect(await deleting).toBe(true);
-				expect(existsSync(join(base, 'moving', 'payload.bin'))).toBe(false);
-				expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
+				try {
+					const deleting = handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true }).catch(error => error.code);
+					await Bun.sleep(50);
+					release();
+					await moving.catch(() => {});
+					expect(await deleting).toBe(true);
+				} finally {
+					release();
+					await moving.catch(() => {});
+					allowRemoval();
+				}
+				expect(existsSync(join(base, 'moving'))).toBe(false);
+				expect(existsSync(join(temp, 'moving'))).toBe(false);
 				expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+			});
+
+			it(`${deleteLISH ? 'an item' : 'the data of an item'} deleted while a ${kind} move removes the old copy need not wait for that`, async () => {
+				const allowRemoval = refuseRemovalWhileOpen();
+				const removal = holdRemovalFrom(join(temp, 'moving'));
+				const { moving, release } = await heldBeforeCommit(requested);
+				release();
+				await removal.reached;
+				try {
+					expect(await handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true }).catch(error => error.code)).toBe(true);
+				} finally {
+					removal.release();
+					await moving.catch(() => {});
+					allowRemoval();
+				}
+				expect(existsSync(join(base, 'moving'))).toBe(false);
+				expect(existsSync(join(temp, 'moving'))).toBe(false);
 			});
 		}
 	}
+
+	it('an import of several that waits for the deletion does not keep the move and the deletion waiting', async () => {
+		const { moving, release } = await heldBeforeCommit(true);
+		const deleting = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true });
+		const several = JSON.stringify([manifest, { ...manifest, id: 'other', name: 'other' }]);
+		const importing = handlers.importFromJSON({ json: several, downloadPath: join(base, 'new'), overwrite: true, enableSharing: false, enableDownloading: true, acceptUnverified: true });
+		while (lishOwnershipUsers('moving') < 2) await Bun.sleep(1);
+		release();
+		expect(await deleting).toBe(true);
+		await importing;
+		expect(await moving.catch(error => error.code)).toBe('INTERNAL_ERROR');
+		expect(dataServer.get('moving' as never)?.finalDirectory).toBe(join(base, 'new', 'moving'));
+		expect(existsSync(join(base, 'moving'))).toBe(false);
+	});
 
 	for (const deleteLISH of [true, false]) {
 		for (const endsFirst of [true, false]) {
@@ -243,19 +336,25 @@ describe('overwrite import of a download that is being moved to its place', () =
 
 	it('moves data downloaded again once the move of the deleted ones is over', async () => {
 		const { moving, release } = await heldBeforeCommit();
+		const removal = holdRemovalFrom(join(base, 'moving'));
 		try {
-			expect(await handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true })).toBe(true);
+			const deleting = handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true });
+			while (getBusyReason('moving') !== 'deleting') await Bun.sleep(1);
+			release();
+			await removal.reached;
+			expect(await deleting).toBe(true);
 			await mkdir(join(temp, 'moving'), { recursive: true });
 			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
 			const second = handlers.finalizeDownloadAdmitted('moving');
 			await Bun.sleep(50);
-			release();
+			removal.release();
 			expect(await moving).toEqual({ success: false });
 			expect(await second).toEqual({ success: true });
 			expect(dataServer.get('moving' as never)?.directory).toBe(join(base, 'moving'));
 			expect(await readFile(join(base, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		} finally {
 			release();
+			removal.release();
 			await moving.catch(() => {});
 		}
 	});

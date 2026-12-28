@@ -97,7 +97,7 @@ export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot): Pro
 	}
 }
 
-async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void): Promise<DatasetContentGuard> {
+async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
 	if (info.modified === undefined || info.changed === undefined) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const contentHash = new Bun.CryptoHasher('sha256');
@@ -136,6 +136,7 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 		const end = Math.min(offset + manifest.chunkSize, info.size);
 		const hasher = new Bun.CryptoHasher(manifest.checksumAlgo as any);
 		while (offset < end) {
+			assertWanted();
 			const received = await target.read(buffer.subarray(0, Math.min(buffer.length, end - offset)), offset);
 			if (received === 0) throw new CodedError(ErrorCodes.IO_NOT_FOUND, 'Copied file ended during verification');
 			hasher.update(buffer.subarray(0, received));
@@ -182,15 +183,19 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
  * while a `commit` that fails leaves both copies, since its outcome is not known. A copy that
  * `isCopyUsed` finds in use by then stays as well. Once `isWanted` says no, the data are being deleted:
- * the move ends at the next progress or before the commit, whichever comes first, and the whole copy goes.
+ * the move ends at the next block it reads or before the commit, whichever comes first, and the whole copy goes.
+ * `released` is called once the move holds nothing open where the data are then: the source when it failed,
+ * the copy when it was committed. Windows removes no file or directory that is open.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>, isWanted?: () => boolean): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>, isWanted?: () => boolean, released?: () => void): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
+	const assertWanted = (): void => {
+		if (isWanted?.() !== false) return;
+		turnedAway = true;
+		throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
+	};
 	const progress = (event: DatasetMoveProgress): void => {
-		if (isWanted?.() === false) {
-			turnedAway = true;
-			throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
-		}
+		assertWanted();
 		report(event);
 	};
 	const files = manifest.files ?? [];
@@ -266,7 +271,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			for (const file of files) {
 				const handle = await source.openFile(file.path, 'read');
 				try {
-					await verifyLinkedFile(handle, file, manifest, () => {});
+					await verifyLinkedFile(handle, file, manifest, assertWanted);
 				} finally {
 					await handle.close();
 				}
@@ -322,7 +327,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
 				targetIdentities.set(file.path, (await output.stat()).identity);
 				try {
-					const guard = await copyFile(input, output, file, manifest, verification, fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }));
+					const guard = await copyFile(input, output, file, manifest, verification, fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }), assertWanted);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
 				} finally {
@@ -374,20 +379,34 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			if (linkedMove) {
 				for (const path of linkedPaths) if ((await target.statFile(path))?.identity !== sourceIdentities.get(path)) throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Linked destination was replaced');
 			}
+			// The old copy is read once more before it goes; a deletion of the moved data can start before that.
+			await target.close().catch(error => result.cleanupWarnings.push(cleanupWarning('target-close', error)));
+			target = undefined;
+			released?.();
 			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards)) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
 		} catch (error) {
 			result.cleanupWarnings.push(cleanupWarning('source-cleanup', error));
 		}
 	} catch (error) {
+		if (!commitStarted) {
+			// Before the question below: it waits for imports, and one of them may wait for the deletion that waits for this.
+			await source.close().catch(() => {});
+			released?.();
+		}
 		if (target && !commitStarted && !(await isCopyUsed?.())) {
 			try {
 				const rollbackIdentities = new Map(targetIdentities);
 				// Failed link moves retain both names rather than risk removing the last surviving one.
 				// One that was turned away can take back the name of each file that still has the one in the source.
 				if (isWanted?.() !== false) {
-					for (const path of linkedPaths) {
-						const identity = turnedAway ? (await source.statFile(path))?.identity : undefined;
-						if (!identity || identity !== sourceIdentities.get(path) || (await target.statFile(path))?.identity !== identity) rollbackIdentities.delete(path);
+					const names = turnedAway && linkedPaths.size > 0 ? await openDataset(sourceRoot).catch(() => undefined) : undefined;
+					try {
+						for (const path of linkedPaths) {
+							const identity = (await names?.statFile(path))?.identity;
+							if (!identity || identity !== sourceIdentities.get(path) || (await target.statFile(path))?.identity !== identity) rollbackIdentities.delete(path);
+						}
+					} finally {
+						await names?.close();
 					}
 				}
 				await removeContents(target, manifest, rollbackIdentities, targetCreated);

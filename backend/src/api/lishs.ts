@@ -175,6 +175,8 @@ interface DatasetMove {
 	version: object | undefined;
 	/** Settles once the move no longer touches the disk. */
 	ended: Promise<void>;
+	/** Settles once the move holds nothing open where the data of the item are, which may be long before it ends. */
+	released: Promise<void>;
 	/** It failed and is removing the copy it made. */
 	takingBack?: boolean;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
@@ -414,7 +416,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!p.deleteData || !ownMove) return deleteStored(p, lish);
 		ownMove.unwanted = true;
 		try {
-			return await deleteStored(p, lish);
+			return await deleteStored(p, lish, ownMove.released);
 		} catch (error) {
 			ownMove.unwanted = false;
 			ownMove.reportEnd?.();
@@ -422,7 +424,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	async function deleteStored(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, lish: IStoredLISH): Promise<boolean> {
+	async function deleteStored(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, lish: IStoredLISH, released?: Promise<void>): Promise<boolean> {
+		const deleteData = (): Promise<void> =>
+			withChunkFilesClosed(p.lishID, async () => {
+				await released;
+				await deleteDatasetData(lish, storedRoot(lish));
+			});
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
 			stopRecoveryForLISH(p.lishID);
@@ -430,7 +437,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
 			clearBusy(p.lishID);
-			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+			if (p.deleteData && lish.directory) await deleteData();
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
 				// Not merely removed: an item a download stores has none, and would pass for this one.
@@ -445,7 +452,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'deleting');
 			try {
-				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+				await deleteData();
 			} catch (error) {
 				clearBusy(p.lishID);
 				throw error;
@@ -782,10 +789,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
-		const move: DatasetMove = { kind, version, ended: promise };
+		const { promise: released, resolve: release } = Promise.withResolvers<void>();
+		const move: DatasetMove = { kind, version, ended: promise, released };
 		movingLISHs.set(lishID, move);
 		return {
 			// Asked with every progress report, so without reading the manifest.
@@ -814,8 +822,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				}
 			},
 			endUnwanted: report => void (move.reportEnd = report),
+			release,
 			end: () => {
 				movingLISHs.delete(lishID);
+				release();
 				ended();
 			},
 		};
@@ -1069,7 +1079,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted)));
+				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted, currentMove.release)));
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -1155,7 +1165,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 							if (!isDownloaded() || !currentMove.isWanted()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 						},
 						() => currentMove.isCopyUsed(finalDir),
-						currentMove.isWanted
+						currentMove.isWanted,
+						currentMove.release
 					)
 				)
 			);

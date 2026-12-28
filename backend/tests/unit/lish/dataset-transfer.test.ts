@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink, link } from 'no
 import { renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ILISH } from '@shared';
+import { CodedError, ErrorCodes, type ILISH } from '@shared';
 import { deleteDatasetData, moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 
@@ -159,6 +159,48 @@ test('deleting a hardlink leaves its outside file intact', async () => {
 	await deleteDatasetData(f.manifest, f.root);
 	expect(await Bun.file(join(f.source, 'data.bin')).exists()).toBe(false);
 	expect(await readFile(join(f.base, 'outside'), 'utf8')).toBe('safe');
+});
+
+test.each(['source', 'copy'])('a move of deleted data stops within a file while it reads the %s', async side => {
+	const f = await fixture();
+	let wanted = true;
+	let reads = 0;
+	const openFile = SafeDataset.prototype.openFile;
+	const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+		const file = await openFile.call(this, path, mode);
+		if ((mode === 'read') === (side === 'source')) {
+			const read = file.read.bind(file);
+			file.read = (buffer, position) => {
+				reads++;
+				wanted = false;
+				return read(buffer, position);
+			};
+		}
+		return file;
+	});
+	// Where the files could be linked, copy them for the check of the copy.
+	const linking = side === 'copy' ? spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED)) : undefined;
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				() => {},
+				'manifest',
+				undefined,
+				undefined,
+				() => wanted
+			)
+		).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+	} finally {
+		opening.mockRestore();
+		linking?.mockRestore();
+	}
+	expect(reads).toBe(1);
+	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+	await expect(stat(join(f.base, 'target'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 test('a failed database commit retains both verified copies', async () => {
