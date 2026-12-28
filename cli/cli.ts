@@ -3,7 +3,7 @@ import * as readline from 'readline';
 import { APIClient, failureText, withToken, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
 import { refuseUnknown, valueOf } from './arguments';
 import { resolvePath } from './path-utils';
-import { API, DEFAULT_API_URL, ErrorCodes, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
+import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
 const CREATE_PROGRESS_EVENT = 'lishs.create:progress';
@@ -146,8 +146,6 @@ async function main(): Promise<void> {
 	/** Ends when the import typed last has ended: they run in the order they were typed. */
 	let importTail: Promise<unknown> = Promise.resolve();
 	let leaving = false;
-	/** Whether an import ended without a word of the server while the console was being left. */
-	let endUnknown = false;
 
 	/**
 	 * Create a LISH from a path and have the server keep and share it; without that the server
@@ -178,7 +176,7 @@ async function main(): Promise<void> {
 
 	/** Say on leaving that the data of an import may still end up shared. */
 	function warnUnconfirmed(): void {
-		if (importsRunning > 0 || endUnknown || client.creationUnconfirmed) console.error('The server did not confirm the stop and may still import and share the data.');
+		if (importsRunning > 0 || client.creationUnconfirmed) console.error('The server did not confirm the end of an import and may still import and share the data.');
 	}
 
 	/**
@@ -440,8 +438,6 @@ async function main(): Promise<void> {
 							console.log(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
 						} catch (error) {
 							console.log(`✗ Error: ${failureText(error)}`);
-							// Of an import that timed out the client itself knows whether the server confirmed its end.
-							endUnknown ||= leaving && client.connectionLost && (error as { code?: unknown }).code !== ErrorCodes.REQUEST_TIMEOUT;
 						}
 						if (--importsRunning === 0) {
 							progressSubscribed = undefined;

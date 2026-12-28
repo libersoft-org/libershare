@@ -207,7 +207,7 @@ export class APIClient {
 	private creationTurn: Promise<void> | undefined;
 	/** Creations given up on that the server has not answered yet: until it does, they may be reporting progress. */
 	private readonly abandoned = new Set<string>();
-	/** Whether the connection ended with creations still in {@link abandoned}: what became of them is never told. */
+	/** Whether the connection ended before the server answered a creation: what became of it is never told. */
 	private endLost = false;
 	/** What the server answered to a creation given up on that ended well before the stop reached it. */
 	private lateResult: { readonly value: unknown } | undefined;
@@ -268,12 +268,7 @@ export class APIClient {
 		return this.connecting;
 	}
 
-	/** Whether the connection was lost. What the server made of a request it had not answered by then is not known. */
-	get connectionLost(): boolean {
-		return this.lost !== null;
-	}
-
-	/** Whether the server has not confirmed the end of a creation this client gave up on. */
+	/** Whether the server has not told the end of a creation this client gave up on or lost with the connection. */
 	get creationUnconfirmed(): boolean {
 		return this.endLost || this.abandoned.size > 0;
 	}
@@ -298,7 +293,7 @@ export class APIClient {
 		} catch {}
 		if (this.ws === socket) this.ws = null;
 		// No answer comes over a connection that is gone.
-		this.endLost ||= this.abandoned.size > 0;
+		this.endLost ||= this.abandoned.size > 0 || [...this.pending.values()].some(request => request.progressEvent);
 		this.abandoned.clear();
 		this.onNoneAbandoned?.();
 	}

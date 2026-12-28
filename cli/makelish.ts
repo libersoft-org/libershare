@@ -327,7 +327,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 		}
 		// Without an answer nobody knows whether the stop came in time.
 		const timedOut = error?.code === ErrorCodes.REQUEST_TIMEOUT;
-		if (interrupted && (timedOut ? client.creationUnconfirmed : client.connectionLost)) {
+		if (interrupted && client.creationUnconfirmed) {
 			console.error(STOP_UNCONFIRMED);
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
