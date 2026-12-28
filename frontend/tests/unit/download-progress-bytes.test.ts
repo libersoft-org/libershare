@@ -674,6 +674,26 @@ for (const [event, data, transfer] of [
 	});
 }
 
+test('an upload that goes on during a move is shown again after it', async () => {
+	try {
+		await initDownloads();
+		handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
+		handlers.get('transfer.upload:progress')!(uploading);
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: true });
+		expect(row(detail.id).status).toBe('moving');
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
+		expect(row(detail.id)).toMatchObject({ status: 'uploading', uploadPeers: 2 });
+
+		// One that ends during the move is over after it.
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: true });
+		handlers.get('transfer.upload:stopped')!({ lishID: detail.id });
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
+		expect(row(detail.id).status).toBe('idling');
+	} finally {
+		forgetTransfers();
+	}
+});
+
 test('an upload from before the connection is not shown next to a later download', async () => {
 	await initDownloads();
 	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 5 });

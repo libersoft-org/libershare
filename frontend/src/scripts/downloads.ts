@@ -504,7 +504,7 @@ export async function initDownloads(): Promise<void> {
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
 					// A move that failed changed nothing, so nothing else would replace its progress.
-					return data.moving ? { ...d, status: 'moving' as DownloadStatus } : { ...withoutMove(d), status: 'idling' as DownloadStatus };
+					return data.moving ? { ...d, status: 'moving' as DownloadStatus } : { ...withoutMove(d), status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id)) };
 				})
 			);
 		});
