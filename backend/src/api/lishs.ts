@@ -501,6 +501,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} else {
 			// What an item of this ID that is gone or replaced now left behind says nothing of this one.
 			unsettled.delete(lish.id);
+			dataServer.clearError(lish.id);
 		}
 		enqueueVerification(lish.id);
 	}
