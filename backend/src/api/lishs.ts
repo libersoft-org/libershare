@@ -16,7 +16,7 @@ import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProg
 import { basename } from 'path';
 import { lstat, realpath } from 'node:fs/promises';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
-import { withLISHOwnership } from '../lish/lish-ownership.ts';
+import { lishOwnershipUsers, withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -403,7 +403,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function del(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		return runMutation(async () => {
 			assert(p, ['lishID']);
-			const asked = placedItem(p.lishID);
+			// Reads the whole manifest, so only when something may store the item again before the delete has its turn.
+			const asked = batches.size > 0 || lishOwnershipUsers(p.lishID) > 0 ? placedItem(p.lishID) : undefined;
 			if (batches.size > 0) {
 				if (!asked) return false;
 				await untilBatchesStored();

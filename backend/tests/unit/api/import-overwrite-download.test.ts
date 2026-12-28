@@ -705,6 +705,19 @@ describe('overwrite import that downloads', () => {
 		}
 	}
 
+	it('reads the manifest of an item once to delete it', async () => {
+		const item = manifest('read-once');
+		await handlers.importManifest(item, base, share);
+		await until(() => !isBusy(item.id));
+		const read = spyOn(dataServer, 'get');
+		try {
+			expect(await handlers.delete({ lishID: item.id, deleteLISH: true, deleteData: false })).toBe(true);
+			expect(read).toHaveBeenCalledTimes(1);
+		} finally {
+			read.mockRestore();
+		}
+	});
+
 	it('does not report or move data that were added again to another place while the disk was asked about them', async () => {
 		const item: ILISH = { ...manifest('replaced'), directories: [{ path: 'folder' }] };
 		await mkdir(join(temp, item.id, 'folder'), { recursive: true });
