@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { ErrorCodes, isDerivedLISHID, validateLISHStructure, type ILISH } from '@shared';
@@ -257,6 +257,57 @@ for (const when of ['while its file is written', 'during the last look at the da
 	});
 }
 
+it.skipIf(process.platform === 'win32')('leaves a link that led nowhere, and no file behind it, when it is stopped', async () => {
+	const source = await tempDir('lish-stopped-link-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const out = await tempDir('lish-stopped-link-out-');
+	const lishFile = join(out, 'link.lish');
+	await symlink(join(out, 'target.lish'), lishFile);
+	const client = {};
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const write = Utils.writeJSONToFile.bind(Utils);
+	const stopping = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+		await write(...args);
+		await handler.stopCreate(undefined, client);
+	});
+	try {
+		await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client)).rejects.toMatchObject({ code: ErrorCodes.LISH_CREATE_CANCELLED });
+	} finally {
+		stopping.mockRestore();
+	}
+	expect(await readdir(out)).toEqual(['link.lish']);
+	expect((await lstat(lishFile)).isSymbolicLink()).toBe(true);
+});
+
+it('writes over a file that cannot be read', async () => {
+	const source = await tempDir('lish-unreadable-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const lishFile = join(await tempDir('lish-unreadable-out-'), 'out.lish');
+	await writeFile(lishFile, 'mine');
+	const read = fsPromises.readFile;
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const refused = spyOn(fsPromises, 'readFile').mockImplementation(((path: string, ...rest: []) => (path === lishFile ? Promise.reject(Object.assign(new Error('not enough memory'), { code: 'ENOMEM' })) : read(path, ...rest))) as never);
+	try {
+		await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, {});
+	} finally {
+		refused.mockRestore();
+	}
+	expect(dataServer.list().length).toBe(1);
+	expect(JSON.parse(await readFile(lishFile, 'utf8')).id).toBe(dataServer.list()[0]!.id);
+});
+
 it('gives a file back what it had when two creations that write over it are stopped', async () => {
 	const lishFile = join(await tempDir('lish-stopped-both-out-'), 'out.lish');
 	await writeFile(lishFile, 'mine');
@@ -390,11 +441,16 @@ it('keeps the file of a LISH that is stored already when a later step fails', as
 });
 
 it('stores the whole path of a folder typed as relative', async () => {
-	const source = await mkdtemp(join(process.cwd(), '.lish-relative-'));
-	dirs.push(source);
+	const source = await tempDir('lish-relative-');
 	await writeFile(join(source, 'a.bin'), 'data');
-	const { lishID } = await create(relative(process.cwd(), source), false);
-	expect(dataServer.get(lishID as never)?.directory).toBe(source);
+	const before = process.cwd();
+	try {
+		process.chdir(dirname(source));
+		const { lishID } = await create(basename(source), false);
+		expect(dataServer.get(lishID as never)?.directory).toBe(join(process.cwd(), basename(source)));
+	} finally {
+		process.chdir(before);
+	}
 });
 
 it('writes no file when it is stopped while it waits for another one to be written', async () => {
