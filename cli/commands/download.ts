@@ -162,9 +162,9 @@ function goesOn(lish: ILISHSummary, state: ILISHState): boolean {
 	return isComplete(lish) ? isWorkedOn(lish.id, state) || ((isUnplaced(lish) || isUnproven(lish)) && state.sets.downloadEnabled.has(lish.id)) : state.sets.downloadEnabled.has(lish.id) || state.running.has(lish.id);
 }
 
-/** Whether the backend moves, checks or writes the data of a LISH for its download, unlike for one that only waits. */
+/** Whether the backend moves, checks or writes the data of a LISH for its download, unlike for one that only waits. A check goes on without a network too. */
 function isWorkedOn(lishID: string, { running, sets }: ILISHState): boolean {
-	return sets.moving.has(lishID) || running.has(lishID) || (sets.downloadEnabled.has(lishID) && isChecked(lishID, sets));
+	return sets.moving.has(lishID) || running.has(lishID) || ((sets.downloadEnabled.has(lishID) || sets.waitingForNetwork.has(lishID)) && isChecked(lishID, sets));
 }
 
 /** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. The state is one the disk was looked at for. A report that waits to be read may say otherwise. */
