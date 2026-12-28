@@ -149,7 +149,7 @@ A released build asks GitHub for the latest version once its settings are loaded
 
 Every push to `main` builds temporary packages in CI. Update checks are off in development builds, which include every build from a Git clone or tag. The first stable release must be tagged `v0.0.1`. Later releases use a higher version in the form `vX.Y.Z`. Always create the tag on a commit from `main` whose latest CI run passed. Write each number without leading zeros. The highest allowed version is `255.255.65535`. The workflow rejects version `0.0.0`, pre-release versions and a return to an older release. It writes the version number into a clean checkout before the build. To build a release yourself, use the `LiberShare_X.Y.Z_source.tar.gz` attachment, which also records the SHA of the original commit. Such a build only notifies about new releases.
 
-Before the first release, a maintainer protects `v*` tags against being overwritten or deleted, creates the following environments in GitHub Actions and restricts the production environments to protected tags. Private keys belong only in the secrets of their environment.
+Before the first release, a maintainer adds a tag ruleset for `v*` that lets only maintainers create, change and delete these tags. A tag starts the workflow of its own commit with access to the signing keys, so whoever may create one can sign an update. The maintainer then creates the following environments in GitHub Actions and limits the production ones to the tag pattern `v*` under **Selected branches and tags**. Private keys belong only in the secrets of their environment.
 
 | Environment | Setup |
 | --- | --- |
@@ -160,7 +160,7 @@ Before the first release, a maintainer protects `v*` tags against being overwrit
 
 A manual run of `Release` from the `main` branch prepares two test versions from the given SHAs. The default pair is `v0.0.1` and `v0.0.2`. It needs a separate HTTPS address in the repository variable `UPDATER_TEST_FEED` that ends with `/latest.json`, and it publishes nothing. To test, install A on an isolated system and put the contents of the `files` folder of set B at the test address. Confirm the installation in A, then check the restart, the app and backend versions and that the data was kept. Repeat with a modified package and check that the installer does not start.
 
-If an upload fails, re-run only the failed jobs of the original run. The workflow checks the files that are already uploaded and adds the missing ones. On a mismatch, an unfinished attachment or lost build outputs, a maintainer has to inspect the draft. GitHub waits 30 days for the approval. After that, delete the draft and release a higher tag. The first release has to be `v0.0.1`, so in that case a maintainer lifts the tag protection, deletes the tag and pushes it again. Fix a published version by releasing a higher tag.
+If an upload fails, re-run only the failed jobs of the original run. The workflow checks the files that are already uploaded and adds the missing ones. On a mismatch, an unfinished attachment or lost build outputs, a maintainer has to inspect the draft. GitHub waits 30 days for the approval. After that, delete the draft and release a higher tag. The first release has to be `v0.0.1`, so in that case a maintainer deletes the tag and pushes it again. Fix a published version by releasing a higher tag.
 
 #### Build compatibility matrix
 
