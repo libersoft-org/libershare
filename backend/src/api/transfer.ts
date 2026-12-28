@@ -519,6 +519,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	function disableDownload(p: { lishID: string }): { success: boolean } {
 		assert(p, ['lishID']);
 		if (transferAdmission.isClosed) return { success: false };
+		// Off already means that something else turned it off, such as an import that replaced the LISH, and this only carries that out.
+		if (lastManualIntent.get(p.lishID) !== false) pausedByUser.add(p.lishID);
 		lastManualIntent.set(p.lishID, false);
 		revokeScheduledStarts(p.lishID);
 		networkSuspended.delete(p.lishID);
@@ -552,6 +554,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 */
 	const lastManualIntent = new Map<string, boolean>();
 	setLastManualIntentRef(lastManualIntent);
+	/** Downloads the user turned off since they last asked for them, which is what a start that comes to nothing then says. */
+	const pausedByUser = new Set<string>();
 	const requestEpoch = new Map<string, number>();
 	setRequestEpochRef(requestEpoch);
 	/**
@@ -676,9 +680,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (!leave) return { success: false };
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
-		if (manual) lastManualIntent.set(p.lishID, true);
+		if (manual) {
+			lastManualIntent.set(p.lishID, true);
+			pausedByUser.delete(p.lishID);
+		}
 		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
-		const refused = (): { success: false; paused?: true } => ({ success: false, ...(lastManualIntent.get(p.lishID) === false ? { paused: true } : {}) });
+		const refused = (): { success: false; paused?: true } => ({ success: false, ...(pausedByUser.has(p.lishID) ? { paused: true } : {}) });
 		try {
 			// One that runs or waits for its turn is left to end; the download follows it.
 			if ((p.verify === true || (owed && getBusyReason(p.lishID) !== 'verifying')) && triggerVerification) {
