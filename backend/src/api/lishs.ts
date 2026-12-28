@@ -522,6 +522,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const dataset = await openDataset(opts.root);
 		try {
 			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading });
+		} catch (error) {
+			// The item that was to be replaced stays, and goes on with what was stopped for the new one.
+			if (opts.requireNew === false) enqueueVerification(lish.id);
+			throw error;
 		} finally {
 			await dataset.close();
 		}
@@ -634,13 +638,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		try {
-			await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
-		} catch (error) {
-			// The item that stays goes on with what was stopped for the new one.
-			if (existing) enqueueVerification(lish.id);
-			throw error;
-		}
+		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
 		return { lishID: lish.id, directory };
 	}
 
