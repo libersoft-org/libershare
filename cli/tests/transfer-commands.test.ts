@@ -1376,6 +1376,23 @@ it('does not advise a resume over a file that was changed, and resumes it only w
 	expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([{ lishID: WHOLE.id, verify: true }]);
 }, 20_000);
 
+it('refuses a resume over a changed file also while the download runs, and says how to stop that', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, verifiedChunks: 1, diskFault: 'changed' }], uploadEnabled: [], downloadEnabled: [WHOLE.id] }, 'transfer.getActiveTransfers': [{ lishID: WHOLE.id, type: 'downloading', peers: 0, bytesPerSecond: 0 }], 'transfer.enableDownload': { success: true } });
+	const refused = await server.run('download', 'resume', WHOLE.id);
+	expect(refused.err).toContain('Nothing was resumed: a file on the disk has another size');
+	expect(refused.err).toContain(`"libershare-cli download pause ${WHOLE.id}" stops that`);
+	expect(refused.code).toBe(1);
+	expect(server.sent('transfer.enableDownload')).toEqual([]);
+});
+
+it('pauses without a look at the disk, unless the LISH looks complete', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [WHOLE], uploadEnabled: [], downloadEnabled: [WHOLE.id], verifying: WHOLE.id }, 'transfer.getActiveTransfers': [], 'transfer.disableDownload': { success: true } });
+	expect((await server.run('download', 'pause', WHOLE.id)).code).toBe(0);
+	expect(server.sent('lishs.list').map(({ params }) => params)).toEqual([{}]);
+	server.answer({ 'lishs.list': (params: Record<string, unknown>) => ({ ...LIST, items: [params['checkDisk'] ? { ...WHOLE, diskFault: 'missing' } : WHOLE], uploadEnabled: [], downloadEnabled: [WHOLE.id] }), 'transfer.getActiveTransfers': [], 'transfer.disableDownload': { success: true } });
+	expect((await server.run('download', 'pause', WHOLE.id)).code).toBe(0);
+});
+
 it('refuses a resume over a changed file whose chunks a verification found wrong', async () => {
 	const changed = { ...WHOLE, verifiedChunks: 0, diskFault: 'changed' };
 	server.answer({ 'lishs.list': { ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });

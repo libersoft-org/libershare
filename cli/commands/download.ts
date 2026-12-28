@@ -517,7 +517,7 @@ const start: Command = {
  */
 async function verified(api: Connection['api'], lishID: string): Promise<boolean> {
 	for (let told = false; ; await Bun.sleep(VERIFIED_POLL_MS)) {
-		const checked = isChecked(lishID, setsOf(await api.lishs.list(undefined, undefined, [lishID])));
+		const checked = isChecked(lishID, setsOf(await api.lishs.list()));
 		// Asked second: the start follows the end of the verification at once.
 		if (!checked && !(await api.call<ActiveTransfer[]>('transfer.getActiveTransfers')).some(transfer => transfer.lishID === lishID && transfer.type === 'starting')) return told;
 		if (!told) console.error(`Verifying the data first: ${lishID}`);
@@ -536,11 +536,17 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		run: async invocation => {
 			const { api, client } = await invocation.connect();
 			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
-			const { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: true });
+			let { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: name === 'resume' });
+			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !isWorkedOn(lish.id, { ...stateFrom(before, list), sets: { ...setsOf(list), moving: new Set() } });
+			// The disk is looked at only when it decides: that takes long for many files, and a verification of them longer still.
+			if (name === 'pause' && hasNothingToPause()) ({ lish, list } = await findLISH(api, lish.id, { checkDisk: true }));
 			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.
-			if (name === 'pause' && isComplete(lish) && !isUnproven(lish) && !isWorkedOn(lish.id, { ...stateFrom(before, list), sets: { ...setsOf(list), moving: new Set() } })) throw new Error(`${lish.id} is complete; there is no download to pause`);
+			if (name === 'pause' && hasNothingToPause()) throw new Error(`${lish.id} is complete; there is no download to pause`);
 			const overwrite = name === 'resume' && invocation.has('--overwrite');
-			if (name === 'resume' && lish.diskFault && lish.diskFault !== 'missing' && !overwrite && !(await runningDownloads(api)).has(lish.id)) throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}`);
+			if (name === 'resume' && lish.diskFault && lish.diskFault !== 'missing' && !overwrite) {
+				const running = (await runningDownloads(api)).has(lish.id) ? `. The download runs and may write over it at any time; "${TOOL_NAME} download pause ${lish.id}" stops that` : '';
+				throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}${running}`);
+			}
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
 			const ask = (how: { verify?: true; unlessPaused?: true }): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> => api.call(method, { lishID: lish.id, ...how });

@@ -140,7 +140,7 @@ The lists say what the last verification found. With `--check-disk` the backend 
 
 With `--overwrite`, the data of the LISH may be downloaded again or written over, so move away changed files you want to keep. To get back files that are missing, use `download resume`: it downloads only those.
 
-`download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it. It is also refused when a file or a folder cannot be looked at. Move away what you want to keep, or give `--overwrite`: the backend then verifies the data and downloads what does not match. A file changed without changing its size is not noticed.
+`download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it, also when it runs already: `download pause` keeps the file then. It is also refused when a file or a folder cannot be looked at. Move away what you want to keep, or give `--overwrite`: the backend then verifies the data and downloads what does not match. A file changed without changing its size is not noticed.
 
 ### Sharing
 
