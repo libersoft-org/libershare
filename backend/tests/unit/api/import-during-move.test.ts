@@ -1529,9 +1529,11 @@ describe('overwrite import of a download that is being moved to its place', () =
 
 	describe('as one of several in a request', () => {
 		it('does not move when its data are deleted while its final move waits for a request that then fails', async () => {
-			await mkdir(join(temp, 'moving'));
-			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
-			dataServer.add({ ...manifest, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+			// Not in the temporary directory, where the deletion would wait for the request.
+			const directory = join(base, 'downloaded');
+			await mkdir(directory);
+			await writeFile(join(directory, 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, directory, finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
 			dataServer.add({ ...first, directory: join(temp, 'first'), finalDirectory: join(base, 'first') });
 			const held = Promise.withResolvers<void>();
 			const gate = Promise.withResolvers<void>();
