@@ -11,6 +11,7 @@ import { setActiveDownloadersRef, setEnableDownloadFn } from '../../../src/api/t
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
 import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy.ts';
+import { Utils } from '../../../src/utils.ts';
 import { CodedError, ErrorCodes, type ILISH } from '@shared';
 
 /**
@@ -914,6 +915,42 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(ended.slice(2)).toEqual(['two', 'again']);
 		expect(existsSync(shared)).toBe(false);
 	});
+
+	for (const [what, file, kind, waits] of [
+		['another file of a directory the user chose', 'big.bin', 'explicit', false],
+		['a file of the item', 'payload.bin', 'explicit', true],
+		['another file of a directory that goes with the item', 'big.bin', 'derived', true],
+	] as const) {
+		it(`${waits ? 'makes a deletion wait' : 'has no deletion wait'} for the creation of a LISH from ${what}`, async () => {
+			const place = join(base, 'shared');
+			await mkdir(place);
+			for (const name of ['payload.bin', 'big.bin']) await writeFile(join(place, name), PAYLOAD);
+			dataServer.addDataset({ ...manifest, id: 'small', directory: place }, kind === 'explicit' ? { kind, path: place } : { kind, base, component: 'shared' });
+			const reached = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+				reached.resolve();
+				await gate.promise;
+			});
+			let ended = false;
+			const creating = handlers.create({ dataPath: join(place, file), lishFile: join(base, 'new.lish') }, null);
+			let deleting: Promise<unknown> | undefined;
+			try {
+				await reached.promise;
+				deleting = handlers.delete({ lishID: 'small', deleteLISH: true, deleteData: true }).then(() => (ended = true));
+				await Bun.sleep(300);
+				expect(ended).toBe(!waits);
+				expect(existsSync(join(place, 'payload.bin'))).toBe(waits);
+			} finally {
+				gate.resolve();
+				await creating;
+				await deleting;
+				writing.mockRestore();
+			}
+			expect(await readFile(join(place, 'big.bin'), 'utf8')).toBe(PAYLOAD);
+			expect(existsSync(join(place, 'payload.bin'))).toBe(false);
+		});
+	}
 
 	it('reads no manifest of the items stored elsewhere', async () => {
 		for (let i = 0; i < 20; i++) dataServer.add({ ...manifest, id: `far-${i}`, name: `far-${i}`, directory: join(base, `far-${i}`) });

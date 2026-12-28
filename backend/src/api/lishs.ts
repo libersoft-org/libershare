@@ -856,7 +856,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await untilFree(claims, place);
 		const release = take(claims, place);
 		try {
-			const { isUsed, over } = await registerRemoval(lishID, version, lish, place);
+			// A directory the user chose is never removed itself.
+			const stored = dataServer.getDatasetRoot(lishID);
+			const withRoot = stored?.kind !== 'explicit' || datasetRootPath(stored) !== directory;
+			const { isUsed, over } = await registerRemoval(lishID, version, lish, place, withRoot);
 			return {
 				isUsed,
 				end: () => {
@@ -871,7 +874,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Ask everybody who may use the files, and register the removal in the same step in which nobody is left to ask. */
-	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: string): Promise<{ isUsed: DatasetUse; over: () => void }> {
+	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: string, withRoot: boolean): Promise<{ isUsed: DatasetUse; over: () => void }> {
 		const usage = new DatasetUsage(place, lish);
 		// What was looked at. Every look takes time in which another one can come.
 		const awaited = new Set<Arrival>();
@@ -879,8 +882,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (;;) {
 			const arrival = [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed'), ...creating].find(one => !awaited.has(one));
 			if (arrival) {
+				// A creation only reads, so what the item does not list in the same directory is not in its way.
+				const isRead = creating.has(arrival);
 				const places = await Promise.all(arrival.places.map(realPathOf));
-				if (places.some(path => mayOverlap(path, place))) await Promise.allSettled([arrival.ended]);
+				if (places.some(path => (isRead ? usage.mayDisturb(path, withRoot) : mayOverlap(path, place)))) await Promise.allSettled([arrival.ended]);
 				awaited.add(arrival);
 				continue;
 			}

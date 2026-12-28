@@ -103,3 +103,44 @@ for (const collision of [false, true])
 			await rm(base, { recursive: true, force: true });
 		}
 	});
+
+for (const stopped of [false, true])
+	test.skipIf(process.platform === 'win32')(`the copy made for another item reports its progress${stopped ? ' and ends when the data are deleted' : ''}`, async () => {
+		const base = await mkdtemp(join(tmpdir(), 'lish-linked-shared-'));
+		const path = join(base, 'source', 'data.bin');
+		await mkdir(join(base, 'source'));
+		await writeFile(path, 'abcdefgh');
+		const checksums = ['abcd', 'efgh'].map(part => new Bun.CryptoHasher('sha256').update(part).digest('hex'));
+		const manifest: ILISH = { id: 'shared', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'data.bin', size: 8, checksums }] };
+		let linked = false;
+		let committed = false;
+		const copied: (number | undefined)[] = [];
+		try {
+			const moving = moveDatasetData(
+				manifest,
+				{ kind: 'derived', base, component: 'source' },
+				{ kind: 'derived', base, component: 'target' },
+				() => {
+					committed = true;
+				},
+				event => {
+					if (event.type === 'file') linked = true;
+					else if (linked && event.type === 'chunk') copied.push(event.fileBytes);
+				},
+				'manifest',
+				undefined,
+				async directory => entry => directory === join(base, 'source') && (entry === 'data.bin' || entry === ''),
+				() => !stopped || copied.length === 0
+			);
+			if (stopped) await expect(moving).rejects.toMatchObject({ code: ErrorCodes.INTERNAL_ERROR });
+			else await moving;
+			expect(copied).toEqual(stopped ? [4] : [4, 8]);
+			expect(committed).toBe(!stopped);
+			expect(await readFile(path, 'utf8')).toBe('abcdefgh');
+			expect((await stat(path)).nlink).toBe(1);
+			if (stopped) await expect(stat(join(base, 'target'))).rejects.toMatchObject({ code: 'ENOENT' });
+			else expect(await readFile(join(base, 'target/data.bin'), 'utf8')).toBe('abcdefgh');
+		} finally {
+			await rm(base, { recursive: true, force: true });
+		}
+	});

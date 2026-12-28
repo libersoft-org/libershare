@@ -51,6 +51,17 @@ export class DatasetUsage {
 	/** Whether a file or directory of the dataset, `''` for its root, is one of another dataset or holds one. */
 	readonly isUsed = (path: string): boolean => this.used.has(path);
 
+	/** Whether removing the files and directories of the dataset, its root only `withRoot`, may get in the way of reading `path`, a real path. */
+	mayDisturb(path: string, withRoot: boolean): boolean {
+		if (!mayBeIn(path, this.place)) return mayBeIn(this.place, path);
+		// A directory is renamed for a moment when it is removed, also one that then turns out not to be empty.
+		for (let entry = path; mayBeIn(entry, this.place); entry = dirname(entry)) {
+			if (this.entries.get(comparable(entry))?.some(own => own !== '' || withRoot)) return true;
+			if (dirname(entry) === entry) break;
+		}
+		return false;
+	}
+
 	/** Take in a dataset stored in `root`, a real path. */
 	async add(root: string, manifest: ILISH): Promise<void> {
 		for (const path of ['', ...(manifest.files ?? []).map(file => file.path), ...(manifest.directories ?? []).map(directory => directory.path)]) {
