@@ -743,7 +743,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			}
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
-			if (manual && !started.success && networkSuspended.has(p.lishID)) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
+			if (manual && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
 			if (started.success) return started;
 			const refusal = refused();
 			return !refusal.paused && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
