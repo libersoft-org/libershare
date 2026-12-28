@@ -60,6 +60,8 @@ export interface DownloadData {
 	uploadSpeed: string;
 	rawUploadSpeed: number;
 	files: DownloadFileData[];
+	/** How many files and directories the LISH lists, known also while `files` are not. */
+	entryCount: number;
 	verifiedChunks: number;
 	totalChunks: number;
 	chunkSize: number;
@@ -87,13 +89,18 @@ function overallProgress(doneChunks: number, totalChunks: number, entries: numbe
 	return entries > 0 ? 100 : 0;
 }
 
+/** Progress of one file in percent. An empty file has nothing to fetch. */
+function fileProgress(doneChunks: number, totalChunks: number): number {
+	return overallProgress(doneChunks, totalChunks, 1);
+}
+
 //Convert a backend ILISHDetail to frontend DownloadData.
 function detailToDownload(detail: Omit<ILISHDetail, 'checksumAlgo' | 'checks'> & { checks?: LISHChecks | undefined }): DownloadData {
 	let nextID = 0;
 	const files: DownloadFileData[] = detail.files.map(f => {
 		const totalChunks = f.totalChunks > 0 ? f.totalChunks : Math.ceil(f.size / detail.chunkSize);
 		const verifiedChunks = f.verifiedChunks ?? 0;
-		const progress = totalChunks > 0 ? Math.round((verifiedChunks / totalChunks) * 10000) / 100 : 0;
+		const progress = fileProgress(verifiedChunks, totalChunks);
 		const downloadedSize = totalChunks > 0 && verifiedChunks > 0 ? formatSize(Math.round((f.size * verifiedChunks) / totalChunks)) : '0 B';
 		return {
 			id: nextID++,
@@ -132,6 +139,7 @@ function detailToDownload(detail: Omit<ILISHDetail, 'checksumAlgo' | 'checks'> &
 		uploadSpeed: '0 B/s',
 		rawUploadSpeed: 0,
 		files,
+		entryCount: files.length,
 		verifiedChunks: detail.verifiedChunks,
 		totalChunks: detail.totalChunks,
 		chunkSize: detail.chunkSize,
@@ -142,10 +150,12 @@ function detailToDownload(detail: Omit<ILISHDetail, 'checksumAlgo' | 'checks'> &
 
 /** The row of a LISH from the list alone. What only the detail carries is `known` just from the events of this connection. */
 function summaryToDownload(summary: ILISHSummary, known: DownloadData | undefined): DownloadData {
+	const entryCount = summary.fileCount + summary.directoryCount;
 	return {
 		...detailToDownload({ ...summary, chunkSize: known?.chunkSize ?? 0, directory: directories.get(summary.id) ?? known?.directory, checks: known?.checks, files: [], directories: [] }),
-		progress: overallProgress(summary.verifiedChunks, summary.totalChunks, summary.fileCount + summary.directoryCount),
+		progress: overallProgress(summary.verifiedChunks, summary.totalChunks, entryCount),
 		files: known?.files ?? [],
+		entryCount,
 	};
 }
 
@@ -182,6 +192,12 @@ function withMove(row: DownloadData, move: MoveProgress): DownloadData {
 	const current = percent(move.fileBytes ?? 0, move.fileSize ?? 0);
 	const files = row.files.map(f => (f.type === 'file' ? { ...f, progress: f.id < move.completedFiles ? 100 : f.name === move.path ? current : 0 } : f));
 	return { ...row, progress: percent(move.completedBytes, move.totalBytes), files };
+}
+
+/** Show again how much of a row is downloaded, once its move is over. */
+function withoutMove(row: DownloadData): DownloadData {
+	const files = row.files.map(f => (f.type === 'file' ? { ...f, progress: fileProgress(f.verifiedChunks, f.totalChunks) } : f));
+	return { ...row, progress: overallProgress(row.verifiedChunks, row.totalChunks, row.entryCount), files };
 }
 
 /** What an event says about a running allocation: the percentage of all of it and of the current file. */
@@ -411,7 +427,7 @@ export async function initDownloads(): Promise<void> {
 						downloads.update(list =>
 							list.map(d => {
 								if (d.id !== data.lishID) return d;
-								if (d.status === 'moving') return d;
+								if (d.status === 'moving') return withDetail(d, detail);
 								// Preserve live transfer status + live fields; overwrite per-file state + totals
 								return {
 									...d,
@@ -477,7 +493,8 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: data.moving ? ('moving' as DownloadStatus) : ('idling' as DownloadStatus) };
+					// A move that failed changed nothing, so nothing else would replace its progress.
+					return data.moving ? { ...d, status: 'moving' as DownloadStatus } : { ...withoutMove(d), status: 'idling' as DownloadStatus };
 				})
 			);
 		});
@@ -538,9 +555,7 @@ export async function initDownloads(): Promise<void> {
 					// Skip updates when status is locked — except allocating→downloading transition
 					// (allocating ends when backend sends normal progress without __allocating__ filePath)
 					if (isStatusLocked(d.status) && !(d.status === 'allocating' && data.filePath !== '__allocating__')) return d;
-					// Without chunks the entries decide, and a row that waits for them keeps what the list said.
-					const waits = data.totalChunks === 0 && d.files.length === 0 && d.status !== 'allocating';
-					const progress = waits ? d.progress : overallProgress(data.downloadedChunks, data.totalChunks, d.files.length);
+					const progress = overallProgress(data.downloadedChunks, data.totalChunks, d.entryCount);
 					const downloadedSize = d.rawTotalSize > 0 && data.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * data.downloadedChunks) / data.totalChunks)) : '?';
 					const downloadSpeed = data.bytesPerSecond ? formatSize(data.bytesPerSecond) + '/s' : data.peers === 0 ? '0 B/s' : d.downloadSpeed;
 					const status = computeStatus(hasPeers, activeUploadLishs.has(data.lishID));
@@ -640,7 +655,7 @@ export async function initDownloads(): Promise<void> {
 					if (d.id !== data.lishID) return d;
 					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
 					const files = d.files.map(f => (f.type !== 'file' ? f : { ...f, verifiedChunks: f.totalChunks, progress: 100, downloadedSize: formatSize(f.rawSize) }));
-					return { ...d, status, progress: 100, downloadedSize: d.size, directory: data.downloadDir, totalDownloadedBytes: data.totalDownloadedBytes, files };
+					return { ...d, status, progress: 100, verifiedChunks: d.totalChunks, downloadedSize: d.size, directory: data.downloadDir, totalDownloadedBytes: data.totalDownloadedBytes, files };
 				})
 			);
 			peerDetails.update(map => {
@@ -989,6 +1004,7 @@ export function addCatalogDownload(entry: { lishID: string; name: string; totalS
 		uploadSpeed: '-',
 		rawUploadSpeed: 0,
 		files: [],
+		entryCount: 0,
 		verifiedChunks: 0,
 		totalChunks: 0,
 		chunkSize: 0,

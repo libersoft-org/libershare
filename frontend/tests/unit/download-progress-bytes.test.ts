@@ -560,3 +560,82 @@ test('a verification that runs before the detail comes does not reset the progre
 		}
 	);
 });
+
+for (const when of ['before the list', 'before the detail', 'after the detail', 'without the detail'] as const) {
+	test(`a move that fails gives the row back its own progress, with the end ${when}`, async () => {
+		const list = fakeApi.lishs.list;
+		const files = [
+			{ path: 'done.bin', size: 20, totalChunks: 2, verifiedChunks: 2 },
+			{ path: 'empty.bin', size: 0, totalChunks: 0, verifiedChunks: 0 },
+			{ path: 'half.bin', size: 20, totalChunks: 2, verifiedChunks: 1 },
+		];
+		const failed = (): void => handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
+		downloads.set([]);
+		try {
+			fakeApi.lishs.list = async () => ({ ...(await list()), items: [{ ...summaries[0]!, totalChunks: 4, verifiedChunks: 3 }, summaries[1]!], moving: [detail.id, foldersOnly.id] as any });
+			await withServer(
+				{
+					get: async id => {
+						if (when === 'without the detail') throw new Error('INTERNAL_ERROR');
+						if (id !== detail.id) return findDetail(id);
+						if (when === 'before the detail') failed();
+						return { ...detail, totalChunks: 4, verifiedChunks: 3, files };
+					},
+				},
+				async () => {
+					const loading = initDownloads();
+					if (when === 'before the list') failed();
+					await loading;
+					if (when === 'after the detail') {
+						handlers.get('lishs:move:progress')!({ lishID: detail.id, type: 'chunk', path: 'done.bin', completedFiles: 0, totalBytes: 40, completedBytes: 4, fileBytes: 4, fileSize: 20 });
+						expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 10 });
+					}
+					failed();
+					expect(row(detail.id)).toMatchObject({ status: 'idling', progress: 75 });
+					expect(row(detail.id).files.map((f: any) => [f.name, f.progress])).toEqual(
+						when === 'without the detail'
+							? []
+							: [
+									['done.bin', 100],
+									['empty.bin', 100],
+									['half.bin', 50],
+								]
+					);
+					handlers.get('lishs:move:status')!({ lishID: foldersOnly.id, moving: false });
+					expect(row(foldersOnly.id)).toMatchObject({ status: 'idling', progress: 100 });
+				}
+			);
+		} finally {
+			fakeApi.lishs.list = list;
+		}
+	});
+}
+
+test('a finished download whose files cannot be moved to their place stays complete', async () => {
+	await initDownloads();
+	// The last progress event may come before the last chunk.
+	handlers.get('transfer.download:progress')!(progress);
+	handlers.get('transfer.download:complete')!({ lishID: detail.id, downloadDir: detail.directory, totalDownloadedBytes: 0 });
+	handlers.get('lishs:move:status')!({ lishID: detail.id, moving: true });
+	handlers.get('lishs:move:progress')!({ lishID: detail.id, type: 'file-list', completedFiles: 0, totalBytes: 10, completedBytes: 0 });
+	expect(row(detail.id).progress).toBe(0);
+	handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
+	expect(row(detail.id)).toMatchObject({ status: 'idling', progress: 100, files: [{ progress: 100 }] });
+});
+
+test('the result of a verification that comes during a move is shown after it', async () => {
+	await initDownloads();
+	const getDetail = fakeApi.lishs.get;
+	try {
+		fakeApi.lishs.get = async () => ({ ...detail, verifiedChunks: 3, files: [{ ...detail.files[0]!, verifiedChunks: 3 }] });
+		handlers.get('lishs:verify')!({ lishID: detail.id, filePath: '', verifiedChunks: 0, done: true });
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: true });
+		handlers.get('lishs:move:progress')!({ lishID: detail.id, type: 'chunk', path: 'payload.bin', completedFiles: 0, totalBytes: 10, completedBytes: 1, fileBytes: 1, fileSize: 10 });
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+		expect(row(detail.id)).toMatchObject({ status: 'moving', progress: 10, files: [{ progress: 10 }] });
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
+		expect(row(detail.id)).toMatchObject({ status: 'idling', progress: 100, files: [{ progress: 100 }] });
+	} finally {
+		fakeApi.lishs.get = getDetail;
+	}
+});
