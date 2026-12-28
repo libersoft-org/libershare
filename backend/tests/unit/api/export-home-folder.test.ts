@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { initLISHnetsHandlers } from '../../../src/api/lishnets.ts';
+import { initLISHsHandlers } from '../../../src/api/lishs.ts';
+import { openDatabase } from '../../../src/db/database.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
+import { Networks } from '../../../src/lishnet/lishnets.ts';
+import { Settings } from '../../../src/settings.ts';
+
+let root: string;
+let home: string;
+let db: ReturnType<typeof openDatabase>;
+let dataServer: DataServer;
+let settings: Settings;
+const oldHome = process.env['HOME'];
+
+beforeEach(async () => {
+	root = await mkdtemp(join(tmpdir(), 'export-home-'));
+	home = join(root, 'home');
+	await mkdir(home);
+	await mkdir(join(root, 'data'));
+	db = openDatabase(join(root, 'data'));
+	dataServer = new DataServer(db);
+	settings = await Settings.create(join(root, 'data'));
+	process.env['HOME'] = home;
+});
+
+afterEach(async () => {
+	if (oldHome === undefined) delete process.env['HOME'];
+	else process.env['HOME'] = oldHome;
+	db.close();
+	await rm(root, { recursive: true, force: true }).catch(() => {});
+});
+
+it('exports LISHs into the home folder of a path with ~', async () => {
+	const handlers = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	await writeFile(join(root, 'a.bin'), 'data');
+	const { lishID } = await handlers.create({ dataPath: join(root, 'a.bin'), addToSharing: true, chunkSize: 1024 }, {});
+	await handlers.exportToFile({ lishID, filePath: '~/one.lish' });
+	await handlers.exportAllToFile({ filePath: '~/all.lishs' });
+	expect((await readdir(home)).sort()).toEqual(['all.lishs', 'one.lish']);
+	expect(await handlers.parseFromFile({ filePath: '~/one.lish' })).toHaveLength(1);
+	await handlers.stopVerifyAll();
+});
+
+it('exports networks into the home folder of a path with ~, and reads them from there', async () => {
+	const networks = new Networks(db, root, dataServer, settings);
+	const handlers = initLISHnetsHandlers(
+		networks,
+		dataServer,
+		() => {},
+		settings,
+		async () => ({}) as never,
+		run => run(),
+		new AbortController().signal
+	);
+	await networks.importFromLISHnet({ networkID: 'net-a', name: 'A' } as never);
+	await handlers.exportToFile({ networkID: 'net-a', filePath: '~/one.lishnet' });
+	await handlers.exportAllToFile({ filePath: '~/all.lishnets' });
+	expect((await readdir(home)).sort()).toEqual(['all.lishnets', 'one.lishnet']);
+	expect(await handlers.parseFromFile({ path: '~/one.lishnet' })).toMatchObject([{ networkID: 'net-a', name: 'A' }]);
+});

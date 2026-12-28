@@ -249,7 +249,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// `finalDirectory` goes out with the other node-local state: it is an absolute
 		// path on this machine (it carries the OS user name) and means nothing anywhere else.
 		const { directory, finalDirectory, chunks, ...exportData } = lish;
-		await withLISHFile(p.filePath, () => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
+		const filePath = Utils.expandHome(p.filePath);
+		await withLISHFile(filePath, () => Utils.writeJSONToFile(exportData, filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
 		console.log(`✓ LISH exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -262,7 +263,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const { directory, finalDirectory, chunks, ...data } = lish;
 			return data;
 		});
-		await withLISHFile(p.filePath, () => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
+		const filePath = Utils.expandHome(p.filePath);
+		await withLISHFile(filePath, () => Utils.writeJSONToFile(exportData, filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
 		console.log(`✓ All LISHs exported to: ${p.filePath}`);
 		return { success: true };
 	}
