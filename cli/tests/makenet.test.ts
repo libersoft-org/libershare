@@ -229,6 +229,14 @@ it('keeps the file of the network when it cannot be written over', async () => {
 	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
 });
 
+it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says why the file already there cannot be read', async () => {
+	const dir = mkdtempSync(join(fixture, 'unread-'));
+	writeFileSync(join(dir, 'Lab.lishnet'), JSON.stringify({ name: 'Lab' }), { mode: 0o000 });
+	const { code, output } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'));
+	expect(code).toBe(1);
+	expect(output).toContain('EACCES');
+});
+
 it.skipIf(process.platform === 'win32')('makes the file a link of its name leads to', async () => {
 	const dir = mkdtempSync(join(fixture, 'dangling-'));
 	symlinkSync('net', join(dir, 'Lab.lishnet'));

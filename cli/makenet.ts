@@ -17,9 +17,8 @@ const DECOMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) =
 	zstd: data => Bun.zstdDecompressSync(data),
 };
 
-async function parseFile(path: string): Promise<any> {
+function parse(path: string, bytes: Uint8Array<ArrayBuffer>): any {
 	const algorithm = detectCompression(path);
-	const bytes = await Bun.file(path).bytes();
 	return JSON.parse(new TextDecoder().decode(algorithm ? DECOMPRESS[algorithm](bytes) : bytes));
 }
 
@@ -27,8 +26,10 @@ async function parseFile(path: string): Promise<any> {
 async function networkNameIn(path: string): Promise<string | undefined> {
 	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
 		if (!(await Bun.file(path).exists())) return undefined;
+		// What keeps it from being read is for the user to know.
+		const bytes = await Bun.file(path).bytes();
 		try {
-			return String((await parseFile(path))?.name ?? '');
+			return String(parse(path, bytes)?.name ?? '');
 		} catch {
 			// Another run may be just writing it.
 			if (Date.now() >= deadline) return '';
@@ -57,7 +58,7 @@ async function refuseOther(path: string, name: string): Promise<void> {
 async function writeAgain(path: string, content: string | Uint8Array): Promise<void> {
 	const isWhole = async (): Promise<boolean> => {
 		try {
-			return (await parseFile(path)) !== null;
+			return parse(path, await Bun.file(path).bytes()) !== null;
 		} catch {
 			return false;
 		}
