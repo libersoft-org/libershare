@@ -80,9 +80,12 @@ async function writeNamed(path: string, name: string, content: string, links = 4
 		if (await refuseOther(path, name)) return writeAgain(path, content);
 		// A link that leads to no file yet: the file is made there, by the same rules.
 		const target = links > 0 ? await readlink(path).catch(() => undefined) : undefined;
-		// Not a file, or gone meanwhile: the system says what is wrong with it.
-		if (target === undefined) return writeFile(path, content);
-		return writeNamed(isAbsolute(target) ? target : `${dirname(path)}/${target}`, name, content, links - 1);
+		if (target !== undefined) return writeNamed(isAbsolute(target) ? target : `${dirname(path)}/${target}`, name, content, links - 1);
+		// Another run could not write it whole and removed it; whoever makes it again is the one to have it.
+		const there = await lstat(path).catch(() => undefined);
+		if (links > 0 && (!there || there.isFile())) return writeNamed(path, name, content, links - 1);
+		// Not a file: the system says what is wrong with it.
+		return writeFile(path, content);
 	}
 	try {
 		await file.writeFile(content);
