@@ -478,7 +478,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (!isCurrentAttempt()) return false;
 			if (isBusy(lishID)) return 'deferred';
 			let ok = true;
-			if (downloadWasEnabled) {
+			// A verification the user stopped holds the download back until they resume it, but not the sharing.
+			const shareOnly = uploadWasEnabled && dataServer.isVerifyStopped(lishID);
+			if (downloadWasEnabled && !shareOnly) {
 				const result = await enableDownload({ lishID }, undefined, false, isCurrentAttempt);
 				if (!result.success) ok = false;
 			}
@@ -1111,6 +1113,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// Pre-validate download directory (check dir itself for resume, parent for fresh)
 			if (stored) {
 				const failure = await directoryFailure(p.lishID, downloadDir);
+				// Moved or verified by now: the verification either ends with starts the download again.
+				if (isBusy(p.lishID)) return { success: false };
 				if (failure) {
 					persistDownloadEnabled?.(p.lishID, false);
 					failOnDirectory(p.lishID, failure, downloadDir, client);

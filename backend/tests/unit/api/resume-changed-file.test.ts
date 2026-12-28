@@ -13,6 +13,7 @@ import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
 import { forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { encode } from '../../../src/protocol/codec.ts';
+import { Downloader } from '../../../src/protocol/downloader.ts';
 import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
 
 const CHUNK = 1024;
@@ -441,6 +442,95 @@ describe('a folder that is away while something reads it', () => {
 	}
 
 	for (const what of ['folder', 'disk'] as const) {
+		it(`keeps the progress when the ${what} goes away while a chunk is downloaded, and goes on once it is back`, async () => {
+			await place(2);
+			const gone = what === 'folder' ? own : disk;
+			const { checksums } = data.get(ID as never)!.files![0]!;
+			const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => {
+				await rename(gone, away).catch(() => {});
+				const index = checksums.indexOf(chunk as never);
+				return new Uint8Array(content.subarray(index * CHUNK, (index + 1) * CHUNK));
+			};
+			const { download } = Downloader.prototype;
+			const starting = spyOn(Downloader.prototype, 'download').mockImplementationOnce(function (this: Downloader) {
+				(this as any).peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort() {} }, 'DIRECT');
+				return download.call(this);
+			});
+			// The waits before the recovery and between its attempts, 7 s and more, take a fiftieth of their time.
+			const wait = globalThis.setTimeout;
+			const attempts = spyOn(ErrorRecovery.prototype as unknown as { attempt(): Promise<void> }, 'attempt');
+			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+			try {
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				await until(() => error() === 'IO_NOT_FOUND');
+				await until(() => attempts.mock.calls.length >= 2);
+				expect(await stat(gone).catch(() => null)).toBeNull();
+				expect(missing()).toBe(2);
+				await rename(away, gone);
+				await until(() => error() === undefined && downloading());
+			} finally {
+				sooner.mockRestore();
+				attempts.mockRestore();
+				starting.mockRestore();
+			}
+			expect(missing()).toBe(2);
+			expect(await readFile(join(own, 'film.bin'))).toEqual(Buffer.concat([content.subarray(0, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
+		}, 15_000);
+	}
+
+	for (const outcome of ['stopped', 'failed'] as const) {
+		it(`still verifies at the user's next resume when the folder was away after a verification ${outcome}`, async () => {
+			await place(4);
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			enableUpload(ID);
+			await writeFile(join(own, 'film.bin'), Buffer.concat([content.subarray(0, 3 * CHUNK), Buffer.alloc(CHUNK, 9)]));
+			const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+			const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+			const openFile = SafeDataset.prototype.openFile;
+			const reading = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+				reach();
+				await gate;
+				if (outcome === 'failed') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+				return openFile.apply(this, args);
+			} as never);
+			await verify(ID);
+			await reached;
+			const stopping = outcome === 'stopped' ? handlers.stopVerify({ lishID: ID }) : undefined;
+			release();
+			await stopping;
+			await until(() => !isBusy(ID));
+			reading.mockRestore();
+			const told = outcome === 'stopped' ? 'LISH_VERIFY_STOPPED' : 'LISH_VERIFY_FAILED';
+			expect(error()).toBe(told);
+
+			await rename(own, away);
+			// The waits between the attempts, 7 s and more, take a fiftieth of their time.
+			const wait = globalThis.setTimeout;
+			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+			try {
+				await peerAsks(3);
+				expect(getEnabledUploads().has(ID)).toBe(false);
+				// An open window goes on telling this one too.
+				expect(error()).toBe(told);
+				await rename(away, own);
+				if (outcome === 'stopped') await until(() => getEnabledUploads().has(ID));
+			} finally {
+				sooner.mockRestore();
+			}
+			expect(error()).toBe(told);
+			expect(data.isVerifyPending(ID as never)).toBe(true);
+			expect(data.getVerifyPendingLishs()).toEqual(outcome === 'stopped' ? [] : [ID]);
+			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false });
+			expect(missing()).toBe(0);
+
+			expect((await transfer.enableDownload({ lishID: ID })).success).toBe(true);
+			await until(() => missing() === 1 && downloading());
+			expect(error()).toBeUndefined();
+			expect(data.isVerifyPending(ID as never)).toBe(false);
+		}, 15_000);
+	}
+
+	for (const what of ['folder', 'disk'] as const) {
 		it(`keeps half-downloaded data when the backend starts with a verification owed while their ${what} is away`, async () => {
 			await place(2);
 			data.setVerifyPending(ID as never, true);
@@ -503,6 +593,38 @@ describe('a folder that is away while something reads it', () => {
 		expect(error()).toBeUndefined();
 		expect(data.isVerifyPending(ID as never)).toBe(false);
 	});
+});
+
+it('goes on in the new folder when a download is moved while its files are looked at', async () => {
+	const stored = data.get(ID as never)!;
+	const [from, to] = [join(dir, 'from'), join(dir, 'to')];
+	await removeDownloadState(ID);
+	await mkdir(from);
+	await writeFile(join(from, 'film.bin'), await readFile(film));
+	data.addDataset({ ...stored, directory: from }, { kind: 'explicit', path: from });
+	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+	const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+	const { download } = Downloader.prototype;
+	const started: string[] = [];
+	const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+		started.push(this.getDownloadDirectory());
+		return download.call(this);
+	});
+	try {
+		const resuming = transfer.enableDownload({ lishID: ID });
+		for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+		const moving = handlers.move({ lishID: ID, newDirectory: to, moveData: true, createSubdirectory: false });
+		await resuming;
+		await moving;
+		await until(() => !isBusy(ID) && downloading());
+	} finally {
+		starting.mockRestore();
+	}
+	expect(started).toEqual([to]);
+	expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
+	expect(missing()).toBe(2);
+	expect(await stat(join(from, 'film.bin')).catch(() => null)).toBeNull();
+	expect((await stat(join(to, 'film.bin'))).size).toBe(content.length);
 });
 
 it('moves whole data that waited in the temporary directory to their place', async () => {

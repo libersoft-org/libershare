@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { type IStoredLISH } from '@shared';
+import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
 import { trace } from '../logger.ts';
 import { openDataset, datasetPath, validateDatasetNamespace, type DatasetRoot, type SafeDataset } from '../lish/safe-dataset-files.ts';
 import { checkDatasetSpace } from '../lish/dataset-space.ts';
@@ -51,9 +51,15 @@ const PROGRESS_EMIT_INTERVAL = 50 * 1024 * 1024; // emit progress every 50MB
 export class FileAllocator {
 	private readonly downloadDir: string;
 	private readonly root: DatasetRoot | string;
+	private readonly hasData: () => boolean;
 
-	constructor(root: DatasetRoot | string) {
+	/**
+	 * @param hasData whether some data are stored as present. Their folder is not made when it is gone, as it
+	 * may be on a disk that is not connected just now: an allocation then fails with IO_NOT_FOUND.
+	 */
+	constructor(root: DatasetRoot | string, hasData: () => boolean = () => false) {
 		this.root = root;
+		this.hasData = hasData;
 		this.downloadDir = datasetPath(root);
 	}
 
@@ -183,7 +189,11 @@ export class FileAllocator {
 		let skipped = 0;
 		if (signal?.aborted) return { created, skipped };
 		validateDatasetNamespace(lish);
-		const dataset = await openDataset(this.root, true);
+		const dataset = await openDataset(this.root).catch(error => {
+			if (error?.code !== 'ENOENT') throw error;
+			if (this.hasData()) throw new CodedError(ErrorCodes.IO_NOT_FOUND, this.downloadDir);
+			return openDataset(this.root, true);
+		});
 		try {
 			await dataset.prepare(lish, signal ? { signal } : {});
 			// Aggregate totals across the requested subset — allows per-batch progress

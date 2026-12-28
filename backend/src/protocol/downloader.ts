@@ -386,8 +386,7 @@ export class Downloader {
 
 	async enable(): Promise<void> {
 		// Validate download directory before resuming
-		const hasChunks = this.dataServer.getAllChunkCount(this.lishID) > this.dataServer.getMissingChunks(this.lishID).length;
-		const checkPath = hasChunks ? this.downloadDir : dirname(this.downloadDir);
+		const checkPath = this.hasData() ? this.downloadDir : dirname(this.downloadDir);
 		try {
 			await access(checkPath, constants.R_OK | constants.W_OK);
 		} catch (err: any) {
@@ -512,7 +511,7 @@ export class Downloader {
 		const ids = Array.isArray(networkIDs) ? [...networkIDs] : [networkIDs];
 		this.networkIDs = ids;
 		this.originalNetworkIDs = originalNetworkIDs ? [...originalNetworkIDs] : [...ids];
-		this.fileAllocator = new FileAllocator(this.datasetRoot);
+		this.fileAllocator = new FileAllocator(this.datasetRoot, this.hasData);
 	}
 
 	/**
@@ -603,7 +602,7 @@ export class Downloader {
 		if (this.localPublisher !== null) {
 			({ lish: this.lish, root: this.datasetRoot } = await bindSignedDataset(this.dataServer, this.lish, dirname(this.downloadDir)));
 			this.downloadDir = datasetRootPath(this.datasetRoot);
-			this.fileAllocator = new FileAllocator(this.datasetRoot);
+			this.fileAllocator = new FileAllocator(this.datasetRoot, this.hasData);
 		}
 		this.peerManager.setLishID(this.lishID);
 		this.chunkDownloader = this.createChunkDownloader();
@@ -632,6 +631,9 @@ export class Downloader {
 		this.registerPeerDisconnectHandler();
 		this.transitionTo('initialized', 'initFromManifest() done');
 	}
+
+	/** Whether some chunks of the download are stored as present. */
+	private readonly hasData = (): boolean => this.dataServer.getAllChunkCount(this.lishID) > this.dataServer.getMissingChunks(this.lishID).length;
 
 	/** Given to every allocation, so that no chunk of a file filled with zeros stays marked as downloaded. */
 	private readonly forgetChunks = (fileIndexes: number[]): void => this.dataServer.resetChunksOfFiles(this.lishID, fileIndexes);
@@ -700,7 +702,7 @@ export class Downloader {
 	async doWork(): Promise<void> {
 		return this.trackLifecycle(
 			this.doWorkInternal().catch(error => {
-				if (!(error instanceof CodedError && (error.code === ErrorCodes.DISK_FULL || error.code === ErrorCodes.DISK_SPACE_UNAVAILABLE || error.code === ErrorCodes.LISH_UNSAFE_PATH))) throw error;
+				if (!(error instanceof CodedError && (error.code === ErrorCodes.DISK_FULL || error.code === ErrorCodes.DISK_SPACE_UNAVAILABLE || error.code === ErrorCodes.LISH_UNSAFE_PATH || error.code === ErrorCodes.IO_NOT_FOUND))) throw error;
 				if (!this.destroyed) this.setError(error.code, error.detail);
 			})
 		);
@@ -789,7 +791,7 @@ export class Downloader {
 			if (this.state === 'preparing') {
 				// Validate download directory: if resuming (some chunks exist), check the dir itself;
 				// for fresh downloads, check parent (dir will be created by mkdir)
-				const hasDownloadedChunks = this.dataServer.getAllChunkCount(this.lishID) > this.dataServer.getMissingChunks(this.lishID).length;
+				const hasDownloadedChunks = this.hasData();
 				const checkPath = hasDownloadedChunks ? this.downloadDir : dirname(this.downloadDir);
 				try {
 					await access(checkPath, constants.R_OK | constants.W_OK);
