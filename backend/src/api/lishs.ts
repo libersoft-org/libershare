@@ -295,16 +295,20 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/**
 	 * Where a write to `path` ends, the same before the file and its folders are made as after.
-	 * `hops` bounds the links followed that lead nowhere, so that a loop of them ends.
+	 * `hops` bounds the links followed that lead nowhere, all of them together, so that a loop of them ends.
 	 */
-	async function writePlace(path: string, hops = 40): Promise<string> {
+	async function writePlace(path: string, hops = { left: 40 }): Promise<string> {
 		const real = await realpath(path).catch(() => undefined);
 		const parent = dirname(path);
 		if (real !== undefined || parent === path) return real ?? path;
-		const target = hops > 0 ? await readlink(path).catch(() => undefined) : undefined;
-		if (target === undefined) return join(await writePlace(parent, hops), basename(path));
+		const folder = await writePlace(parent, hops);
+		// Back from where the folder leads, which a link before the `..` can put elsewhere.
+		const place = join(folder, basename(path));
+		const target = hops.left > 0 ? await readlink(place).catch(() => undefined) : undefined;
+		if (target === undefined) return realpath(place).catch(() => place);
 		// Not joined: that would drop a `..` together with the link before it, and the system follows the link first.
-		return writePlace(isAbsolute(target) ? target : `${parent}/${target}`, hops - 1);
+		hops.left--;
+		return writePlace(isAbsolute(target) ? target : `${folder}/${target}`, hops);
 	}
 
 	/**

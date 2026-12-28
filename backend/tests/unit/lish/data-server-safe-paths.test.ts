@@ -97,10 +97,14 @@ describe('dataset data paths', () => {
 		});
 	});
 
-	test('records missing chunks when the entire dataset directory disappeared', async () => {
+	test('keeps stored chunks when the entire dataset directory disappeared, and ends when none are stored', async () => {
 		await fixture(async (data, manifest, directory) => {
 			await rm(directory, { recursive: true });
 			const progress: VerifyFileProgress[] = [];
+			await expect(runVerification(data, manifest.id, event => progress.push(event))).rejects.toMatchObject({ code: 'ENOENT', path: directory });
+			expect(data.getMissingChunks(manifest.id)).toHaveLength(0);
+			expect(progress).toEqual([]);
+			data.resetVerification(manifest.id);
 			await runVerification(data, manifest.id, event => progress.push(event));
 			expect(data.getMissingChunks(manifest.id)).toHaveLength(1);
 			expect(progress[progress.length - 1]?.done).toBe(true);

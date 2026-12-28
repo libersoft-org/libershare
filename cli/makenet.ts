@@ -1,5 +1,5 @@
-import { lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { lstat, mkdir, open, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
@@ -39,19 +39,24 @@ async function networkNameIn(path: string): Promise<string | undefined> {
 
 /** Write the file the user named, whatever it holds. One that only this run made goes when it cannot be written whole. */
 async function writeOver(path: string, content: string | Uint8Array): Promise<void> {
-	const there = await lstat(path).catch(() => undefined);
+	const there = await stat(path).catch(() => undefined);
 	try {
 		await Bun.write(path, content);
 	} catch (error) {
-		if (!there) await rm(path, { force: true }).catch(() => {});
+		// Where a link led to no file yet, the file goes and the link stays.
+		if (!there)
+			await realpath(path)
+				.then(made => rm(made))
+				.catch(() => {});
 		throw error;
 	}
 }
 
-/** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
-async function refuseOther(path: string, name: string): Promise<void> {
+/** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". Tells whether there is a file at all. */
+async function refuseOther(path: string, name: string): Promise<boolean> {
 	const taken = await networkNameIn(path);
 	if (taken !== undefined && taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
+	return taken !== undefined;
 }
 
 /** Write over the file of the same network. Runs at once can mix their contents, so each reads it back; the last one to write is also the last to look. */
@@ -63,14 +68,13 @@ async function writeAgain(path: string, content: string | Uint8Array): Promise<v
 			return false;
 		}
 	};
-	// A link can lead to a file that is not there yet.
-	const before = await readFile(path).catch(() => undefined);
+	const before = await readFile(path);
 	for (let tries = 0; tries < 20; tries++) {
 		try {
 			await writeFile(path, content);
 		} catch (error) {
 			// A full disk has room for what was there.
-			if (before) await writeFile(path, before).catch(() => {});
+			await writeFile(path, before).catch(() => {});
 			throw error;
 		}
 		if (await isWhole()) return;
@@ -82,14 +86,23 @@ async function writeAgain(path: string, content: string | Uint8Array): Promise<v
 }
 
 /** Write a file named after its network. It is created only when it is not there, so that of two runs at once the later one sees the file of the other. */
-async function writeNamed(path: string, name: string, content: string | Uint8Array): Promise<void> {
+async function writeNamed(path: string, name: string, content: string | Uint8Array, links = 40): Promise<void> {
 	// The write says why when the directory cannot be made.
 	await mkdir(dirname(resolve(path)), { recursive: true }).catch(() => {});
 	const file = await open(path, 'wx').catch(async (error: NodeJS.ErrnoException) => {
 		if (error.code !== 'EEXIST') throw error;
-		await refuseOther(path, name);
 	});
-	if (!file) return writeAgain(path, content);
+	if (!file) {
+		if (await refuseOther(path, name)) return writeAgain(path, content);
+		// A link that leads to no file yet: the file is made there, by the same rules.
+		const target = links > 0 ? await readlink(path).catch(() => undefined) : undefined;
+		if (target !== undefined) return writeNamed(isAbsolute(target) ? target : `${dirname(path)}/${target}`, name, content, links - 1);
+		// Another run could not write it whole and removed it; whoever makes it again is the one to have it.
+		const there = await lstat(path).catch(() => undefined);
+		if (links > 0 && (!there || there.isFile())) return writeNamed(path, name, content, links - 1);
+		// Not a file: the system says what is wrong with it.
+		return writeFile(path, content);
+	}
 	try {
 		await file.writeFile(content);
 		await file.close();

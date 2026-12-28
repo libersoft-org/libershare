@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { encode as lpEncode } from 'it-length-prefixed';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
@@ -11,7 +12,8 @@ import { isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
 import { forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
-import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
+import { encode } from '../../../src/protocol/codec.ts';
+import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
 
 const CHUNK = 1024;
 const ID = 'half-downloaded';
@@ -367,6 +369,141 @@ for (const whole of [false, true]) {
 		expect(missing()).toBe(left);
 	}, 15_000);
 }
+
+describe('a folder that is away while something reads it', () => {
+	let disk: string;
+	let own: string;
+	let away: string;
+	const error = (): string | undefined => data.listSummaries()[0]!.errorCode;
+	const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+
+	/** The LISH has its own folder on a disk of its own, with `have` of its four chunks. */
+	async function place(have: number): Promise<void> {
+		disk = join(dir, 'disk');
+		own = join(disk, 'data');
+		away = join(dir, 'away');
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		await mkdir(own, { recursive: true });
+		await writeFile(join(own, 'film.bin'), Buffer.concat([content.subarray(0, have * CHUNK), Buffer.alloc((4 - have) * CHUNK)]));
+		data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
+		data.resetVerification(ID as never);
+		for (const checksum of stored.files![0]!.checksums.slice(0, have)) data.markChunkDownloaded(ID as never, checksum as never);
+		expect(missing()).toBe(4 - have);
+	}
+
+	/** One peer asks for the first chunk `times` times. */
+	async function peerAsks(times: number): Promise<void> {
+		const frame = lpEncode.single(encode({ type: 'getChunk', lishID: ID, chunkID: data.get(ID as never)!.files![0]!.checksums[0] })).subarray();
+		const stream = {
+			status: 'open',
+			send: () => true,
+			close: async () => {},
+			abort() {},
+			async *[Symbol.asyncIterator]() {
+				for (let asked = 0; asked < times; asked++) yield frame;
+			},
+		};
+		await handleLISHProtocol(stream as never, data, 'peer-a');
+	}
+
+	for (const what of ['folder', 'disk'] as const) {
+		it(`keeps whole data when a peer asks for them while their ${what} is away, and shares them once it is back`, async () => {
+			await place(4);
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			enableUpload(ID);
+			const gone = what === 'folder' ? own : disk;
+			await rename(gone, away);
+			// The waits between the attempts, 7 s and more, take a fiftieth of their time.
+			const wait = globalThis.setTimeout;
+			const attempts = spyOn(ErrorRecovery.prototype as unknown as { attempt(): Promise<void> }, 'attempt');
+			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+			try {
+				await peerAsks(1);
+				expect(missing()).toBe(0);
+				expect(isBusy(ID)).toBe(false);
+				await peerAsks(3);
+				expect(error()).toBe('IO_NOT_FOUND');
+				expect(getEnabledUploads().has(ID)).toBe(false);
+				await until(() => attempts.mock.calls.length >= 2);
+				expect(await stat(gone).catch(() => null)).toBeNull();
+				expect(missing()).toBe(0);
+				await rename(away, gone);
+				await until(() => getEnabledUploads().has(ID));
+			} finally {
+				sooner.mockRestore();
+				attempts.mockRestore();
+			}
+			expect(error()).toBeUndefined();
+			expect(missing()).toBe(0);
+			expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+		}, 15_000);
+	}
+
+	for (const what of ['folder', 'disk'] as const) {
+		it(`keeps half-downloaded data when the backend starts with a verification owed while their ${what} is away`, async () => {
+			await place(2);
+			data.setVerifyPending(ID as never, true);
+			getDownloadEnabledLishs().add(ID);
+			const gone = what === 'folder' ? own : disk;
+			await rename(gone, away);
+			handlers.resumePendingVerifications();
+			await until(() => !isBusy(ID));
+			expect(error()).toBe('LISH_VERIFY_FAILED');
+			expect(data.isVerifyPending(ID as never)).toBe(true);
+			expect(missing()).toBe(2);
+			expect(await stat(gone).catch(() => null)).toBeNull();
+			await rename(away, gone);
+			handlers.resumePendingVerifications();
+			await until(downloading);
+			expect(error()).toBeUndefined();
+			expect(missing()).toBe(2);
+		});
+	}
+
+	for (const paused of [false, true]) {
+		it(`has a folder that is gone downloaded again by the user's resume after a verification failed on it${paused ? ', also of a paused download' : ''}`, async () => {
+			await place(2);
+			if (paused) {
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				await until(downloading);
+				transfer.disableDownload({ lishID: ID });
+			}
+			await rm(own, { recursive: true });
+			await verify(ID);
+			await until(() => !isBusy(ID));
+			expect(error()).toBe('LISH_VERIFY_FAILED');
+			expect(missing()).toBe(2);
+			triggerEnableDownload(ID);
+			await Bun.sleep(50);
+			expect(missing()).toBe(2);
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			await until(async () => downloading() && (await stat(join(own, 'film.bin')).catch(() => null))?.size === content.length);
+			expect(missing()).toBe(4);
+			expect(error()).toBeUndefined();
+			expect(data.isVerifyPending(ID as never)).toBe(false);
+		});
+	}
+
+	it("keeps the data at the user's resume where no new folder can be made", async () => {
+		await place(2);
+		await rename(disk, away);
+		for (const verify of [true, undefined]) {
+			await transfer.enableDownload({ lishID: ID, ...(verify ? { verify } : {}) });
+			await until(() => !isBusy(ID) && error() === 'LISH_VERIFY_FAILED');
+			expect(missing()).toBe(2);
+		}
+	});
+
+	it('verifies a LISH without any data whose folder is not there', async () => {
+		await place(0);
+		await rm(own, { recursive: true });
+		await verify(ID);
+		await until(() => !isBusy(ID));
+		expect(error()).toBeUndefined();
+		expect(data.isVerifyPending(ID as never)).toBe(false);
+	});
+});
 
 it('moves whole data that waited in the temporary directory to their place', async () => {
 	const stored = data.get(ID as never)!;

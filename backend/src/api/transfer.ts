@@ -713,6 +713,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
 		const refused = (): { success: false; paused?: true } => ({ success: false, ...(pausedByUser.has(p.lishID) ? { paused: true } : {}) });
 		try {
+			// A verification leaves a folder that is gone alone, so what the user gives up with it is forgotten before.
+			if (byUser && p.unlessPaused !== true && (p.verify === true || owed)) {
+				const asked = requestEpoch.get(p.lishID) ?? 0;
+				const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== asked;
+				await forgetGoneFolder(p.lishID, withdrawn);
+				if (withdrawn()) return refused();
+			}
 			// One that runs or waits for its turn is left to end; the download follows it.
 			if ((p.verify === true || (owed && getBusyReason(p.lishID) !== 'verifying')) && triggerVerification) {
 				// A start under way would answer for this request too, but it verifies nothing.
@@ -888,19 +895,31 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	async function forgetChangedFiles(lish: IStoredLISH, byUser: boolean, withdrawn: () => boolean): Promise<void> {
 		const directory = dataServer.getDataPath(lish.id);
 		if (!directory) return;
-		const isGone = await access(directory).then(
+		if ((await isGone(directory)) && (!byUser || !(await canBeMade(directory)))) return;
+		await forgetResizedFiles(dataServer, lish, withdrawn);
+	}
+
+	/** Forget all data of a download whose whole folder is gone, where a new one can be made. */
+	async function forgetGoneFolder(lishID: string, withdrawn: () => boolean): Promise<void> {
+		const busy = getBusyReason(lishID);
+		if (busy && busy !== 'verifying') return;
+		const lish = dataServer.get(lishID);
+		const directory = dataServer.getDataPath(lishID);
+		if (lish && directory && (await isGone(directory)) && (await canBeMade(directory))) await forgetResizedFiles(dataServer, lish, withdrawn);
+	}
+
+	function isGone(directory: string): Promise<boolean> {
+		return access(directory).then(
 			() => false,
 			error => error.code === 'ENOENT'
 		);
-		if (isGone) {
-			if (!byUser) return;
-			const canBeMade = await access(dirname(directory), constants.R_OK | constants.W_OK).then(
-				() => true,
-				() => false
-			);
-			if (!canBeMade) return;
-		}
-		await forgetResizedFiles(dataServer, lish, withdrawn);
+	}
+
+	function canBeMade(directory: string): Promise<boolean> {
+		return access(dirname(directory), constants.R_OK | constants.W_OK).then(
+			() => true,
+			() => false
+		);
 	}
 
 	/** Why a download cannot use its directory now. One that has no data yet makes the directory itself, and needs only its parent. */
@@ -1026,6 +1045,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
+						// Deleted, moved or verified by now. The verification that a request for any of these ends with starts the download again.
+						if (isBusy(p.lishID)) return { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);

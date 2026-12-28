@@ -172,7 +172,7 @@ async function main(): Promise<void> {
 
 	/** Say on leaving that the data of an import may still end up shared. */
 	function warnUnconfirmed(): void {
-		if (importsRunning > 0 || client.creationUnconfirmed) console.error('The server did not confirm the end of an import and may still import and share the data.');
+		if (client.creationUnconfirmed) console.error('The server did not confirm the end of an import and may still import and share the data.');
 	}
 
 	/**

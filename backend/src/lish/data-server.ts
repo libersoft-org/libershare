@@ -17,7 +17,7 @@ import { type AddLISHOptions, type MissingChunk, type VerificationProgress, type
 export type { ChunkSlot, MissingChunk };
 
 /** What reading one chunk can come back with. */
-export type ChunkReadResult = Uint8Array | 'lish_not_found' | 'chunk_not_found' | 'file_missing' | 'io_error';
+export type ChunkReadResult = Uint8Array | 'lish_not_found' | 'chunk_not_found' | 'file_missing' | 'folder_missing' | 'io_error';
 
 /** Reads chunks for one stream, keeping their files open between reads; see DataServer.createChunkReader. */
 export interface ChunkReader {
@@ -526,6 +526,16 @@ export class DataServer {
 		}
 	}
 
+	/** Whether nothing is at the place of the dataset folder. One that cannot be opened for another reason is there. */
+	private async isFolderGone(lishID: LISHid): Promise<boolean> {
+		try {
+			await (await this.openDataset(lishID)).close();
+			return false;
+		} catch (error: any) {
+			return error.code === 'ENOENT';
+		}
+	}
+
 	private async readChunk(lishID: LISHid, chunkID: ChunkID, open: (lishID: LISHid, filePath: string) => Promise<{ file: DatasetFileHandle; size: number; done(failed: boolean): Promise<void> }>): Promise<ChunkReadResult> {
 		const meta = getLISHMeta(this.db, lishID);
 		if (!meta) {
@@ -557,6 +567,11 @@ export class DataServer {
 		} catch (error: any) {
 			if (error.code === ErrorCodes.LISH_UNSAFE_PATH) throw error;
 			if (error.code === 'ENOENT') {
+				// Without the whole folder nothing is known of the file: its disk may only be disconnected.
+				if (await this.isFolderGone(lishID)) {
+					console.warn(`[DataServer] folder of ${lishID.slice(0, 8)} not found, keeping what is stored of its data`);
+					return 'folder_missing';
+				}
 				// The backing file vanished from disk. Stop claiming its chunks: reset them so
 				// further requests answer chunk_not_found (honest partial seeder). Report
 				// file_missing so the protocol layer can kick verify/recovery right away —

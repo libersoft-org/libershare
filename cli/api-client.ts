@@ -102,6 +102,10 @@ export const CREATE_TIMEOUT_MS = 3_600_000;
 export const STOP_TIMEOUT_MS = 5_000;
 /** The longest delay a timer takes; a longer one fires at once. */
 export const MAX_TIMEOUT_MS = 2_147_483_647;
+/** A timer this much behind its time was held up by more than a busy moment. */
+const LATE_TIMER_MS = 100;
+/** How long a request may still get its answer or progress after such a delay. */
+const RESUME_GRACE_MS = 5_000;
 
 /** What both programs print for a `--timeout-ms` they cannot use. The value is not repeated. */
 export const INVALID_TIMEOUT = `Invalid --timeout-ms: expected an integer from 1 to ${MAX_TIMEOUT_MS}.`;
@@ -282,9 +286,9 @@ export class APIClient {
 		return this.connecting;
 	}
 
-	/** Whether the server has not told the end of a creation this client gave up on or lost with the connection. */
+	/** Whether the server was sent a creation and has not told its end, also one this client gave up on or lost with the connection. */
 	get creationUnconfirmed(): boolean {
-		return this.endLost || this.abandoned.size > 0;
+		return this.endLost || this.abandoned.size > 0 || [...this.pending.values()].some(request => request.progressEvent);
 	}
 
 	private error(message: string): Error {
@@ -307,7 +311,7 @@ export class APIClient {
 		} catch {}
 		if (this.ws === socket) this.ws = null;
 		// No answer comes over a connection that is gone.
-		this.endLost ||= this.abandoned.size > 0 || [...this.pending.values()].some(request => request.progressEvent);
+		this.endLost = this.creationUnconfirmed;
 		this.abandoned.clear();
 		this.onNoneAbandoned?.();
 	}
@@ -350,17 +354,20 @@ export class APIClient {
 	}
 
 	/** Start the limit of a request, or start it again from now. */
-	private arm(id: string, request: PendingRequest): void {
+	private arm(id: string, request: PendingRequest, limitMs = request.timeoutMs): void {
 		clearTimeout(request.timer);
+		const due = performance.now() + limitMs;
 		request.timer = setTimeout(() => {
 			if (this.pending.get(id) !== request) return;
+			// This program was suspended, or the computer slept: what the server sent meanwhile is not read yet.
+			if (performance.now() - due > LATE_TIMER_MS) return this.arm(id, request, Math.min(request.timeoutMs, RESUME_GRACE_MS));
 			this.pending.delete(id);
 			if (request.progressEvent) this.abandoned.set(id, request.params);
 			// A creation that reported for an hour and then fell silent did not go "without an answer" for its limit.
 			const missed = request.progressEvent ? 'neither an answer nor progress' : 'no answer';
 			const after = request.progressEvent ? 'the server was asked to stop it' : 'the server may still be working on it';
 			request.reject(new CodedError(ErrorCodes.REQUEST_TIMEOUT, `${request.method} got ${missed} for ${request.timeoutMs} ms; ${after} (--timeout-ms sets the limit)`));
-		}, request.timeoutMs);
+		}, limitMs);
 	}
 
 	private receive(socket: WebSocket, data: unknown): void {
