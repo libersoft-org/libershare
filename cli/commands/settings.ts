@@ -25,9 +25,9 @@ const list: Command = {
 async function read(api: API, path: string): Promise<unknown> {
 	const value = await api.settings.get<unknown>(path);
 	const dot = path.lastIndexOf('.');
-	// The backend also answers for what a list has besides its items, and setting its length would cut it.
-	const inList = value !== undefined && dot > 0 && !/^\d+$/.test(path.slice(dot + 1)) && Array.isArray(await api.settings.get<unknown>(path.slice(0, dot)));
-	if (value === undefined || inList) throw new Error(`No setting ${path}`);
+	// The backend also answers for what a text, a list or a group has besides its content, such as a length.
+	const parent = value === undefined ? undefined : dot > 0 ? await api.settings.get<unknown>(path.slice(0, dot)) : await api.settings.list<unknown>();
+	if (parent === null || typeof parent !== 'object' || !Object.keys(parent).includes(path.slice(dot + 1))) throw new Error(`No setting ${path}`);
 	return value;
 }
 

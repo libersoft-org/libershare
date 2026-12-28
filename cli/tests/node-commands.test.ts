@@ -51,8 +51,22 @@ it('settings list prints every setting on a line with its path', async () => {
 	expect(code).toBe(0);
 });
 
+/** A backend that keeps these settings, and reads a path in them as the real one does; `store` is what it makes of a value it is told to save. */
+function keepSettings(settings: Record<string, unknown>, store: (value: unknown) => unknown = value => value, saved: unknown = true): void {
+	const read = (path: string): any => path.split('.').reduce((value: any, key) => value?.[key], settings);
+	server.answer({
+		'settings.list': () => settings as never,
+		'settings.get': (params: any) => read(params.path) as never,
+		'settings.set': (params: any) => {
+			const dot = params.path.lastIndexOf('.');
+			read(params.path.slice(0, dot))[params.path.slice(dot + 1)] = store(params.value);
+			return saved as never;
+		},
+	});
+}
+
 it('settings get prints one value, text as it is and the rest as JSON', async () => {
-	server.answer({ 'settings.get': params => ({ 'storage.downloadPath': '/data/finished', network: { maxUploadSpeed: 0 } })[String(params['path'])] });
+	keepSettings({ storage: { downloadPath: '/data/finished' }, network: { maxUploadSpeed: 0 } });
 	expect((await server.run('settings', 'get', 'storage.downloadPath')).out).toBe('/data/finished\n');
 	expect((await server.run('settings', 'get', 'storage.downloadPath', '--json')).out).toBe('"/data/finished"\n');
 	expect(JSON.parse((await server.run('settings', 'get', 'network')).out)).toEqual({ maxUploadSpeed: 0 });
@@ -62,19 +76,8 @@ it('settings get prints one value, text as it is and the rest as JSON', async ()
 	expect(missing.code).toBe(1);
 });
 
-/** A backend that keeps these settings; `store` is what it makes of a value it is told to save. */
-function keepSettings(settings: Record<string, unknown>, store: (value: unknown) => unknown = value => value, saved: unknown = true): void {
-	server.answer({
-		'settings.get': (params: any) => settings[params.path] as never,
-		'settings.set': (params: any) => {
-			settings[params.path] = store(params.value);
-			return saved as never;
-		},
-	});
-}
-
 it('settings set refuses a name, a kind of value or a group the backend would take without a word', async () => {
-	keepSettings({ 'network.maxUploadSpeed': 0, storage: { downloadPath: '/data' } });
+	keepSettings({ network: { maxUploadSpeed: 0 }, storage: { downloadPath: '/data' } });
 	const cases = [
 		['network.maxUplodSpeed', '512', 'Error: No setting network.maxUplodSpeed'],
 		['network.maxUploadSpeed', '512KB', 'Error: network.maxUploadSpeed takes a number, not text'],
@@ -88,8 +91,24 @@ it('settings set refuses a name, a kind of value or a group the backend would ta
 	expect(server.sent('settings.set')).toEqual([]);
 });
 
+it('settings know only what a group or a list holds', async () => {
+	keepSettings({ network: { maxUploadSpeed: 0 }, storage: { downloadPath: '/data' } });
+	for (const path of ['storage.downloadPath.length', 'storage.downloadPath.0', 'network.constructor.name', 'constructor.name', 'constructor', '__proto__']) {
+		for (const args of [
+			['get', path],
+			['set', path, '5'],
+		]) {
+			const { code, err } = await server.run('settings', ...args);
+			expect(err.trim()).toBe(`Error: No setting ${path}`);
+			expect(code).toBe(1);
+		}
+	}
+	expect(server.sent('settings.set')).toEqual([]);
+	expect(JSON.parse((await server.run('settings', 'get', 'storage')).out)).toEqual({ downloadPath: '/data' });
+});
+
 it('settings take the items of a list, not its length', async () => {
-	keepSettings({ 'network.peers': ['a', 'b'], 'network.peers.0': 'a', 'network.peers.length': 2 });
+	keepSettings({ network: { peers: ['a', 'b'] } });
 	for (const args of [
 		['set', 'network.peers.length', '1'],
 		['get', 'network.peers.length'],
@@ -103,9 +122,9 @@ it('settings take the items of a list, not its length', async () => {
 });
 
 it('settings set prints what the backend stored, also when it could not apply it', async () => {
-	keepSettings({ 'network.maxMessageSize': 5 }, () => 1000);
+	keepSettings({ network: { maxMessageSize: 5 } }, () => 1000);
 	expect((await server.run('settings', 'set', 'network.maxMessageSize', '10')).out.trim()).toBe('network.maxMessageSize = 1000');
-	keepSettings({ 'network.incomingPort': 9090 }, value => value, new Failure('NETWORK_PORT_IN_USE', '9191'));
+	keepSettings({ network: { incomingPort: 9090 } }, value => value, new Failure('NETWORK_PORT_IN_USE', '9191'));
 	const { code, err } = await server.run('settings', 'set', 'network.incomingPort', '9191');
 	expect(err.trim()).toBe('Error: Saved, but not applied: network.incomingPort = 9191: NETWORK_PORT_IN_USE: 9191');
 	expect(code).toBe(1);
@@ -127,7 +146,7 @@ it('--json keeps the token out of every answer and stays JSON', async () => {
 });
 
 it('settings set reads the value as JSON, and as text when it is not JSON', async () => {
-	keepSettings({ 'storage.downloadPath': '/data', 'network.maxUploadSpeed': 0, 'network.autoStartSharing': true, 'network.announceAddresses': [], 'ui.name': '' });
+	keepSettings({ storage: { downloadPath: '/data' }, network: { maxUploadSpeed: 0, autoStartSharing: true, announceAddresses: [] }, ui: { name: '' } });
 	const { code, out } = await server.run('settings', 'set', 'storage.downloadPath', '/data/finished');
 	await server.run('settings', 'set', 'network.maxUploadSpeed', '100');
 	await server.run('settings', 'set', 'network.autoStartSharing', 'false');
@@ -145,7 +164,7 @@ it('settings set reads the value as JSON, and as text when it is not JSON', asyn
 });
 
 it('settings set fails when the backend did not save the value', async () => {
-	server.answer({ 'settings.get': '/data', 'settings.set': false });
+	keepSettings({ storage: { downloadPath: '/data' } }, value => value, false);
 	const { code, err } = await server.run('settings', 'set', 'storage.downloadPath', '/data');
 	expect(err.trim()).toBe('Error: The backend did not save storage.downloadPath');
 	expect(code).toBe(1);
@@ -184,14 +203,14 @@ it('call reports an error of the backend and fails', async () => {
 });
 
 it('settings set takes a negative number as the value, not as an option', async () => {
-	keepSettings({ 'network.maxUploadSpeed': 0 });
+	keepSettings({ network: { maxUploadSpeed: 0 } });
 	const { code } = await server.run('settings', 'set', 'network.maxUploadSpeed', '-1');
 	expect(server.sent('settings.set')[0]!.params).toEqual({ path: 'network.maxUploadSpeed', value: -1 });
 	expect(code).toBe(0);
 });
 
 it('settings get prints a setting that holds null, and fails only for one that is not there', async () => {
-	server.answer({ 'settings.get': params => (params['path'] === 'ui.theme' ? null : undefined) });
+	keepSettings({ ui: { theme: null } });
 	const empty = await server.run('settings', 'get', 'ui.theme');
 	expect(empty.out).toBe('null\n');
 	expect(empty.code).toBe(0);
