@@ -1298,8 +1298,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (batches.size > 0) {
 			await untilBatchesStored();
 			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
+			// A verification that is only owed, as after one that failed, brings none.
 			const now = dataServer.get(lishID);
-			if (now && (dataServer.isVerifyPending(lishID) || !dataServer.isCompleteLISH(now))) return { success: false };
+			const verifying = currentVerification?.lishID === lishID || verificationQueue.includes(lishID);
+			if (now && (verifying || !dataServer.isCompleteLISH(now))) return { success: false };
 			return finalizeDownloadAdmitted(lishID);
 		}
 		const targetRoot = storedRoot(lish, true);

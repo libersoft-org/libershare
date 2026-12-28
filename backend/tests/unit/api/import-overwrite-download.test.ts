@@ -636,6 +636,52 @@ describe('overwrite import that downloads', () => {
 		expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
 	});
 
+	it('moves finished data to their place after a batch of other items when a verification is owed', async () => {
+		const lish = manifest('late-owed');
+		await mkdir(join(temp, lish.id));
+		await writeFile(join(temp, lish.id, 'a.bin'), PAYLOAD);
+		dataServer.add({ ...lish, directory: join(temp, lish.id), finalDirectory: join(base, lish.id), chunks: lish.files![0]!.checksums });
+		dataServer.setVerifyPending(lish.id as never, true);
+		let moving: Promise<unknown> | undefined;
+		const original = dataServer.addDataset.bind(dataServer);
+		const store = spyOn(dataServer, 'addDataset').mockImplementationOnce((...args) => {
+			store.mockRestore();
+			moving = handlers.finalizeDownloadAdmitted(lish.id);
+			return original(...args);
+		});
+		try {
+			await handlers.importFromJSON({ json: JSON.stringify([manifest('late-owed-1'), manifest('late-owed-2')]), downloadPath: base, overwrite: true, ...download });
+		} finally {
+			store.mockRestore();
+		}
+		expect(await moving).toEqual({ success: true });
+		expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
+		expect(existsSync(join(temp, lish.id))).toBe(false);
+	});
+
+	it('leaves the final move to the download of an item that a batch added again meanwhile', async () => {
+		// Without a chunk the item counts as whole before it is verified.
+		const lish: ILISH = { ...manifest('late-again'), files: [{ path: 'empty.bin', size: 0, checksums: [] }] };
+		await mkdir(join(temp, lish.id));
+		await writeFile(join(temp, lish.id, 'empty.bin'), '');
+		waiting(lish);
+		let moving: Promise<unknown> | undefined;
+		const original = dataServer.addDataset.bind(dataServer);
+		const store = spyOn(dataServer, 'addDataset').mockImplementationOnce((...args) => {
+			store.mockRestore();
+			moving = handlers.finalizeDownloadAdmitted(lish.id);
+			return original(...args);
+		});
+		try {
+			await handlers.importFromJSON({ json: JSON.stringify([manifest('late-again-1'), lish]), downloadPath: base, overwrite: true, ...download });
+		} finally {
+			store.mockRestore();
+		}
+		expect(await moving).toEqual({ success: false });
+		await until(() => !isBusy(lish.id) && dataServer.get(lish.id as never)?.directory === join(base, lish.id));
+		expect(existsSync(join(base, lish.id, 'empty.bin'))).toBe(true);
+	});
+
 	it('lets a delete and a move go on after a batch that the user was asked about', async () => {
 		const asked = [manifest('asked-a'), manifest('asked-b')];
 		const other = manifest('asked-other');
