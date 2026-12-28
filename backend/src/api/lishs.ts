@@ -713,7 +713,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function answerUnverified(p: { token: string; accept: boolean }): Promise<ImportLISHResponse | null> {
 		assert(p, ['token']);
 		if (typeof p.token !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'token must be a string');
-		return admission.answer(p.token, p.accept === true, runMutation);
+		const added = await admission.answer(p.token, p.accept === true, runMutation);
+		return added && { lishIDs: [added.lishID], ...added };
 	}
 
 	/**
