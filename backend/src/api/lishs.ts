@@ -450,7 +450,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				} catch (error) {
 					// Without its LISH the creation leaves no file, also when another client has added the LISH from it meanwhile. One written over gets back what it had; a device has nothing to take back.
 					const now = await fileVersion(place);
-					const ours = began && (!info || before) && !kept && now !== old && (written === undefined || now === written);
+					const ours = began && (!info || before) && !kept && (written === undefined ? now !== old : now === written);
 					const takeBack = (): Promise<void> => (before ? writeFile(place, before) : rm(place, { force: true }));
 					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;
