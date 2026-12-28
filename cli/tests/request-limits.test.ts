@@ -766,7 +766,8 @@ it('cli: takes no command typed after Ctrl+C, and does not warn about one', asyn
 	onRequest = (ws, request) => {
 		if (request.method === 'lishs.create') return;
 		if (request.method !== 'lishs.stopCreate') return answer(ws, request, true);
-		cli.send(`datasets.import ${join(fixture, 'late')}`);
+		// An import would be refused by itself, whether the line is taken or not.
+		cli.send(`fs.delete ${join(fixture, 'late')}`);
 		void cli.waitFor(join(fixture, 'late')).then(() => {
 			answer(ws, request, true);
 			ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
@@ -779,7 +780,7 @@ it('cli: takes no command typed after Ctrl+C, and does not warn about one', asyn
 	await cli.waitFor('LISH_CREATE_CANCELLED');
 	expect(await cli.exit()).toBe(130);
 	expect(cli.output()).not.toContain('may still import');
-	expect(sent('lishs.create').length).toBe(1);
+	expect(sent('fs.delete')).toEqual([]);
 }, 30_000);
 
 it('cli: says what was imported when Ctrl+C comes too late to stop it', async () => {
