@@ -147,6 +147,8 @@ async function main(): Promise<void> {
 	let importTail: Promise<unknown> = Promise.resolve();
 	let leaving = false;
 
+	client.onLateCreation = (result, params) => console.log(`✓ Import complete after all. LISH ID: ${result?.lishID} (${params?.['dataPath']})`);
+
 	/**
 	 * Create a LISH from a path and have the server keep and share it; without that the server
 	 * hashes the data and keeps nothing. Progress is asked for only so that the limit of the request

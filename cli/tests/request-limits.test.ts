@@ -957,6 +957,30 @@ it('cli: does not warn about an import that the lost connection kept from being 
 	expect(cli.output()).not.toContain('may still import');
 }, 30_000);
 
+for (const next of [false, true]) {
+	it(`cli: tells the ID of a LISH the server stored after the wait for the stop${next ? ', while the next import waits for its end' : ''}`, async () => {
+		let socket!: TestSocket;
+		onRequest = (ws, request) => {
+			socket = ws;
+			if (request.method !== 'lishs.create') return answer(ws, request, true);
+			if (sent('lishs.create').length === 2) answer(ws, request, { lishID: 'stored-next' });
+		};
+		const second = join(fixture, 'second');
+		const cli = start(CLI, ['--url', url, '--timeout-ms', '1000']);
+		cli.send(`datasets.import ${input}`);
+		if (next) cli.send(`datasets.import ${second}`);
+		await cli.waitFor('lishs.create got neither an answer nor progress for 1000 ms');
+		if (next) await cli.waitFor(`Importing: ${second}`);
+		answer(socket, sent('lishs.create')[0]!, { lishID: 'stored-late' });
+		await cli.waitFor(`LISH ID: stored-late (${input})`);
+		if (next) await cli.waitFor(`LISH ID: stored-next (${second})`);
+		cli.send('quit');
+		expect(await cli.exit()).toBe(0);
+		expect(cli.output().split('stored-late').length - 1).toBe(1);
+		expect(cli.output()).not.toContain('may still import');
+	}, 30_000);
+}
+
 it('sends no creation that waits for its turn once the creations are stopped', async () => {
 	const client = new APIClient(url);
 	onRequest = (ws, request) => {

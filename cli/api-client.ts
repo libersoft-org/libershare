@@ -131,6 +131,7 @@ export interface APIClientOptions {
 
 interface PendingRequest {
 	readonly method: string;
+	readonly params: Record<string, any> | undefined;
 	readonly timeoutMs: number;
 	/** The event whose arrival shows that the server is still working on this request. */
 	readonly progressEvent: string | undefined;
@@ -205,12 +206,14 @@ export class APIClient {
 	private eventHandlers = new Map<string, ((data: any) => void)[]>();
 	/** Ends when the last creation made has ended; `undefined` when none runs. */
 	private creationTurn: Promise<void> | undefined;
-	/** Creations given up on that the server has not answered yet: until it does, they may be reporting progress. */
-	private readonly abandoned = new Set<string>();
+	/** Creations given up on that the server has not answered yet, with their parameters: until it does, they may be reporting progress. */
+	private readonly abandoned = new Map<string, Record<string, any> | undefined>();
 	/** Whether the connection ended before the server answered a creation: what became of it is never told. */
 	private endLost = false;
-	/** What the server answered to a creation given up on that ended well before the stop reached it. */
-	private lateResult: { readonly value: unknown } | undefined;
+	/** Takes the result of a creation given up on while its caller still waits for the stop. */
+	private claimLate: ((result: unknown) => void) | undefined;
+	/** Called with the result of a creation that ended well only after its caller was told that it timed out. */
+	onLateCreation: ((result: any, params: Record<string, any> | undefined) => void) | undefined;
 	/** Called when the last of {@link abandoned} has been answered. */
 	private onNoneAbandoned: (() => void) | undefined;
 	/** Raised by close() and stopCreation(), so that a creation still waiting for its turn is not sent afterwards. */
@@ -330,7 +333,7 @@ export class APIClient {
 		request.timer = setTimeout(() => {
 			if (this.pending.get(id) !== request) return;
 			this.pending.delete(id);
-			if (request.progressEvent) this.abandoned.add(id);
+			if (request.progressEvent) this.abandoned.set(id, request.params);
 			// A creation that reported for an hour and then fell silent did not go "without an answer" for its limit.
 			const missed = request.progressEvent ? 'neither an answer nor progress' : 'no answer';
 			const after = request.progressEvent ? 'the server was asked to stop it' : 'the server may still be working on it';
@@ -352,8 +355,9 @@ export class APIClient {
 			// Response to a request; one that already timed out is not waited for any more.
 			const request = this.take(msg.id);
 			if (!request) {
+				const params = this.abandoned.get(msg.id);
 				if (!this.abandoned.delete(msg.id)) return;
-				if (!msg.error) this.lateResult = { value: msg.result };
+				if (!msg.error) (this.claimLate ?? this.onLateCreation)?.(msg.result, params);
 				if (this.abandoned.size === 0) this.onNoneAbandoned?.();
 				return;
 			}
@@ -395,14 +399,16 @@ export class APIClient {
 				return await this.send<T>(method, params, timeoutMs);
 			} catch (error) {
 				if ((error as { code?: unknown }).code !== ErrorCodes.REQUEST_TIMEOUT) throw error;
-				this.lateResult = undefined;
+				let late: { readonly value: T } | undefined;
+				this.claimLate = result => (late = { value: result as T });
 				const stopped = await this.sendStop(timeoutMs).then(
 					() => true,
 					() => false
 				);
 				if (stopped && this.abandoned.size > 0) await this.noneAbandoned(this.stopLimit(timeoutMs));
+				this.claimLate = undefined;
 				// The stop came too late: the LISH is there, and its ID is worth more than the error.
-				if (this.lateResult) return (this.lateResult as { value: T }).value;
+				if (late) return (late as { value: T }).value;
 				throw error;
 			}
 		};
@@ -454,7 +460,7 @@ export class APIClient {
 		const progressEvent = PROGRESS_EVENTS.get(method);
 		const limit = usableTimeout(timeoutMs) ?? this.requestTimeoutMs ?? (progressEvent ? CREATE_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
 		return new Promise((resolve, reject) => {
-			const waiting: PendingRequest = { method, timeoutMs: limit, progressEvent, resolve, reject, timer: undefined };
+			const waiting: PendingRequest = { method, params, timeoutMs: limit, progressEvent, resolve, reject, timer: undefined };
 			// Registered before sending, so an answer cannot arrive ahead of the request it belongs to.
 			this.pending.set(id, waiting);
 			this.arm(id, waiting);
