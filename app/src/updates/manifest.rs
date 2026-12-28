@@ -292,8 +292,19 @@ impl Verified {
 fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 	use std::io::Write;
 	let path = path.canonicalize()?;
-	let dir = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
-	let mut file = tempfile::Builder::new().prefix(".update-").tempfile_in(dir)?;
+	let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+		return Err(std::io::ErrorKind::NotFound.into());
+	};
+	let mut prefix = std::ffi::OsString::from(".");
+	prefix.push(name);
+	prefix.push(".update-");
+	// An app that was killed in here could not delete its new file.
+	for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+		if entry.file_name().as_encoded_bytes().starts_with(prefix.as_encoded_bytes()) {
+			let _ = std::fs::remove_file(entry.path());
+		}
+	}
+	let mut file = tempfile::Builder::new().prefix(&prefix).tempfile_in(dir)?;
 	file.write_all(bytes)?;
 	file.as_file().set_permissions(path.metadata()?.permissions())?;
 	file.as_file().sync_all()?;
@@ -788,6 +799,8 @@ mod tests {
 		std::fs::hard_link(&app, &running).unwrap();
 		let link = tmp.path().join("link");
 		std::os::unix::fs::symlink(&app, &link).unwrap();
+		std::fs::write(tmp.path().join(".app.AppImage.update-killed"), "part").unwrap();
+		std::fs::write(tmp.path().join(".other.AppImage.update-running"), "part").unwrap();
 
 		replace_file(&link, b"new").unwrap();
 		assert_eq!(std::fs::read(&app).unwrap(), b"new");
@@ -802,7 +815,7 @@ mod tests {
 		assert!(replace_file(&folder, b"new").is_err());
 		assert!(folder.join("kept").exists());
 		assert!(replace_file(&tmp.path().join("missing"), b"new").is_err());
-		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 4, "no partial file stays behind");
+		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 5, "only the file of the other app is left");
 	}
 
 	#[cfg(target_os = "linux")]
