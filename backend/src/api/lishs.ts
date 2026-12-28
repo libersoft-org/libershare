@@ -1,4 +1,3 @@
-import { Mutex } from 'async-mutex';
 import { type DataServer } from '../lish/data-server.ts';
 import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
@@ -10,7 +9,7 @@ import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, realpath, rm, stat, access, writeFile } from 'fs/promises';
-import { join, dirname, resolve } from 'path';
+import { basename, join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
@@ -250,7 +249,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// `finalDirectory` goes out with the other node-local state: it is an absolute
 		// path on this machine (it carries the OS user name) and means nothing anywhere else.
 		const { directory, finalDirectory, chunks, ...exportData } = lish;
-		await lishFiles.runExclusive(() => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
+		await withLISHFile(p.filePath, () => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
 		console.log(`✓ LISH exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -263,7 +262,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const { directory, finalDirectory, chunks, ...data } = lish;
 			return data;
 		});
-		await lishFiles.runExclusive(() => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
+		await withLISHFile(p.filePath, () => Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
 		console.log(`✓ All LISHs exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -293,8 +292,26 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	/** Held while a LISH file is written, and by a creation until it is over, so that it can give back what it wrote over. */
-	const lishFiles = new Mutex();
+	/**
+	 * Run `action` as the only one that writes the LISH file `path`. A creation holds it until it is
+	 * over, so that it can give back what it wrote over. A stop by `signal` ends the wait.
+	 */
+	async function withLISHFile(path: string, action: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+		const file = resolve(Utils.expandHome(path));
+		const place = await realpath(file).catch(async () => join(await realpath(dirname(file)).catch(() => dirname(file)), basename(file)));
+		let begun = false;
+		const run = (): Promise<void> => {
+			begun = true;
+			return action();
+		};
+		try {
+			// An absolute path is never a LISH ID. A disk may take names that differ only in case or Unicode form for one.
+			await withLISHOwnership(place.normalize('NFC').toLowerCase(), run, signal);
+		} catch (error) {
+			if (!begun && signal?.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+			throw error;
+		}
+	}
 
 	/** What tells one written version of a file from the next; nothing for a file that is not there. */
 	async function fileVersion(path: string): Promise<string | undefined> {
@@ -388,7 +405,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				// Path doesn't exist yet — treat as a file path
 			}
 			// Held until the LISH is stored or given up: a second creation of the same file would take this one's for what was there before.
-			await lishFiles.runExclusive(async () => {
+			const write = async (): Promise<void> => {
 				const info = await stat(lishFilePath).catch(() => undefined);
 				// One that cannot be read, or is too large for that, is written over all the same and stays as written.
 				const before = info?.isFile() ? await readFile(lishFilePath).catch(() => undefined) : undefined;
@@ -410,7 +427,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;
 				}
-			});
+			};
+			await withLISHFile(lishFilePath, write, ac.signal);
 			resultLISHFile = lishFilePath;
 		} else await store();
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
