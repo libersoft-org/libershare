@@ -127,7 +127,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		const network = networks.get(p.networkID);
 		if (!network) throw new CodedError(ErrorCodes.NETWORK_NOT_FOUND, p.networkID);
 		const { enabled, ...definition } = network;
-		await Utils.writeJSONToFile(definition, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
+		await Utils.writeJSONToFile(definition, Utils.expandHome(p.filePath), p.minifyJSON, p.compress, p.compressionAlgorithm);
 		console.log(`✓ Network exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -137,7 +137,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		const nets = networks.list();
 		if (nets.length === 0) throw new CodedError(ErrorCodes.NO_NETWORKS);
 		const exportData = nets.map(({ enabled, ...definition }) => definition);
-		await Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
+		await Utils.writeJSONToFile(exportData, Utils.expandHome(p.filePath), p.minifyJSON, p.compress, p.compressionAlgorithm);
 		console.log(`✓ All networks exported to: ${p.filePath}`);
 		return { success: true };
 	}
