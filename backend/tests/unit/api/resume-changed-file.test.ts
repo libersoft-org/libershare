@@ -1078,6 +1078,23 @@ describe('a verification that cannot read a file', () => {
 		});
 	}
 
+	it('goes on with the verification and the download that waits for it after a factory reset that keeps them', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		const release = holdReads();
+		await verify(ID);
+		const paused = [transfer.pauseAll(), handlers.pauseMutations()];
+		await Promise.all(paused);
+		const stopping = stop();
+		release();
+		await stopping;
+		const snapshot = await transfer.clearAll();
+		await transfer.restoreAll(data.getDownloadEnabledLishs(), snapshot);
+		handlers.resumeMutations();
+		transfer.resumeAll();
+		await until(running);
+		expect(data.isVerifyPending(ID as never)).toBe(false);
+	});
+
 	it('says that a download waits each time its network is left during its verification', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		const release = holdReads();

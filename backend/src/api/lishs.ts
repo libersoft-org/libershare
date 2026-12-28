@@ -111,7 +111,7 @@ interface LISHsHandlers {
 	stopAllCreates: () => Promise<SuccessResponse>;
 	move: (p: MoveParams) => Promise<SuccessResponse>;
 	startVerification: (lishID: string) => void;
-	/** Re-queue the verifications a stop or crash interrupted; called once at startup. */
+	/** Re-queue the verifications a stop or crash interrupted; called at startup, and once maintenance ends. */
 	resumePendingVerifications: () => void;
 	finalizeDownload: (lishID: string) => Promise<SuccessResponse>; // Move from temp to final directory after download completes
 	/** Continue finalization for a transfer lifecycle admitted before mutation shutdown. */
@@ -915,6 +915,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function resumePendingVerifications(): void {
 		for (const lishID of dataServer.getVerifyPendingLishs()) {
+			if (getBusyReason(lishID) === 'verifying') continue;
 			console.log(`[Verify] ${lishID.slice(0, 8)}: resuming verification interrupted before restart`);
 			enqueueVerification(lishID);
 		}
@@ -1218,6 +1219,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function resumeMutations(): void {
 		mutationAdmission.open();
 		processVerificationQueue();
+		// A factory reset that kept the LISHs has emptied the queue, and their downloads wait for it.
+		resumePendingVerifications();
 	}
 
 	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
