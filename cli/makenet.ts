@@ -1,4 +1,4 @@
-import { lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
@@ -57,8 +57,12 @@ async function writeAgain(path: string, content: string): Promise<void> {
 		try {
 			await writeFile(path, content);
 		} catch (error) {
-			// A full disk has room for what was there.
+			// A full disk has room for what was there. When nothing was, the file made goes and the link to it stays.
 			if (before) await writeFile(path, before).catch(() => {});
+			else
+				await realpath(path)
+					.then(made => rm(made))
+					.catch(() => {});
 			throw error;
 		}
 		if (await isWhole()) return;
