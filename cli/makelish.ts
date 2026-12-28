@@ -331,12 +331,13 @@ async function makeLISH(args: IArgs): Promise<void> {
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
 		// Without an answer nobody knows whether the stop came in time.
-		if (interrupted && (client.connectionLost || error?.code === ErrorCodes.REQUEST_TIMEOUT)) {
+		const timedOut = error?.code === ErrorCodes.REQUEST_TIMEOUT;
+		if (interrupted && client.creationUnconfirmed) {
 			console.error(STOP_UNCONFIRMED);
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
 		console.error('\x1b[31mError creating LISH:\x1b[0m ' + shown(failureText(error)));
-		process.exit(1);
+		process.exit(interrupted && timedOut ? INTERRUPTED_EXIT_CODE : 1);
 	} finally {
 		ended = true;
 		clearTimeout(stopDeadline);

@@ -308,9 +308,94 @@ it('writes over a file that cannot be read', async () => {
 	expect(JSON.parse(await readFile(lishFile, 'utf8')).id).toBe(dataServer.list()[0]!.id);
 });
 
-it('gives a file back what it had when two creations that write over it are stopped', async () => {
-	const lishFile = join(await tempDir('lish-stopped-both-out-'), 'out.lish');
-	await writeFile(lishFile, 'mine');
+/** Each makes its layout in the folder and returns the path of the LISH file to write. */
+const layouts = {
+	'a file': async (out: string): Promise<string> => {
+		await writeFile(join(out, 'out.lish'), 'mine');
+		return join(out, 'out.lish');
+	},
+	'into a new folder behind a link': async (out: string): Promise<string> => {
+		await mkdir(join(out, 'real'));
+		await symlink('real', join(out, 'link'));
+		return join(out, 'link', 'new', 'deeper', 'out.lish');
+	},
+	'by two paths, one of them back from a linked folder': async (out: string): Promise<string> => {
+		await mkdir(join(out, 'real', 'inner'), { recursive: true });
+		await symlink('real/inner', join(out, 'link'));
+		await writeFile(join(out, 'real', 'out.lish'), 'mine');
+		// Not joined, which would drop the link: `link/..` is the folder `real`.
+		return `${out}/link/../out.lish`;
+	},
+	'through a link that leads nowhere': async (out: string): Promise<string> => {
+		await symlink(join(out, 'target.lish'), join(out, 'out.lish'));
+		return join(out, 'out.lish');
+	},
+	'through a chain of relative links that leads nowhere': async (out: string): Promise<string> => {
+		await mkdir(join(out, 'real', 'inner'), { recursive: true });
+		await symlink('real/inner', join(out, 'link'));
+		// The `..` leaves `real/inner`, where `link` leads, and not the folder `link` is in.
+		await symlink('link/../next.lish', join(out, 'out.lish'));
+		await symlink('target.lish', join(out, 'real', 'next.lish'));
+		return join(out, 'out.lish');
+	},
+};
+
+for (const layout of Object.keys(layouts) as (keyof typeof layouts)[]) {
+	it.skipIf(process.platform === 'win32' && layout !== 'a file')(`leaves what was there when two creations that write ${layout} are stopped`, async () => {
+		const out = await tempDir('lish-stopped-both-out-');
+		const lishFile = await layouts[layout](out);
+		const content = (): Promise<string | undefined> => readFile(lishFile, 'utf8').catch(() => undefined);
+		const original = await content();
+		// The first creation names a file that is there by its real path.
+		const paths = [await fsPromises.realpath(lishFile).catch(() => lishFile), lishFile];
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const prepare = SafeDataset.prototype.prepare;
+		let release!: () => void;
+		const held = new Promise<void>(resolve => (release = resolve));
+		const holding = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+			await prepare.apply(this, args);
+			await held;
+		});
+		try {
+			const clients = [{}, {}];
+			const outcomes: Promise<string>[] = [];
+			for (const client of clients) {
+				const source = await tempDir('lish-stopped-both-');
+				await writeFile(join(source, 'a.bin'), `data ${outcomes.length}`);
+				const before = await content();
+				outcomes.push(
+					handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: paths[outcomes.length]! }, client).then(
+						() => 'created',
+						error => error.code
+					)
+				);
+				// The second one has to wait here for the end of the first.
+				for (const deadline = Date.now() + 500; (await content()) === before && Date.now() < deadline;) await Bun.sleep(10);
+			}
+			expect(await content()).not.toBe(original);
+			for (const client of clients) await handler.stopCreate(undefined, client);
+			release();
+			expect(await Promise.all(outcomes)).toEqual([ErrorCodes.LISH_CREATE_CANCELLED, ErrorCodes.LISH_CREATE_CANCELLED]);
+		} finally {
+			release();
+			holding.mockRestore();
+		}
+		expect(await content()).toBe(original);
+	});
+}
+
+it.skipIf(process.platform === 'win32')('fails, and does not hang, when its file is a loop of links', async () => {
+	const source = await tempDir('lish-link-loop-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const out = await tempDir('lish-link-loop-out-');
+	await symlink('b.lish', join(out, 'a.lish'));
+	await symlink('a.lish', join(out, 'b.lish'));
 	const handler = initLISHsHandlers(
 		dataServer,
 		() => {},
@@ -318,38 +403,8 @@ it('gives a file back what it had when two creations that write over it are stop
 		settings
 	);
 	handlers.push(handler);
-	const prepare = SafeDataset.prototype.prepare;
-	let release!: () => void;
-	const held = new Promise<void>(resolve => (release = resolve));
-	const holding = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
-		await prepare.apply(this, args);
-		await held;
-	});
-	try {
-		const clients = [{}, {}];
-		const outcomes: Promise<string>[] = [];
-		for (const client of clients) {
-			const source = await tempDir('lish-stopped-both-');
-			await writeFile(join(source, 'a.bin'), `data ${outcomes.length}`);
-			const before = await readFile(lishFile, 'utf8');
-			outcomes.push(
-				handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
-					() => 'created',
-					error => error.code
-				)
-			);
-			// The second one has to wait here for the end of the first.
-			for (const deadline = Date.now() + 500; (await readFile(lishFile, 'utf8')) === before && Date.now() < deadline;) await Bun.sleep(10);
-		}
-		expect(await readFile(lishFile, 'utf8')).not.toBe('mine');
-		for (const client of clients) await handler.stopCreate(undefined, client);
-		release();
-		expect(await Promise.all(outcomes)).toEqual([ErrorCodes.LISH_CREATE_CANCELLED, ErrorCodes.LISH_CREATE_CANCELLED]);
-	} finally {
-		release();
-		holding.mockRestore();
-	}
-	expect(await readFile(lishFile, 'utf8')).toBe('mine');
+	await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: join(out, 'a.lish') }, {})).rejects.toMatchObject({ code: 'ELOOP' });
+	expect(dataServer.list()).toEqual([]);
 });
 
 for (const stopped of [true, false]) {

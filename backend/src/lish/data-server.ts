@@ -4,7 +4,7 @@ import { conservativeDatasetRoot, datasetRootPath } from './dataset-root.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { findDiskFault } from './disk-check.ts';
 import type { DiskFault } from '@shared';
-import { getLISHEntries, isSlotMissing as dbIsSlotMissing, resetChunksOfFiles as dbResetChunksOfFiles } from '../db/lishs.ts';
+import { getLISHEntries, isSlotMissing as dbIsSlotMissing, markSlotsDownloaded as dbMarkSlotsDownloaded, resetChunksOfFiles as dbResetChunksOfFiles } from '../db/lishs.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
@@ -192,6 +192,10 @@ export class DataServer {
 
 	markChunkDownloaded(lishID: LISHid, chunkID: ChunkID): void {
 		dbMarkChunkDownloaded(this.db, lishID, chunkID);
+	}
+
+	markSlotsDownloaded(rowIDs: readonly number[]): void {
+		dbMarkSlotsDownloaded(this.db, rowIDs);
 	}
 
 	incrementUploadedBytes(lishID: LISHid, bytes: number): void {

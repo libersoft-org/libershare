@@ -1,6 +1,6 @@
 import { afterAll, expect, it } from 'bun:test';
 import { join } from 'node:path';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { brotliDecompressSync } from 'node:zlib';
 
@@ -121,6 +121,29 @@ it('lets only one of two networks with the same file name write it when they run
 	}
 }, 60_000);
 
+it('lets every run for the same network write its file when they run at once', async () => {
+	for (let round = 0; round < 20; round++) {
+		const dir = mkdtempSync(join(fixture, 'same-'));
+		// The first four find no file, the next four the one of those.
+		for (const step of ['new', 'there']) {
+			const done = await Promise.all(
+				Array.from({ length: 4 }, async (_, run) => {
+					const proc = Bun.spawn([process.execPath, MAKENET, '--name', 'A:B', '--bootstrap', PEER, '--description', 'x'.repeat(run * 1500)], { cwd: dir, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+					const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+					return { code, output: out + err };
+				})
+			);
+			for (const { code, output } of done) {
+				expect(output, step).toContain(CREATED);
+				expect(code).toBe(0);
+			}
+			// Theirs differ in length, so what is mixed of two of them cannot be read.
+			expect(written(dir, 'A_B.lishnet')['name']).toBe('A:B');
+			expect(readdirSync(dir)).toEqual(['A_B.lishnet']);
+		}
+	}
+}, 120_000);
+
 it('leaves a path given in --output as it is', async () => {
 	const { code, dir, left } = await makenet('--name', 'Lab: one', '--bootstrap', PEER, '--output', 'nets/[NAME].lishnet');
 	expect(code).toBe(0);
@@ -178,6 +201,44 @@ it.skipIf(process.platform === 'win32')('leaves no file when it cannot be writte
 	expect(readdirSync(dir)).toEqual([]);
 	const again = Bun.spawnSync([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
 	expect(again.stdout.toString()).toContain(CREATED);
+});
+
+it.skipIf(process.platform === 'win32')('leaves no file that it made when the one given in --output cannot be written whole', async () => {
+	const dir = mkdtempSync(join(fixture, 'full-plain-'));
+	for (const [output, left] of [
+		['new.lishnet', []],
+		['there.lishnet', ['there.lishnet']],
+	] as const) {
+		if (left.length > 0) writeFileSync(join(dir, output), 'old');
+		// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
+		const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+		expect(run.exitCode).toBe(1);
+		expect(readdirSync(dir)).toEqual([...left]);
+	}
+});
+
+it('keeps the file of the network when it cannot be written over', async () => {
+	const dir = mkdtempSync(join(fixture, 'closed-'));
+	const before = JSON.stringify({ name: 'Lab', networkID: 'old' });
+	const write = async (...before: string[]): Promise<number> => await Bun.spawn([...before, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exited;
+	writeFileSync(join(dir, 'Lab.lishnet'), before, { mode: 0o444 });
+	// The administrator writes also over a file that is only for reading.
+	if (process.getuid?.() !== 0) expect(await write()).toBe(1);
+	// No file may grow past one block, which holds what was there but not the new network.
+	if (process.platform !== 'win32') expect(await write('bash', '-c', `chmod 644 Lab.lishnet; trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`)).toBe(1);
+	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
+});
+
+it.skipIf(process.platform === 'win32')('keeps the link and the permissions of the file of the network it writes over', async () => {
+	const dir = mkdtempSync(join(fixture, 'linked-'));
+	mkdirSync(join(dir, 'real'));
+	writeFileSync(join(dir, 'real', 'net'), JSON.stringify({ name: 'Lab' }), { mode: 0o600 });
+	symlinkSync('real/net', join(dir, 'Lab.lishnet'));
+	const { code } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'));
+	expect(code).toBe(0);
+	expect(lstatSync(join(dir, 'Lab.lishnet')).isSymbolicLink()).toBe(true);
+	expect(statSync(join(dir, 'real', 'net')).mode & 0o777).toBe(0o600);
+	expect(written(join(dir, 'real'), 'net')['bootstrapPeers']).toEqual([PEER]);
 });
 
 it('prints its help and writes nothing', async () => {

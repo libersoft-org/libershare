@@ -32,6 +32,14 @@ export function markChunkDownloaded(db: Database, lishID: LISHid, chunkID: Chunk
 	);
 }
 
+/** Take the chunk of just these slots for downloaded, not of every slot with the same content. */
+export function markSlotsDownloaded(db: Database, rowIDs: readonly number[]): void {
+	const mark = db.query<void, [number]>('UPDATE lishs_chunks SET have = TRUE WHERE id = ?');
+	db.transaction(() => {
+		for (const rowID of rowIDs) mark.run(rowID);
+	})();
+}
+
 export function isComplete(db: Database, lishID: LISHid): boolean {
 	const internalID = getInternalID(db, lishID);
 	if (internalID === null) return false;
@@ -101,9 +109,8 @@ export function getMissingChunks(db: Database, lishID: LISHid): MissingChunk[] {
 /**
  * Every chunk slot (fileIndex, chunkIndex, checksum) for a LISH, in manifest order.
  * Mirrors getMissingChunks ordering so the indexes line up with DataServer.writeChunk.
- * Used so a downloaded chunk can be written to EVERY missing offset that shares its checksum —
- * markChunkDownloaded flips `have` for all matching slots, so any slot not also written
- * would be left zero-filled from allocation (silent corruption).
+ * Used so a downloaded chunk can be written to EVERY missing offset that shares its checksum;
+ * only the slots written are then marked, see markSlotsDownloaded.
  */
 /** A single chunk slot: which file and chunk index it occupies, plus its checksum. */
 export interface ChunkSlot {

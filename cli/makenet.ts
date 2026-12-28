@@ -1,4 +1,4 @@
-import { mkdir, open, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
@@ -17,16 +17,33 @@ const DECOMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) =
 	zstd: data => Bun.zstdDecompressSync(data),
 };
 
+async function parseFile(path: string): Promise<any> {
+	const algorithm = detectCompression(path);
+	const bytes = await Bun.file(path).bytes();
+	return JSON.parse(new TextDecoder().decode(algorithm ? DECOMPRESS[algorithm](bytes) : bytes));
+}
+
 /** The name of the network a file already there holds, or nothing when there is no such file. */
 async function networkNameIn(path: string): Promise<string | undefined> {
-	const file = Bun.file(path);
-	if (!(await file.exists())) return undefined;
-	const algorithm = detectCompression(path);
+	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
+		if (!(await Bun.file(path).exists())) return undefined;
+		try {
+			return String((await parseFile(path))?.name ?? '');
+		} catch {
+			// Another run may be just writing it.
+			if (Date.now() >= deadline) return '';
+		}
+	}
+}
+
+/** Write the file the user named, whatever it holds. One that only this run made goes when it cannot be written whole. */
+async function writeOver(path: string, content: string | Uint8Array): Promise<void> {
+	const there = await lstat(path).catch(() => undefined);
 	try {
-		const bytes = await file.bytes();
-		return String(JSON.parse(new TextDecoder().decode(algorithm ? DECOMPRESS[algorithm](bytes) : bytes))?.name ?? '');
-	} catch {
-		return '';
+		await Bun.write(path, content);
+	} catch (error) {
+		if (!there) await rm(path, { force: true }).catch(() => {});
+		throw error;
 	}
 }
 
@@ -36,6 +53,33 @@ async function refuseOther(path: string, name: string): Promise<void> {
 	if (taken !== undefined && taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
 }
 
+/** Write over the file of the same network. Runs at once can mix their contents, so each reads it back; the last one to write is also the last to look. */
+async function writeAgain(path: string, content: string | Uint8Array): Promise<void> {
+	const isWhole = async (): Promise<boolean> => {
+		try {
+			return (await parseFile(path)) !== null;
+		} catch {
+			return false;
+		}
+	};
+	// A link can lead to a file that is not there yet.
+	const before = await readFile(path).catch(() => undefined);
+	for (let tries = 0; tries < 20; tries++) {
+		try {
+			await writeFile(path, content);
+		} catch (error) {
+			// A full disk has room for what was there.
+			if (before) await writeFile(path, before).catch(() => {});
+			throw error;
+		}
+		if (await isWhole()) return;
+		// Another run may be about to write a whole one.
+		await Bun.sleep(Math.random() * 50);
+		if (await isWhole()) return;
+	}
+	throw new Error(`${path} is being written by other programs`);
+}
+
 /** Write a file named after its network. It is created only when it is not there, so that of two runs at once the later one sees the file of the other. */
 async function writeNamed(path: string, name: string, content: string | Uint8Array): Promise<void> {
 	// The write says why when the directory cannot be made.
@@ -43,8 +87,8 @@ async function writeNamed(path: string, name: string, content: string | Uint8Arr
 	const file = await open(path, 'wx').catch(async (error: NodeJS.ErrnoException) => {
 		if (error.code !== 'EEXIST') throw error;
 		await refuseOther(path, name);
-		return open(path, 'w');
 	});
+	if (!file) return writeAgain(path, content);
 	try {
 		await file.writeFile(content);
 		await file.close();
@@ -208,7 +252,7 @@ export async function runMakenet(argv: string[], program = './makenet.sh'): Prom
 		console.log('');
 		const content = contentFor(outputFile, network);
 		if (named) await writeNamed(outputFile, name, content);
-		else await Bun.write(outputFile, content);
+		else await writeOver(outputFile, content);
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
 		const networkFile = Bun.file(outputFile);
