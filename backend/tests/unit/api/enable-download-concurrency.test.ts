@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { initTransferHandlers, initDownloadState } from '../../../src/api/transfer.ts';
+import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs } from '../../../src/api/transfer.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { type DataServer } from '../../../src/lish/data-server.ts';
 import { type Settings } from '../../../src/settings.ts';
@@ -67,5 +67,27 @@ describe('enableDownload — concurrent attempts', () => {
 		const again = await handlers.enableDownload({ lishID: LISH_ID });
 
 		expect(again).toEqual({ success: false });
+	});
+
+	it('waits for its network only until that is joined, whether or not the start then succeeds', async () => {
+		let joined = false;
+		let onJoined = (_networkID: string): void => {};
+		const networks = {
+			getRunningNetwork: (): any => ({}),
+			getEnabled: (): any[] => [{ networkID: 'net-a' }],
+			isJoined: (): boolean => joined,
+			set onNetworkLeft(_cb: unknown) {},
+			set onNetworkJoined(cb: typeof onJoined) {
+				onJoined = cb;
+			},
+		} as unknown as Networks;
+		const handlers = initTransferHandlers(networks, makeDataServer(), tmpdir(), () => {}, undefined, settings);
+		await handlers.enableDownload({ lishID: LISH_ID });
+		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
+		joined = true;
+		onJoined('net-a');
+		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
+		expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
+		expect(getNetworkSuspendedLishs()).toEqual([]);
 	});
 });

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import type { ILISH } from '@shared';
+import { unverifiedLISHFromError, type ILISH } from '@shared';
 
 /** LISH files with several manifests, and those the backend compresses itself. */
 describe('LISH files', () => {
@@ -90,13 +91,33 @@ describe('LISH files', () => {
 		});
 	}
 
+	it('makes no file for a compressed one asked for as a folder that is not there', async () => {
+		const data = join(dir, 'data.bin');
+		await writeFile(data, 'content');
+		await expect(handlers.create({ dataPath: data, lishFile: `${join(dir, 'missing')}/`, compress: true, compressionAlgorithm: 'gzip' }, null)).rejects.toThrow();
+		expect(existsSync(join(dir, 'missing', '.gz'))).toBe(false);
+	});
+
+	it('names a LISH added after the user confirmed it', async () => {
+		const refused = await handlers.importFromJSON({ json: JSON.stringify(manifest('asked')), downloadPath: join(dir, 'data'), enableSharing: false, enableDownloading: false }).catch(error => error);
+		const token = unverifiedLISHFromError(refused)!.token!;
+		expect(await handlers.answerUnverified({ token, accept: true })).toMatchObject({ lishID: 'asked', lishIDs: ['asked'] });
+	});
+
 	it('gives a compressed LISH file the ending an import knows it by', async () => {
 		const data = join(dir, 'film.bin');
 		await writeFile(data, 'film');
 		const { lishFile } = await handlers.create({ dataPath: data, lishFile: join(dir, 'packed.lish'), compress: true, compressionAlgorithm: 'gzip' }, null);
 		expect(lishFile).toBe(join(dir, 'packed.lish.gz'));
-		const named = await handlers.create({ dataPath: data, lishFile: join(dir, 'named.lish.GZ'), compress: true, compressionAlgorithm: 'gzip' }, null);
-		expect(named.lishFile).toBe(join(dir, 'named.lish.GZ'));
+		for (const [name, compressionAlgorithm] of [
+			['named.lish.GZ', 'gzip'],
+			['named.lish.gzip', 'gzip'],
+			['named.lish.zstd', 'zstd'],
+		] as const) {
+			const named = await handlers.create({ dataPath: data, lishFile: join(dir, name), compress: true, compressionAlgorithm }, null);
+			expect(named.lishFile).toBe(join(dir, name));
+			expect((await handlers.parseFromFile({ filePath: named.lishFile! })).map(({ id }) => id)).toEqual([named.lishID]);
+		}
 		const added = await handlers.importFromFile({ filePath: lishFile!, downloadPath: join(dir, 'data'), enableSharing: false, enableDownloading: false, acceptUnverified: true });
 		expect(added?.lishID).toBeString();
 	});

@@ -6,6 +6,7 @@
 	import { CONTENT_POSITIONS } from '../../scripts/navigationLayout.ts';
 	import { navigateBack, navigateToAbsolutePath } from '../../scripts/navigation.ts';
 	import { pushBackHandler } from '../../scripts/focus.ts';
+	import { existingLISHFile } from '../../scripts/lishFile.ts';
 	import { sanitizeFilename, compressionExtension, stripCompressionExtension, type CompressionAlgorithm } from '@shared';
 	import { SUPPORTED_ALGOS, DEFAULT_ALGO, type HashAlgorithm, parseBytes } from '@shared';
 	import { storageLISHPath, storagePath, autoStartSharing, autoStartDownloading, defaultMinifyJSON, defaultCompress, defaultCompressionAlgorithm, defaultSign } from '../../scripts/settings.ts';
@@ -114,6 +115,7 @@
 	onMount(() => (backPath ? pushBackHandler(goBack) : undefined));
 	// Browse state
 	let showOverwriteConfirm = $state(false);
+	let existingFile = $state<string | null>(null);
 	let pendingCreateParams = $state<Record<string, any>>({});
 	let createParams = $state<Record<string, any>>({});
 	let browseDirectory = $state('');
@@ -235,11 +237,11 @@
 			if (algorithm !== DEFAULT_ALGO) params['algorithm'] = algorithm;
 			const parsedThreads = parseInt(threads) || 0;
 			if (parsedThreads !== 0) params['threads'] = parsedThreads;
-			// Check if LISH file already exists (skip if it's a directory - backend will auto-name the file)
+			// Check if LISH file already exists
 			if (saveToFile && lishFile) {
 				try {
-					const result = await api.fs.exists(lishFile);
-					if (result.exists && result.type === 'file') {
+					existingFile = await existingLISHFile(lishFile, compress ? compressionAlgorithm : null, path => api.fs.exists(path));
+					if (existingFile) {
 						pendingCreateParams = params;
 						showOverwriteConfirm = true;
 						return;
@@ -426,5 +428,5 @@
 	</div>
 {/if}
 {#if showOverwriteConfirm}
-	<ConfirmDialog title={$t('common.overwriteFile')} message={$t('common.errorFileExistsOverwrite', { name: lishFile })} confirmLabel={$t('common.yes')} cancelLabel={$t('common.no')} confirmIcon="/img/check.svg" cancelIcon="/img/cross.svg" {position} onConfirm={confirmOverwrite} onBack={cancelOverwrite} />
+	<ConfirmDialog title={$t('common.overwriteFile')} message={$t('common.errorFileExistsOverwrite', { name: existingFile ?? '' })} confirmLabel={$t('common.yes')} cancelLabel={$t('common.no')} confirmIcon="/img/check.svg" cancelIcon="/img/cross.svg" {position} onConfirm={confirmOverwrite} onBack={cancelOverwrite} />
 {/if}

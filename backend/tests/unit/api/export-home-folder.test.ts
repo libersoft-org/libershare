@@ -2,12 +2,14 @@ import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { initFsHandlers } from '../../../src/api/fs.ts';
 import { initLISHnetsHandlers } from '../../../src/api/lishnets.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
 import { Settings } from '../../../src/settings.ts';
+import { Utils } from '../../../src/utils.ts';
 
 let root: string;
 let home: string;
@@ -48,6 +50,20 @@ it('exports LISHs into the home folder of a path with ~', async () => {
 	expect((await readdir(home)).sort()).toEqual(['all.lishs', 'one.lish']);
 	expect(await handlers.parseFromFile({ filePath: '~/one.lish' })).toHaveLength(1);
 	await handlers.stopVerifyAll();
+});
+
+it('takes a name that only begins with ~ for a name', () => {
+	expect(Utils.expandHome('~backup.lish')).toBe('~backup.lish');
+	expect(Utils.expandHome('~')).toBe(home);
+	expect(Utils.expandHome('~\\one.lish')).toBe(`${home}\\one.lish`);
+});
+
+it('finds a file in the home folder of a path with ~', async () => {
+	await writeFile(join(home, 'one.lish'), 'mine');
+	const { exists } = initFsHandlers();
+	expect(await exists({ path: '~/one.lish' })).toEqual({ exists: true, type: 'file' });
+	expect(await exists({ path: '~' })).toEqual({ exists: true, type: 'directory' });
+	expect(await exists({ path: '~/two.lish' })).toEqual({ exists: false });
 });
 
 it('exports networks into the home folder of a path with ~, and reads them from there', async () => {
