@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { link, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -977,6 +977,83 @@ describe('overwrite import of a download that is being moved to its place', () =
 				for (const path of paths) expect(await readFile(join(place, path), 'utf8')).toBe(PAYLOAD);
 			});
 
+			it(`has a ${kind} move ${how} wait for a deletion in its destination that has yet to ask who uses the files`, async () => {
+				const refusing = await store();
+				const place = join(target(), 'moving');
+				await mkdir(place, { recursive: true });
+				await writeFile(join(place, 'payload.bin'), PAYLOAD);
+				dataServer.add({ ...manifest, id: 'before', directory: place, chunks: manifest.files![0]!.checksums });
+				const gate = Promise.withResolvers<void>();
+				const written = Promise.withResolvers<void>();
+				const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+					written.resolve();
+					await gate.promise;
+				});
+				const creating = handlers.create({ dataPath: place, lishFile: join(base, 'new.lish') }, null);
+				await written.promise;
+				const claimed = Promise.withResolvers<void>();
+				const getDatasetRoot = dataServer.getDatasetRoot.bind(dataServer);
+				let asked = 0;
+				const looking = spyOn(dataServer, 'getDatasetRoot').mockImplementation((...args: Parameters<DataServer['getDatasetRoot']>) => {
+					// The first time to find the files, the second time once the place is claimed.
+					if (args[0] === 'before' && ++asked === 2) claimed.resolve();
+					return getDatasetRoot(...args);
+				});
+				const deleting = handlers.delete({ lishID: 'before', deleteLISH: true, deleteData: true });
+				let moving: Promise<unknown> | undefined;
+				try {
+					await claimed.promise;
+					moving = start().catch(error => error);
+					await Promise.race([moving, Bun.sleep(300)]);
+					gate.resolve();
+					expect(await moving).toEqual({ success: true });
+					expect(await deleting).toBe(true);
+				} finally {
+					gate.resolve();
+					await Promise.allSettled([creating, deleting, moving]);
+					for (const spy of [writing, looking]) spy.mockRestore();
+					refusing?.mockRestore();
+				}
+				expect((await readdir(place)).sort()).toEqual(paths);
+			});
+
+			it(`leaves no file in the destination of a ${kind} move ${how} that is refused while the item there is deleted`, async () => {
+				const refusing = await store();
+				const place = join(target(), 'moving');
+				await mkdir(place, { recursive: true });
+				await writeFile(join(place, 'a.bin'), PAYLOAD);
+				dataServer.add({ ...manifest, id: 'before', files: [several.files![0]!], directory: place, chunks: manifest.files![0]!.checksums });
+				const held = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				const close = SafeDataset.prototype.close;
+				const closing = spyOn(SafeDataset.prototype, 'close').mockImplementation(async function (this: SafeDataset) {
+					// The directory above is opened right before the destination is made.
+					if (placeOf(this) === target()) {
+						held.resolve();
+						await gate.promise;
+					}
+					return close.call(this);
+				});
+				const moving = start().catch(error => error);
+				let deleting: Promise<unknown> | undefined;
+				try {
+					await held.promise;
+					deleting = handlers.delete({ lishID: 'before', deleteLISH: true, deleteData: true });
+					await Promise.race([deleting, Bun.sleep(300)]);
+					gate.resolve();
+					if (kind === 'final') expect(await moving).toEqual({ success: false });
+					else expect(await moving).toMatchObject({ code: 'FS_ALREADY_EXISTS' });
+					expect(await deleting).toBe(true);
+				} finally {
+					gate.resolve();
+					await Promise.allSettled([moving, deleting]);
+					closing.mockRestore();
+					refusing?.mockRestore();
+				}
+				expect(existsSync(place)).toBe(false);
+				for (const path of paths) expect(await readFile(join(temp, 'moving', path), 'utf8')).toBe(PAYLOAD);
+			});
+
 			it(`can repeat a ${kind} move ${how} that had no space for the copy of a file another item has`, async () => {
 				const refusing = await store();
 				dataServer.add({ ...several, id: 'other', name: 'other', files: [several.files![1]!], directory: join(temp, 'moving') });
@@ -1086,6 +1163,19 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 		expect(dataServer.get('pointed' as never)?.directory).toBe(finalDir);
 		expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
+
+	it('ends two moves at once, each into the directory the user chose for the other', async () => {
+		const [one, two] = [join(base, 'one'), join(base, 'two')];
+		for (const [id, directory] of Object.entries({ one, two })) {
+			await mkdir(directory);
+			await writeFile(join(directory, 'payload.bin'), PAYLOAD);
+			dataServer.addDataset({ ...manifest, id, name: `from ${id}`, directory, chunks: manifest.files![0]!.checksums }, { kind: 'explicit', path: directory });
+		}
+		const move = (lishID: string, newDirectory: string): Promise<unknown> => handlers.move({ lishID, newDirectory, moveData: true });
+		expect(await Promise.all([move('one', two), move('two', one)])).toEqual([{ success: true }, { success: true }]);
+		expect(await readdir(one)).toEqual(['from two']);
+		expect(await readdir(two)).toEqual(['from one']);
 	});
 
 	// Windows opens and removes the files of one disk one after another, and lets others read what it removes.

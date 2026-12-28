@@ -249,10 +249,11 @@ export async function holdDatasetFiles(manifest: ILISH, root: DatasetRoot): Prom
  * about the directory whose files are to be removed: the source before the commit, or the copy when
  * there is none. What other items use there stays. Once `isWanted` says no, the move ends at the next
  * block it reads or before the commit, whichever comes first, with the copy taken back. `beforeWrite` runs
- * before anything is made in the destination, and `released` once a committed move holds nothing open there:
- * Windows removes no file or directory that is open.
+ * before anything is made in the destination, what it returns once the directory there belongs to the move,
+ * before the first file, and `released` once a committed move holds nothing open there: Windows removes no
+ * file or directory that is open.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetUse>, isWanted?: () => boolean, beforeWrite?: () => Promise<void>, released?: () => void): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetUse>, isWanted?: () => boolean, beforeWrite?: () => Promise<() => void>, released?: () => void): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const assertWanted = (): void => {
 		if (isWanted?.() === false) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
@@ -363,7 +364,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		}
 		const destination = targetRoot.kind === 'derived' ? targetRoot : conservativeDatasetRoot(datasetRootPath(targetRoot));
 		if (destination.kind !== 'derived') throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Copy destination needs a parent directory');
-		await beforeWrite?.();
+		const destinationTaken = await beforeWrite?.();
 		const base = await openDataset({ kind: 'explicit', path: destination.base }, true);
 		await base.close();
 		if (targetRoot.kind === 'explicit') {
@@ -384,6 +385,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		const rootInfo = await target.statDirectory();
 		if (rootInfo?.identity === sourceIdentities.get('')) throw Object.assign(new Error('Destination is the source directory'), { code: 'EEXIST' });
 		if (rootInfo) targetIdentities.set('', rootInfo.identity);
+		destinationTaken?.();
 		linkedMove = process.platform !== 'win32' && uniqueSources && rootInfo?.device !== undefined && sourceDevices.size === 1 && sourceDevices.has(rootInfo.device);
 		if (!linkedMove && process.platform !== 'win32') await checkCopySources(source, manifest, sourceIdentities);
 		// A move within one filesystem links the files instead of copying them, so it needs no space.

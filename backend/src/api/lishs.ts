@@ -188,7 +188,7 @@ interface DatasetMove extends Arrival {
 	readonly released: Promise<void>;
 	/** Items added or pointed anywhere since it began: those in its destination were verified before all files were there. */
 	readonly arrived: Set<string>;
-	/** The dataset whose files it puts in its destination, from the moment it begins to. They are stored nowhere before its commit. */
+	/** The dataset whose files it puts in its destination, from the moment that is its own. They are stored nowhere before its commit. */
 	writes?: ILISH;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
@@ -814,7 +814,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const storing = new Set<Arrival>();
 	/** Places files are being removed from, by a move or a deletion. */
 	const removals = new Set<{ readonly place: string; readonly over: Promise<void> }>();
-	/** Places a deletion or a move has for itself, from the moment it asks who else uses the files there until they are removed. */
+	/**
+	 * Places a deletion or a move has for itself: from the moment it asks who else uses the files there until they are
+	 * removed, or while a move makes its destination. Who has one waits for no other, only for imports, creations and
+	 * items being pointed, and none of those waits for a claim.
+	 */
 	const claims = new Set<{ readonly place: string; readonly over: Promise<void> }>();
 	/** Creations in progress, with the path they read. */
 	const creating = new Set<Arrival>();
@@ -839,12 +843,20 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Wait for everything that is removing files in a directory an item is about to be given. */
 	async function untilRemoved(directory: string): Promise<void> {
-		await untilFree(removals, await realPathOf(directory));
+		const place = await realPathOf(directory);
+		for (let other; (other = overlapping(removals, place));) await other.over;
 	}
 
-	/** Wait until none of `taken` overlaps `place`. */
-	async function untilFree(taken: ReadonlySet<{ readonly place: string; readonly over: Promise<void> }>, place: string): Promise<void> {
-		for (let other; (other = [...taken].find(one => mayOverlap(one.place, place)));) await other.over;
+	/** Claim `place` once nobody else has a claim that overlaps it, until the returned function is called. */
+	async function claim(place: string): Promise<() => void> {
+		for (let other; (other = overlapping(claims, place));) await other.over;
+		// In the same step as the last look, as several may have waited for one claim to end.
+		return take(claims, place);
+	}
+
+	/** One of `taken` that overlaps `place`. */
+	function overlapping(taken: ReadonlySet<{ readonly place: string; readonly over: Promise<void> }>, place: string): { readonly over: Promise<void> } | undefined {
+		return [...taken].find(one => mayOverlap(one.place, place));
 	}
 
 	/** Add `place` to `taken` until the returned function is called. */
@@ -888,8 +900,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 */
 	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<{ isUsed: DatasetUse; end: () => void }> {
 		const place = await realPathOf(directory);
-		await untilFree(claims, place);
-		const release = take(claims, place);
+		const release = await claim(place);
 		try {
 			// A directory the user chose is never removed itself.
 			const stored = dataServer.getDatasetRoot(lishID);
@@ -972,34 +983,37 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<void>; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, places: [destination], ended: promise, released, arrived: new Set() };
-		let endRemoval = (): void => {};
+		let endClaim = (): void => {};
 		movingLISHs.set(lishID, move);
 		return {
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
 			isWanted: () => !move.unwanted,
 			startWriting: async lish => {
-				// First, so that a removal that begins during the wait leaves the files.
-				move.writes = lish;
-				await untilRemoved(destination);
+				// Until the destination is made, a deletion there must neither begin nor spare files for a move that may be refused.
+				endClaim = await claim(await realPathOf(destination));
+				return () => {
+					move.writes = lish;
+					endClaim();
+				};
 			},
 			findUsed: async (lish, directory) => {
-				// A move that failed goes on to its copy; what waited for the source may be what it now waits for.
-				endRemoval();
+				// A move that failed goes on to its copy; what waited for its last claim may be what it now waits for.
+				endClaim();
 				const removal = await startRemoval(lishID, version, lish, directory);
-				endRemoval = removal.end;
+				endClaim = removal.end;
 				return removal.isUsed;
 			},
 			endUnwanted: report => void (move.reportEnd = report),
 			release,
 			end: () => {
 				movingLISHs.delete(lishID);
-				endRemoval();
+				endClaim();
 				release();
 				ended();
 				// The item that moved is verified by whoever moved it; another one with its ID came meanwhile.
