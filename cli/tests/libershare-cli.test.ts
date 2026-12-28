@@ -344,6 +344,9 @@ it('shows the version when --version follows a command or a group', async () => 
 	for (const line of [
 		['lish', 'list', '--version'],
 		['lish', '--version'],
+		['lish', 'create', '--version'],
+		['network', 'create', '--name', 'Lab', '--version'],
+		['console', '--version'],
 	]) {
 		const { code, out } = await server.run(...line);
 		expect(out.trim()).toBe(`libershare-cli ${productVersion}`);

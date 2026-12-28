@@ -78,7 +78,7 @@ libershare-cli download start /srv/film.lish --watch
 
 `libershare-cli <command> --help` says more about each of them. `<lish>` and `<network>` stand for an ID or the start of one, when no other ID begins the same way. An argument that starts with a dash goes after `--`.
 
-These options are taken before a command and after it:
+These options are taken before a command and after it. `network create` needs no backend and takes only the last two after its name:
 
 | Option              | Meaning                                                                                                             |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------- |

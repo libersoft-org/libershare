@@ -39,7 +39,9 @@ The exception is
 .Ic network create ,
 which needs no backend and writes its file here.
 .Pp
-These options are taken before a command and after it:
+These options are taken before a command and after it.
+.Ic network create
+needs no backend and takes only the last two after its name:
 .Bl -tag -width Ds
 .It Fl -url Ar url
 The address of the backend.
