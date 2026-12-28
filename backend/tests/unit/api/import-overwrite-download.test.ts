@@ -287,6 +287,22 @@ describe('overwrite import that downloads', () => {
 		expect(await readFile(join(base, 'edited', 'a.bin'), 'utf8')).toBe('edited by the user');
 	});
 
+	for (const waits of [false, true]) {
+		it(`does not go on in the ${waits ? 'temporary directory' : 'destination'} when a file listed as empty holds something there`, async () => {
+			const lish = manifest('filled');
+			lish.files!.push({ path: 'empty.txt', size: 0, checksums: [] });
+			const place = join(waits ? temp : base, 'filled');
+			await mkdir(place);
+			await writeFile(join(place, 'a.bin'), PAYLOAD);
+			await writeFile(join(place, 'empty.txt'), 'written by the user');
+			dataServer.add({ ...lish, directory: place, ...(waits ? { finalDirectory: join(base, 'filled') } : {}) });
+			const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(join(temp, waits ? 'filled (1)' : 'filled'));
+			await until(() => !isBusy('filled'));
+			expect(await readFile(join(place, 'empty.txt'), 'utf8')).toBe('written by the user');
+		});
+	}
+
 	for (const first of ['only added', 'downloaded, with the destination as the temporary directory,'] as const) {
 		it(`downloads right to its place a LISH first ${first} of which no file is there yet`, async () => {
 			joined = false;

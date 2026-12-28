@@ -740,9 +740,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				let present = false;
 				let missing = false;
 				for (const file of lish.files ?? []) {
-					if (file.size === 0) continue;
 					const size = (await dataset.statFile(file.path))?.size;
 					if (size !== undefined && size !== file.size) return undefined;
+					if (file.size === 0) continue;
 					if (size === undefined) missing = true;
 					else present = true;
 				}
