@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
+import { setPeerEmit, startPeerEmitter, stopPeerEmitter, subscribePeers, unsubscribeAllPeers } from '../../../src/protocol/peer-tracker.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings } from '../../../src/settings.ts';
 import type { ChunkID } from '@shared';
@@ -87,6 +88,38 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(peerManager(dl).has('peer-reconnecting')).toBe(true);
 		expect(peerManager(dl).has('peer-announced')).toBe(true);
 	});
+
+	for (const kept of [true, false]) {
+		it(`shows what a peer announced last when that came during its dial${kept ? ', not what it announced in the pause' : ''}`, async () => {
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			const have = (chunks: unknown): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-growing', multiaddrs: [RELAYED], chunks });
+			let open!: () => void;
+			s.net.gate = new Promise(resolve => (open = resolve));
+			(dl as any).transitionTo('downloading', 'test', true);
+			dl.disable();
+			if (kept) await have([]);
+			else (priv(dl)['pausedPeers'] as Set<string>).add('peer-growing');
+			await dl.enable();
+			await settle(20);
+			expect(s.net.dials).toHaveLength(1);
+			await have('all');
+			open();
+			await settle(20);
+			expect(peerManager(dl).has('peer-growing')).toBe(true);
+			const client = {};
+			const shown = new Promise<unknown>(resolve => setPeerEmit((_client, _event, data) => resolve(data.peers[0]?.havePercent)));
+			subscribePeers(client, priv(dl)['lishID'] as string);
+			startPeerEmitter();
+			try {
+				expect(await shown).toBe(100);
+			} finally {
+				stopPeerEmitter();
+				unsubscribeAllPeers(client);
+				setPeerEmit(() => {});
+			}
+		});
+	}
 
 	describe('with every place taken', () => {
 		const network = (maxDownloadPeersPerLISH: number): never => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as never;

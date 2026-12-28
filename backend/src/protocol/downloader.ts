@@ -1179,11 +1179,16 @@ export class Downloader {
 		this.reconnectAttempts.delete(peerID);
 	}
 
-	/** Give the peer a place in this download. One refused only because all are taken is remembered for {@link offerFreePlaces}. */
-	private addPeer(peerID: NodeID, client: LISHClient, connectionType: ConnectionType, havePercent?: number): boolean {
-		if (this.peerManager.tryAdd(peerID, client, connectionType, havePercent)) return true;
+	/** Give the peer a place in this download, with what it announced last, also during its dial. One refused only because all are taken is remembered for {@link offerFreePlaces}. */
+	private addPeer(peerID: NodeID, client: LISHClient, connectionType: ConnectionType): boolean {
+		const have = this.seederHave.get(peerID);
+		if (this.peerManager.tryAdd(peerID, client, connectionType, have && this.havePercentOf(have.chunks))) return true;
 		if (!this.peerManager.has(peerID)) this.turnedAway.add(peerID);
 		return false;
+	}
+
+	private havePercentOf(chunks: HaveChunks): number {
+		return chunks === 'all' ? 100 : Math.round((chunks.length / (this.dataServer.getAllChunkCount(this.lishID) || 1)) * 100);
 	}
 
 	/**
@@ -1221,7 +1226,7 @@ export class Downloader {
 		const have = this.seederHave.get(peerID);
 		const pauses = this.pauses;
 		try {
-			if (have) await this.connectToPeer(peerID, have.multiaddrs, have.chunks);
+			if (have) await this.connectToPeer(peerID, have.multiaddrs);
 			else {
 				// Found by probing a gossip neighbour, so no HAVE was kept: dial by identity.
 				const { stream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, this.abortController.signal);
@@ -1341,9 +1346,7 @@ export class Downloader {
 		console.debug(`[DL] HAVE from ${peerIDShort}: ${chunks} chunks [${addrTypes.join(',')}], active=${this.downloadActive}`);
 		if (this.peerManager.has(ann.peerID)) {
 			// Update availability for already-connected peer
-			const totalChunks = this.dataServer.getAllChunkCount(this.lishID) || 1;
-			const hp = ann.chunks === 'all' ? 100 : Math.round((((ann.chunks as any[])?.length ?? 0) / totalChunks) * 100);
-			this.peerManager.updateHavePercent(ann.peerID, hp);
+			this.peerManager.updateHavePercent(ann.peerID, this.havePercentOf(ann.chunks));
 			this.chunkDownloader?.notifyPeerHave(ann.peerID, ann.chunks);
 			return;
 		}
@@ -1355,7 +1358,7 @@ export class Downloader {
 		}
 		this.offered.add(ann.peerID);
 		try {
-			await this.connectToPeer(ann.peerID, ann.multiaddrs, ann.chunks);
+			await this.connectToPeer(ann.peerID, ann.multiaddrs);
 		} catch (err: any) {
 			console.debug(`[DL] connectToPeer failed: ${peerIDShort}: ${err.message?.slice(0, 80)}`);
 			return;
@@ -1371,7 +1374,7 @@ export class Downloader {
 			});
 	}
 
-	private async connectToPeer(peerID: NodeID, multiaddrStrings: string[], chunks: HaveChunks): Promise<void> {
+	private async connectToPeer(peerID: NodeID, multiaddrStrings: string[]): Promise<void> {
 		const multiaddrs: Multiaddr[] = multiaddrStrings.map(ma => multiaddr(ma));
 		trace(`[DL] dialing ${peerID.slice(0, 12)} via ${multiaddrs.length} addrs`);
 		const { stream, connectionType } = await this.network.dialProtocol(multiaddrs, LISH_PROTOCOL, this.abortController.signal);
@@ -1382,17 +1385,15 @@ export class Downloader {
 			void this.network.hangUpIfLeft(peerID);
 			return;
 		}
-		const totalChunks = this.dataServer.getAllChunkCount(this.lishID) || 1;
-		const havePercent = chunks === 'all' ? 100 : Math.round((chunks.length / totalChunks) * 100);
 		// Atomic add — if probeTopicPeers concurrently added the same peer during our dial,
 		// tryAdd returns false; close the duplicate stream to avoid a leak.
 		const client = new LISHClient(stream);
-		if (!this.addPeer(peerID, client, connectionType, havePercent)) {
+		if (!this.addPeer(peerID, client, connectionType)) {
 			client.abort(new Error('duplicate peer stream'));
 			trace(`[DL] connectToPeer ${peerID.slice(0, 12)}: already connected, closing duplicate`);
 			return;
 		}
-		console.debug(`[DL] peer ${peerID.slice(0, 12)} connected [${connectionType}] have=${havePercent}% (total: ${this.peerManager.size()})`);
+		console.debug(`[DL] peer ${peerID.slice(0, 12)} connected [${connectionType}] (total: ${this.peerManager.size()})`);
 	}
 
 	/**
