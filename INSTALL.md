@@ -34,7 +34,7 @@ git clone https://github.com/libersoft-org/libershare.git
 cd libershare
 ```
 
-CI, the Docker images and the release packages use the Bun release named in `.bun-version`. A native build and a run from source use the Bun on your `PATH`. To have the same release there, install it from the repository folder:
+CI and the Docker images use the Bun release named in `.bun-version`, and so do the Linux packages, which are always built in Docker. A native Windows or macOS build and a run from source use the Bun on your `PATH`. Install the same release there before you build a package for others, from the repository folder:
 
 ```sh
 curl -fsSL https://bun.sh/install | bash -s "bun-v$(cat .bun-version)"
