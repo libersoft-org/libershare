@@ -317,6 +317,26 @@ it('removes the file it made and no other when it is stopped and the path goes b
 	expect(await readFile(join(other, 'out.lish'), 'utf8')).toBe('mine');
 });
 
+for (const through of ['', 'link.lish']) {
+	it.skipIf(process.platform === 'win32')(`keeps the file that is there when the path of a LISH file ends with a slash${through && ', also behind a link'}`, async () => {
+		const source = await tempDir('lish-slash-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const out = await tempDir('lish-slash-out-');
+		await writeFile(join(out, 'out.lish'), 'mine');
+		if (through) await symlink('out.lish', join(out, through));
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: `${join(out, through || 'out.lish')}/` }, {})).rejects.toThrow();
+		expect(await readFile(join(out, 'out.lish'), 'utf8')).toBe('mine');
+		expect(dataServer.list()).toEqual([]);
+	});
+}
+
 it('writes over a file that cannot be read', async () => {
 	const source = await tempDir('lish-unreadable-');
 	await writeFile(join(source, 'a.bin'), 'data');
@@ -445,6 +465,7 @@ for (const back of [false, true]) {
 		);
 		handlers.push(handler);
 		await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: join(out, 'a.lish') }, {})).rejects.toMatchObject({ code: 'ELOOP' });
+		expect((await readdir(out)).sort()).toEqual(['a.lish', 'b.lish']);
 		expect(dataServer.list()).toEqual([]);
 	});
 }
