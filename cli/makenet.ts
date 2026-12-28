@@ -9,18 +9,17 @@ import { refuseUnknown, valueOf } from './arguments';
  */
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
-/** The name of the network a file already there holds, or nothing when there is no such file. */
-async function networkNameIn(path: string): Promise<string | undefined> {
+/** What a file already there holds and the name of its network, or nothing when there is no such file. */
+async function networkIn(path: string): Promise<{ name: string; content: Uint8Array } | undefined> {
 	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
-		const file = Bun.file(path);
-		if (!(await file.exists())) return undefined;
+		if (!(await Bun.file(path).exists())) return undefined;
 		// What keeps it from being read is for the user to know.
-		const content = await file.text();
+		const content = await readFile(path);
 		try {
-			return String(JSON.parse(content)?.name ?? '');
+			return { name: String(JSON.parse(new TextDecoder().decode(content))?.name ?? ''), content };
 		} catch {
 			// Another run may be just writing it.
-			if (Date.now() >= deadline) return '';
+			if (Date.now() >= deadline) return { name: '', content };
 		}
 	}
 }
@@ -40,15 +39,15 @@ async function writeOver(path: string, content: string): Promise<void> {
 	}
 }
 
-/** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". Tells whether there is a file at all. */
-async function refuseOther(path: string, name: string): Promise<boolean> {
-	const taken = await networkNameIn(path);
-	if (taken !== undefined && taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
-	return taken !== undefined;
+/** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". Returns what the file of the same network holds, or nothing when there is no file. */
+async function refuseOther(path: string, name: string): Promise<Uint8Array | undefined> {
+	const taken = await networkIn(path);
+	if (taken && taken.name !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
+	return taken?.content;
 }
 
-/** Write over the file of the same network. Runs at once can mix their contents, so each reads it back; the last one to write is also the last to look. */
-async function writeAgain(path: string, content: string): Promise<void> {
+/** Write over the file of the same network, which held `before`. Runs at once can mix their contents, so each reads it back; the last one to write is also the last to look. */
+async function writeAgain(path: string, before: Uint8Array, content: string): Promise<void> {
 	const isWhole = async (): Promise<boolean> => {
 		try {
 			return JSON.parse(await readFile(path, 'utf8')) !== null;
@@ -56,7 +55,6 @@ async function writeAgain(path: string, content: string): Promise<void> {
 			return false;
 		}
 	};
-	const before = await readFile(path);
 	for (let tries = 0; tries < 20; tries++) {
 		try {
 			await writeFile(path, content);
@@ -81,7 +79,8 @@ async function writeNamed(path: string, name: string, content: string, links = 4
 		if (error.code !== 'EEXIST') throw error;
 	});
 	if (!file) {
-		if (await refuseOther(path, name)) return writeAgain(path, content);
+		const before = await refuseOther(path, name);
+		if (before) return writeAgain(path, before, content);
 		// A link that leads to no file yet: the file is made there, by the same rules.
 		const target = links > 0 ? await readlink(path).catch(() => undefined) : undefined;
 		if (target !== undefined) return writeNamed(isAbsolute(target) ? target : `${dirname(path)}/${target}`, name, content, links - 1);
