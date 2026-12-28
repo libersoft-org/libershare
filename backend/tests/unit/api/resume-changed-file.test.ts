@@ -612,6 +612,23 @@ describe('a verification that cannot read a file', () => {
 		});
 	}
 
+	it('says that a download waits each time its network is left during its verification', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		const release = holdReads();
+		await verify(ID);
+		waiting = [];
+		leaveNetwork();
+		joinNetwork();
+		leaveNetwork();
+		expect(waiting).toEqual([true, true]);
+		release();
+		await until(() => !isBusy(ID));
+		transfer.disableDownload({ lishID: ID });
+		joinNetwork();
+		await Bun.sleep(50);
+		expect(transfer.getActiveTransfers()).toEqual([]);
+	});
+
 	it('does not start a download paused during a verification in which its network was left and joined', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		const release = holdReads();
@@ -626,12 +643,13 @@ describe('a verification that cannot read a file', () => {
 		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 	});
 
-	for (const removed of [true, false]) {
-		it(`leaves no error when a LISH only shared now, whose download was ${removed ? 'removed' : 'replaced'} before its verification began, is not verified either`, async () => {
+	for (const { removed, stopped } of [{ removed: true }, { removed: false }, { removed: false, stopped: true }]) {
+		it(`leaves no error when a LISH only shared now, whose download was ${removed ? 'removed' : 'replaced'} before its verification began${stopped ? ' and after that was stopped' : ''}, is not verified either`, async () => {
 			const release = holdReads();
 			await verify(ID);
 			const { directory: _directory, ...manifest } = { ...data.get(pair as never)!, id: 'added' };
 			await handlers.importManifest(manifest as never, dir, { enableDownloading: true, acceptUnverified: true });
+			if (stopped) await handlers.stopVerify({ lishID: 'added' });
 			if (removed) await handlers.delete({ lishID: 'added', deleteLISH: true, deleteData: false });
 			await handlers.importManifest(manifest as never, dir, { enableSharing: true, overwrite: !removed, acceptUnverified: true });
 			await handlers.stopVerify({ lishID: 'added' });

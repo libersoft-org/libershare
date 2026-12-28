@@ -322,7 +322,8 @@ export function handleLeftDownloader(deps: LeftDownloaderDeps, networkID: string
 	// download as stopped and restartDownloadIfEnabled cannot silently revive it
 	// while no usable lishnet is joined. The DB flag stays untouched, so an app
 	// restart with the lishnet re-joined resumes the download.
-	const wasEnabled = deps.downloadEnabledLishs.has(lishID);
+	// One that already waits for a lishnet is not on: its data were verified when one was joined, so it did not start.
+	const wasEnabled = deps.downloadEnabledLishs.has(lishID) || deps.networkSuspended.has(lishID);
 	deps.downloadEnabledLishs.delete(lishID);
 	// Cancel any pending error-recovery timer for this LISH — otherwise
 	// ErrorRecovery, holding the captured downloadWasEnabled=true, could
