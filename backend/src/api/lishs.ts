@@ -1243,7 +1243,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: true });
 			const commit = (): void => {
 				assertOwner();
-				dataServer.relocateDataset(p.lishID, root);
+				// The user's directory is the last one: a final move of a download would take the data out of it again.
+				dataServer.relocateDataset(p.lishID, root, true);
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {

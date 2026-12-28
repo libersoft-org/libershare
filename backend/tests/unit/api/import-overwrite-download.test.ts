@@ -897,6 +897,65 @@ describe('overwrite import that downloads', () => {
 		expect(dataServer.listSummaries().find(({ id }) => id === item.id)?.errorCode).toBeUndefined();
 	});
 
+	for (const [what, isFree, toDestination] of [
+		['another place while the destination is free', true, false],
+		['another place while the destination is occupied', false, false],
+		['the destination itself', true, true],
+	] as [string, boolean, boolean][]) {
+		it(`leaves data whose final move failed where the user moved them: ${what}`, async () => {
+			const item = manifest(`own-move-${isFree}-${toDestination}`);
+			await mkdir(join(temp, item.id));
+			await writeFile(join(temp, item.id, 'a.bin'), PAYLOAD);
+			await mkdir(join(base, item.id));
+			dataServer.add({ ...item, directory: join(temp, item.id), finalDirectory: join(base, item.id), chunks: item.files![0]!.checksums });
+			events.length = 0;
+			await transfer.enableDownload({ lishID: item.id });
+			await until(() => events.includes('lishs:finalize:error') && !isBusy(item.id));
+			if (isFree) await rm(join(base, item.id), { recursive: true });
+			const target = toDestination ? base : join(base, 'chosen');
+			await mkdir(target, { recursive: true });
+			events.length = 0;
+			expect(await handlers.move({ lishID: item.id, newDirectory: target, moveData: true })).toEqual({ success: true });
+			await until(() => events.includes('transfer.download:enabled') && !isBusy(item.id));
+			expect(events.filter(event => event.startsWith('lishs:finalize'))).toEqual([]);
+			expect(dataServer.get(item.id as never)?.directory).toBe(join(target, item.id));
+			expect(await readFile(join(target, item.id, 'a.bin'))).toEqual(PAYLOAD);
+			expect(dataServer.listSummaries().find(({ id }) => id === item.id)?.errorCode).toBeUndefined();
+		});
+	}
+
+	for (const moveData of [true, false]) {
+		it(`ends an unfinished download where the user ${moveData ? 'moved it' : 'pointed it to'}`, async () => {
+			const item = manifest(`own-unfinished-${moveData}`);
+			item.files = ['a.bin', 'b.bin'].map(path => ({ ...item.files![0]!, path }));
+			await mkdir(join(temp, item.id));
+			await writeFile(join(temp, item.id, 'a.bin'), PAYLOAD);
+			// Allocated in full, not downloaded yet.
+			await writeFile(join(temp, item.id, 'b.bin'), Buffer.alloc(PAYLOAD.length));
+			waiting(item);
+			const chosen = join(base, 'chosen');
+			await mkdir(chosen);
+			joined = false;
+			try {
+				expect(await handlers.move({ lishID: item.id, newDirectory: chosen, moveData })).toEqual({ success: true });
+				await until(() => !isBusy(item.id));
+				for (const { path } of item.files) await writeFile(join(chosen, item.id, path), PAYLOAD);
+				await handlers.verify({ lishID: item.id });
+				await until(() => !isBusy(item.id));
+				expect(dataServer.getMissingChunks(item.id as never)).toEqual([]);
+				events.length = 0;
+				expect(await transfer.enableDownload({ lishID: item.id })).toEqual({ success: true });
+				await until(() => !isBusy(item.id));
+			} finally {
+				joined = true;
+			}
+			expect(events.filter(event => event.startsWith('lishs:finalize'))).toEqual([]);
+			expect(dataServer.get(item.id as never)?.directory).toBe(join(chosen, item.id));
+			for (const { path } of item.files) expect(await readFile(join(chosen, item.id, path))).toEqual(PAYLOAD);
+			expect(existsSync(join(base, item.id))).toBe(false);
+		});
+	}
+
 	it('moves the first item of a batch to its place when its data are whole before the next one is stored', async () => {
 		const [first, second] = [manifest('whole-first'), manifest('whole-second')];
 		await mkdir(join(temp, first.id));
