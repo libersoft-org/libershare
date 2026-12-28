@@ -877,11 +877,11 @@ export class Downloader {
 						return;
 					}
 				}
-				while (this.peerManager.size() !== 0) {
+				for (let first = true; this.peerManager.size() !== 0; first = false) {
 					this.resetRetryBackoff();
 					this.downloadActive = true;
 					try {
-						await this.chunkDownloader!.run();
+						await this.chunkDownloader!.run(first);
 					} finally {
 						this.downloadActive = false;
 						// Reset for next doWork iteration. Dead-code `lastServingPeerCount` never goes non-zero
@@ -894,6 +894,8 @@ export class Downloader {
 						const missingFiles = await this.fileAllocator.findMissingFiles(this.lish);
 						if (this.destroyed) return;
 						if (missingFiles.length === 0) {
+							await this.peerManager.closeAllAwait('doWork complete');
+							if (this.destroyed) return;
 							console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
 							this.transitionTo('downloaded', 'doWork() complete after downloadChunks');
 							this.downloadResolve?.();
@@ -904,11 +906,11 @@ export class Downloader {
 							await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal, this.forgetChunks);
 							if (this.destroyed) return;
 						}
-						// The peers that gave the rest are asked at once: one that is let go of announces itself again only after a while.
+						// The peers that gave the rest are asked at once, but only once: a file that keeps vanishing waits for the retry.
 						this.missingChunks = remaining = this.dataServer.getMissingChunks(this.lishID);
 						const total = this.dataServer.getAllChunkCount(this.lishID);
 						this.progressReporter.emit({ downloadedChunks: total - remaining.length, totalChunks: total, peers: this.peerManager.size(), bytesPerSecond: 0 });
-						if (remaining.length > 0 && this.peerManager.size() !== 0) continue;
+						if (first && remaining.length > 0 && this.peerManager.size() !== 0) continue;
 					}
 					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
 					this.peerManager.closeAll('doWork retry');

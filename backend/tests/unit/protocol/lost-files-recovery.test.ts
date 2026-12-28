@@ -108,6 +108,7 @@ it('downloads a file again that is lost before a download goes on', async () => 
 }, 10000);
 
 it('asks the peers it has for a file that turns out lost once all chunks are here', async () => {
+	await writeFile(join(dir, '2.bin'), Buffer.alloc(CHUNK));
 	const dl = await downloaderIn('downloading');
 	const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => new Uint8Array(parts[checksums.indexOf(chunk)]!);
 	dl.peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort: () => {} }, 'DIRECT');

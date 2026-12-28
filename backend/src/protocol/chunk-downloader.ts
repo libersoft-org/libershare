@@ -155,17 +155,18 @@ export class ChunkDownloader {
 	 * when either all chunks are downloaded, all peers are exhausted/removed,
 	 * or Downloader is disabled/destroyed. Does NOT schedule retry \u2014 the
 	 * orchestrator (doWork) decides what to do on partial completion.
+	 * The peers are let go of at the end; with `keepPeers`, those left stay when no chunk is missing.
 	 */
-	async run(): Promise<void> {
+	async run(keepPeers = false): Promise<void> {
 		const writes = new DatasetWriteScope();
 		try {
-			await this.runWithWrites(writes);
+			await this.runWithWrites(writes, keepPeers);
 		} finally {
 			await writes.close();
 		}
 	}
 
-	private async runWithWrites(writes: DatasetWriteScope): Promise<void> {
+	private async runWithWrites(writes: DatasetWriteScope, keepPeers: boolean): Promise<void> {
 		const { lishID, downloadDir, dataServer, peerManager, pauseController, progressReporter, fileAllocator } = this.deps;
 		// Snapshot lish once per run — manifest is only mutated by the orchestrator in doWork Phase 1 BEFORE run() is called.
 		const lish = this.deps.getLish();
@@ -975,7 +976,7 @@ export class ChunkDownloader {
 			progressReporter.stopTicker();
 			// Unwire spawn BEFORE closing \u2014 avoids spawning a loop for a peer we're about to tear down.
 			peerManager.clearCallbacks();
-			await peerManager.closeAllAwait('downloadChunks finally');
+			if (!keepPeers || this.deps.isDestroyed() || this.deps.isDisabled() || dataServer.getMissingChunks(lishID).length > 0) await peerManager.closeAllAwait('downloadChunks finally');
 			// Reset frontend peers/speed immediately when all peer loops finish
 			progressReporter.emit({ downloadedChunks: downloadedCount, totalChunks, peers: 0, bytesPerSecond: 0 });
 		}
