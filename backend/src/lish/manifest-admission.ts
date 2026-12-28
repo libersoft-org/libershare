@@ -53,8 +53,6 @@ interface Inspection {
 interface Pending<T> {
 	readonly token: string;
 	readonly weight: number;
-	/** The manifest that waits, or all of one request. */
-	readonly held: unknown;
 	readonly resume: () => Promise<T>;
 	readonly timer: ReturnType<typeof setTimeout>;
 }
@@ -178,14 +176,13 @@ export class ManifestAdmission<T> {
 
 	/**
 	 * The user's answer for a waiting manifest: add it, or let it go. `run` wraps the adding in
-	 * whatever the caller's own entry points run under, given what was held: one manifest, or all
-	 * of one request. Returns `null` for a refusal.
+	 * whatever the caller's own entry points run under. Returns `null` for a refusal.
 	 */
-	async answer(token: string, accept: boolean, run: (resume: () => Promise<T>, held: unknown) => Promise<T>): Promise<T | null> {
+	async answer(token: string, accept: boolean, run: (resume: () => Promise<T>) => Promise<T>): Promise<T | null> {
 		const entry = [...this.pending].find(([, pending]) => pending.token === token);
 		if (!entry) throw new CodedError(ErrorCodes.LISH_CONFIRMATION_EXPIRED, token);
 		this.drop(entry[0]);
-		return accept ? run(entry[1].resume, entry[1].held) : null;
+		return accept ? run(entry[1].resume) : null;
 	}
 
 	/** Let every waiting manifest go. */
@@ -208,7 +205,7 @@ export class ManifestAdmission<T> {
 		const token = randomUUID();
 		const timer = setTimeout(() => this.drop(lishID), this.limits.ttlMs);
 		timer.unref();
-		this.pending.set(lishID, { token, weight, held, resume, timer });
+		this.pending.set(lishID, { token, weight, resume, timer });
 		this.pendingBytes += weight;
 		return token;
 	}
