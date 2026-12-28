@@ -107,6 +107,20 @@ it('downloads a file again that is lost before a download goes on', async () => 
 	}
 }, 10000);
 
+it('asks the peers it has for a file that turns out lost once all chunks are here', async () => {
+	const dl = await downloaderIn('downloading');
+	const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => new Uint8Array(parts[checksums.indexOf(chunk)]!);
+	dl.peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort: () => {} }, 'DIRECT');
+	try {
+		await dl.doWork();
+		expect(dl.state).toBe('downloaded');
+	} finally {
+		await dl.destroy();
+	}
+	expect(missingFiles()).toEqual([]);
+	for (const [index, part] of parts.entries()) expect(await readFile(join(dir, `${index}.bin`))).toEqual(part);
+});
+
 it('makes the folder of a running download again when it has no data yet', async () => {
 	data.resetVerification(ID);
 	const dl = await downloaderIn('initialized');
