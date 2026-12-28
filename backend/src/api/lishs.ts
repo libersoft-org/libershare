@@ -545,12 +545,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			markDownloadEnabled(lish.id);
 			broadcast('transfer.download:enabled', { lishID: lish.id });
 			// The download waits for the verification, so one stopped before it began has to leave the reason why nothing goes on.
-			unsettled.add(lish.id);
+			dataServer.setVerifyUnsettled(lish.id);
 		} else {
 			// What an item of this ID that is gone or replaced now left behind says nothing of this one.
-			unsettled.delete(lish.id);
 			dataServer.clearError(lish.id);
-			if (dataServer.isVerifyStopped(lish.id)) dataServer.setVerifyPending(lish.id, false);
+			dataServer.setVerifyPending(lish.id, false);
 		}
 		enqueueVerification(lish.id);
 	}
@@ -818,8 +817,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	let currentVerification: VerificationRun | null = null;
 	const activeVerificationRuns = new Set<VerificationRun>();
 	const verificationQueue: string[] = [];
-	/** LISHs with a verification that began and has not come to its end since: what is stored about their data may be wrong. */
-	const unsettled = new Set<string>();
 	let stoppingAllVerifications = false;
 
 	// Track LISHs currently being moved
@@ -830,9 +827,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (currentVerification?.lishID === lishID) return;
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
-		const wasStopped = dataServer.isVerifyStopped(lishID);
 		dataServer.setVerifyPending(lishID, true);
-		if (dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED) || wasStopped) unsettled.add(lishID);
+		dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED);
 		verificationQueue.push(lishID);
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, queued: true });
 		processVerificationQueue();
@@ -844,7 +840,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const ac = new AbortController();
 		const run: VerificationRun = { lishID, ac, promise: Promise.resolve() };
 		currentVerification = run;
-		unsettled.add(lishID);
+		dataServer.setVerifyUnsettled(lishID);
 		setBusy(lishID, 'verifying');
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, started: true });
 		let unsafe = false;
@@ -880,10 +876,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (isOwner) {
 					// Only a run that reached its end settles the LISH; an aborted or failed one is
 					// finished by the next start.
-					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) {
-						unsettled.delete(lishID);
-						dataServer.setVerifyPending(lishID, false);
-					}
+					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
 					if (!verificationQueue.includes(lishID)) {
 						clearBusy(lishID);
 						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
@@ -913,7 +906,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const leave = mutationAdmission.tryEnter();
 		if (!leave) return;
 		try {
-			unsettled.add(lishID);
+			dataServer.setVerifyUnsettled(lishID);
 			restartVerification(lishID);
 		} finally {
 			leave();
@@ -923,7 +916,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function resumePendingVerifications(): void {
 		for (const lishID of dataServer.getVerifyPendingLishs()) {
 			console.log(`[Verify] ${lishID.slice(0, 8)}: resuming verification interrupted before restart`);
-			startVerification(lishID);
+			enqueueVerification(lishID);
 		}
 	}
 
@@ -962,9 +955,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function forgetVerification(lishID: string): void {
 		// One that failed or was stopped before is over, and stays owed.
 		if (!getBusyReason(lishID) || !dataServer.isVerifyPending(lishID) || dataServer.isVerifyStopped(lishID)) return;
-		dataServer.setVerifyPending(lishID, false);
-		if (isDownloadRunning(lishID)) unsettled.delete(lishID);
-		if (!unsettled.has(lishID)) return;
+		if (isDownloadRunning(lishID) || !dataServer.isVerifyUnsettled(lishID)) return dataServer.setVerifyPending(lishID, false);
 		dataServer.setVerifyStopped(lishID);
 		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
 	}
