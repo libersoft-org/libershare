@@ -269,19 +269,36 @@ impl Verified {
 	}
 
 	/// On success, Windows ends the app in here and the installer starts the new version if `restart` is set.
-	/// The cache folder takes a Linux package when the temporary one cannot.
-	pub fn install(
-		self,
-		restart: bool,
-		#[cfg_attr(not(target_os = "linux"), allow(unused))] cache: Option<&Path>,
-	) -> Result<(), String> {
-		#[cfg(target_os = "linux")]
-		if let Some(manager) = PackageManager::of(&self.filename) {
-			let temp = std::env::temp_dir();
-			return manager.install(&self.bytes, Path::new("pkexec"), [Some(temp.as_path()), cache].into_iter().flatten());
-		}
+	#[cfg(not(target_os = "linux"))]
+	pub fn install(self, restart: bool, _app: &AppHandle) -> Result<(), String> {
 		self.update.restart_after_install(restart).install(self.bytes).map_err(|error| error.to_string())
 	}
+
+	/// The cache folder takes a DEB or RPM package when the temporary one cannot.
+	#[cfg(target_os = "linux")]
+	pub fn install(self, _restart: bool, app: &AppHandle) -> Result<(), String> {
+		if let Some(manager) = PackageManager::of(&self.filename) {
+			let (temp, cache) = (std::env::temp_dir(), app.path().cache_dir().ok());
+			return manager.install(&self.bytes, Path::new("pkexec"), [Some(temp.as_path()), cache.as_deref()].into_iter().flatten());
+		}
+		let current = tauri::process::current_binary(&app.env()).map_err(|error| error.to_string())?;
+		replace_file(&current, &self.bytes).map_err(|error| error.to_string())
+	}
+}
+
+/// Replaces an AppImage in place of the updater plugin, which moves the old file away and writes the new one
+/// over its path. An app that ends in the middle would leave nothing to start there.
+#[cfg(target_os = "linux")]
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+	use std::io::Write;
+	let path = path.canonicalize()?;
+	let dir = path.parent().ok_or(std::io::ErrorKind::NotFound)?;
+	let mut file = tempfile::Builder::new().prefix(".update-").tempfile_in(dir)?;
+	file.write_all(bytes)?;
+	file.as_file().set_permissions(path.metadata()?.permissions())?;
+	file.as_file().sync_all()?;
+	file.persist(&path)?;
+	Ok(())
 }
 
 /// Any program of the user can replace the package while it waits for the password. The administrator
@@ -755,6 +772,37 @@ mod tests {
 			assert!(manager.install(b"bytes", &pkexec, [tmp.path().join("missing").as_path()].into_iter()).is_err());
 		}
 		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1, "no package stays behind");
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn an_appimage_is_swapped_whole_or_not_at_all() {
+		use std::os::unix::fs::PermissionsExt;
+
+		let tmp = tempfile::tempdir().unwrap();
+		let app = tmp.path().join("app.AppImage");
+		std::fs::write(&app, "old").unwrap();
+		std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o750)).unwrap();
+		// Still the file that the running app was started from, so a write into it would show here.
+		let running = tmp.path().join("running");
+		std::fs::hard_link(&app, &running).unwrap();
+		let link = tmp.path().join("link");
+		std::os::unix::fs::symlink(&app, &link).unwrap();
+
+		replace_file(&link, b"new").unwrap();
+		assert_eq!(std::fs::read(&app).unwrap(), b"new");
+		assert_eq!(app.metadata().unwrap().permissions().mode() & 0o777, 0o750);
+		assert_eq!(std::fs::read(&running).unwrap(), b"old");
+		assert!(link.is_symlink());
+
+		// The new file is complete, but it cannot take the place of the old one.
+		let folder = tmp.path().join("folder");
+		std::fs::create_dir(&folder).unwrap();
+		std::fs::write(folder.join("kept"), "").unwrap();
+		assert!(replace_file(&folder, b"new").is_err());
+		assert!(folder.join("kept").exists());
+		assert!(replace_file(&tmp.path().join("missing"), b"new").is_err());
+		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 4, "no partial file stays behind");
 	}
 
 	#[cfg(target_os = "linux")]

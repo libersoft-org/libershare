@@ -552,7 +552,7 @@ fn install(app: &AppHandle, bridge: BackendBridge, verified: manifest::Verified)
 		},
 		|package| {
 			let version = package.version().to_owned();
-			if let Err(reason) = package.install(!lifecycle.quits_after_update(), app.path().cache_dir().ok().as_deref()) {
+			if let Err(reason) = package.install(!lifecycle.quits_after_update(), app) {
 				// The next start tells the user. Without the reason it still knows that the update failed.
 				let _ = recovery::explain(&updates.dir, &version, &reason);
 			}
