@@ -1,5 +1,5 @@
 import { type DataServer } from '../lish/data-server.ts';
-import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, detectCompression, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
+import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressedFilePath, compressionExtension, detectCompression, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
@@ -428,9 +428,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} catch {
 				// Path doesn't exist yet — treat as a file path
 			}
-			// An import tells a compressed file by its ending only.
-			const ending = compress ? compressionExtension(compressionAlgorithm) : '';
-			if (!lishFilePath.toLowerCase().endsWith(ending)) lishFilePath += ending;
+			if (compress) lishFilePath = compressedFilePath(lishFilePath, compressionAlgorithm);
 			// Held until the LISH is stored or given up: a second creation of the same file would take this one's for what was there before.
 			const write = async (): Promise<void> => {
 				// Everything but the write itself goes by this place: the typed path may lead elsewhere once its folders are made.
@@ -452,7 +450,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				} catch (error) {
 					// Without its LISH the creation leaves no file, also when another client has added the LISH from it meanwhile. One written over gets back what it had; a device has nothing to take back.
 					const now = await fileVersion(place);
-					const ours = began && (!info || before) && !kept && now !== old && (written === undefined || now === written);
+					const ours = began && (!info || before) && !kept && (written === undefined ? now !== old : now === written);
 					const takeBack = (): Promise<void> => (before ? writeFile(place, before) : rm(place, { force: true }));
 					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
 					throw error;

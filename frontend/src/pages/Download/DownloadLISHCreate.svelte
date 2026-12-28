@@ -6,6 +6,7 @@
 	import { CONTENT_POSITIONS } from '../../scripts/navigationLayout.ts';
 	import { navigateBack, navigateToAbsolutePath } from '../../scripts/navigation.ts';
 	import { pushBackHandler } from '../../scripts/focus.ts';
+	import { isLISHFileTaken } from '../../scripts/lishFile.ts';
 	import { sanitizeFilename, compressionExtension, stripCompressionExtension, type CompressionAlgorithm } from '@shared';
 	import { SUPPORTED_ALGOS, DEFAULT_ALGO, type HashAlgorithm, parseBytes } from '@shared';
 	import { storageLISHPath, storagePath, autoStartSharing, autoStartDownloading, defaultMinifyJSON, defaultCompress, defaultCompressionAlgorithm, defaultSign } from '../../scripts/settings.ts';
@@ -235,11 +236,10 @@
 			if (algorithm !== DEFAULT_ALGO) params['algorithm'] = algorithm;
 			const parsedThreads = parseInt(threads) || 0;
 			if (parsedThreads !== 0) params['threads'] = parsedThreads;
-			// Check if LISH file already exists (skip if it's a directory - backend will auto-name the file)
+			// Check if LISH file already exists
 			if (saveToFile && lishFile) {
 				try {
-					const result = await api.fs.exists(lishFile);
-					if (result.exists && result.type === 'file') {
+					if (await isLISHFileTaken(lishFile, compress ? compressionAlgorithm : null, path => api.fs.exists(path))) {
 						pendingCreateParams = params;
 						showOverwriteConfirm = true;
 						return;

@@ -8,6 +8,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
 import { Settings } from '../../../src/settings.ts';
+import { Utils } from '../../../src/utils.ts';
 
 let root: string;
 let home: string;
@@ -48,6 +49,12 @@ it('exports LISHs into the home folder of a path with ~', async () => {
 	expect((await readdir(home)).sort()).toEqual(['all.lishs', 'one.lish']);
 	expect(await handlers.parseFromFile({ filePath: '~/one.lish' })).toHaveLength(1);
 	await handlers.stopVerifyAll();
+});
+
+it('takes a name that only begins with ~ for a name', () => {
+	expect(Utils.expandHome('~backup.lish')).toBe('~backup.lish');
+	expect(Utils.expandHome('~')).toBe(home);
+	expect(Utils.expandHome('~\\one.lish')).toBe(`${home}\\one.lish`);
 });
 
 it('exports networks into the home folder of a path with ~, and reads them from there', async () => {
