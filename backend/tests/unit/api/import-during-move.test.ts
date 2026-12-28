@@ -449,6 +449,69 @@ describe('overwrite import of a download that is being moved to its place', () =
 			});
 		}
 
+		it(`deletes an item with its data while another one with the same file under a second name goes through a ${kind} move`, async () => {
+			await store();
+			await mkdir(join(temp, 'other'));
+			await link(join(temp, 'moving', 'payload.bin'), join(temp, 'other', 'linked.bin'));
+			dataServer.add({ ...manifest, id: 'other', name: 'other', files: [{ ...manifest.files![0]!, path: 'linked.bin' }], directory: join(temp, 'other'), chunks: manifest.files![0]!.checksums });
+			const originalStat = SafeDataset.prototype.statFile;
+			const slow = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+				const info = await originalStat.call(this, path);
+				await Bun.sleep(5);
+				return info;
+			});
+			try {
+				const moving = start();
+				await Bun.sleep(15);
+				expect(await Promise.all([moving, handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: true })])).toEqual([{ success: true }, true]);
+			} finally {
+				slow.mockRestore();
+			}
+			expect(await readFile(join(kind === 'final' ? join(base, 'moving') : join(base, 'asked', 'moving'), 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			expect(existsSync(join(temp, 'other'))).toBe(false);
+		});
+
+		for (const deleteLISH of [true, false]) {
+			for (const when of ['at its start', 'while it copies', 'when it is about to end'] as const) {
+				it(`leaves no data anywhere when ${deleteLISH ? 'an item' : 'the data of an item'} are deleted during its own ${kind} move, ${when}`, async () => {
+					await store();
+					let deleting: Promise<boolean> | undefined;
+					const begin = (): void => void (deleting ??= handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true }));
+					const originalStat = SafeDataset.prototype.statFile;
+					const originalBinding = SafeDataset.prototype.assertPathBinding;
+					const target = kind === 'final' ? join(base, 'moving') : join(base, 'asked', 'moving');
+					const slow = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+						if (when === 'while it copies' && existsSync(join(target, 'payload.bin'))) begin();
+						const info = await originalStat.call(this, path);
+						await Bun.sleep(5);
+						return info;
+					});
+					const binding = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
+						// Asked of the copy right before the commit, and of the source right after it.
+						if (when === 'when it is about to end' && existsSync(join(target, 'payload.bin')) && dataServer.getDirectory('moving' as never) === target) begin();
+						return originalBinding.call(this);
+					});
+					try {
+						const moving = start().catch(() => {});
+						if (when === 'at its start') {
+							await Bun.sleep(8);
+							begin();
+						}
+						await moving;
+						expect(deleting).toBeDefined();
+						expect(await deleting).toBe(true);
+					} finally {
+						slow.mockRestore();
+						binding.mockRestore();
+					}
+					expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
+					expect(existsSync(join(target, 'payload.bin'))).toBe(false);
+					expect(dataServer.get('moving' as never) === null).toBe(deleteLISH);
+					expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+				});
+			}
+		}
+
 		it(`removes the old files of a ${kind} move beside those of another item in the same directory`, async () => {
 			await store();
 			await writeFile(join(temp, 'moving', 'other.bin'), PAYLOAD);

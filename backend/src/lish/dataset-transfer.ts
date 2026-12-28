@@ -184,13 +184,13 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
 	}
 }
 
-/** The files running moves take, by their identity, each with the end of its move. */
+/** The files running moves and deletions take, by their identity, each with the end of that. */
 const movedFiles = new Map<string, Promise<void>>();
 
 /**
- * Wait until no other move takes any of the files, whatever names it has for them, and keep others from
- * taking them until what is returned is called. A second name that one move makes or removes changes the
- * status of the file, which another would read as a change of its content.
+ * Wait until no other move or deletion takes any of the files, whatever names it has for them, and keep others from
+ * taking them until what is returned is called. A second name that is made or removed changes the
+ * status of the file, which a move would read as a change of its content.
  */
 async function takeFiles(identify: () => Promise<Iterable<string>>): Promise<() => void> {
 	for (;;) {
@@ -209,15 +209,41 @@ async function takeFiles(identify: () => Promise<Iterable<string>>): Promise<() 
 	}
 }
 
+/** Keep moves and other deletions from the files of a dataset, once none has them, until what is returned is called. */
+export async function holdDatasetFiles(manifest: ILISH, root: DatasetRoot): Promise<() => void> {
+	return takeFiles(async () => {
+		// Closed again before the wait, as Windows does not remove a folder that is open.
+		let dataset: SafeDataset;
+		try {
+			dataset = await openDataset(root);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+			throw error;
+		}
+		try {
+			await dataset.prepare(manifest, { reserve: false, writable: false });
+			const identities = await snapshot(dataset, manifest);
+			return (manifest.files ?? []).flatMap(file => identities.get(file.path) ?? []);
+		} finally {
+			await dataset.close();
+		}
+	});
+}
+
 /**
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
  * while a `commit` that fails leaves both copies, since its outcome is not known. `findUsed` is asked
  * about the directory whose files are to be removed: the source before the commit, or the copy when
- * there is none. What other items use there stays.
+ * there is none. What other items use there stays. Once `isWanted` says no, the move ends at the next
+ * progress or before the commit, whichever comes first, with the copy taken back.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetUse>): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetUse>, isWanted?: () => boolean): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
+	const progress = (event: DatasetMoveProgress): void => {
+		if (isWanted?.() === false) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
+		report(event);
+	};
 	const files = manifest.files ?? [];
 	const source = await openDataset(sourceRoot);
 	let target: SafeDataset | undefined;
