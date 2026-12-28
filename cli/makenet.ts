@@ -49,13 +49,14 @@ async function writeAgain(path: string, content: string): Promise<void> {
 			return false;
 		}
 	};
-	const before = await readFile(path);
+	// A link can lead to a file that is not there yet.
+	const before = await readFile(path).catch(() => undefined);
 	for (let tries = 0; tries < 20; tries++) {
 		try {
 			await writeFile(path, content);
 		} catch (error) {
 			// A full disk has room for what was there.
-			await writeFile(path, before).catch(() => {});
+			if (before) await writeFile(path, before).catch(() => {});
 			throw error;
 		}
 		if (await isWhole()) return;
