@@ -886,6 +886,35 @@ for (const [how, lost, code] of [
 	}, 30_000);
 }
 
+for (const [name, program, args, warning] of [
+	['cli', CLI, ['--url', url], 'may still import and share the data'],
+	['makelish', MAKELISH, makelishArgs(), UNCONFIRMED],
+] as const) {
+	for (const confirmed of [true, false]) {
+		it.skipIf(name === 'makelish' && process.platform === 'win32')(
+			`${name}: ${confirmed ? 'does not say' : 'says'} that a timed-out creation may go on when Ctrl+C comes before its end is ${confirmed ? 'confirmed' : 'lost with the connection'}`,
+			async () => {
+				onRequest = (ws, request) => {
+					if (request.method === 'events.subscribe') return answer(ws, request, true);
+					if (request.method !== 'lishs.stopCreate') return;
+					// The first stop is the one of the timeout, the second the one of Ctrl+C.
+					if (sent('lishs.stopCreate').length === 1) return name === 'cli' ? running.press('\x03') : running.interrupt();
+					if (!confirmed) return (ws as unknown as { close(): void }).close();
+					ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+					for (const stop of sent('lishs.stopCreate')) answer(ws, stop, true);
+				};
+				const running = start(program, [...args, '--timeout-ms', '1500']);
+				if (name === 'cli') running.send(`datasets.import ${input}`);
+				await running.waitFor(confirmed ? 'lishs.create got neither an answer nor progress for 1500 ms' : warning);
+				expect(await running.exit()).toBe(130);
+				expect(sent('lishs.stopCreate').length).toBe(2);
+				expect(running.output().split(warning).length - 1).toBe(confirmed ? 0 : 1);
+			},
+			30_000
+		);
+	}
+}
+
 it('sends no creation that waits for its turn once the creations are stopped', async () => {
 	const client = new APIClient(url);
 	onRequest = (ws, request) => {

@@ -440,7 +440,8 @@ async function main(): Promise<void> {
 							console.log(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
 						} catch (error) {
 							console.log(`✗ Error: ${failureText(error)}`);
-							endUnknown ||= leaving && (client.connectionLost || (error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT);
+							// Of an import that timed out the client itself knows whether the server confirmed its end.
+							endUnknown ||= leaving && client.connectionLost && (error as { code?: unknown }).code !== ErrorCodes.REQUEST_TIMEOUT;
 						}
 						if (--importsRunning === 0) {
 							progressSubscribed = undefined;
