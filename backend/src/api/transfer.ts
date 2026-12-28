@@ -478,7 +478,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (!isCurrentAttempt()) return false;
 			if (isBusy(lishID)) return 'deferred';
 			let ok = true;
-			if (downloadWasEnabled) {
+			// A verification the user stopped holds the download back until they resume it, but not the sharing.
+			const shareOnly = uploadWasEnabled && dataServer.isVerifyStopped(lishID);
+			if (downloadWasEnabled && !shareOnly) {
 				const result = await enableDownload({ lishID }, undefined, false, isCurrentAttempt);
 				if (!result.success) ok = false;
 			}

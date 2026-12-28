@@ -542,6 +542,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// What an item of this ID that is gone or replaced now left behind says nothing of this one.
 			unsettled.delete(lish.id);
 			dataServer.clearError(lish.id);
+			if (dataServer.isVerifyStopped(lish.id)) dataServer.setVerifyPending(lish.id, false);
 		}
 		enqueueVerification(lish.id);
 	}
@@ -821,8 +822,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (currentVerification?.lishID === lishID) return;
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
+		const wasStopped = dataServer.isVerifyStopped(lishID);
 		dataServer.setVerifyPending(lishID, true);
-		if (dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED) || dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_STOPPED)) unsettled.add(lishID);
+		if (dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED) || wasStopped) unsettled.add(lishID);
 		verificationQueue.push(lishID);
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, queued: true });
 		processVerificationQueue();
@@ -950,12 +952,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * an error: nobody knows whether the data are right. A download that runs meanwhile just goes on.
 	 */
 	function forgetVerification(lishID: string): void {
-		// One that failed is over, and stays owed.
-		if (!getBusyReason(lishID) || !dataServer.isVerifyPending(lishID)) return;
+		// One that failed or was stopped before is over, and stays owed.
+		if (!getBusyReason(lishID) || !dataServer.isVerifyPending(lishID) || dataServer.isVerifyStopped(lishID)) return;
 		dataServer.setVerifyPending(lishID, false);
 		if (isDownloadRunning(lishID)) unsettled.delete(lishID);
 		if (!unsettled.has(lishID)) return;
-		dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_STOPPED);
+		dataServer.setVerifyStopped(lishID);
 		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
 	}
 

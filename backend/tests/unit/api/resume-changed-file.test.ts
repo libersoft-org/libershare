@@ -440,6 +440,58 @@ describe('a folder that is away while something reads it', () => {
 		}, 15_000);
 	}
 
+	for (const outcome of ['stopped', 'failed'] as const) {
+		it(`still verifies at the user's next resume when the folder was away after a verification ${outcome}`, async () => {
+			await place(4);
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			enableUpload(ID);
+			await writeFile(join(own, 'film.bin'), Buffer.concat([content.subarray(0, 3 * CHUNK), Buffer.alloc(CHUNK, 9)]));
+			const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+			const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+			const openFile = SafeDataset.prototype.openFile;
+			const reading = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+				reach();
+				await gate;
+				if (outcome === 'failed') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+				return openFile.apply(this, args);
+			} as never);
+			await verify(ID);
+			await reached;
+			const stopping = outcome === 'stopped' ? handlers.stopVerify({ lishID: ID }) : undefined;
+			release();
+			await stopping;
+			await until(() => !isBusy(ID));
+			reading.mockRestore();
+			const told = outcome === 'stopped' ? 'LISH_VERIFY_STOPPED' : 'LISH_VERIFY_FAILED';
+			expect(error()).toBe(told);
+
+			await rename(own, away);
+			// The waits between the attempts, 7 s and more, take a fiftieth of their time.
+			const wait = globalThis.setTimeout;
+			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+			try {
+				await peerAsks(3);
+				expect(getEnabledUploads().has(ID)).toBe(false);
+				// An open window goes on telling this one too.
+				expect(error()).toBe(told);
+				await rename(away, own);
+				if (outcome === 'stopped') await until(() => getEnabledUploads().has(ID));
+			} finally {
+				sooner.mockRestore();
+			}
+			expect(error()).toBe(told);
+			expect(data.isVerifyPending(ID as never)).toBe(true);
+			expect(data.getVerifyPendingLishs()).toEqual(outcome === 'stopped' ? [] : [ID]);
+			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false });
+			expect(missing()).toBe(0);
+
+			expect((await transfer.enableDownload({ lishID: ID })).success).toBe(true);
+			await until(() => missing() === 1 && downloading());
+			expect(error()).toBeUndefined();
+			expect(data.isVerifyPending(ID as never)).toBe(false);
+		}, 15_000);
+	}
+
 	for (const what of ['folder', 'disk'] as const) {
 		it(`keeps half-downloaded data when the backend starts with a verification owed while their ${what} is away`, async () => {
 			await place(2);

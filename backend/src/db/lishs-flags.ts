@@ -1,5 +1,5 @@
 import { type Database } from 'bun:sqlite';
-import { ErrorCodes, type LISHid } from '@shared';
+import { type LISHid } from '@shared';
 
 /** Cumulative uploaded/downloaded byte counters for a LISH. */
 export interface TransferStats {
@@ -39,14 +39,24 @@ export function getDownloadEnabledLishs(db: Database): Set<string> {
 	);
 }
 
-/** Persists whether a LISH has a verification that has not run to its end yet. */
+/** Persists whether a LISH has a verification that has not run to its end yet. Either way none is stopped any more. */
 export function setVerifyPending(db: Database, lishID: LISHid, pending: boolean): void {
-	db.run('UPDATE lishs SET verify_pending = ? WHERE lish_id = ?', [pending ? 1 : 0, lishID]);
+	db.run('UPDATE lishs SET verify_pending = ?, verify_stopped = FALSE WHERE lish_id = ?', [pending ? 1 : 0, lishID]);
+}
+
+/** Persists that the user stopped the verification of a LISH. That is told instead of an error, and is kept apart from it: errors come and go, this stays until a verification is asked for. */
+export function setVerifyStopped(db: Database, lishID: LISHid): void {
+	db.run('UPDATE lishs SET verify_pending = FALSE, verify_stopped = TRUE, error_code = NULL, error_detail = NULL WHERE lish_id = ?', [lishID]);
+}
+
+/** Whether the user stopped the verification a LISH still owes. */
+export function isVerifyStopped(db: Database, lishID: LISHid): boolean {
+	return db.query<{ verify_stopped: number }, [string]>('SELECT verify_stopped FROM lishs WHERE lish_id = ?').get(lishID)?.verify_stopped === 1;
 }
 
 /** Whether a LISH still owes a verification that has not run to its end, also one the user stopped, which the next start does not resume. */
 export function isVerifyPending(db: Database, lishID: LISHid): boolean {
-	return db.query<{ owed: number }, [string, string]>('SELECT verify_pending OR error_code IS ? AS owed FROM lishs WHERE lish_id = ?').get(ErrorCodes.LISH_VERIFY_STOPPED, lishID)?.owed === 1;
+	return db.query<{ owed: number }, [string]>('SELECT verify_pending OR verify_stopped AS owed FROM lishs WHERE lish_id = ?').get(lishID)?.owed === 1;
 }
 
 /** Returns the LISHids whose verification was interrupted (stop, crash) before it finished. */
