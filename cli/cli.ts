@@ -183,7 +183,7 @@ async function main(): Promise<void> {
 	 */
 	async function leaveNow(): Promise<void> {
 		const exit = (): void => {
-			if (importsRunning > 0 || endUnknown) console.error('The server did not confirm the stop and may still import and share the data.');
+			if (importsRunning > 0 || endUnknown || client.creationUnconfirmed) console.error('The server did not confirm the stop and may still import and share the data.');
 			process.exit(INTERRUPTED_EXIT_CODE);
 		};
 		if (leaving || importsRunning === 0) exit();

@@ -145,6 +145,16 @@ it('says in one line that the file could not be written', async () => {
 	expect(output).not.toContain('await Bun.write');
 });
 
+it.skipIf(process.platform === 'win32')('leaves no file when it cannot be written whole, so the next run is not refused', async () => {
+	const dir = mkdtempSync(join(fixture, 'full-'));
+	// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
+	const full = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+	expect(full.exitCode).toBe(1);
+	expect(readdirSync(dir)).toEqual([]);
+	const again = Bun.spawnSync([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+	expect(again.stdout.toString()).toContain(CREATED);
+});
+
 it('prints its help and writes nothing', async () => {
 	const { code, output, left } = await makenet('--help');
 	expect(output).toContain('Usage: ./makenet.sh --name <network-name> --bootstrap <multiaddr> [options]');
