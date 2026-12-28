@@ -399,8 +399,8 @@ export class Settings {
 			this.storage.prepare(
 				[{ path, value }],
 				draft => {
-					Settings.checkChunkWindow(this.storage.list().network, draft.network);
-					const [refused] = Settings.refusedChanges(this.storage.list().network, draft.network);
+					const [refused] = Settings.refusedChanges(this.storage.list(), draft);
+					if (isGroup(draft.network)) Settings.checkChunkWindow(this.storage.list().network, draft.network);
 					if (refused) throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, refused.reason);
 					Settings.repairDraft(draft);
 				},
@@ -422,8 +422,7 @@ export class Settings {
 		const prepared = await this.write('setMany', () => {
 			const refused = new Set<string>();
 			const change = this.storage.prepare(entries, draft => {
-				const before = this.storage.list().network;
-				for (const { path, reason, putBack } of Settings.refusedChanges(before, draft.network)) {
+				for (const { path, reason, putBack } of Settings.refusedChanges(this.storage.list(), draft)) {
 					console.warn(`Skipped settings key '${path}':`, reason);
 					putBack();
 					refused.add(path);
@@ -505,8 +504,8 @@ export class Settings {
 			for (const address of value) {
 				let parts = 0;
 				try {
-					// Nothing, an empty text and a bare slash pass for an address without a single part.
-					if (typeof address === 'string') parts = multiaddr(address).getComponents().length;
+					// Nothing, an empty text and a bare slash pass for an address without a single part, and one that cannot be sent to others, such as a wrong peer ID, shows only as bytes.
+					if (typeof address === 'string' && multiaddr(address).bytes.length > 0) parts = multiaddr(address).getComponents().length;
 				} catch {}
 				if (parts === 0) return `network.announceAddresses: ${String(address)} is not a multiaddr, such as /ip4/203.0.113.5/tcp/9090`;
 			}
@@ -525,7 +524,7 @@ export class Settings {
 	}
 
 	/** The network values a write changes to one that cannot be saved. A value that was there before is left alone. */
-	private static refusedChanges(before: SettingsData['network'], after: SettingsData['network']): { path: string; reason: string; putBack: () => void }[] {
+	private static refusedChanges(before: SettingsData, draft: SettingsData): { path: string; reason: string; putBack: () => void }[] {
 		const changesIn = (before: Record<string, unknown>, after: Record<string, unknown>, usual: Record<string, unknown>, group: string): ReturnType<typeof Settings.refusedChanges> =>
 			Object.keys(after).flatMap(name => {
 				if (JSON.stringify(after[name]) === JSON.stringify(before[name])) return [];
@@ -534,7 +533,8 @@ export class Settings {
 				const reason = Settings.refusalOf(key, value, usually);
 				return reason === undefined ? [] : [{ path: `network.${key}`, reason, putBack: () => void (after[name] = structuredClone(before[name])) }];
 			});
-		return changesIn({ ...before }, after as unknown as Record<string, unknown>, { ...DEFAULT_SETTINGS.network }, '');
+		if (!isGroup(draft.network)) return [{ path: 'network', reason: 'network takes a group of settings', putBack: () => void (draft.network = structuredClone(before.network)) }];
+		return changesIn({ ...before.network }, draft.network as unknown as Record<string, unknown>, { ...DEFAULT_SETTINGS.network }, '');
 	}
 
 	/**
