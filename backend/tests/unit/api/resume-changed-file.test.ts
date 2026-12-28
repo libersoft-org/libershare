@@ -42,6 +42,7 @@ beforeEach(async () => {
 	db = openDatabase(dir);
 	data = new DataServer(db);
 	const settings = await Settings.create(dir);
+	await settings.set('storage.tempPath', join(dir, 'temp'));
 	const lishs = initLISHsHandlers(
 		data,
 		() => {},
