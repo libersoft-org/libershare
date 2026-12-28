@@ -301,10 +301,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const real = await realpath(path).catch(() => undefined);
 		const parent = dirname(path);
 		if (real !== undefined || parent === path) return real ?? path;
-		const target = hops > 0 ? await readlink(path).catch(() => undefined) : undefined;
-		if (target === undefined) return join(await writePlace(parent, hops), basename(path));
+		const folder = await writePlace(parent, hops);
+		// Back from where the folder leads, which a link before the `..` can put elsewhere.
+		const place = join(folder, basename(path));
+		const target = hops > 0 ? await readlink(place).catch(() => undefined) : undefined;
+		if (target === undefined) return realpath(place).catch(() => place);
 		// Not joined: that would drop a `..` together with the link before it, and the system follows the link first.
-		return writePlace(isAbsolute(target) ? target : `${parent}/${target}`, hops - 1);
+		return writePlace(isAbsolute(target) ? target : `${folder}/${target}`, hops - 1);
 	}
 
 	/**
