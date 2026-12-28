@@ -431,7 +431,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (!lishFilePath.toLowerCase().endsWith(ending)) lishFilePath += ending;
 			// Held until the LISH is stored or given up: a second creation of the same file would take this one's for what was there before.
 			const write = async (): Promise<void> => {
-				const info = await stat(lishFilePath).catch(() => undefined);
+				let missing = false;
+				const info = await stat(lishFilePath).catch(error => {
+					missing = error.code === 'ENOENT';
+					return undefined;
+				});
 				// One that cannot be read, or is too large for that, is written over all the same and stays as written.
 				const before = info?.isFile() ? await readFile(lishFilePath).catch(() => undefined) : undefined;
 				let began = false;
@@ -446,7 +450,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					await store();
 				} catch (error) {
 					// Without its LISH the creation leaves no file, also when another client has added the LISH from it meanwhile. One written over gets back what it had; a device has nothing to take back.
-					const ours = began && (!info || before) && !kept && (written === undefined || (await fileVersion(lishFilePath)) === written);
+					const ours = began && (missing || before) && !kept && (written === undefined || (await fileVersion(lishFilePath)) === written);
 					// Through a link that led nowhere the file was made where the link leads, and the link is the user's.
 					const takeBack = async (): Promise<void> => (before ? writeFile(lishFilePath, before) : rm(await writePlaceOf(lishFilePath), { force: true }));
 					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
