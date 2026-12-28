@@ -23,6 +23,7 @@ function makeDataServer(): DataServer {
 	return {
 		clearError: (): void => {},
 		isVerifyPending: () => false,
+		getDataPath: (): string => MISSING_DIR,
 		setError: (): void => {},
 		get: (): any => ({ directory: MISSING_DIR, files: [{ path: 'a.bin', size: 1 }] }),
 		getMissingChunks: (): string[] => ['chunk-0'],
