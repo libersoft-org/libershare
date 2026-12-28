@@ -827,6 +827,37 @@ it('cli: sends no import that waited for the end of a timed-out one when Ctrl+C 
 	expect(sent('lishs.create').length).toBe(1);
 }, 30_000);
 
+for (const [name, program, args, line] of [
+	['cli', CLI, ['--url', url], 'Import complete. LISH ID: stored-late'],
+	['makelish', MAKELISH, makelishArgs(), 'stored-late'],
+] as const) {
+	it(`${name}: tells the ID of a LISH the server stored just after the limit, when the stop came too late`, async () => {
+		onRequest = (ws, request) => {
+			if (request.method !== 'lishs.create') answer(ws, request, true);
+			if (request.method === 'lishs.stopCreate') setTimeout(() => answer(ws, sent('lishs.create')[0]!, { lishID: 'stored-late' }), 100);
+		};
+		const running = start(program, [...args, '--timeout-ms', '500']);
+		if (name === 'cli') running.send(`datasets.import ${input}`);
+		await running.waitFor(line);
+		expect(await running.exit()).toBe(0);
+		expect(running.output()).not.toContain('REQUEST_TIMEOUT');
+	}, 30_000);
+}
+
+it('cli: says that a timed-out import may go on when Ctrl+C is typed while the next one waits for its end', async () => {
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.create') answer(ws, request, true);
+	};
+	const cli = start(CLI, ['--url', url, '--timeout-ms', '1500']);
+	cli.send(`datasets.import ${input}\ndatasets.import ${join(fixture, 'second')}`);
+	await cli.waitFor(`Importing: ${join(fixture, 'second')}`);
+	await Bun.sleep(1_000);
+	cli.press('\x03');
+	await cli.waitFor('may still import and share the data');
+	expect(await cli.exit()).toBe(130);
+	expect(sent('lishs.create').length).toBe(1);
+}, 30_000);
+
 it('sends no creation that waits for its turn once the creations are stopped', async () => {
 	const client = new APIClient(url);
 	onRequest = (ws, request) => {
