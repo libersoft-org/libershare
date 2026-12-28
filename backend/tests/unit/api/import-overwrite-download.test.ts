@@ -763,6 +763,55 @@ describe('overwrite import that downloads', () => {
 		expect(existsSync(join(base, lish.id, 'empty.bin'))).toBe(true);
 	});
 
+	for (const [what, act, outcome] of [
+		['move', id => handlers.move({ lishID: id, newDirectory: join(base, 'chosen'), moveData: true }), 'imported'],
+		['move that fails', id => handlers.move({ lishID: id, newDirectory: join(base, 'occupied'), moveData: true }), 'FS_ALREADY_EXISTS'],
+		['delete', id => handlers.delete({ lishID: id, deleteLISH: true, deleteData: true }), 'imported'],
+		['delete of the data only', id => handlers.delete({ lishID: id, deleteLISH: false, deleteData: true }), 'imported'],
+	] as [string, (id: string) => Promise<unknown>, string][]) {
+		it(`lets a ${what} go before the final move that waited for the same batch first`, async () => {
+			const lish = manifest(`first-${what.replaceAll(' ', '-')}`);
+			const { id } = lish;
+			await mkdir(join(temp, id));
+			await writeFile(join(temp, id, 'a.bin'), PAYLOAD);
+			await mkdir(join(base, 'chosen'));
+			await mkdir(join(base, 'occupied', id), { recursive: true });
+			dataServer.add({ ...lish, directory: join(temp, id), finalDirectory: join(base, id), chunks: lish.files![0]!.checksums });
+			const batch = [manifest(`${id}-1`), manifest(`${id}-2`)];
+			const prepare = SafeDataset.prototype.prepare;
+			let acting: Promise<string> | undefined;
+			const slow = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+				if ((args[0] as { id?: string }).id === batch[1]!.id && !acting) {
+					// Resolves with the final move already waiting.
+					expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+					expect(dataServer.get(id as never)?.directory).toBe(join(temp, id));
+					acting = outcomeOf(act(id));
+				}
+				return prepare.apply(this, args);
+			});
+			const logged = spyOn(console, 'error');
+			events.length = 0;
+			try {
+				await handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+				expect((await acting)!.split(':')[0]).toBe(outcome);
+				if (what === 'move that fails') await until(() => dataServer.get(id as never)?.finalDirectory === undefined);
+				await until(() => !isBusy(id));
+				expect(logged.mock.calls.filter(([message]) => String(message).includes('finalizeDownload failed'))).toEqual([]);
+			} finally {
+				slow.mockRestore();
+				logged.mockRestore();
+			}
+			expect(events).not.toContain('lishs:finalize:error');
+			expect(dataServer.listSummaries().find(item => item.id === id)?.errorCode).toBeUndefined();
+			const place = { move: join(base, 'chosen', id), 'move that fails': join(base, id), 'delete of the data only': join(temp, id) }[what];
+			expect(dataServer.get(id as never)?.directory).toBe(place);
+			const whole = what.startsWith('move');
+			if (place) expect(dataServer.getMissingChunks(id as never)).toHaveLength(whole ? 0 : 1);
+			if (whole) expect(await readFile(join(place!, 'a.bin'))).toEqual(PAYLOAD);
+			else expect(existsSync(join(base, id))).toBe(false);
+		});
+	}
+
 	it('lets a delete and a move go on after a batch that the user was asked about', async () => {
 		const asked = [manifest('asked-a'), manifest('asked-b')];
 		const other = manifest('asked-other');

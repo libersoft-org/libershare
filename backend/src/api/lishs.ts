@@ -406,8 +406,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const additions = new Map<string, number>();
 
 	async function del(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
-		return runMutation(async () => {
-			assert(p, ['lishID']);
+		return runRequest(p, async () => {
 			// Reads the whole manifest, so only when something may store the item again before the delete has its turn.
 			const asked = batches.size > 0 || lishOwnershipUsers(p.lishID) > 0 ? placedItem(p.lishID) : undefined;
 			if (batches.size > 0) {
@@ -797,6 +796,33 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		while (batches.size > 0) await Promise.all([...batches.values()].map(({ promise }) => promise));
 	}
 
+	/** Moves and deletes asked for by the user that have not ended yet, each with the ID of its LISH. */
+	const requests = new Map<Promise<unknown>, string>();
+
+	/** Run a move or a delete asked for by the user, with a final move that waits for a batch letting it go first. */
+	async function runRequest<T>(p: { lishID: string }, operation: () => Promise<T>): Promise<T> {
+		return runMutation(async () => {
+			assert(p, ['lishID']);
+			const run = operation();
+			requests.set(run, p.lishID);
+			try {
+				return await run;
+			} finally {
+				requests.delete(run);
+			}
+		});
+	}
+
+	/** Wait until no batch is being stored and every move and delete the user asked for the item has ended, well or not. */
+	async function untilRequestsEnded(lishID: string): Promise<void> {
+		while (true) {
+			await untilBatchesStored();
+			const running = [...requests].filter(([, id]) => id === lishID).map(([run]) => run);
+			if (running.length === 0) return;
+			await Promise.allSettled(running);
+		}
+	}
+
 	/** Go on to the next item of a batch. From its first one on, a move or a delete that begins waits for the last. */
 	async function storeNext(lishs: readonly ILISH[]): Promise<void> {
 		if (batches.has(lishs)) return;
@@ -1152,7 +1178,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function move(p: MoveParams): Promise<SuccessResponse> {
-		return runMutation(() => moveAdmitted(p));
+		return runRequest(p, () => moveAdmitted(p));
 	}
 
 	function storedRoot(lish: IStoredLISH, final = false): DatasetRoot {
@@ -1297,12 +1323,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
 		if (batches.size > 0) {
-			await untilBatchesStored();
+			await untilRequestsEnded(lishID);
 			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
-			// A verification that is only owed, as after one that failed, brings none.
+			// So does one whose data were deleted or could not be moved. A verification that is only owed, as after one that failed, brings none.
 			const now = dataServer.get(lishID);
 			const verifying = currentVerification?.lishID === lishID || verificationQueue.includes(lishID);
-			if (now && (verifying || !dataServer.isCompleteLISH(now))) return { success: false };
+			if (!now || verifying || !dataServer.isCompleteLISH(now)) return { success: false };
 			return finalizeDownloadAdmitted(lishID);
 		}
 		const targetRoot = storedRoot(lish, true);
