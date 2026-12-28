@@ -47,6 +47,7 @@ const fakeApi = {
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
 
 const { downloads, downloadsLoading, forgetTransfers, initDownloads, peerDetails, peerSnapshotReceived, transfersLoaded, transferStats } = await import('../../src/scripts/downloads.ts');
+const { notifications } = await import('../../src/scripts/notifications.ts');
 
 test('progress uses the backend cumulative byte count after a fresh database snapshot', async () => {
 	await initDownloads();
@@ -736,6 +737,20 @@ test('a verification of complete files runs until the server says that it is ove
 		verify({ done: true });
 		expect(row(detail.id).status).toBe('idling');
 	});
+});
+
+test('a verification that failed ends without being announced as finished', async () => {
+	await initDownloads();
+	for (const [failed, announced] of [
+		[true, 0],
+		[undefined, 1],
+	] as const) {
+		notifications.set([]);
+		verify({ started: true });
+		verify({ done: true, failed });
+		expect(row(detail.id).status).toBe('idling');
+		expect(get(notifications)).toHaveLength(announced);
+	}
 });
 
 test('the result of a verification does not end the next one', async () => {

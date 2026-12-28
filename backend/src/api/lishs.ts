@@ -741,7 +741,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
 					if (!verificationQueue.includes(lishID)) {
 						clearBusy(lishID);
-						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
+						// Only a run that got through every file has said "done" by itself.
+						if (ac.signal.aborted || failed) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true, ...(failed ? { failed } : {}) });
 					}
 					currentVerification = null;
 				}

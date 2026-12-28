@@ -30,6 +30,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 	/** One run of the backend over the data dir: a fresh database connection, data server and handlers. */
 	// Verifications of a LISH listed here fail in openDataset the way a permission error does.
 	const failing = new Set<string>();
+	const ended: { lishID: string; failed?: boolean }[] = [];
 	const start = async () => {
 		const db = openDatabase(base);
 		const data = new DataServer(db);
@@ -42,7 +43,9 @@ async function setup(name: string, extraIDs: string[] = []) {
 		const handlers = initLISHsHandlers(
 			data,
 			() => {},
-			() => {},
+			(event, payload) => {
+				if (event === 'lishs:verify' && !Array.isArray(payload) && payload.done) ended.push(payload);
+			},
 			await Settings.create(base)
 		);
 		return { db, data, handlers };
@@ -68,7 +71,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 		run.db.close();
 		await rm(base, { recursive: true, force: true });
 	};
-	return { run: () => run, id, hold, failing, settle, restart, cleanup };
+	return { run: () => run, id, hold, failing, ended, settle, restart, cleanup };
 }
 
 test('the start-up download resume leaves a LISH alone while its failed verification is still owed', async () => {
@@ -143,7 +146,7 @@ test('a network restart restores no download while a failed verification is stil
 });
 
 test('a verification that failed on a data error resumes no download and is finished after the restart', async () => {
-	const { run, id, failing, settle, restart, cleanup } = await setup('failed');
+	const { run, id, failing, ended, settle, restart, cleanup } = await setup('failed');
 	initDownloadState(new Set([id]), () => {});
 	let resumed = 0;
 	setEnableDownloadFn(async () => {
@@ -156,6 +159,8 @@ test('a verification that failed on a data error resumes no download and is fini
 		await settle();
 		expect(run().data.getVerifyPendingLishs()).toEqual([id]);
 		expect(resumed).toBe(0);
+		// Otherwise every window would show it as running until the next start.
+		expect(ended).toMatchObject([{ lishID: id, failed: true }]);
 
 		failing.delete(id);
 		await restart();
@@ -165,6 +170,7 @@ test('a verification that failed on a data error resumes no download and is fini
 		expect(run().data.getDetail(id)?.verifiedChunks).toBe(1);
 		expect(run().data.getVerifyPendingLishs()).toEqual([]);
 		expect(resumed).toBe(1);
+		expect(ended.map(end => end.failed)).toEqual([true, undefined]);
 	} finally {
 		initDownloadState(new Set(), () => {});
 		setEnableDownloadFn(async () => ({ success: false }));

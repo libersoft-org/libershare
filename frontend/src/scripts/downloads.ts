@@ -415,7 +415,7 @@ export async function initDownloads(): Promise<void> {
 		// lishs:verify — verification progress (broadcast from backend)
 		api.on(
 			'lishs:verify',
-			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
+			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; failed?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
 				// console.log('[downloads] lishs:verify received:', data.filePath, 'verified:', data.verifiedChunks, 'done:', data.done);
 				if (data.reset) return;
 				if (data.queued) {
@@ -438,7 +438,7 @@ export async function initDownloads(): Promise<void> {
 				}
 				if (data.done) {
 					const lish = get(downloads).find(d => d.id === data.lishID);
-					if (lish && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
+					if (lish && !data.failed && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
 					// Only this event ends a verification: what it already passed counts together with the files it
 					// has not reached yet, so the progress can say 100 % long before.
 					downloads.update(list => list.map(d => (d.id === data.lishID && (d.status === 'verifying' || d.status === 'pending-verification') ? { ...d, status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id)) } : d)));
