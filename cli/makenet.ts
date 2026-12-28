@@ -14,8 +14,10 @@ async function networkNameIn(path: string): Promise<string | undefined> {
 	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
 		const file = Bun.file(path);
 		if (!(await file.exists())) return undefined;
+		// What keeps it from being read is for the user to know.
+		const content = await file.text();
 		try {
-			return String((await file.json())?.name ?? '');
+			return String(JSON.parse(content)?.name ?? '');
 		} catch {
 			// Another run may be just writing it.
 			if (Date.now() >= deadline) return '';
