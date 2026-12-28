@@ -276,6 +276,17 @@ let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
 }
+/** Whether a downloader of the LISH works now, neither paused nor failed. */
+export function isDownloadRunning(lishID: string): boolean {
+	const downloader = _activeDownloaders?.get(lishID);
+	return !!downloader && downloader.isDisabled?.() !== true && !downloader.getError?.();
+}
+
+/** Pause a running download that stays on: its data are to be verified before it goes on. */
+export function holdDownload(lishID: string): void {
+	if (isDownloadRunning(lishID)) _activeDownloaders!.get(lishID).disable();
+}
+
 export function restartDownloadIfEnabled(lishID: string): void {
 	if ((downloadEnabledLishs.has(lishID) || _networkSuspended?.has(lishID)) && _enableDownloadFn) {
 		_enableDownloadFn({ lishID }).catch((err: any) => {
@@ -1366,13 +1377,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					}
 					// A missing folder alone leaves the files as they are: the resumed download only creates it again.
 					if (onDisk && (!lish.directory || (await storedDatasetFoldersPresent(dataServer, lish).catch(() => false)))) return { kind: 'complete' };
-					if (!onDisk) await forgetChangedFiles(lish, false, () => false);
 				}
 				const joined = getJoinedEnabledNetworkIDs(networks);
 				if (joined.length === 0) return { kind: 'suspend', networkIDs: [] };
 				return { kind: 'resume', networkIDs: joined, originalNetworkIDs: joined };
 			},
 			prepare: async (lishID, plan) => {
+				const scheduledAt = requestEpoch.get(lishID) ?? 0;
 				// One whose folder is away waits for it like any other download; the others go on.
 				const directory = dataServer.getDataPath(lishID);
 				const failure = directory && (await directoryFailure(lishID, directory));
@@ -1381,7 +1392,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					return null;
 				}
 				try {
-					return await prepareStoredDownloader(lishID, plan.networkIDs, plan.originalNetworkIDs, false);
+					const lish = dataServer.get(lishID);
+					if (lish) await forgetChangedFiles(lish, false, () => (requestEpoch.get(lishID) ?? 0) !== scheduledAt);
+					return await prepareStoredDownloader(lishID, plan.networkIDs, plan.originalNetworkIDs, false, false, scheduledAt);
 				} catch (err) {
 					// The start window abandoned it — the lishnet went away and it recorded its own
 					// suspension. That is where it should be, not a failed restore.

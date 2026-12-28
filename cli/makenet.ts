@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, open, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
 import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
@@ -40,12 +40,19 @@ async function refuseOther(path: string, name: string): Promise<void> {
 async function writeNamed(path: string, name: string, content: string | Uint8Array): Promise<void> {
 	// The write says why when the directory cannot be made.
 	await mkdir(dirname(resolve(path)), { recursive: true }).catch(() => {});
-	try {
-		await writeFile(path, content, { flag: 'wx' });
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+	const file = await open(path, 'wx').catch(async (error: NodeJS.ErrnoException) => {
+		if (error.code !== 'EEXIST') throw error;
 		await refuseOther(path, name);
-		await writeFile(path, content);
+		return open(path, 'w');
+	});
+	try {
+		await file.writeFile(content);
+		await file.close();
+	} catch (error) {
+		await file.close().catch(() => {});
+		// What a full disk left of it would be taken for the file of another network by the next run.
+		await rm(path, { force: true }).catch(() => {});
+		throw error;
 	}
 }
 

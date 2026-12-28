@@ -218,6 +218,8 @@ export class APIClient {
 	private creationTurn: Promise<void> | undefined;
 	/** Creations given up on that the server has not answered yet: until it does, they may be reporting progress. */
 	private readonly abandoned = new Set<string>();
+	/** What the server answered to a creation given up on that ended well before the stop reached it. */
+	private lateResult: { readonly value: unknown } | undefined;
 	/** Called when the last of {@link abandoned} has been answered. */
 	private onNoneAbandoned: (() => void) | undefined;
 	/** Raised by close() and stopCreation(), so that a creation still waiting for its turn is not sent afterwards. */
@@ -278,6 +280,11 @@ export class APIClient {
 	/** Whether the connection was lost. What the server made of a request it had not answered by then is not known. */
 	get connectionLost(): boolean {
 		return this.lost !== null;
+	}
+
+	/** Whether the server has not confirmed the end of a creation this client gave up on. */
+	get creationUnconfirmed(): boolean {
+		return this.abandoned.size > 0;
 	}
 
 	private error(message: string): Error {
@@ -369,7 +376,9 @@ export class APIClient {
 			// Response to a request; one that already timed out is not waited for any more.
 			const request = this.take(msg.id);
 			if (!request) {
-				if (this.abandoned.delete(msg.id) && this.abandoned.size === 0) this.onNoneAbandoned?.();
+				if (!this.abandoned.delete(msg.id)) return;
+				if (!msg.error) this.lateResult = { value: msg.result };
+				if (this.abandoned.size === 0) this.onNoneAbandoned?.();
 				return;
 			}
 			if (msg.error) request.reject(Object.assign(this.error(msg.error), { code: msg.error, detail: typeof msg.errorDetail === 'string' ? this.redact(msg.errorDetail) : msg.errorDetail }));
@@ -409,7 +418,15 @@ export class APIClient {
 			try {
 				return await this.send<T>(method, params, timeoutMs);
 			} catch (error) {
-				if ((error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT) await this.sendStop(timeoutMs).catch(() => {});
+				if ((error as { code?: unknown }).code !== ErrorCodes.REQUEST_TIMEOUT) throw error;
+				this.lateResult = undefined;
+				const stopped = await this.sendStop(timeoutMs).then(
+					() => true,
+					() => false
+				);
+				if (stopped && this.abandoned.size > 0) await this.noneAbandoned(this.stopLimit(timeoutMs));
+				// The stop came too late: the LISH is there, and its ID is worth more than the error.
+				if (this.lateResult) return (this.lateResult as { value: T }).value;
 				throw error;
 			}
 		};

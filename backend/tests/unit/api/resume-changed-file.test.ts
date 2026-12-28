@@ -239,6 +239,18 @@ async function addPair(directory: string, whole = true): Promise<{ id: string; l
 	return { id, lost: files[1]!.checksums };
 }
 
+for (const kept of [true, false]) {
+	it(`wants a half-downloaded file again that is gone when the transfers are restored ${kept ? 'after a change of settings' : 'at a start'}`, async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		const snapshot = await transfer.clearAll();
+		await rm(film);
+		await transfer.restoreAll(new Set([ID]), ...(kept ? [snapshot] : []));
+		transfer.resumeAll();
+		await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+		expect(missing()).toBe(4);
+	});
+}
+
 it('wants only the file that is gone when the transfers are restored', async () => {
 	const directory = join(dir, 'pair');
 	const { id, lost } = await addPair(directory);
@@ -565,6 +577,44 @@ describe('a verification that cannot read a file', () => {
 			});
 		}
 	}
+
+	const isDownloading = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === pair && type === 'downloading');
+	/** Have the second file downloaded, with the download running. */
+	const startDownload = async (): Promise<void> => {
+		await rm(join(dir, 'pair', '1.bin'));
+		unreadable = false;
+		expect((await transfer.enableDownload({ lishID: pair })).success).toBe(true);
+		await until(isDownloading);
+		expect(wanting()).toBe(1);
+	};
+
+	for (const all of [false, true]) {
+		it(`lets a running download go on when its verification is stopped${all ? ' with all others' : ''}`, async () => {
+			await startDownload();
+			const release = holdReads();
+			await verify(pair);
+			const stopping = all ? handlers.cancelVerifyAll() : handlers.stopVerify({ lishID: pair });
+			release();
+			await stopping;
+			await ended();
+			expect(stored()).toEqual({ code: undefined, owed: false });
+			expect(events).not.toContain('transfer.download:error');
+			expect(isDownloading()).toBe(true);
+		});
+	}
+
+	it('pauses a running download when its verification fails, until one succeeds', async () => {
+		await startDownload();
+		unreadable = true;
+		await verify(pair);
+		await ended();
+		expect(stored()).toEqual({ code: 'LISH_VERIFY_FAILED', owed: true });
+		expect(isDownloading()).toBe(false);
+		unreadable = false;
+		expect((await transfer.enableDownload({ lishID: pair })).success).toBe(true);
+		await until(isDownloading);
+		expect(stored()).toEqual({ code: undefined, owed: false });
+	});
 
 	it('forgets a verification stopped before it began', async () => {
 		unreadable = false;

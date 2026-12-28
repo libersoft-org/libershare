@@ -453,7 +453,7 @@ it('stores the whole path of a folder typed as relative', async () => {
 	}
 });
 
-it('writes no file when it is stopped while it waits for another one to be written', async () => {
+it('ends at once when it is stopped while it waits for its file, and does not wait for another file', async () => {
 	const source = await tempDir('lish-stopped-wait-');
 	await writeFile(join(source, 'a.bin'), 'data');
 	const out = await tempDir('lish-stopped-wait-out-');
@@ -466,24 +466,34 @@ it('writes no file when it is stopped while it waits for another one to be writt
 	);
 	handlers.push(handler);
 	const write = Utils.writeJSONToFile.bind(Utils);
-	let stopped: Promise<string> | undefined;
+	const { promise: held, resolve: release } = Promise.withResolvers<void>();
+	const { promise: begun, resolve: begin } = Promise.withResolvers<void>();
 	const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
-		stopped = handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, 'stopped.lish') }, client).then(
+		begin();
+		await held;
+		await write(...args);
+	});
+	const createIn = (name: string, client: object): Promise<string> =>
+		handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, name) }, client).then(
 			() => 'created',
 			error => error.code
 		);
+	try {
+		const first = createIn('first.lish', {});
+		await begun;
+		expect(await createIn('other.lish', {})).toBe('created');
+		const stopped = createIn('first.lish', client);
 		await Bun.sleep(300);
 		await handler.stopCreate(undefined, client);
-		await write(...args);
-	});
-	try {
-		await handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, 'first.lish') }, {});
 		expect(await stopped).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+		expect(existsSync(join(out, 'first.lish'))).toBe(false);
+		release();
+		expect(await first).toBe('created');
 	} finally {
+		release();
 		writing.mockRestore();
 	}
 	expect(existsSync(join(out, 'first.lish'))).toBe(true);
-	expect(existsSync(join(out, 'stopped.lish'))).toBe(false);
 });
 
 for (const sign of [false, true]) {
