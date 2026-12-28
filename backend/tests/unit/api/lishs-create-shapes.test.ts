@@ -326,6 +326,12 @@ const layouts = {
 		// Not joined, which would drop the link: `link/..` is the folder `real`.
 		return `${out}/link/../out.lish`;
 	},
+	'by two paths, one of them back from a folder that is not there and through a link': async (out: string): Promise<string> => {
+		await mkdir(join(out, 'real'));
+		await symlink('real', join(out, 'link'));
+		await writeFile(join(out, 'real', 'out.lish'), 'mine');
+		return `${out}/new/../link/out.lish`;
+	},
 	'through a link that leads nowhere': async (out: string): Promise<string> => {
 		await symlink(join(out, 'target.lish'), join(out, 'out.lish'));
 		return join(out, 'out.lish');
@@ -344,10 +350,12 @@ for (const layout of Object.keys(layouts) as (keyof typeof layouts)[]) {
 	it.skipIf(process.platform === 'win32' && layout !== 'a file')(`leaves what was there when two creations that write ${layout} are stopped`, async () => {
 		const out = await tempDir('lish-stopped-both-out-');
 		const lishFile = await layouts[layout](out);
-		const content = (): Promise<string | undefined> => readFile(lishFile, 'utf8').catch(() => undefined);
-		const original = await content();
 		// The first creation names a file that is there by its real path.
-		const paths = [await fsPromises.realpath(lishFile).catch(() => lishFile), lishFile];
+		const there = join(out, 'real', 'out.lish');
+		const first = existsSync(there) ? there : lishFile;
+		const content = (): Promise<string | undefined> => readFile(first, 'utf8').catch(() => undefined);
+		const original = await content();
+		const paths = [first, lishFile];
 		const handler = initLISHsHandlers(
 			dataServer,
 			() => {},
@@ -390,22 +398,24 @@ for (const layout of Object.keys(layouts) as (keyof typeof layouts)[]) {
 	});
 }
 
-it.skipIf(process.platform === 'win32')('fails, and does not hang, when its file is a loop of links', async () => {
-	const source = await tempDir('lish-link-loop-');
-	await writeFile(join(source, 'a.bin'), 'data');
-	const out = await tempDir('lish-link-loop-out-');
-	await symlink('b.lish', join(out, 'a.lish'));
-	await symlink('a.lish', join(out, 'b.lish'));
-	const handler = initLISHsHandlers(
-		dataServer,
-		() => {},
-		() => {},
-		settings
-	);
-	handlers.push(handler);
-	await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: join(out, 'a.lish') }, {})).rejects.toMatchObject({ code: 'ELOOP' });
-	expect(dataServer.list()).toEqual([]);
-});
+for (const back of [false, true]) {
+	it.skipIf(process.platform === 'win32')(`fails, and does not hang, when its file is a loop of links${back ? ' that go back from one another' : ''}`, async () => {
+		const source = await tempDir('lish-link-loop-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const out = await tempDir('lish-link-loop-out-');
+		await symlink(back ? 'b.lish/../b.lish' : 'b.lish', join(out, 'a.lish'));
+		await symlink(back ? 'a.lish/../a.lish' : 'a.lish', join(out, 'b.lish'));
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: join(out, 'a.lish') }, {})).rejects.toMatchObject({ code: 'ELOOP' });
+		expect(dataServer.list()).toEqual([]);
+	});
+}
 
 for (const stopped of [true, false]) {
 	for (const failing of ['the last look at the data', 'the writing of the file'] as const) {

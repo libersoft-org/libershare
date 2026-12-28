@@ -85,16 +85,26 @@ it('does not write over the file of a network whose name gives the same file', a
 	expect(same.code).toBe(0);
 });
 
-it('lets only one of two networks with the same file name write it when they run at once', async () => {
-	for (let round = 0; round < 5; round++) {
-		const output = join(fixture, `at-once-${round}`, '[NAME].lishnet');
-		const names = ['A:B', 'A_B', 'A?B', 'A*B'];
-		const runs = await Promise.all(names.map(name => makenet('--name', name, '--bootstrap', PEER, '--output', output)));
-		const created = names.filter((_, index) => runs[index]!.code === 0);
-		expect(created).toHaveLength(1);
-		expect(written(join(fixture, `at-once-${round}`), 'A_B.lishnet')['name']).toBe(created[0]);
-	}
-}, 60_000);
+for (const linked of [false, true]) {
+	it.skipIf(linked && process.platform === 'win32')(
+		`lets only one of two networks with the same file name write it when they run at once${linked ? ', also where a link of that name leads to no file yet' : ''}`,
+		async () => {
+			for (let round = 0; round < 5; round++) {
+				const dir = join(fixture, `at-once-${linked}-${round}`);
+				if (linked) {
+					mkdirSync(dir);
+					symlinkSync('net', join(dir, 'A_B.lishnet'));
+				}
+				const names = ['A:B', 'A_B', 'A?B', 'A*B'];
+				const runs = await Promise.all(names.map(name => makenet('--name', name, '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'))));
+				const created = names.filter((_, index) => runs[index]!.code === 0);
+				expect(created).toHaveLength(1);
+				expect(written(dir, 'A_B.lishnet')['name']).toBe(created[0]);
+			}
+		},
+		60_000
+	);
+}
 
 it('lets every run for the same network write its file when they run at once', async () => {
 	for (let round = 0; round < 20; round++) {
@@ -182,13 +192,15 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 	const dir = mkdtempSync(join(fixture, 'full-plain-'));
 	for (const [output, left] of [
 		['new.lishnet', []],
-		['there.lishnet', ['there.lishnet']],
+		['link.lishnet', ['link.lishnet']],
+		['there.lishnet', ['link.lishnet', 'there.lishnet']],
 	] as const) {
-		if (left.length > 0) writeFileSync(join(dir, output), 'old');
+		if (output === 'link.lishnet') symlinkSync('net', join(dir, output));
+		if (output === 'there.lishnet') writeFileSync(join(dir, output), 'old');
 		// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
 		const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
 		expect(run.exitCode).toBe(1);
-		expect(readdirSync(dir)).toEqual([...left]);
+		expect(readdirSync(dir).sort()).toEqual([...left]);
 	}
 });
 
@@ -215,6 +227,9 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says why th
 it.skipIf(process.platform === 'win32')('makes the file a link of its name leads to', async () => {
 	const dir = mkdtempSync(join(fixture, 'dangling-'));
 	symlinkSync('net', join(dir, 'Lab.lishnet'));
+	const full = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+	expect(full.exitCode).toBe(1);
+	expect(readdirSync(dir)).toEqual(['Lab.lishnet']);
 	expect((await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'))).code).toBe(0);
 	expect(lstatSync(join(dir, 'Lab.lishnet')).isSymbolicLink()).toBe(true);
 	expect(written(dir, 'net')['name']).toBe('Lab');
