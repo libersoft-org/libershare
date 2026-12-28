@@ -176,6 +176,11 @@ async function main(): Promise<void> {
 		return info?.localFilesystem === false ? typed : resolved;
 	}
 
+	/** Say on leaving that the data of an import may still end up shared. */
+	function warnUnconfirmed(): void {
+		if (importsRunning > 0 || endUnknown || client.creationUnconfirmed) console.error('The server did not confirm the stop and may still import and share the data.');
+	}
+
 	/**
 	 * Leave at once. An import still running would be finished and shared for somebody who has just
 	 * left it, so the server is asked to stop it. A stop can come too late: the server confirms it
@@ -183,7 +188,7 @@ async function main(): Promise<void> {
 	 */
 	async function leaveNow(): Promise<void> {
 		const exit = (): void => {
-			if (importsRunning > 0 || endUnknown || client.creationUnconfirmed) console.error('The server did not confirm the stop and may still import and share the data.');
+			warnUnconfirmed();
 			process.exit(INTERRUPTED_EXIT_CODE);
 		};
 		if (leaving || importsRunning === 0) exit();
@@ -435,7 +440,8 @@ async function main(): Promise<void> {
 							console.log(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
 						} catch (error) {
 							console.log(`✗ Error: ${failureText(error)}`);
-							endUnknown ||= leaving && (client.connectionLost || (error as { code?: unknown }).code === ErrorCodes.REQUEST_TIMEOUT);
+							// Of an import that timed out the client itself knows whether the server confirmed its end.
+							endUnknown ||= leaving && client.connectionLost && (error as { code?: unknown }).code !== ErrorCodes.REQUEST_TIMEOUT;
 						}
 						if (--importsRunning === 0) {
 							progressSubscribed = undefined;
@@ -564,6 +570,7 @@ async function main(): Promise<void> {
 		clearTimeout(notice);
 		// Interrupted meanwhile: leaveNow() ends the program, with the exit code of an interrupt.
 		if (leaving) return;
+		warnUnconfirmed();
 		if (saidQuit) console.log('Bye!');
 		client.close();
 		process.exit(0);
