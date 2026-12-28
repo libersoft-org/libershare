@@ -850,6 +850,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (let other; (other = overlapping(removals, place));) await other.over;
 	}
 
+	/** Wait for every move that is writing files in a directory. */
+	async function untilWritten(directory: string): Promise<void> {
+		const place = await realPathOf(directory);
+		for (let other; (other = overlapping(writings, place));) await other.over;
+	}
+
 	/** Register a creation that reads `path` until its `end` is called. `ready` settles once no files are being removed or written there. */
 	function startReading(path: string, signal: AbortSignal): { ready: () => Promise<void>; end: () => void } {
 		const stopped = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
@@ -1344,6 +1350,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		};
 		try {
 			if (!p.moveData || !lish.directory) await untilRemoved(newDir);
+			// The files another move still writes there have their size only at its end.
+			else await untilWritten(lish.directory);
 			await stopDatasetWork(p.lishID);
 			stopped = true;
 			assertOwner();

@@ -1286,6 +1286,44 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(await readFile(join(place, 'a.bin'), 'utf8')).toBe('of another item');
 	});
 
+	it('moves an item on from the destination of a running move only once its files are written there', async () => {
+		const file = manifest.files![0]!;
+		const source = join(temp, 'moving');
+		await mkdir(source);
+		for (const path of ['a.bin', 'b.bin']) await writeFile(join(source, path), PAYLOAD);
+		dataServer.add({ ...manifest, files: ['a.bin', 'b.bin'].map(path => ({ ...file, path })), directory: source, chunks: file.checksums });
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+		const [held, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const openFile = SafeDataset.prototype.openFile;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			if (args[0] === 'a.bin' && args[1] !== 'read') {
+				held.resolve();
+				await gate.promise;
+			}
+			return openFile.apply(this, args);
+		});
+		const moving = handlers.move({ lishID: 'moving', newDirectory: base, moveData: true });
+		let onward: Promise<unknown> | undefined;
+		try {
+			await held.promise;
+			await handlers.importManifest({ ...manifest, id: 'part', files: [{ ...file, path: 'b.bin' }] }, base, { enableSharing: false, enableDownloading: false, acceptUnverified: true });
+			for (let waited = 0; isBusy('part') && waited < 300; waited++) await Bun.sleep(10);
+			onward = handlers.move({ lishID: 'part', newDirectory: join(base, 'onward'), moveData: true });
+			await Promise.race([onward, Bun.sleep(300)]);
+			gate.resolve();
+			expect(await Promise.all([moving, onward])).toEqual([{ success: true }, { success: true }]);
+		} finally {
+			gate.resolve();
+			await Promise.allSettled([moving, onward]);
+			opening.mockRestore();
+			linking.mockRestore();
+		}
+		for (let waited = 0; (isBusy('part') || dataServer.isVerifyPending('part' as never)) && waited < 300; waited++) await Bun.sleep(10);
+		expect(dataServer.getMissingChunks('part' as never)).toEqual([]);
+		expect(await readFile(join(base, 'onward', 'moving', 'b.bin'), 'utf8')).toBe(PAYLOAD);
+		for (const path of ['a.bin', 'b.bin']) expect(await readFile(join(base, 'moving', path), 'utf8')).toBe(PAYLOAD);
+	});
+
 	it.skipIf(process.platform === 'win32')('can move on an item whose files kept a second name because there was no space to copy them', async () => {
 		await mkdir(join(temp, 'moving'));
 		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
