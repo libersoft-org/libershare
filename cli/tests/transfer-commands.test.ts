@@ -1,6 +1,6 @@
 import { expect, it } from 'bun:test';
 import { join } from 'node:path';
-import { ARCHIVE, BROKEN, FILM, LIST, SETTINGS, TRANSFERS, UNSIGNED_DETAIL } from './samples.ts';
+import { ARCHIVE, ARCHIVE_DETAIL, BROKEN, FILM, LIST, SETTINGS, TRANSFERS, UNSIGNED_DETAIL } from './samples.ts';
 import { Failure, standIn } from './stand-in.ts';
 
 /** The `download` commands: starting, pausing, resuming, listing and watching downloads. */
@@ -345,6 +345,29 @@ it('download watch fails when the download stops on an error or is paused', asyn
 	expect(left.out.trim()).toBe('Archive (bbbb2222): waiting for a network');
 	expect(left.code).toBe(1);
 });
+
+for (const [found, items, line, end] of [
+	['finds them whole', [{ ...ARCHIVE, verifiedChunks: ARCHIVE.totalChunks }], 'complete', 0],
+	['finds that some are missing', [ARCHIVE], 'not downloading: no network is joined; join one with "libershare-cli network enable" or "libershare-cli network import"', 1],
+] as const) {
+	for (const left of ['before the watch', 'during the watch'] as const) {
+		it(`download watch waits for the check of the data when the last network was left ${left}, and the check ${found}`, async () => {
+			let asked = 0;
+			const checking = { ...LIST, items: [ARCHIVE], verifying: ARCHIVE.id, downloadEnabled: [] as string[], waitingForNetwork: [ARCHIVE.id] };
+			server.answer({
+				'events.subscribe': true,
+				'transfer.getActiveTransfers': [],
+				'lishnets.infoAll': [],
+				'lishs.get': { ...ARCHIVE_DETAIL, ...items[0] },
+				'lishs.list': () => (asked++ < 3 ? (left === 'during the watch' && asked === 1 ? { ...checking, downloadEnabled: [ARCHIVE.id], waitingForNetwork: [] } : checking) : { ...checking, items, verifying: null }),
+			});
+			if (left === 'during the watch') emitAfterList(['transfer.download:disabled', { lishID: ARCHIVE.id, waitsForNetwork: true }]);
+			const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+			expect(out.trim().split('\n')).toEqual([...(left === 'during the watch' ? ['Archive (bbbb2222): waiting for a network'] : []), `Archive (bbbb2222): ${line}`]);
+			expect(code).toBe(end);
+		}, 30_000);
+	}
+}
 
 it('download watch fails for complete data that keep the error of a failed move', async () => {
 	const unplaced = { ...FILM, errorCode: 'LISH_ALREADY_EXISTS', errorDetail: '/data/Film' };

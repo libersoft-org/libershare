@@ -157,9 +157,9 @@ function stateFrom(running: ReadonlySet<string>, list: ILISHListResult): ILISHSt
 	return { running, items: list.items, sets: setsOf(list) };
 }
 
-/** Whether the backend still works on the download of a LISH. One started in the console runs without being on. That of complete data has not ended while they are moved to their place or checked, or while a missing empty file is made, and one that is on not before they are moved, nor while the check of the data is owed. */
+/** Whether the backend still works on the download of a LISH. One started in the console runs without being on. That of complete data has not ended while they are moved to their place or checked, or while a missing empty file is made, and one that is on not before they are moved, nor while the check of the data is owed. A check goes on when the last network is left, and may find that none is needed. */
 function goesOn(lish: ILISHSummary, state: ILISHState): boolean {
-	return isComplete(lish) ? isWorkedOn(lish.id, state) || ((isUnplaced(lish) || isUnproven(lish)) && state.sets.downloadEnabled.has(lish.id)) : state.sets.downloadEnabled.has(lish.id) || state.running.has(lish.id);
+	return isComplete(lish) ? isWorkedOn(lish.id, state) || ((isUnplaced(lish) || isUnproven(lish)) && state.sets.downloadEnabled.has(lish.id)) : state.sets.downloadEnabled.has(lish.id) || state.running.has(lish.id) || (state.sets.waitingForNetwork.has(lish.id) && isChecked(lish.id, state.sets));
 }
 
 /** Whether the backend moves, checks or writes the data of a LISH for its download, unlike for one that only waits. A check goes on without a network too. */
@@ -428,6 +428,11 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 					else if (where === 'place') complete = true;
 				}
 			}
+		} else if (kind === 'disabled' && report.data['waitsForNetwork'] === true) {
+			// The check of its data goes on without a network, and may find them whole. The check of the state tells.
+			const { items, sets } = await stateNow(connection, []);
+			if (isChecked(lishID, sets) || items.some(lish => lish.id === lishID && isComplete(lish))) continue;
+			complete = false;
 		} else if (kind === 'error' || kind === 'disabled' || kind === 'finalize:error' || kind === 'remove') complete = false;
 		// A move that is over without a report of its own was not the move of a download: the data was complete before it.
 		else if (kind === 'finalize') complete = true;
