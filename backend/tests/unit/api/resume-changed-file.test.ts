@@ -697,6 +697,21 @@ it('says that a download waits when its network is left and when it is resumed w
 	await until(() => enabled.length > 0 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
 });
 
+it('does not say that a download waits for a network that is joined when its disk is away', async () => {
+	const { chunkSize, checksumAlgo, created, files } = data.get(ID as never)!;
+	data.add({ id: 'away' as never, chunkSize, checksumAlgo, created, files, directory: join(dir, 'disk', 'away') } as never);
+	await mkdir(join(dir, 'disk'));
+	expect(await transfer.enableDownload({ lishID: 'away' })).toEqual({ success: true });
+	await until(() => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === 'away' && type === 'downloading'));
+	leaveNetwork();
+	await rm(join(dir, 'disk'), { recursive: true });
+	joinNetwork();
+	await until(() => data.listSummaries().some(({ id, errorCode }) => id === 'away' && errorCode === 'IO_NOT_FOUND'));
+	waiting = [];
+	expect((await transfer.enableDownload({ lishID: 'away' })).success).toBe(false);
+	expect(waiting).toEqual([]);
+});
+
 it('takes for a pause only what the user turned off, and that no longer once the LISH is replaced', async () => {
 	await forceDisableDownload(ID);
 	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: true });
@@ -1128,11 +1143,12 @@ describe('a verification that cannot read a file', () => {
 		expect(data.isVerifyPending(ID as never)).toBe(false);
 	});
 
-	for (const what of ['deletion of its data', 'replacement'] as const) {
+	for (const what of ['deletion', 'deletion of its data', 'replacement'] as const) {
 		it(`goes on with a download after a ${what} that failed`, async () => {
 			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 			unreadable = false;
 			const release = holdReads();
+			enableUpload(ID);
 			await verify(pair);
 			await verify(ID);
 			const { directory: _directory, ...manifest } = data.get(ID as never)!;
@@ -1145,7 +1161,7 @@ describe('a verification that cannot read a file', () => {
 						})
 					: spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(failure);
 			try {
-				const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: false, deleteData: true });
+				const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: what === 'deletion', deleteData: true });
 				await expect(failed).rejects.toThrow('permission denied');
 			} finally {
 				failing.mockRestore();
@@ -1154,6 +1170,7 @@ describe('a verification that cannot read a file', () => {
 			await until(running);
 			expect(data.isVerifyPending(ID as never)).toBe(false);
 			expect(missing()).toBe(2);
+			if (what !== 'replacement') expect(getEnabledUploads().has(ID)).toBe(true);
 		});
 	}
 

@@ -478,11 +478,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
 			stopRecoveryForLISH(p.lishID);
+			const [shared, downloads] = [getEnabledUploads().has(p.lishID), dataServer.getDownloadEnabledLishs().has(p.lishID)];
 			removeUploadState(p.lishID);
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
 			clearBusy(p.lishID);
-			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+			try {
+				if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+			} catch (error) {
+				if (shared) enableUpload(p.lishID);
+				if (downloads) markDownloadEnabled(p.lishID);
+				verifyAfterFailedDeletion(p.lishID);
+				throw error;
+			}
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
 				console.log(`✓ LISH deleted: ${p.lishID}`);
@@ -497,9 +505,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			try {
 				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			} catch (error) {
-				// Some of the data may be gone.
-				dataServer.setVerifyUnsettled(p.lishID);
-				enqueueVerification(p.lishID);
+				verifyAfterFailedDeletion(p.lishID);
 				throw error;
 			}
 			dataServer.resetVerification(p.lishID);
@@ -508,6 +514,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			enqueueVerification(p.lishID);
 		}
 		return true;
+	}
+
+	/** Have a LISH verified that stays because its deletion failed: some of the data may be gone. */
+	function verifyAfterFailedDeletion(lishID: string): void {
+		dataServer.setVerifyUnsettled(lishID);
+		enqueueVerification(lishID);
 	}
 
 	/**
