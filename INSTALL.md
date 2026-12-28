@@ -34,7 +34,7 @@ git clone https://github.com/libersoft-org/libershare.git
 cd libershare
 ```
 
-CI, the Docker images and the release packages use the Bun release named in `.bun-version`. To run the same one, install it from the repository folder:
+CI, the Docker images and the release packages use the Bun release named in `.bun-version`. A native build and a run from source use the Bun on your `PATH`. To have the same release there, install it from the repository folder:
 
 ```sh
 curl -fsSL https://bun.sh/install | bash -s "bun-v$(cat .bun-version)"
@@ -80,7 +80,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source "$HOME/.cargo/env"
 curl -fsSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
 cargo binstall tauri-cli@2.13.0 --no-confirm
-curl -fsSL https://bun.sh/install | bash
+curl -fsSL https://bun.sh/install | bash -s "bun-v$(cat .bun-version)"
 brew install librsvg imagemagick jq
 cd app
 ```

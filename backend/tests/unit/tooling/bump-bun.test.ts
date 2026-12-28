@@ -21,7 +21,7 @@ beforeAll(() => {
 			const name = decodeURIComponent(new URL(request.url).pathname.slice(1));
 			if (name !== '@types/bun') return new Response('not found', { status: 404 });
 			const release = (version: string): object => ({ name, version, dist: { tarball: `${registry.url}bun-${version}.tgz`, integrity: `sha512-${Buffer.alloc(64, version).toString('base64')}` } });
-			return Response.json({ name, 'dist-tags': { latest: '9.8.7' }, versions: { '1.0.0': release('1.0.0'), '9.8.7': release('9.8.7') } });
+			return Response.json({ name, 'dist-tags': { latest: '9.9.0' }, versions: { '1.0.0': release('1.0.0'), '9.8.7': release('9.8.7'), '9.9.0': release('9.9.0') } });
 		},
 	});
 });
@@ -43,7 +43,7 @@ async function scratch(broken: string | null): Promise<string> {
 	for (const name of PACKAGES) {
 		const dir = join(root, name);
 		mkdirSync(dir);
-		const manifest = (dependencies: object): string => JSON.stringify({ name, dependencies, devDependencies: { '@types/bun': '^1.0.0' } }, null, '\t');
+		const manifest = (dependencies: object): string => JSON.stringify({ name, dependencies, devDependencies: { '@types/bun': '1.0.0' } }, null, '\t');
 		writeFileSync(join(dir, 'package.json'), manifest({}));
 		expect(await run(dir, ['install', '--lockfile-only'])).toBe(0);
 		if (name === broken) writeFileSync(join(dir, 'package.json'), manifest({ 'no-such-package': '1.0.0' }));
@@ -68,7 +68,7 @@ it('moves every pin and lockfile to the given release', async () => {
 	for (const path of ['app/Dockerfile', 'docker/Dockerfile', 'docker/frontend.Dockerfile']) expect(after[path], path).toContain('ARG BUN_VERSION=9.8.7');
 	expect(after['app/Dockerfile']).toContain(`ARG BUN_SHA256_ARM64=${'2'.repeat(64)}`);
 	for (const name of PACKAGES) {
-		expect(after[`${name}/package.json`], name).toContain('"@types/bun": "^9.8.7"');
+		expect(after[`${name}/package.json`], name).toContain('"@types/bun": "9.8.7"');
 		expect(after[`${name}/bun.lock`], name).toContain('@types/bun@9.8.7');
 	}
 }, 60000);
