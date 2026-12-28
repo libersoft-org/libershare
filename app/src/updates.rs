@@ -434,6 +434,8 @@ async fn download(app: &AppHandle, offer: Offer, id: &str) -> Result<manifest::V
 		tempfile::NamedTempFile::new_in(dir).map_err(|_| Failure::Storage)?;
 		let target = manifest::Target::detect(&app).ok_or(Failure::Storage)?;
 		let cache = app.path().cache_dir().ok();
+		#[cfg(target_os = "linux")]
+		manifest::remove_partial_files(&exe);
 		target.room(exe.parent().ok_or(Failure::Storage)?, &std::env::temp_dir(), cache.as_deref(), size)?;
 		Ok(verified)
 	}).await.map_err(|_| Failure::Invalid)?

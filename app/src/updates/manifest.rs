@@ -286,24 +286,35 @@ impl Verified {
 	}
 }
 
+/// The folder in which `replace_file` writes the new version of `path`, and how the name of that file starts.
+#[cfg(target_os = "linux")]
+fn partial_file(path: &Path) -> Option<(&Path, std::ffi::OsString)> {
+	let mut prefix = std::ffi::OsString::from(".");
+	prefix.push(path.file_name()?);
+	prefix.push(".update-");
+	Some((path.parent()?, prefix))
+}
+
+/// Deletes what an app that was killed in `replace_file` left there. It can be as large as a package, so it
+/// has to go before the free space is checked.
+#[cfg(target_os = "linux")]
+pub fn remove_partial_files(path: &Path) {
+	let Ok(path) = path.canonicalize() else { return };
+	let Some((dir, prefix)) = partial_file(&path) else { return };
+	for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+		if entry.file_name().as_encoded_bytes().starts_with(prefix.as_encoded_bytes()) {
+			let _ = std::fs::remove_file(entry.path());
+		}
+	}
+}
+
 /// Replaces an AppImage in place of the updater plugin, which moves the old file away and writes the new one
 /// over its path. An app that ends in the middle would leave nothing to start there.
 #[cfg(target_os = "linux")]
 fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 	use std::io::Write;
 	let path = path.canonicalize()?;
-	let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-		return Err(std::io::ErrorKind::NotFound.into());
-	};
-	let mut prefix = std::ffi::OsString::from(".");
-	prefix.push(name);
-	prefix.push(".update-");
-	// An app that was killed in here could not delete its new file.
-	for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-		if entry.file_name().as_encoded_bytes().starts_with(prefix.as_encoded_bytes()) {
-			let _ = std::fs::remove_file(entry.path());
-		}
-	}
+	let (dir, prefix) = partial_file(&path).ok_or(std::io::ErrorKind::NotFound)?;
 	let mut file = tempfile::Builder::new().prefix(&prefix).tempfile_in(dir)?;
 	file.write_all(bytes)?;
 	file.as_file().set_permissions(path.metadata()?.permissions())?;
@@ -801,6 +812,10 @@ mod tests {
 		std::os::unix::fs::symlink(&app, &link).unwrap();
 		std::fs::write(tmp.path().join(".app.AppImage.update-killed"), "part").unwrap();
 		std::fs::write(tmp.path().join(".other.AppImage.update-running"), "part").unwrap();
+
+		remove_partial_files(&link);
+		assert!(!tmp.path().join(".app.AppImage.update-killed").exists());
+		assert!(tmp.path().join(".other.AppImage.update-running").exists());
 
 		replace_file(&link, b"new").unwrap();
 		assert_eq!(std::fs::read(&app).unwrap(), b"new");
