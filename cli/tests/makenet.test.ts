@@ -204,6 +204,14 @@ it('keeps the file of the network when it cannot be written over', async () => {
 	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
 });
 
+it.skipIf(process.platform === 'win32')('makes the file a link of its name leads to', async () => {
+	const dir = mkdtempSync(join(fixture, 'dangling-'));
+	symlinkSync('net', join(dir, 'Lab.lishnet'));
+	expect((await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'))).code).toBe(0);
+	expect(lstatSync(join(dir, 'Lab.lishnet')).isSymbolicLink()).toBe(true);
+	expect(written(dir, 'net')['name']).toBe('Lab');
+});
+
 it.skipIf(process.platform === 'win32')('keeps the link and the permissions of the file of the network it writes over', async () => {
 	const dir = mkdtempSync(join(fixture, 'linked-'));
 	mkdirSync(join(dir, 'real'));
