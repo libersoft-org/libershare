@@ -115,14 +115,15 @@ export class FileAllocator {
 	 *
 	 * Files that already exist with correct size are skipped (counted).
 	 *
+	 * @param beforeFill see {@link allocateFiles}
 	 * @returns counts of newly created and skipped files
 	 */
-	async allocateStructure(lish: IStoredLISH, onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal): Promise<IAllocationResult> {
+	async allocateStructure(lish: IStoredLISH, onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal, beforeFill?: (fileIndexes: number[]) => void): Promise<IAllocationResult> {
 		const startTime = Date.now();
 
 		const allIndexes: number[] = [];
 		for (let i = 0; i < (lish.files?.length ?? 0); i++) allIndexes.push(i);
-		const result = await this.allocateFilesInternal(lish, allIndexes, onProgress, signal);
+		const result = await this.allocateFilesInternal(lish, allIndexes, onProgress, signal, beforeFill);
 		console.log(`[FA] Allocated structure: ${lish.files?.length ?? 0} files in ${this.downloadDir} (created=${result.created}, skipped=${result.skipped}, ${Date.now() - startTime}ms)`);
 		return result;
 	}
@@ -131,22 +132,27 @@ export class FileAllocator {
 	 * Allocate a specific subset of files (mid-download recovery when some files
 	 * are detected missing). Validate and reserve the complete manifest first,
 	 * so aliases outside this subset cannot redirect an allocation.
+	 *
+	 * @param beforeFill gets the files about to be filled with zeros, once nothing but the writing can fail:
+	 * their chunks must not count as downloaded from then on, however the allocation ends.
 	 */
-	async allocateFiles(lish: IStoredLISH, fileIndexes: readonly number[], onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal): Promise<void> {
+	async allocateFiles(lish: IStoredLISH, fileIndexes: readonly number[], onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal, beforeFill?: (fileIndexes: number[]) => void): Promise<void> {
 		if (fileIndexes.length === 0) return;
-		await this.allocateFilesInternal(lish, fileIndexes, onProgress, signal);
+		await this.allocateFilesInternal(lish, fileIndexes, onProgress, signal, beforeFill);
 	}
 
 	/**
 	 * Re-allocate a single file (after mid-download deletion). Emits no progress
 	 * — used for fast sequential re-allocation in doWork Phase 3. Logs one
 	 * INFO-level "re-allocated" line on completion.
+	 *
+	 * @param beforeFill see {@link allocateFiles}
 	 */
-	async allocateFile(lish: IStoredLISH, fileIndex: number, signal?: AbortSignal): Promise<void> {
+	async allocateFile(lish: IStoredLISH, fileIndex: number, signal?: AbortSignal, beforeFill?: (fileIndexes: number[]) => void): Promise<void> {
 		const file = lish.files?.[fileIndex];
 		if (!file) return;
 		if (signal?.aborted) return;
-		const result = await this.allocateFilesInternal(lish, [fileIndex], undefined, signal);
+		const result = await this.allocateFilesInternal(lish, [fileIndex], undefined, signal, beforeFill);
 		if (result.created > 0) console.log(`[FA] Re-allocated file: ${file.path} (${file.size} bytes)`);
 	}
 
@@ -172,7 +178,7 @@ export class FileAllocator {
 		await checkDatasetSpace(this.downloadDir, needed, completion);
 	}
 
-	private async allocateFilesInternal(lish: IStoredLISH, fileIndexes: readonly number[], onProgress: ((p: AllocationProgress) => void) | undefined, signal: AbortSignal | undefined): Promise<IAllocationResult> {
+	private async allocateFilesInternal(lish: IStoredLISH, fileIndexes: readonly number[], onProgress: ((p: AllocationProgress) => void) | undefined, signal: AbortSignal | undefined, beforeFill: ((fileIndexes: number[]) => void) | undefined): Promise<IAllocationResult> {
 		let created = 0;
 		let skipped = 0;
 		if (signal?.aborted) return { created, skipped };
@@ -186,11 +192,17 @@ export class FileAllocator {
 			for (const fi of fileIndexes) totalBytes += lish.files?.[fi]?.size ?? 0;
 			await this.ensureSpaceFor(dataset, lish, fileIndexes);
 			const present = new Set<string>();
+			const toFill: number[] = [];
 			for (const fi of fileIndexes) {
 				const file = lish.files?.[fi];
-				if (file && (await dataset.statFile(file.path))) present.add(file.path);
+				if (!file) continue;
+				const info = await dataset.statFile(file.path);
+				if (info) present.add(file.path);
+				if (info?.size !== file.size) toFill.push(fi);
 			}
 			await dataset.prepare(lish, signal ? { reserve: true, signal } : { reserve: true });
+			if (signal?.aborted) return { created, skipped };
+			if (toFill.length > 0) beforeFill?.(toFill);
 			let totalBytesWritten = 0;
 			let nextProgressAt = PROGRESS_EMIT_INTERVAL;
 			for (const fi of fileIndexes) {

@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
+import type { Database } from 'bun:sqlite';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase } from '../../../src/db/database.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
+import { ChunkDownloader, type ChunkDownloaderDeps } from '../../../src/protocol/chunk-downloader.ts';
+import { Downloader } from '../../../src/protocol/downloader.ts';
+import { FileAllocator } from '../../../src/protocol/file-allocator.ts';
+import { ByteBudget } from '../../../src/protocol/inflight-budget.ts';
+import { PauseController } from '../../../src/protocol/pause-controller.ts';
+import { PeerManager } from '../../../src/protocol/peer-manager.ts';
+import { ProgressReporter } from '../../../src/protocol/progress-reporter.ts';
+import { MockNetwork } from '../helpers/mock-network.ts';
+
+const CHUNK = 1024;
+const ID = 'lost-files' as never;
+const timing = ChunkDownloader as unknown as { FILE_REALLOC_DELAY: number };
+const originalDelay = timing.FILE_REALLOC_DELAY;
+const parts = [1, 2, 3].map(byte => Buffer.alloc(CHUNK, byte));
+const checksums = parts.map(part => new Bun.CryptoHasher('sha256').update(part).digest('hex'));
+let base: string;
+let dir: string;
+let db: Database;
+let data: DataServer;
+
+/** Three files of one chunk each; the first two are downloaded, and only the first one is on the disk. */
+beforeEach(async () => {
+	timing.FILE_REALLOC_DELAY = 1;
+	base = await mkdtemp(join(tmpdir(), 'lish-lost-files-'));
+	dir = join(base, 'data');
+	await mkdir(dir);
+	db = openDatabase(base);
+	data = new DataServer(db);
+	data.add({ id: ID, created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory: dir, files: checksums.map((checksum, index) => ({ path: `${index}.bin`, size: CHUNK, checksums: [checksum] })) });
+	for (const checksum of checksums.slice(0, 2)) data.markChunkDownloaded(ID, checksum as never);
+	await writeFile(join(dir, '0.bin'), parts[0]!);
+});
+
+afterEach(async () => {
+	timing.FILE_REALLOC_DELAY = originalDelay;
+	db.close();
+	await rm(base, { recursive: true, force: true });
+});
+
+const missingFiles = (): number[] => data.getMissingChunks(ID).map(({ fileIndex }) => fileIndex);
+
+/** One run of the chunk downloader with a peer that has everything; gives the errors it ended with. */
+async function run(): Promise<string[]> {
+	const errors: string[] = [];
+	const stopped = (): boolean => errors.length > 0;
+	const never = (): boolean => false;
+	const peerManager = new PeerManager();
+	const content = new Map(checksums.map((checksum, index) => [checksum, new Uint8Array(parts[index]!)]));
+	peerManager.tryAdd('peer', { requestChunk: async (_lish: string, chunk: string) => content.get(chunk), close: async () => {}, abort: () => {} } as never, 'DIRECT');
+	const deps = { lishID: ID, downloadDir: dir, abortSignal: new AbortController().signal, dataServer: data, peerManager, pauseController: new PauseController(stopped, never), progressReporter: new ProgressReporter(), fileAllocator: new FileAllocator(dir), inflightBudget: new ByteBudget(() => 1024 * 1024), getLish: () => data.get(ID)!, isDestroyed: never, isDisabled: stopped, onSetError: code => void errors.push(code), emitAllocProgress: () => {} } satisfies ChunkDownloaderDeps;
+	await new ChunkDownloader(deps).run();
+	return errors;
+}
+
+it('downloads a lost file again although the recovery could not verify the files before it', async () => {
+	const openFile = SafeDataset.prototype.openFile;
+	const unreadable = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+		const file = await openFile.apply(this, args);
+		if (args[0] === '0.bin' && args[1] === 'read') file.read = () => Promise.reject(Object.assign(new Error('input/output error'), { code: 'EIO' }));
+		return file;
+	} as never);
+	try {
+		expect(await run()).toHaveLength(1);
+	} finally {
+		unreadable.mockRestore();
+	}
+	expect(missingFiles()).toEqual([1, 2]);
+	expect(await run()).toEqual([]);
+	expect(missingFiles()).toEqual([]);
+	for (const [index, part] of parts.entries()) expect(await readFile(join(dir, `${index}.bin`))).toEqual(part);
+});
+
+it('forgets nothing when the files cannot be allocated at all', async () => {
+	const forgotten: number[][] = [];
+	const nowhere = new FileAllocator(join(dir, '0.bin', 'data'));
+	await expect(nowhere.allocateFiles(data.get(ID)!, [1, 2], undefined, undefined, indexes => void forgotten.push(indexes))).rejects.toThrow();
+	expect(forgotten).toEqual([]);
+	await new FileAllocator(dir).allocateFiles(data.get(ID)!, [0, 1, 2], undefined, undefined, indexes => void forgotten.push(indexes));
+	expect(forgotten).toEqual([[1, 2]]);
+});
+
+async function downloaderIn(state: string): Promise<any> {
+	const dl: any = new Downloader(dir, new MockNetwork() as never, data, 'net-test');
+	await dl.initFromManifest(data.get(ID)!);
+	dl.state = state;
+	return dl;
+}
+
+it('downloads a file again that is lost before a download goes on', async () => {
+	data.markChunkDownloaded(ID, checksums[2] as never);
+	await writeFile(join(dir, '2.bin'), parts[2]!);
+	const dl = await downloaderIn('preparing');
+	try {
+		await dl.doWork();
+		expect(missingFiles()).toEqual([1]);
+		expect(dl.state).toBe('downloading');
+	} finally {
+		await dl.destroy();
+	}
+}, 10000);
+
+for (const phase of ['before', 'after'] as const) {
+	it(`does not take a lost file for downloaded when the download ends right after allocating it ${phase} the transfer`, async () => {
+		data.markChunkDownloaded(ID, checksums[2] as never);
+		await writeFile(join(dir, '2.bin'), parts[2]!);
+		const dl = await downloaderIn('downloading');
+		if (phase === 'after') {
+			dl.missingChunks = [{ fileIndex: 2, chunkIndex: 0, chunkID: checksums[2] }];
+			dl.peerManager.size = () => 1;
+			dl.chunkDownloader.run = async () => {};
+		}
+		let ended: Promise<void> | undefined;
+		const { allocateFile } = FileAllocator.prototype;
+		const allocating = spyOn(FileAllocator.prototype, 'allocateFile').mockImplementation(async function (this: FileAllocator, ...args: Parameters<typeof allocateFile>) {
+			await allocateFile.apply(this, args);
+			ended = dl.destroy();
+		});
+		try {
+			await dl.doWork();
+			await ended;
+			expect(ended).toBeDefined();
+			expect(await readFile(join(dir, '1.bin'))).toEqual(Buffer.alloc(CHUNK));
+			expect(missingFiles()).toEqual([1]);
+		} finally {
+			allocating.mockRestore();
+			await dl.destroy();
+		}
+	});
+}

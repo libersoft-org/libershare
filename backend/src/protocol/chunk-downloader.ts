@@ -787,7 +787,13 @@ export class ChunkDownloader {
 										const totalMissingBytes = missingFiles.reduce((sum, fi) => sum + (lish.files?.[fi]?.size ?? 0), 0);
 										console.log(`[DL] ${missingFiles.length} files missing (${Math.round(totalMissingBytes / 1024 / 1024)}MB), allocating`);
 										progressReporter.emit({ downloadedChunks: 0, totalChunks, peers: 0, bytesPerSecond: 0, filePath: '__allocating__', fileDownloadedChunks: 0 });
-										await fileAllocator.allocateFiles(lish, missingFiles, (p: AllocationProgress) => this.deps.emitAllocProgress(p, totalChunks), this.deps.abortSignal);
+										await fileAllocator.allocateFiles(
+											lish,
+											missingFiles,
+											(p: AllocationProgress) => this.deps.emitAllocProgress(p, totalChunks),
+											this.deps.abortSignal,
+											indexes => dataServer.resetChunksOfFiles(lishID, indexes)
+										);
 									}
 
 									// Step 3: Full verification of ALL files \u2014 checksum every chunk

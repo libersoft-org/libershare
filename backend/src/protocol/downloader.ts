@@ -633,6 +633,9 @@ export class Downloader {
 		this.transitionTo('initialized', 'initFromManifest() done');
 	}
 
+	/** Given to every allocation, so that no chunk of a file filled with zeros stays marked as downloaded. */
+	private readonly forgetChunks = (fileIndexes: number[]): void => this.dataServer.resetChunksOfFiles(this.lishID, fileIndexes);
+
 	/** Build ChunkDownloader deps. Called once lishID is set (in init/initFromManifest). */
 	private createChunkDownloader(): ChunkDownloader {
 		return new ChunkDownloader({
@@ -828,13 +831,14 @@ export class Downloader {
 				if (allocate) {
 					console.debug(`[DL] allocating files for ${this.lishID.slice(0, 8)}`);
 					this.progressReporter.emit({ downloadedChunks: 0, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0, filePath: '__allocating__' });
-					await this.fileAllocator.allocateStructure(this.lish, (p: AllocationProgress) => this.emitAllocProgress(p, totalChunksForProgress), this.abortController.signal);
+					await this.fileAllocator.allocateStructure(this.lish, (p: AllocationProgress) => this.emitAllocProgress(p, totalChunksForProgress), this.abortController.signal, this.forgetChunks);
 					if (this.destroyed) return;
+					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 				} else {
 					trace(`[DL] skipping allocation for ${this.lishID.slice(0, 8)} (files exist)`);
 				}
 				trace(`[DL] phase 2 done: ${this.lishID.slice(0, 8)}`);
-				this.progressReporter.emit({ downloadedChunks: downloadedForProgress, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0 });
+				this.progressReporter.emit({ downloadedChunks: totalChunksForProgress - this.missingChunks.length, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0 });
 				this.transitionTo('downloading', 'doWork() phase 2 complete');
 			}
 			// Phase 3: download chunks
@@ -851,9 +855,8 @@ export class Downloader {
 					// Reset only the missing files' chunks (surgical, not full manifest re-fetch)
 					console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${missingFileIndexes.length} files missing on disk, resetting their chunks`);
 					for (const fi of missingFileIndexes) {
-						await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal);
+						await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal, this.forgetChunks);
 						if (this.destroyed) return;
-						this.dataServer.resetFileChunks(this.lishID, fi);
 					}
 					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 					// Continue downloading the reset chunks
@@ -896,9 +899,8 @@ export class Downloader {
 						}
 						console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${missingFiles.length} files missing on disk after downloadChunks, resetting`);
 						for (const fi of missingFiles) {
-							await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal);
+							await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal, this.forgetChunks);
 							if (this.destroyed) return;
-							this.dataServer.resetFileChunks(this.lishID, fi);
 						}
 						// Fall through to retry with reset chunks
 					}

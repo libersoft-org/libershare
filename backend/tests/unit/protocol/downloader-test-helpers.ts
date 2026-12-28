@@ -122,6 +122,10 @@ export class MockDataServer {
 		return resetCount;
 	}
 
+	resetChunksOfFiles(lishID: LISHid, fileIndexes: readonly number[]): void {
+		for (const fileIndex of fileIndexes) this.resetFileChunks(lishID, fileIndex);
+	}
+
 	add(lish: IStoredLISH): void {
 		this.addedLishs.push(lish);
 		this.storedLishs.set(lish.id, lish);
