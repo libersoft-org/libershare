@@ -155,7 +155,7 @@ it('leaves a LISH alone that replaced the resumed one while its files were looke
 	data.add({ ...stored, directory: join(dir, 'whole') });
 	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
 	await forceDisableDownload(ID);
-	expect(await resuming).toMatchObject({ success: false });
+	expect(await resuming).toEqual({ success: false });
 	expect(missing()).toBe(0);
 	expect(getDownloadEnabledLishs().has(ID)).toBe(false);
 });
