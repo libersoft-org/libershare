@@ -636,6 +636,34 @@ describe('overwrite import that downloads', () => {
 		expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
 	});
 
+	it('does not take data for lost that are moved to their place while a start of the download looks for them', async () => {
+		const lish = manifest('late-looked');
+		await mkdir(join(temp, lish.id));
+		await writeFile(join(temp, lish.id, 'a.bin'), PAYLOAD);
+		dataServer.add({ ...lish, directory: join(temp, lish.id), finalDirectory: join(base, lish.id), chunks: lish.files![0]!.checksums });
+		const looking = Promise.withResolvers<void>();
+		const moved = Promise.withResolvers<void>();
+		const statFile = SafeDataset.prototype.statFile;
+		const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementationOnce(async function (this: SafeDataset, path) {
+			looking.resolve();
+			await moved.promise;
+			return statFile.call(this, path);
+		});
+		try {
+			const enabling = transfer.enableDownload({ lishID: lish.id });
+			await looking.promise;
+			expect(await handlers.finalizeDownloadAdmitted(lish.id)).toEqual({ success: true });
+			moved.resolve();
+			await enabling;
+		} finally {
+			moved.resolve();
+			look.mockRestore();
+		}
+		expect(dataServer.get(lish.id as never)?.directory).toBe(join(base, lish.id));
+		expect(dataServer.getMissingChunks(lish.id as never)).toEqual([]);
+		expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
+	});
+
 	it('moves finished data to their place after a batch of other items when a verification is owed', async () => {
 		const lish = manifest('late-owed');
 		await mkdir(join(temp, lish.id));

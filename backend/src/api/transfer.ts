@@ -866,6 +866,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				// DB says complete — but verify files and folders actually exist on disk
 				if (lish.directory) {
 					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
+					// A final move that waited for an import may have taken the data to their place during the look.
+					if (dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, resetting for re-download`);
