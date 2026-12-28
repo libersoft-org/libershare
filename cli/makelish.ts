@@ -177,7 +177,7 @@ async function main(): Promise<void> {
 		await makeLISH(args);
 	} catch (error) {
 		// The message alone: printing the error itself adds source lines and a stack to it.
-		console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
+		console.error('Error: ' + failureText(error));
 		process.exit(1);
 	}
 }
@@ -344,6 +344,6 @@ async function makeLISH(args: IArgs): Promise<void> {
 }
 
 main().catch(error => {
-	console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
+	console.error('Error: ' + failureText(error));
 	process.exitCode = 1;
 });
