@@ -319,6 +319,13 @@ const layouts = {
 		await symlink('real', join(out, 'link'));
 		return join(out, 'link', 'new', 'deeper', 'out.lish');
 	},
+	'by two paths, one of them back from a linked folder': async (out: string): Promise<string> => {
+		await mkdir(join(out, 'real', 'inner'), { recursive: true });
+		await symlink('real/inner', join(out, 'link'));
+		await writeFile(join(out, 'real', 'out.lish'), 'mine');
+		// Not joined, which would drop the link: `link/..` is the folder `real`.
+		return `${out}/link/../out.lish`;
+	},
 	'through a link that leads nowhere': async (out: string): Promise<string> => {
 		await symlink(join(out, 'target.lish'), join(out, 'out.lish'));
 		return join(out, 'out.lish');
@@ -339,6 +346,8 @@ for (const layout of Object.keys(layouts) as (keyof typeof layouts)[]) {
 		const lishFile = await layouts[layout](out);
 		const content = (): Promise<string | undefined> => readFile(lishFile, 'utf8').catch(() => undefined);
 		const original = await content();
+		// The first creation names a file that is there by its real path.
+		const paths = [await fsPromises.realpath(lishFile).catch(() => lishFile), lishFile];
 		const handler = initLISHsHandlers(
 			dataServer,
 			() => {},
@@ -361,7 +370,7 @@ for (const layout of Object.keys(layouts) as (keyof typeof layouts)[]) {
 				await writeFile(join(source, 'a.bin'), `data ${outcomes.length}`);
 				const before = await content();
 				outcomes.push(
-					handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, client).then(
+					handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: paths[outcomes.length]! }, client).then(
 						() => 'created',
 						error => error.code
 					)

@@ -311,7 +311,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * over, so that it can give back what it wrote over. A stop by `signal` ends the wait.
 	 */
 	async function withLISHFile(path: string, action: () => Promise<void>, signal?: AbortSignal): Promise<void> {
-		const place = await writePlace(resolve(Utils.expandHome(path)));
+		const typed = Utils.expandHome(path);
+		// Windows drops a `..` with the name before it, other systems follow a link there first.
+		const place = await writePlace(process.platform === 'win32' ? resolve(typed) : typed);
 		let begun = false;
 		const run = (): Promise<void> => {
 			begun = true;
