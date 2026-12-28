@@ -85,16 +85,26 @@ it('does not write over the file of a network whose name gives the same file', a
 	expect(same.code).toBe(0);
 });
 
-it('lets only one of two networks with the same file name write it when they run at once', async () => {
-	for (let round = 0; round < 5; round++) {
-		const output = join(fixture, `at-once-${round}`, '[NAME].lishnet');
-		const names = ['A:B', 'A_B', 'A?B', 'A*B'];
-		const runs = await Promise.all(names.map(name => makenet('--name', name, '--bootstrap', PEER, '--output', output)));
-		const created = names.filter((_, index) => runs[index]!.code === 0);
-		expect(created).toHaveLength(1);
-		expect(written(join(fixture, `at-once-${round}`), 'A_B.lishnet')['name']).toBe(created[0]);
-	}
-}, 60_000);
+for (const linked of [false, true]) {
+	it.skipIf(linked && process.platform === 'win32')(
+		`lets only one of two networks with the same file name write it when they run at once${linked ? ', also where a link of that name leads to no file yet' : ''}`,
+		async () => {
+			for (let round = 0; round < 5; round++) {
+				const dir = join(fixture, `at-once-${linked}-${round}`);
+				if (linked) {
+					mkdirSync(dir);
+					symlinkSync('net', join(dir, 'A_B.lishnet'));
+				}
+				const names = ['A:B', 'A_B', 'A?B', 'A*B'];
+				const runs = await Promise.all(names.map(name => makenet('--name', name, '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'))));
+				const created = names.filter((_, index) => runs[index]!.code === 0);
+				expect(created).toHaveLength(1);
+				expect(written(dir, 'A_B.lishnet')['name']).toBe(created[0]);
+			}
+		},
+		60_000
+	);
+}
 
 it('lets every run for the same network write its file when they run at once', async () => {
 	for (let round = 0; round < 20; round++) {
