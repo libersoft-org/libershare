@@ -525,7 +525,7 @@ export async function initDownloads(): Promise<void> {
 					downloadStaleTimeouts.delete(data.lishID);
 				}
 				allocations.set(data.lishID, data);
-				downloads.update(list => list.map(d => (d.id !== data.lishID || (d.status !== 'allocating' && d.status !== 'retrying' && isStatusLocked(d.status)) ? d : withAllocation(d, data))));
+				downloads.update(list => list.map(d => (d.id !== data.lishID || (d.status !== 'allocating' && d.status !== 'retrying' && d.status !== 'error' && isStatusLocked(d.status)) ? d : withAllocation(d, data))));
 				return;
 			}
 			allocations.delete(data.lishID);
@@ -906,7 +906,8 @@ export async function initDownloads(): Promise<void> {
 				else if (pendingVerification.includes(summary.id)) entry.status = 'pending-verification';
 				else if (allocations.has(summary.id)) entry = withAllocation(entry, allocations.get(summary.id)!);
 				if (summary.errorCode) {
-					entry.status = 'error';
+					// It stays stored while the LISH is moved or verified, and must not hide that.
+					if (entry.status === 'idling') entry.status = 'error';
 					entry.errorCode = summary.errorCode;
 					entry.errorMessage = summary.errorDetail;
 				}
@@ -950,7 +951,7 @@ export async function initDownloads(): Promise<void> {
 					const status: DownloadStatus = isAllocating ? 'allocating' : computeStatus(isActiveDown, isActiveUp);
 					return {
 						...d,
-						...(status !== 'idling' && !isStatusLocked(d.status) ? { status } : {}),
+						...(status !== 'idling' && (!isStatusLocked(d.status) || (isAllocating && d.status === 'error')) ? { status } : {}),
 						...(dl ? { downloadPeers: dl.peers, downloadSpeed: dl.bytesPerSecond ? formatSize(dl.bytesPerSecond) + '/s' : d.downloadSpeed, rawDownloadSpeed: dl.bytesPerSecond ?? 0 } : {}),
 						...(ul ? { uploadPeers: ul.peers, uploadSpeed: formatSize(ul.bytesPerSecond) + '/s', rawUploadSpeed: ul.bytesPerSecond ?? 0 } : {}),
 					};

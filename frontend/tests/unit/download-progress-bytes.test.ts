@@ -746,3 +746,27 @@ test('the result of a verification does not end the next one', async () => {
 	for (let i = 0; i < 20; i++) await Promise.resolve();
 	expect(row(detail.id)).toMatchObject({ status: 'verifying', verifiedChunks: 2 });
 });
+
+for (const [activity, listed, transfers, event] of [
+	['moving', { moving: [detail.id] }, []],
+	['verifying', { verifying: detail.id }, []],
+	['pending-verification', { pendingVerification: [detail.id] }, []],
+	['allocating', {}, [{ lishID: detail.id, type: 'allocating', peers: 0, bytesPerSecond: 0 }]],
+	['allocating', {}, [], { ...progress, peers: 0, filePath: '__allocating__', fileDownloadedChunks: 10 }],
+	['error', {}, []],
+] as const) {
+	test(`a stored error leaves the row ${activity}${event ? ' by an event' : ''} after a reconnect`, async () => {
+		const list = fakeApi.lishs.list;
+		try {
+			fakeApi.lishs.list = async () => ({ ...(await list()), items: [{ ...summaries[0]!, errorCode: 'IO_NOT_FOUND', errorDetail: '/old' } as any], ...(listed as any) });
+			await withServer({ call: async () => transfers }, async () => {
+				await initDownloads();
+				if (event) handlers.get('transfer.download:progress')!(event);
+				expect(row(detail.id)).toMatchObject({ status: activity, errorCode: 'IO_NOT_FOUND', errorMessage: '/old' });
+			});
+		} finally {
+			fakeApi.lishs.list = list;
+			forgetTransfers();
+		}
+	});
+}
