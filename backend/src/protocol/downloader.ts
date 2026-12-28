@@ -1182,7 +1182,11 @@ export class Downloader {
 	/** Give the peer a place in this download, with what it announced last, also during its dial. One refused only because all are taken is remembered for {@link offerFreePlaces}. */
 	private addPeer(peerID: NodeID, client: LISHClient, connectionType: ConnectionType): boolean {
 		const have = this.seederHave.get(peerID);
-		if (this.peerManager.tryAdd(peerID, client, connectionType, have && this.havePercentOf(have.chunks))) return true;
+		if (this.peerManager.tryAdd(peerID, client, connectionType, have && this.havePercentOf(have.chunks))) {
+			// It may have announced itself again during its dial. Left on the list, it would come before those that wait since when it is lost.
+			this.turnedAway.delete(peerID);
+			return true;
+		}
 		if (!this.peerManager.has(peerID)) this.turnedAway.add(peerID);
 		return false;
 	}

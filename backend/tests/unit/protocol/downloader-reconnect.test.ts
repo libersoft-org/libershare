@@ -209,6 +209,25 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			expect(peerManager(dl).has('peer-1')).toBe(true);
 		});
 
+		it('gives the place of a lost peer to the one that waits, not to the one that announced itself twice before it got in', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup();
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			let open!: () => void;
+			s.net.gate = new Promise(resolve => (open = resolve));
+			const first = have(dl, 'peer-first');
+			await settle(10);
+			await have(dl, 'peer-first');
+			await have(dl, 'peer-waiting');
+			open();
+			await first;
+			expect(peerManager(dl).has('peer-first')).toBe(true);
+			(priv(dl)['peerManager'] as { remove(id: string, reason: string): void }).remove('peer-first', 'disconnect');
+			await settle(20);
+			expect(peerManager(dl).has('peer-waiting')).toBe(true);
+		});
+
 		it('dials a peer that announces itself again during its dial no second time when another dial fails', async () => {
 			useNetworkSettings(() => network(2));
 			const s = await setup();
