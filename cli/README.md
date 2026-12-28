@@ -98,7 +98,7 @@ These options are taken before a command and after it:
 | `lish import <lish-file-or-url>`       | Add a LISH whose data is already on the disk                                | `--to`, `--share`, `--no-share`, `--overwrite`, `--accept-unverified` |
 | `lish export <lish> <file>`            | Write the LISH file                                                         | `--minify`, `--compress`                                            |
 | `lish verify [lish]`                   | Queue a check of the data, of one LISH or of all                            | `--stop`                                                            |
-| `lish delete <lish-id>`                | Forget a LISH and leave its data; takes the whole ID only                   | `--data` deletes the data too, `--only-data` keeps the LISH         |
+| `lish delete <lish-id>`                | Forget a LISH and leave its data; takes the whole ID only                   | `--data` deletes the data too, `--only-data` keeps the LISH, and a download that is on begins anew |
 
 Options of `lish create`:
 

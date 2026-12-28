@@ -242,6 +242,17 @@ it('lish delete removes the data too, or only the data, when told', async () => 
 	expect(only.out.trim()).toBe(`Deleted the data of ${BROKEN.id}; the LISH was kept.`);
 });
 
+for (const waits of [false, true]) {
+	it(`lish delete --only-data says that a download that ${waits ? 'waits for a network' : 'is on'} brings the data back`, async () => {
+		const list = { ...LIST, downloadEnabled: waits ? [] : [FILM.id], waitingForNetwork: waits ? [FILM.id] : [] };
+		server.answer({ 'lishs.list': list, 'lishs.delete': true });
+		const { out } = await server.run('lish', 'delete', FILM.id, '--only-data');
+		expect(out.trim()).toBe(`Deleted the data of ${FILM.id}; the LISH was kept. Its download is on, so the data are downloaded again; "download pause" stops that.`);
+		const asJSON = await server.run('lish', 'delete', FILM.id, '--only-data', '--json');
+		expect(JSON.parse(asJSON.out)).toEqual({ lishID: FILM.id, deletedLISH: false, deletedData: true, downloadsAgain: true });
+	});
+}
+
 it('lish delete wants the whole ID', async () => {
 	server.answer({ 'lishs.list': LIST, 'lishs.delete': true });
 	const { code, err } = await server.run('lish', 'delete', 'aaaa');

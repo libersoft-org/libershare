@@ -380,6 +380,22 @@ it('download watch fails for complete data that keep the error of a failed move'
 	expect(asJSON.code).toBe(1);
 });
 
+it('download watch does not call data good whose check was stopped before they arrived', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [{ ...ARCHIVE, errorCode: 'LISH_VERIFY_STOPPED' }] } });
+	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }]);
+	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
+	expect(out.trim().split('\n')).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): error LISH_VERIFY_STOPPED']);
+	expect(code).toBe(1);
+});
+
+it('download watch does not call data good whose check was stopped and that are only moved', async () => {
+	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [{ ...FILM, errorCode: 'LISH_VERIFY_STOPPED' }], moving: [FILM.id] } });
+	emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+	const { code, out } = await server.run('download', 'watch', FILM.id);
+	expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): moved to /data/Film', 'Film (aaaa1111): error LISH_VERIFY_STOPPED']);
+	expect(code).toBe(1);
+});
+
 it('download watch ends when the LISH it follows is deleted', async () => {
 	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
 	emitAfterList(['lishs:remove', { lishID: ARCHIVE.id }]);

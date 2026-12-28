@@ -301,17 +301,18 @@ const deleteLISH: Command = {
 		{ name: '--data', summary: 'Delete the data of the LISH too' },
 		{ name: '--only-data', summary: 'Delete the data and keep the LISH, to download it again' },
 	],
-	notes: ['The whole ID is needed: nothing brings a deleted LISH or its data back.'],
+	notes: ['The whole ID is needed: nothing brings a deleted LISH or its data back.', 'With --only-data a download that is on begins anew, also one that was complete; pause it first to keep the space free.'],
 	run: async invocation => {
 		const onlyData = invocation.has('--only-data');
 		const data = invocation.has('--data') || onlyData;
 		if (invocation.has('--data') && onlyData) throw new Refusal('Give --data or --only-data, not both', 'lish delete');
 		const { api } = await invocation.connect();
-		const { lish } = await findLISH(api, invocation.args[0]!, { whole: 'delete a LISH' });
+		const { lish, list } = await findLISH(api, invocation.args[0]!, { whole: 'delete a LISH' });
+		const downloadsAgain = onlyData && (setsOf(list).downloadEnabled.has(lish.id) || setsOf(list).waitingForNetwork.has(lish.id));
 		const deleted = await api.lishs.delete(lish.id, !onlyData, data);
 		if (deleted !== true) throw new Error(`The backend deleted nothing for ${lish.id}`);
 		const named = lish.name ? `${lish.id} (${lish.name})` : lish.id;
-		invocation.show({ lishID: lish.id, deletedLISH: !onlyData, deletedData: data }, () => (onlyData ? `Deleted the data of ${lish.id}; the LISH was kept.` : data ? `Deleted ${named} and its data.` : `Deleted ${named}; its data was kept.`));
+		invocation.show({ lishID: lish.id, deletedLISH: !onlyData, deletedData: data, ...(downloadsAgain ? { downloadsAgain } : {}) }, () => (onlyData ? `Deleted the data of ${lish.id}; the LISH was kept.${downloadsAgain ? ' Its download is on, so the data are downloaded again; "download pause" stops that.' : ''}` : data ? `Deleted ${named} and its data.` : `Deleted ${named}; its data was kept.`));
 	},
 };
 

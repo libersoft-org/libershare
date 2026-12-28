@@ -270,8 +270,9 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	const following = new Set<string>();
 	/** Those whose progress was reported since they were turned on. */
 	const heard = new Set<string>();
-	// Those whose download is complete and whose data the backend is moving to its place.
-	const placing = new Set<string>();
+	// Those whose download is complete and whose data the backend is moving to its place, with the
+	// LISH when its check was stopped or failed before that: being moved does not make the data right.
+	const placing = new Map<string, ILISHSummary | undefined>();
 	// Those that ended while followed, and whether complete. The backend reports progress at
 	// intervals, so one more report can come after the end; it must not bring the download back
 	// and hold the run.
@@ -280,7 +281,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		following.add(lishID);
 		if (!lish) return;
 		labels.set(lishID, labelOf(lish));
-		if (isComplete(lish) && sets.moving.has(lishID)) placing.add(lishID);
+		if (isComplete(lish) && sets.moving.has(lishID)) placing.set(lishID, isUnproven(lish) ? lish : undefined);
 	};
 	/** Take in everything the backend works on. One that ended complete can be worked on again, as when it is checked once more; one that stopped short is told of already. */
 	const takeAll = (now: ILISHState): void => {
@@ -427,14 +428,19 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			if (settled && settled !== 'place') continue;
 			if (whole && reports.has(lishID, [...FAILURE_EVENTS, 'transfer.download:disabled'])) continue;
 			if (whole) tellComplete(whole, asJSON, connection);
+			// The data arrived, but a check of them that was stopped or failed says nothing of them.
+			else if (kind === 'complete' && isUnproven(lish) && tellKeptError(lish, asJSON, connection)) {
+				end(lishID, false);
+				continue;
+			}
 			if (kind === 'complete' || whole) {
 				// The backend starts the move before it reads another request. So once it has answered,
 				// a move either shows in its list or has reported its end, which then waits to be read.
-				if (sets.moving.has(lishID) || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
+				if (sets.moving.has(lishID) || reports.has(lishID, MOVE_EVENTS)) placing.set(lishID, undefined);
 				else {
 					// A move that has to wait shows in neither, only the data are not in their place yet.
 					const where = settled ?? (await whereIs(connection, lishID));
-					if (where === 'temp' || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
+					if (where === 'temp' || reports.has(lishID, MOVE_EVENTS)) placing.set(lishID, undefined);
 					else if (where === 'place') complete = true;
 				}
 			}
@@ -451,6 +457,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			// Another import replaced the LISH before the move: what it downloads is followed instead, and the check of the state tells when that is nothing.
 			else placing.delete(lishID);
 		}
+		const unproven = complete === true ? placing.get(lishID) : undefined;
+		if (unproven && tellKeptError(unproven, asJSON, connection)) complete = false;
 		// A failure that came while the tool asked is read next, and has the last word.
 		if (complete === true && reports.has(lishID, FAILURE_EVENTS)) {
 			placing.delete(lishID);
@@ -638,7 +646,7 @@ const watch: Command = {
 		if (isComplete(lish)) {
 			const settled = await isSettled(connection, reports, lish.id, state);
 			if (!list.moving.includes(lish.id) && tellKeptError(lish, invocation.json, connection)) return 1;
-			if (settled || list.moving.includes(lish.id)) tellComplete(lish, invocation.json, connection);
+			if (settled || (list.moving.includes(lish.id) && !isUnproven(lish))) tellComplete(lish, invocation.json, connection);
 			if (settled) return 0;
 		} else if (!goesOn(lish, state) && !reports.has(lish.id)) {
 			if (!lish.errorCode && lish.diskFault) throw new Error(`${lish.id} is incomplete: ${diskAdvice(lish.id, lish.diskFault)}`);
