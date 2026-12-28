@@ -177,6 +177,8 @@ interface DatasetMove {
 	ended: Promise<void>;
 	/** It failed and is removing the copy it made. */
 	takingBack?: boolean;
+	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
+	unwanted?: true;
 }
 
 /**
@@ -405,6 +407,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const lish = dataServer.get(p.lishID);
 		if (!lish) return false;
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
+		// Before the first await, so the move cannot take the data to their new place any more.
+		const ownMove = movingLISHs.get(p.lishID);
+		if (p.deleteData && ownMove) ownMove.unwanted = true;
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
 			stopRecoveryForLISH(p.lishID);
@@ -515,7 +520,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Refuse to replace an item whose finished data are being moved to their place: they would end up with no item. */
 	function refuseDuringFinalMove(lishID: string): void {
-		if (movingLISHs.get(lishID)?.kind === 'final') throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
+		const move = movingLISHs.get(lishID);
+		// The move of an item deleted since has nothing to do with the one added in its place.
+		if (move?.kind === 'final' && move.version === itemVersions.get(lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
 	}
 
 	async function storeImported(lish: ILISH, checks: LISHChecks, downloadPath: string, existing: IStoredLISH | null, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
@@ -761,7 +768,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, ended: promise };
@@ -769,6 +776,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return {
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
+			isWanted: () => !move.unwanted,
 			// Asked by a move that failed. An item added meanwhile may have found its data in the copy;
 			// when none did, imports wait from here on until the copy is gone.
 			isCopyUsed: async directory => {
@@ -1046,7 +1054,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir))));
+				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted)));
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -1074,10 +1082,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			currentMove.end();
-			if (getBusyReason(p.lishID) === 'moving') {
-				clearBusy(p.lishID);
-				broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
-			}
+			if (getBusyReason(p.lishID) === 'moving') clearBusy(p.lishID);
+			// Also when a verification asked for meanwhile has made the item busy with that.
+			if (currentMove.isCurrent()) broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
 			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) enqueueVerification(p.lishID);
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
@@ -1130,9 +1137,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						progress,
 						'manifest',
 						() => {
-							if (!isDownloaded()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
+							if (!isDownloaded() || !currentMove.isWanted()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 						},
-						() => currentMove.isCopyUsed(finalDir)
+						() => currentMove.isCopyUsed(finalDir),
+						currentMove.isWanted
 					)
 				)
 			);
@@ -1144,7 +1152,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} catch (error) {
 			const code = error instanceof CodedError ? error.code : (error as NodeJS.ErrnoException).code === 'EEXIST' ? ErrorCodes.LISH_ALREADY_EXISTS : ErrorCodes.IO_NOT_FOUND;
 			const detail = error instanceof CodedError ? error.detail : (error as Error).message;
-			if (isDownloaded()) {
+			if (isDownloaded() && currentMove.isWanted()) {
 				dataServer.setError(lishID, code, detail);
 				broadcast('lishs:finalize:error', { lishID, error: code, errorDetail: detail });
 			} else console.warn(`[Move] ${lishID.slice(0, 8)}: the item was replaced or deleted during its final move (${code}); its data stay in ${lish.directory}`);
@@ -1152,10 +1160,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			currentMove.end();
 			// An item added meanwhile may be busy with work of its own.
-			if (getBusyReason(lishID) === 'moving') {
-				clearBusy(lishID);
-				broadcast('lishs:move:status', { lishID, moving: false });
-			}
+			if (getBusyReason(lishID) === 'moving') clearBusy(lishID);
+			if (currentMove.isCurrent()) broadcast('lishs:move:status', { lishID, moving: false });
 		}
 	}
 

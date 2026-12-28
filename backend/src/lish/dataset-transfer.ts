@@ -181,9 +181,10 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
  * while a `commit` that fails leaves both copies, since its outcome is not known. A copy that
- * `isCopyUsed` finds in use by then stays as well.
+ * `isCopyUsed` finds in use by then stays as well. Once `isWanted` says no, the data are being deleted
+ * and the whole copy goes.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>, isWanted?: () => boolean): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const files = manifest.files ?? [];
 	const source = await openDataset(sourceRoot);
@@ -376,7 +377,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			try {
 				const rollbackIdentities = new Map(targetIdentities);
 				// Failed link moves retain both names rather than risk removing the last surviving one.
-				for (const path of linkedPaths) rollbackIdentities.delete(path);
+				if (isWanted?.() !== false) for (const path of linkedPaths) rollbackIdentities.delete(path);
 				await removeContents(target, manifest, rollbackIdentities, targetCreated);
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);

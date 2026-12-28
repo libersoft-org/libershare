@@ -29,6 +29,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 	let settings: Settings;
 	let handlers: ReturnType<typeof initLISHsHandlers>;
 	const events: string[] = [];
+	const statuses: boolean[] = [];
 
 	beforeAll(async () => {
 		// Another test file of the process may have left its handlers here, which would start the imported download.
@@ -40,7 +41,10 @@ describe('overwrite import of a download that is being moved to its place', () =
 		handlers = initLISHsHandlers(
 			dataServer,
 			() => {},
-			(event, data) => void events.push(`${event} ${data?.directory ?? ''}`),
+			(event, data) => {
+				events.push(`${event} ${data?.directory ?? ''}`);
+				if (event === 'lishs:move:status') statuses.push(data.moving);
+			},
 			settings
 		);
 	});
@@ -173,6 +177,48 @@ describe('overwrite import of a download that is being moved to its place', () =
 	}
 
 	const share = { enableSharing: true, enableDownloading: false, acceptUnverified: true };
+
+	for (const requested of [false, true]) {
+		const kind = requested ? 'requested' : 'final';
+
+		it(`a ${kind} move says that it ended also when everything is verified meanwhile`, async () => {
+			statuses.length = 0;
+			const { moving, release } = await heldBeforeCommit(requested);
+			const verifying = handlers.verifyAll();
+			release();
+			expect(await moving).toEqual({ success: true });
+			await verifying;
+			expect(statuses).toEqual([true, false]);
+		});
+
+		for (const deleteLISH of [true, false]) {
+			it(`${deleteLISH ? 'an item' : 'the data of an item'} deleted during a ${kind} move leave nothing in the destination`, async () => {
+				const { moving, release } = await heldBeforeCommit(requested);
+				const deleting = handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true });
+				await Bun.sleep(50);
+				release();
+				await moving.catch(() => {});
+				expect(await deleting).toBe(true);
+				expect(existsSync(join(base, 'moving', 'payload.bin'))).toBe(false);
+				expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
+				expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+			});
+		}
+	}
+
+	it('replaces an item added again after a deletion while the move of the deleted one still ends', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			const again = { enableSharing: false, enableDownloading: true, acceptUnverified: true };
+			await handlers.importManifest(manifest, join(base, 'other'), again);
+			const { directory } = await handlers.importManifest(manifest, join(base, 'third'), { ...again, overwrite: true });
+			expect(dataServer.get('moving' as never)?.directory).toBe(directory);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
 
 	for (const when of ['before', 'while'] as const) {
 		it(`leaves the copy to an item added again without a download ${when} the old move is turned away`, async () => {
