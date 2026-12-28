@@ -126,6 +126,7 @@ let _activeDownloaders: Map<string, any> | null = null;
 // Same indirection for the suspended-by-leave map: it lives in the handler closure,
 // but LISH deletion happens outside it and must be able to forget the LISH.
 let _networkSuspended: Map<string, Set<string>> | null = null;
+let _waitsForNetwork = (_lishID: string, _bound: ReadonlySet<string>): boolean => true;
 /**
  * Same indirection for the last-manual-intent record. Deleting a LISH happens outside the
  * handler closure, and an enable already waiting on an in-flight attempt re-reads this to
@@ -146,15 +147,17 @@ let _pausedByUser: Set<string> | null = null;
 export function setActiveDownloadersRef(ref: Map<string, any>): void {
 	_activeDownloaders = ref;
 }
-export function setNetworkSuspendedRef(ref: Map<string, Set<string>>): void {
+export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typeof _waitsForNetwork = () => true): void {
 	_networkSuspended = ref;
+	_waitsForNetwork = waits;
 }
 /**
  * The downloads that go on by themselves once a lishnet they belong to is joined. One that is on
  * may still be kept for that, such as whole data that waited for a verification: it waits for nothing.
+ * Neither does one whose lishnet is joined again but whose start failed.
  */
 export function getNetworkSuspendedLishs(): string[] {
-	return [...(_networkSuspended?.keys() ?? [])].filter(lishID => !downloadEnabledLishs.has(lishID));
+	return [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound)).map(([lishID]) => lishID);
 }
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 	_lastManualIntent = ref;
@@ -397,7 +400,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	// restart. Empty means no known binding; otherwise resume only on a bound network.
 	// Explicit disable removes the claim so a later rejoin cannot override the user.
 	const networkSuspended = new Map<string, Set<string>>();
-	setNetworkSuspendedRef(networkSuspended);
+	/** Whether a lishnet a download with this claim can come from is joined. */
+	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => (bound !== undefined && bound.size > 0 ? [...bound].some(id => networks.isJoined(id)) : getJoinedEnabledNetworkIDs(networks).length > 0);
+	setNetworkSuspendedRef(networkSuspended, (lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID));
 
 	// When a lishnet is left, stop any download bound EXCLUSIVELY to it: a
 	// downloader keeps running as long as at least one of its networks is still
@@ -800,10 +805,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// nowhere — neither as the stored flag nor as a claim — and the rejoin would find
 			// nothing to resume. The attempt it falls through to does not loop: with no joined
 			// lishnet it takes that same branch and returns.
-			if (!wantedByUser) {
-				const joinable = bound !== undefined && bound.size > 0 ? [...bound].some(id => networks.isJoined(id)) : getJoinedEnabledNetworkIDs(networks).length > 0;
-				if (!joinable) return shared;
-			}
+			if (!wantedByUser && !isAnyJoined(bound)) return shared;
 		}
 		// Registered BEFORE the body can run. An async function still executes synchronously
 		// up to its first await, and this one reaches the downloader's manifest read in that

@@ -24,6 +24,7 @@ for (const [path, value] of [
 	['network.announceAddresses', [null]],
 	['network.announceAddresses', ['']],
 	['network.announceAddresses', ['/']],
+	['network.announceAddresses', ['/ip4/203.0.113.5/tcp/9090/p2p/PEER_ID']],
 	['network.incomingPort', 99999],
 	['network.incomingPort', -1],
 	['network.incomingPort', 80.5],
@@ -55,6 +56,9 @@ for (const [path, value] of [
 	['network.peerExchange.trustedPeerIds', 'peer'],
 	['network.peerExchange', { enabled: 'false' }],
 	['network.peerExchange', null],
+	['network', null],
+	['network', 'text'],
+	['network', []],
 ] as const) {
 	it(`does not save ${path} = ${JSON.stringify(value)}, which is no limit, interval or flag`, async () => {
 		const before = settings.get(path);
@@ -90,6 +94,21 @@ for (const [path, value] of [
 		).toEqual({ applied: 1, skipped: [path] });
 		expect(settings.get(path)).toEqual(before);
 		expect(settings.get('network.maxDownloadSpeed')).toBe(speed);
+	});
+}
+
+for (const value of [null, 'text', 5, []]) {
+	it(`an import with network = ${JSON.stringify(value)} keeps every network value and saves the rest`, async () => {
+		const before = structuredClone(settings.get('network'));
+		const path = join(dir, 'lish', String(value));
+		expect(
+			await settings.setMany([
+				{ path: 'network', value },
+				{ path: 'storage.lishPath', value: path },
+			])
+		).toEqual({ applied: 1, skipped: ['network'] });
+		expect(settings.get('network')).toEqual(before);
+		expect(settings.get('storage.lishPath')).toBe(path);
 	});
 }
 
