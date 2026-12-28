@@ -533,7 +533,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Registered before the first await, so a move that ends a download meanwhile waits for it.
 		const run = storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading);
 		// The temporary directory as a whole, as the name in it is found only on the way.
-		const arrival: Arrival = { places: [join(resolve(Utils.expandHome(downloadPath)), datasetRootName(lish)), ...(enableDownloading ? [tempBase()] : []), ...(existing?.directory ? [existing.directory] : [])], ended: run };
+		const arrival: Arrival = { places: [join(resolve(Utils.expandHome(downloadPath)), datasetRootName(lish)), ...(enableDownloading ? [tempDirectory()] : []), ...(existing?.directory ? [existing.directory] : [])], ended: run };
 		storing.add(arrival);
 		const stored = (): void => void storing.delete(arrival);
 		run.then(stored, stored);
@@ -547,7 +547,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (move?.kind === 'final' && move.version === itemVersions.get(lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
 	}
 
-	function tempBase(): string {
+	function tempDirectory(): string {
 		return resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
 	}
 
@@ -560,9 +560,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await destinationBase.close();
 		let root = finalRoot;
 		if (enableDownloading) {
-			const base = tempBase();
-			const opened = await openDataset({ kind: 'explicit', path: base }, true);
-			await opened.close();
+			const base = resolve(Utils.expandHome(settings.get('storage.tempPath') ?? `~/${productName}/temp/`));
+			const tempBase = await openDataset({ kind: 'explicit', path: base }, true);
+			await tempBase.close();
 			for (let suffix = 0; ; suffix++) {
 				root = { kind: 'derived', base, component: suffix ? `${dirName} (${suffix})` : dirName };
 				try {
