@@ -49,8 +49,15 @@ async function writeAgain(path: string, content: string): Promise<void> {
 			return false;
 		}
 	};
+	const before = await readFile(path);
 	for (let tries = 0; tries < 20; tries++) {
-		await writeFile(path, content);
+		try {
+			await writeFile(path, content);
+		} catch (error) {
+			// A full disk has room for what was there.
+			await writeFile(path, before).catch(() => {});
+			throw error;
+		}
 		if (await isWhole()) return;
 		// Another run may be about to write a whole one.
 		await Bun.sleep(Math.random() * 50);
@@ -67,13 +74,12 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 		if (error.code !== 'EEXIST') throw error;
 		await refuseOther(path, name);
 	});
+	if (!file) return writeAgain(path, content);
 	try {
-		if (file) {
-			await file.writeFile(content);
-			await file.close();
-		} else await writeAgain(path, content);
+		await file.writeFile(content);
+		await file.close();
 	} catch (error) {
-		await file?.close().catch(() => {});
+		await file.close().catch(() => {});
 		// What a full disk left of it would be taken for the file of another network by the next run.
 		await rm(path, { force: true }).catch(() => {});
 		throw error;
