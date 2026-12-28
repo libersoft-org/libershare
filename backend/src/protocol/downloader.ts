@@ -91,7 +91,6 @@ export class Downloader {
 	private fileAllocator: FileAllocator;
 	// Aborted in destroy(); passed to fileAllocator to stop in-progress zero-filling.
 	private readonly abortController = new AbortController();
-	private lastServingPeerCount = 0;
 	/**
 	 * Self-rescheduling timer for periodic peer discovery (callForPeers + probeTopicPeers).
 	 * Delay is adaptive based on current peer count — see getPeerDiscoveryDelay().
@@ -258,8 +257,9 @@ export class Downloader {
 		if (this.errorDetail !== undefined) err.detail = this.errorDetail;
 		return err;
 	}
+	/** Peers that chunks are being downloaded from, 0 while nothing is being downloaded. */
 	getPeerCount(): number {
-		return this.lastServingPeerCount;
+		return this.downloadActive ? this.peerManager.size() : 0;
 	}
 
 	/** True while the downloader is creating the directory layout and zero-filling files (pre-download). */
@@ -293,7 +293,6 @@ export class Downloader {
 		// Fire-and-forget close — stream may already be reset/aborted, which is benign.
 		// Log at trace so real bugs (e.g. TypeError) can still be spotted in debug logs.
 		this.peerManager.closeAll('setError');
-		this.lastServingPeerCount = 0;
 		this.reportStopped();
 		this.downloadReject?.(new CodedError(code as any, detail));
 		this.downloadResolve = undefined;
@@ -377,7 +376,6 @@ export class Downloader {
 		this.clearPeerDiscoveryTimer();
 		this.clearReconnectTimers();
 		this.peerManager.closeAll('disable');
-		this.lastServingPeerCount = 0;
 		this.pauseController.notifyStateChange();
 		console.log(`[DL] Disabled ${this.lishID.slice(0, 8)}`);
 	}
@@ -867,9 +865,6 @@ export class Downloader {
 						await this.chunkDownloader!.run();
 					} finally {
 						this.downloadActive = false;
-						// Reset for next doWork iteration. Dead-code `lastServingPeerCount` never goes non-zero
-						// but stays reset here to preserve the original semantics (separate audit item).
-						this.lastServingPeerCount = 0;
 					}
 					if (this.destroyed) return;
 					const remaining = this.dataServer.getMissingChunks(this.lishID);
