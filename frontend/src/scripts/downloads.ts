@@ -439,24 +439,12 @@ export async function initDownloads(): Promise<void> {
 					// but only updates the currently-downloading file. Other files would otherwise
 					// keep stale progress=100 from the prior transfer.download:complete event.
 					api.lishs.get(data.lishID).then(detail => {
+					// Only this event ends a verification: what it already passed counts together with the files it
+					// has not reached yet, so the progress can say 100 % long before.
+					downloads.update(list => list.map(d => (d.id === data.lishID && (d.status === 'verifying' || d.status === 'pending-verification') ? { ...d, status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id)) } : d)));
 						if (!detail) return;
-						const fresh = detailToDownload(detail);
-						downloads.update(list =>
-							list.map(d => {
-								if (d.id !== data.lishID) return d;
-								if (d.status === 'moving') return withDetail(d, detail);
-								// Preserve live transfer status + live fields; overwrite per-file state + totals
-								return {
-									...d,
-									files: fresh.files,
-									progress: fresh.progress,
-									...(fresh.downloadedSize !== undefined ? { downloadedSize: fresh.downloadedSize } : {}),
-									verifiedChunks: fresh.verifiedChunks,
-									totalChunks: fresh.totalChunks,
-									status: d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating' ? d.status : ('idling' as DownloadStatus),
-								};
-							})
-						);
+						// The activity stays: another one may have started since.
+						downloads.update(list => list.map(d => (d.id === data.lishID ? withDetail(d, detail) : d)));
 					});
 					return;
 				}
@@ -474,10 +462,9 @@ export async function initDownloads(): Promise<void> {
 							const downloadedSize = f.totalChunks > 0 ? formatSize(Math.round((f.rawSize * fVerified) / f.totalChunks)) : '0 B';
 							return { ...f, verifiedChunks: fVerified, progress: fileProgress, downloadedSize };
 						});
-						const status: DownloadStatus = overallVerified === d.totalChunks ? 'idling' : 'verifying';
 						const progress = overallProgress(overallVerified, d.totalChunks, files.length);
 						const downloadedSize = d.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * overallVerified) / d.totalChunks)) : '0 B';
-						return { ...d, verifiedChunks: overallVerified, status, progress, files, downloadedSize };
+						return { ...d, verifiedChunks: overallVerified, status: 'verifying' as DownloadStatus, progress, files, downloadedSize };
 					})
 				);
 			})

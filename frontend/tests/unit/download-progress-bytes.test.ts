@@ -710,3 +710,39 @@ test('the end of one of two confirmed transfers leaves the other one shown', asy
 		forgetTransfers();
 	}
 });
+
+const twoFiles = {
+	...detail,
+	totalChunks: 4,
+	verifiedChunks: 4,
+	files: [
+		{ path: 'first.bin', size: 24 * 1024 * 1024, totalChunks: 2, verifiedChunks: 2 },
+		{ path: 'second.bin', size: 24 * 1024 * 1024, totalChunks: 2, verifiedChunks: 2 },
+	],
+};
+const verify = (data: Record<string, unknown>): void => handlers.get('lishs:verify')!({ lishID: detail.id, filePath: '', verifiedChunks: 0, ...data });
+
+test('a verification of complete files runs until the server says that it is over', async () => {
+	await withServer({ get: async id => (id === detail.id ? twoFiles : findDetail(id)) }, async () => {
+		await initDownloads();
+		verify({ started: true });
+		for (const path of ['first.bin', 'second.bin']) {
+			for (const verifiedChunks of [1, 2]) {
+				verify({ filePath: path, verifiedChunks });
+				expect(row(detail.id).status).toBe('verifying');
+			}
+		}
+		expect(row(detail.id).progress).toBe(100);
+		verify({ done: true });
+		expect(row(detail.id).status).toBe('idling');
+	});
+});
+
+test('the result of a verification does not end the next one', async () => {
+	await initDownloads();
+	verify({ started: true });
+	verify({ done: true });
+	verify({ started: true });
+	for (let i = 0; i < 20; i++) await Promise.resolve();
+	expect(row(detail.id)).toMatchObject({ status: 'verifying', verifiedChunks: 2 });
+});
