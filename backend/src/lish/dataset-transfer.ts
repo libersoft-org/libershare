@@ -178,9 +178,20 @@ async function verifyLinkedFile(handle: DatasetFileHandle, file: NonNullable<ILI
 }
 
 async function checkCopySources(source: SafeDataset, contents: ILISH, identities: ReadonlyMap<string, string>): Promise<void> {
+	// A deletion or move of another item opens a file it shares with this one for a moment to identify it.
+	let retries = 20;
 	for (const file of contents.files ?? []) {
 		const identity = identities.get(file.path);
-		if (identity) await source.checkFileForCopyMove(file.path, identity);
+		if (!identity) continue;
+		for (;;) {
+			try {
+				await source.checkFileForCopyMove(file.path, identity);
+				break;
+			} catch (error) {
+				if (!(error instanceof CodedError) || error.code !== ErrorCodes.FS_BUSY || retries-- === 0) throw error;
+				await Bun.sleep(25);
+			}
+		}
 	}
 }
 

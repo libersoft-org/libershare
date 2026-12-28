@@ -9,7 +9,7 @@ import { openDataset } from '../../../src/lish/safe-dataset-files.ts';
 
 const crossFilesystem = process.platform === 'linux' && existsSync('/dev/shm') && statSync(tmpdir()).dev !== statSync('/dev/shm').dev;
 
-test.skipIf(process.platform === 'win32')('a file with a second name is moved as a copy, unless a program writes to it through that name', async () => {
+test.skipIf(process.platform === 'win32')('a file with a second name is moved as a copy, unless a program keeps it open for writing through that name', async () => {
 	const base = await mkdtemp(join(tmpdir(), 'lish-second-name-'));
 	const source = join(base, 'source');
 	await mkdir(source);
@@ -34,6 +34,9 @@ test.skipIf(process.platform === 'win32')('a file with a second name is moved as
 				await writer.close();
 			}
 			expect(await readFile(join(source, 'data.bin'), 'utf8')).toBe('abcd');
+			// One that has it open only for a moment, as a deletion of another item does, is waited for.
+			const reader = await open(second, 'r+');
+			setTimeout(() => void reader.close(), 100);
 		}
 		expect((await move()).cleanupWarnings).toEqual([]);
 		await expect(stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
