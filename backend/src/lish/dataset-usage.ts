@@ -53,7 +53,8 @@ export class DatasetUsage {
 
 	/** Whether removing the files and directories of the dataset, its root only `withRoot`, may get in the way of reading `path`, a real path. */
 	mayDisturb(path: string, withRoot: boolean): boolean {
-		if (!mayBeIn(path, this.place)) return mayBeIn(this.place, path);
+		// Reading the whole place, or a directory above it, meets every file that goes.
+		if (mayBeIn(this.place, path)) return true;
 		// A directory is renamed for a moment when it is removed, also one that then turns out not to be empty.
 		for (let entry = path; mayBeIn(entry, this.place); entry = dirname(entry)) {
 			if (this.entries.get(comparable(entry))?.some(own => own !== '' || withRoot)) return true;

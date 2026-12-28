@@ -990,12 +990,16 @@ describe('overwrite import of a download that is being moved to its place', () =
 		['another file of a directory the user chose', 'big.bin', 'explicit', false],
 		['a file of the item', 'payload.bin', 'explicit', true],
 		['another file of a directory that goes with the item', 'big.bin', 'derived', true],
+		['the whole directory the user chose', '', 'explicit', true],
+		['a directory in it with a file of the item', 'sub', 'explicit', true],
+		['a directory in it with no file of the item', 'other', 'explicit', false],
 	] as const) {
 		it(`${waits ? 'makes a deletion wait' : 'has no deletion wait'} for the creation of a LISH from ${what}`, async () => {
 			const place = join(base, 'shared');
 			await mkdir(place);
-			for (const name of ['payload.bin', 'big.bin']) await writeFile(join(place, name), PAYLOAD);
-			dataServer.addDataset({ ...manifest, id: 'small', directory: place }, kind === 'explicit' ? { kind, path: place } : { kind, base, component: 'shared' });
+			for (const name of ['sub', 'other']) await mkdir(join(place, name));
+			for (const name of ['payload.bin', 'big.bin', 'sub/payload.bin', 'other/big.bin']) await writeFile(join(place, name), PAYLOAD);
+			dataServer.addDataset({ ...manifest, id: 'small', files: ['payload.bin', 'sub/payload.bin'].map(path => ({ ...manifest.files![0]!, path })), directory: place }, kind === 'explicit' ? { kind, path: place } : { kind, base, component: 'shared' });
 			const reached = Promise.withResolvers<void>();
 			const gate = Promise.withResolvers<void>();
 			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
@@ -1021,6 +1025,34 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(existsSync(join(place, 'payload.bin'))).toBe(false);
 		});
 	}
+
+	it('moves the files out of a directory the user chose once a LISH was created from the whole of it', async () => {
+		const place = join(base, 'shared');
+		await mkdir(place);
+		await writeFile(join(place, 'payload.bin'), PAYLOAD);
+		dataServer.addDataset({ ...manifest, id: 'small', directory: place, chunks: manifest.files![0]!.checksums }, { kind: 'explicit', path: place });
+		const reached = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+			reached.resolve();
+			await gate.promise;
+		});
+		const creating = handlers.create({ dataPath: place, addToSharing: true, lishFile: join(base, 'new.lish') }, null);
+		let moving: Promise<unknown> | undefined;
+		try {
+			await reached.promise;
+			moving = handlers.move({ lishID: 'small', newDirectory: join(base, 'asked'), moveData: true });
+			await Promise.race([moving, Bun.sleep(300)]);
+			gate.resolve();
+			await creating;
+			expect(await moving).toEqual({ success: true });
+		} finally {
+			gate.resolve();
+			await Promise.allSettled([creating, moving]);
+			writing.mockRestore();
+		}
+		expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
 
 	it('reads no manifest of the items stored elsewhere', async () => {
 		for (let i = 0; i < 20; i++) dataServer.add({ ...manifest, id: `far-${i}`, name: `far-${i}`, directory: join(base, `far-${i}`) });
