@@ -149,3 +149,21 @@ describe('JSONStorage.get reads only what the document holds', () => {
 		}
 	});
 });
+
+describe('JSONStorage.set writes only into the document', () => {
+	it('keeps a member every object inherits as it is, and saves the value under its path', async () => {
+		const dir = join(tmpdir(), `lish-set-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(dir, { recursive: true });
+		const inherited = Object.prototype.toString as unknown as Record<string, unknown>;
+		try {
+			const storage = await JSONStorage.create(dir, 'settings.json', { ui: { theme: 'dark' } });
+			await storage.set('ui.toString.marker', 1);
+			expect(inherited['marker']).toBeUndefined();
+			expect(storage.get('ui')).toEqual({ theme: 'dark', toString: { marker: 1 } } as any);
+			expect(storage.get('ui.toString.marker')).toBe(1);
+		} finally {
+			delete inherited['marker'];
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});

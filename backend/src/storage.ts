@@ -277,7 +277,8 @@ export class JSONStorage<T extends Record<string, any>> extends BaseStorage<T> {
 		let obj: any = target;
 		for (let i = 0; i < keys.length - 1; i++) {
 			const key = keys[i]!;
-			if (obj[key] === undefined) obj[key] = {};
+			// A group of its own, never a member every object inherits: that one belongs to the whole process.
+			if (obj[key] === undefined || !Object.prototype.hasOwnProperty.call(obj, key)) obj[key] = {};
 			obj = obj[key];
 		}
 		obj[keys[keys.length - 1]!] = value;
