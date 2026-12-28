@@ -94,6 +94,19 @@ printf 'archive' > "$3"`
 	return { code: result.exitCode ?? -1, output: result.stdout.toString() + result.stderr.toString() + (existsSync(results) ? readFileSync(results, 'utf8') : ''), packaged: existsSync(join(root, 'app/build/release/bundle/Demo_0.0.1_macos_aarch64.zip')), zipInvoked: existsSync(join(root, 'zip-called')) };
 }
 
+it('a changed Dockerfile, for example with a new Bun, never reuses the builder image of an older one', () => {
+	for (const [path, label] of [
+		['app/build.sh', 'org.libershare.dockerfile-cksum='],
+		['app/build.bat', 'org.libershare.dockerfile-sha256='],
+	] as const) {
+		const builds = readFileSync(join(repo, path), 'utf8')
+			.split(/\r?\n/)
+			.filter(line => /^\s*(DOCKER_BUILDKIT=1 )?docker build /.test(line));
+		expect(builds.length, path).toBe(2);
+		for (const command of builds) expect(command, path).toContain(`--label "${label}`);
+	}
+});
+
 for (const stage of ['compile', 'sign', 'copy', 'zip']) {
 	it(`reports failure when the macOS ${stage} step fails`, () => {
 		const result = build(stage);
