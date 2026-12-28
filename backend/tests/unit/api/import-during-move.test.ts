@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -419,6 +419,33 @@ describe('overwrite import of a download that is being moved to its place', () =
 				}
 				expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
 				if (other === 'moved') expect(await readFile(join(base, 'elsewhere', 'other', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			});
+		}
+
+		for (const [where, second] of [
+			['in the same directory', 'payload.bin'],
+			['under a second name', 'linked.bin'],
+		] as const) {
+			it(`moves two items with one file ${where} at once, the first by a ${kind} move`, async () => {
+				await store();
+				if (second === 'linked.bin') await link(join(temp, 'moving', 'payload.bin'), join(temp, 'moving', second));
+				dataServer.add({ ...manifest, id: 'other', name: 'other', files: [{ ...manifest.files![0]!, path: second }], directory: join(temp, 'moving'), finalDirectory: join(base, 'other'), chunks: manifest.files![0]!.checksums });
+				const originalStat = SafeDataset.prototype.statFile;
+				// Slow enough for the two to be in the middle of each other's work.
+				const slow = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+					const info = await originalStat.call(this, path);
+					await Bun.sleep(5);
+					return info;
+				});
+				try {
+					expect(await Promise.all([start(), handlers.finalizeDownloadAdmitted('other')])).toEqual([{ success: true }, { success: true }]);
+				} finally {
+					slow.mockRestore();
+				}
+				expect(await readFile(join(kind === 'final' ? join(base, 'moving') : join(base, 'asked', 'moving'), 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+				expect(await readFile(join(base, 'other', second), 'utf8')).toBe(PAYLOAD);
+				expect(existsSync(join(temp, 'moving'))).toBe(false);
+				expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
 			});
 		}
 

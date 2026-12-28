@@ -184,6 +184,31 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
 	}
 }
 
+/** The files running moves take, by their identity, each with the end of its move. */
+const movedFiles = new Map<string, Promise<void>>();
+
+/**
+ * Wait until no other move takes any of the files, whatever names it has for them, and keep others from
+ * taking them until what is returned is called. A second name that one move makes or removes changes the
+ * status of the file, which another would read as a change of its content.
+ */
+async function takeFiles(identify: () => Promise<Iterable<string>>): Promise<() => void> {
+	for (;;) {
+		const taken = new Set(await identify());
+		const other = [...taken].find(identity => movedFiles.has(identity));
+		if (other !== undefined) {
+			await movedFiles.get(other);
+			continue;
+		}
+		const { promise, resolve } = Promise.withResolvers<void>();
+		for (const identity of taken) movedFiles.set(identity, promise);
+		return () => {
+			for (const identity of taken) movedFiles.delete(identity);
+			resolve();
+		};
+	}
+}
+
 /**
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
@@ -207,6 +232,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let targetIdentities = new Map<string, string>();
 	let sourceIdentities = new Map<string, string>();
 	const linkedVersions = new Map<string, DatasetEntryInfo>();
+	let releaseFiles = (): void => {};
 	/** Whether a linked file still has its name in the source, so that the new one can go without the content going too. */
 	const hasBothNames = async (target: SafeDataset, path: string): Promise<boolean> => {
 		const identity = (await source.statFile(path))?.identity;
@@ -262,7 +288,12 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	};
 	try {
 		await source.prepare(manifest, { reserve: false, writable: false });
-		sourceIdentities = await snapshot(source, manifest);
+		releaseFiles = await takeFiles(async () => {
+			sourceIdentities = await snapshot(source, manifest);
+			return files.flatMap(file => sourceIdentities.get(file.path) ?? []);
+		});
+		// The item may have been deleted or replaced during the wait.
+		assertCurrent?.();
 		const sizes = new Map<string, number>();
 		const sourceGuards = new Map<string, DatasetContentGuard>();
 		const sourceDevices = new Set<string>();
@@ -458,6 +489,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				}
 			}
 		}
+		releaseFiles();
 	}
 	if (failed) throw failure;
 	return result;
