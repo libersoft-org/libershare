@@ -416,6 +416,8 @@ export class Downloader {
 			this.setError(code, this.downloadDir);
 			return;
 		}
+		// Asked again while the download runs, there is no interrupted run to wait for.
+		const interrupted = this.disabled || this.state === 'error';
 		this.disabled = false;
 		this.runFailed = false;
 		if (this.state === 'error') this.transitionTo(this.missingChunks.length > 0 ? 'downloading' : 'preparing', 'enable() retry from error');
@@ -428,27 +430,7 @@ export class Downloader {
 		this.pauseController.notifyStateChange();
 		this.scheduleNextPeerDiscovery();
 		if (this.state === 'downloading' || this.state === 'awaiting-manifest' || this.state === 'preparing') {
-			// A seeder answers a WANT once a minute, so the call below alone would leave the download
-			// that long without the peers its pause closed. The run that pause interrupted closes
-			// every peer as it ends, so the dial waits for it.
-			const pauses = this.pauses;
-			this.resuming = true;
-			void this.workMutex.waitForUnlock().then(() => {
-				if (this.pauses === pauses) this.resuming = false;
-				// After another pause its own resume does this.
-				if (this.wantsNoPeers() || this.pauses !== pauses || this.runFailed) return;
-				// Whoever announced the data is worth a dial too: one being dialed at the pause is in neither list.
-				// Those of the pause come first; the ones there is no place for wait until one is free.
-				const waiting = [...this.pausedPeers, ...this.seederHave.keys(), ...this.turnedAway];
-				this.pausedPeers.clear();
-				this.turnedAway.clear();
-				for (const peerID of waiting) this.turnedAway.add(peerID);
-				this.offerFreePlaces();
-				// The interrupted run ended without a retry, and every start made while it held the mutex was skipped.
-				this.doWork().catch(e => {
-					if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
-				});
-			});
+			if (interrupted) this.resumeAfterRun();
 			this.callForPeers().catch((err: any) => trace(`[DL] enable callForPeers failed (will retry): ${err?.message ?? err}`));
 			this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
@@ -458,6 +440,32 @@ export class Downloader {
 
 	isDisabled(): boolean {
 		return this.disabled;
+	}
+
+	/**
+	 * Dial the peers of the pause and start a run, once the run the pause interrupted is over.
+	 * A seeder answers a WANT once a minute, so the call for peers alone would leave the download that
+	 * long without the peers its pause closed; and the interrupted run closes every peer as it ends.
+	 */
+	private resumeAfterRun(): void {
+		const pauses = this.pauses;
+		this.resuming = true;
+		void this.workMutex.waitForUnlock().then(() => {
+			if (this.pauses === pauses) this.resuming = false;
+			// After another pause its own resume does this.
+			if (this.wantsNoPeers() || this.pauses !== pauses || this.runFailed) return;
+			// Whoever announced the data is worth a dial too: one being dialed at the pause is in neither list.
+			// Those of the pause come first; the ones there is no place for wait until one is free.
+			const waiting = [...this.pausedPeers, ...this.seederHave.keys(), ...this.turnedAway];
+			this.pausedPeers.clear();
+			this.turnedAway.clear();
+			for (const peerID of waiting) this.turnedAway.add(peerID);
+			this.offerFreePlaces();
+			// The interrupted run ended without a retry, and every start made while it held the mutex was skipped.
+			this.doWork().catch(e => {
+				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
+			});
+		});
 	}
 
 	/**
@@ -947,8 +955,17 @@ export class Downloader {
 				}
 				// A pause closed the peers under the run; they did not run out, and the resume dials them again.
 				if (pausedSinceStart()) return;
+				// The run closed its peers as it ended, so these were connected since then and nobody has asked them yet.
+				if (this.peerManager.size() > 0) {
+					void this.workMutex
+						.waitForUnlock()
+						.then(() => this.doWork())
+						.catch(e => {
+							if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
+						});
+					return;
+				}
 				console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
-				this.peerManager.closeAll('doWork retry');
 				this.lastExhaustedTime = Date.now();
 				this.scheduleRetry();
 				return;
@@ -1169,6 +1186,8 @@ export class Downloader {
 		this.reconnectAttempts.set(peerID, recent);
 		const timer = setTimeout(() => {
 			this.reconnectTimers.delete(timer);
+			// It came back by itself; on the list it would take the next free place from one that waits.
+			if (this.peerManager.has(peerID)) return;
 			// Through the queue of free places: dialed on its own, it would come on top of the dials that hold them.
 			this.turnedAway.add(peerID);
 			this.offerFreePlaces();

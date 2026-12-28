@@ -127,6 +127,21 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		const have = (dl: Downloader, peerID: string): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID, multiaddrs: [RELAYED], chunks: 'all' });
 		afterEach(() => useNetworkSettings(null));
 
+		it('gives a free place to the peer that waits, not to one that had come back by itself', async () => {
+			useNetworkSettings(() => network(1));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			lost(dl, 'peer-back');
+			joined(dl, 'peer-back');
+			await settle(1100);
+			await have(dl, 'peer-waiting');
+			(priv(dl)['peerManager'] as { remove(id: string, reason: string): void }).remove('peer-back', 'disconnect');
+			await settle(50);
+			expect(peerManager(dl).has('peer-waiting')).toBe(true);
+			expect(peerManager(dl).has('peer-back')).toBe(false);
+		});
+
 		for (const limit of [1, 30]) {
 			it(`dials the peer a resume found no place for once a faster one is dropped, with a limit of ${limit}`, async () => {
 				useNetworkSettings(() => network(limit));
@@ -585,6 +600,21 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-paused' }]);
 	});
 
+	it('takes new peers after a second resume of a download that runs', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).transitionTo('downloading', 'test', true);
+		dl.disable();
+		await dl.enable();
+		await settle(20);
+		const endRun = await (priv(dl)['workMutex'] as { acquire(): Promise<() => void> }).acquire();
+		await dl.enable();
+		await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-new', multiaddrs: [RELAYED], chunks: 'all' });
+		await settle(20);
+		expect(peerManager(dl).has('peer-new')).toBe(true);
+		endRun();
+	});
+
 	it('starts nothing after a run that failed while it was paused and resumed', async () => {
 		const ds = new MockDataServer();
 		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
@@ -892,7 +922,10 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		await dl.initFromManifest(makeLISH());
 		// Real doWork(); only the chunk transfer itself is recorded instead of run.
 		const runs: number[] = [];
-		(dl as any).chunkDownloader.run = async (): Promise<void> => void runs.push(Date.now());
+		(dl as any).chunkDownloader.run = async (): Promise<void> => {
+			runs.push(Date.now());
+			await (priv(dl!)['peerManager'] as { closeAllAwait(reason: string): Promise<void> }).closeAllAwait('end of run');
+		};
 		(dl as any).missingChunks = ds.getMissingChunks('');
 		(dl as any).transitionTo('downloading', 'test', true);
 		// The chunk run just ended because its only seeder dropped.
@@ -904,6 +937,26 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		// The run started within the reconnect delay, not after the 10 s pause.
 		expect(net.dials).toEqual([{ kind: 'id', target: 'peer-back' }]);
 		expect(runs.length).toBe(1);
+	});
+
+	it('goes on at once with a peer that was connected while the run was ending', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		const seen: string[][] = [];
+		(dl as any).chunkDownloader.run = async (): Promise<void> => {
+			const manager = priv(dl!)['peerManager'] as { snapshot(): [string, unknown][]; closeAllAwait(reason: string): Promise<void> };
+			seen.push(manager.snapshot().map(([peerID]) => peerID));
+			await manager.closeAllAwait('end of run');
+			if (seen.length === 1) joined(dl!, 'peer-late');
+		};
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		joined(dl, 'peer-first');
+		await dl.doWork();
+		await settle(50);
+		expect(seen).toEqual([['peer-first'], ['peer-late']]);
 	});
 
 	it('does not redial a seeder of a lishnet we left while the download goes on through another', async () => {
