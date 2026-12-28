@@ -1150,8 +1150,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 		const lish = dataServer.get(lishID);
 		const isWanted = isDownloaded() && !waiting.unwanted;
-		// A list read meanwhile showed the item as moving; it does not move when it was replaced or deleted.
-		if (waitingMoves.delete(waiting) && !isWanted && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
+		// A list read meanwhile showed the item as moving; it does not move when it was replaced or deleted, or has nowhere to move to.
+		if (waitingMoves.delete(waiting) && !(isWanted && lish?.finalDirectory) && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!isWanted) return { success: false };
 		if (!lish.finalDirectory || !lish.directory) return { success: true };

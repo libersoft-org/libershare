@@ -798,6 +798,25 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	it('says that an item without a final directory does not move once the wait for the old move is over', async () => {
+		const { moving, release } = await heldAfterCommit(() => handlers.finalizeDownloadAdmitted('moving'));
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			await handlers.importManifest(manifest, join(base, 'other'), share);
+			const second = handlers.finalizeDownloadAdmitted('moving');
+			expect(handlers.list().moving).toEqual(['moving']);
+			statuses.length = 0;
+			release();
+			await moving;
+			expect(await second).toEqual({ success: true });
+			expect(statuses).toEqual([false]);
+			expect(handlers.list().moving).toEqual([]);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
 	describe('as one of several in a request', () => {
 		it('does not move when its data are deleted while its final move waits for a request that then fails', async () => {
 			await mkdir(join(temp, 'moving'));
