@@ -181,16 +181,25 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
  * while a `commit` that fails leaves both copies, since its outcome is not known. A copy that
- * `isCopyUsed` finds in use by then stays as well. Once `isWanted` says no, the data are being deleted
- * and the whole copy goes.
+ * `isCopyUsed` finds in use by then stays as well. Once `isWanted` says no, the data are being deleted:
+ * the move ends at the next progress or before the commit, whichever comes first, and the whole copy goes.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, progress: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>, isWanted?: () => boolean): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>, isWanted?: () => boolean): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
+	const progress = (event: DatasetMoveProgress): void => {
+		if (isWanted?.() === false) {
+			turnedAway = true;
+			throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
+		}
+		report(event);
+	};
 	const files = manifest.files ?? [];
 	const source = await openDataset(sourceRoot);
 	let target: SafeDataset | undefined;
 	let targetCreated = false;
 	let commitStarted = false;
+	/** Ended by the caller; nothing failed. */
+	let turnedAway = false;
 	let linkedMove = false;
 	const linkedPaths = new Set<string>();
 	let committed = false;
@@ -198,9 +207,10 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let failed = false;
 	const result: DatasetMoveResult = { cleanupWarnings: [] };
 	let targetIdentities = new Map<string, string>();
+	let sourceIdentities = new Map<string, string>();
 	try {
 		await source.prepare(manifest, { reserve: false, writable: false });
-		const sourceIdentities = await snapshot(source, manifest);
+		sourceIdentities = await snapshot(source, manifest);
 		const sizes = new Map<string, number>();
 		const sourceGuards = new Map<string, DatasetContentGuard>();
 		const sourceDevices = new Set<string>();
@@ -353,11 +363,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		try {
 			assertCurrent?.();
 		} catch (error) {
-			// Nothing failed: each linked file that still has its name in the source can lose the new one.
-			for (const path of linkedPaths) {
-				const identity = (await source.statFile(path))?.identity;
-				if (identity && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity) linkedPaths.delete(path);
-			}
+			turnedAway = true;
 			throw error;
 		}
 		commitStarted = true;
@@ -377,7 +383,13 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			try {
 				const rollbackIdentities = new Map(targetIdentities);
 				// Failed link moves retain both names rather than risk removing the last surviving one.
-				if (isWanted?.() !== false) for (const path of linkedPaths) rollbackIdentities.delete(path);
+				// One that was turned away can take back the name of each file that still has the one in the source.
+				if (isWanted?.() !== false) {
+					for (const path of linkedPaths) {
+						const identity = turnedAway ? (await source.statFile(path))?.identity : undefined;
+						if (!identity || identity !== sourceIdentities.get(path) || (await target.statFile(path))?.identity !== identity) rollbackIdentities.delete(path);
+					}
+				}
 				await removeContents(target, manifest, rollbackIdentities, targetCreated);
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);

@@ -178,7 +178,9 @@ interface DatasetMove {
 	/** It failed and is removing the copy it made. */
 	takingBack?: boolean;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
-	unwanted?: true;
+	unwanted?: boolean;
+	/** It ended because of such a deletion; says so when the deletion fails, as the data are still not in their place. */
+	reportEnd?: () => void;
 }
 
 /**
@@ -409,7 +411,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
 		// Before the first await, so the move cannot take the data to their new place any more.
 		const ownMove = movingLISHs.get(p.lishID);
-		if (p.deleteData && ownMove) ownMove.unwanted = true;
+		if (!p.deleteData || !ownMove) return deleteStored(p, lish);
+		ownMove.unwanted = true;
+		try {
+			return await deleteStored(p, lish);
+		} catch (error) {
+			ownMove.unwanted = false;
+			ownMove.reportEnd?.();
+			throw error;
+		}
+	}
+
+	async function deleteStored(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, lish: IStoredLISH): Promise<boolean> {
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
 			stopRecoveryForLISH(p.lishID);
@@ -420,7 +433,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
-				itemVersions.delete(p.lishID);
+				// Not merely removed: an item a download stores has none, and would pass for this one.
+				itemVersions.set(p.lishID, {});
 				console.log(`✓ LISH deleted: ${p.lishID}`);
 				broadcast('lishs:remove', { lishID: p.lishID });
 			}
@@ -768,7 +782,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, ended: promise };
@@ -799,6 +813,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					for (const other of unknown) realPaths.set(other, await realpath(other).catch(() => other));
 				}
 			},
+			endUnwanted: report => void (move.reportEnd = report),
 			end: () => {
 				movingLISHs.delete(lishID);
 				ended();
@@ -1106,8 +1121,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (;;) {
 			const runs = importsRunning.get(lishID);
 			const move = movingLISHs.get(lishID);
-			// The move of an item deleted since is still on its way out; it may hold the very same directories.
-			const waitsFor = runs ? Promise.allSettled([...runs]) : move && move.version !== version ? move.ended : undefined;
+			// The move of an item, or of data, deleted since is still on its way out; it may hold the very same directories.
+			const waitsFor = runs ? Promise.allSettled([...runs]) : move && (move.version !== version || move.unwanted) ? move.ended : undefined;
 			if (!waitsFor) break;
 			waitingMoves.add(waiting);
 			await waitsFor;
@@ -1152,10 +1167,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} catch (error) {
 			const code = error instanceof CodedError ? error.code : (error as NodeJS.ErrnoException).code === 'EEXIST' ? ErrorCodes.LISH_ALREADY_EXISTS : ErrorCodes.IO_NOT_FOUND;
 			const detail = error instanceof CodedError ? error.detail : (error as Error).message;
-			if (isDownloaded() && currentMove.isWanted()) {
+			const report = (): void => {
+				if (!isDownloaded()) return;
 				dataServer.setError(lishID, code, detail);
 				broadcast('lishs:finalize:error', { lishID, error: code, errorDetail: detail });
-			} else console.warn(`[Move] ${lishID.slice(0, 8)}: the item was replaced or deleted during its final move (${code}); its data stay in ${lish.directory}`);
+			};
+			if (isDownloaded() && currentMove.isWanted()) report();
+			else if (isDownloaded()) currentMove.endUnwanted(report);
+			else console.warn(`[Move] ${lishID.slice(0, 8)}: the item was replaced or deleted during its final move (${code}); its data stay in ${lish.directory}`);
 			return { success: false };
 		} finally {
 			currentMove.end();

@@ -206,6 +206,76 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	}
 
+	for (const deleteLISH of [true, false]) {
+		for (const endsFirst of [true, false]) {
+			it(`a deletion of ${deleteLISH ? 'an item' : 'its data'} that fails ${endsFirst ? 'after it turned the final move away' : 'before the final move comes to it'} ${endsFirst ? 'leaves an error with the item' : 'lets the move finish'}`, async () => {
+				const { moving, release } = await heldBeforeCommit();
+				const failing = Promise.withResolvers<void>();
+				const hold = spyOn(dataServer, 'holdChunkFiles').mockImplementationOnce(async () => {
+					await failing.promise;
+					throw new Error('the disk is gone');
+				});
+				events.length = 0;
+				try {
+					const deleting = handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true }).catch(error => error.message);
+					await Bun.sleep(50);
+					if (endsFirst) {
+						release();
+						expect(await moving).toEqual({ success: false });
+					}
+					failing.resolve();
+					expect(await deleting).toBe('the disk is gone');
+					release();
+					expect(await moving).toEqual({ success: !endsFirst });
+				} finally {
+					failing.resolve();
+					release();
+					hold.mockRestore();
+				}
+				const { errorCode } = dataServer.listSummaries().find(({ id }) => id === 'moving')!;
+				expect(!!errorCode).toBe(endsFirst);
+				expect(events.some(event => event.startsWith('lishs:finalize:error'))).toBe(endsFirst);
+				expect(await readFile(join(endsFirst ? temp : base, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+				expect(existsSync(join(endsFirst ? base : temp, 'moving'))).toBe(false);
+			});
+		}
+	}
+
+	it('moves data downloaded again once the move of the deleted ones is over', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		try {
+			expect(await handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true })).toBe(true);
+			await mkdir(join(temp, 'moving'), { recursive: true });
+			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+			const second = handlers.finalizeDownloadAdmitted('moving');
+			await Bun.sleep(50);
+			release();
+			expect(await moving).toEqual({ success: false });
+			expect(await second).toEqual({ success: true });
+			expect(dataServer.get('moving' as never)?.directory).toBe(join(base, 'moving'));
+			expect(await readFile(join(base, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
+	it('leaves an item that a download stored without an import after the deletion alone', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const directory = join(temp, 'moving');
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			dataServer.add({ ...manifest, directory, finalDirectory: join(base, 'other') });
+			release();
+			expect(await moving).toEqual({ success: false });
+			expect(dataServer.get('moving' as never)?.directory).toBe(directory);
+			expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
 	it('replaces an item added again after a deletion while the move of the deleted one still ends', async () => {
 		const { moving, release } = await heldBeforeCommit();
 		try {
