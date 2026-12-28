@@ -359,6 +359,26 @@ export class SafeDataset {
 		}
 	}
 
+	/** Put the file `by`, which is in the same directory, in the place of another one in a single step. */
+	async replaceFile(path: string, by: string, expectedIdentity: string): Promise<void> {
+		const parts = components(path);
+		const name = parts.pop()!;
+		const parent = await this.directory(parts, false);
+		try {
+			if (!parent.handle.replaceFile) throw new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED);
+			await parent.handle.replaceFile(name, components(by).pop()!, expectedIdentity);
+			for (const entry of [path, by]) {
+				const info = this.entries.get(entry);
+				if (info) this.identities.delete(info.identity);
+				this.entries.delete(entry);
+			}
+		} catch (error) {
+			throw normalized(error);
+		} finally {
+			if (parent.owned) await parent.handle.close();
+		}
+	}
+
 	async removeFile(path: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
 		const info = await this.statFile(path);
 		if (!info) return;

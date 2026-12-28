@@ -127,7 +127,7 @@ for (const stopped of [false, true])
 				},
 				'manifest',
 				undefined,
-				async directory => ({ isUsed: entry => directory === join(base, 'source') && (entry === 'data.bin' || entry === ''), end: () => {} }),
+				async directory => ({ isUsed: entry => directory === join(base, 'source') && (entry === 'data.bin' || entry === ''), unread: async () => {}, end: () => {} }),
 				() => !stopped || copied.length === 0
 			);
 			if (stopped) await expect(moving).rejects.toMatchObject({ code: ErrorCodes.INTERNAL_ERROR });

@@ -270,6 +270,23 @@ class DirectoryHandle extends Descriptor implements DatasetDirectoryHandle {
 		});
 	}
 
+	replaceFile(name: string, by: string, expectedIdentity: string): Promise<void> {
+		const path = component(name);
+		const replacement = component(by);
+		return this.use(async parent => {
+			renamer ??= loadRenamer();
+			const fd = openAt(parent, path, constants.O_RDONLY | constants.O_NOFOLLOW);
+			try {
+				// No await from this look to the rename, so that no other file can take the name in between.
+				const info = fstatSync(fd, { bigint: true });
+				if (`${info.dev}:${info.ino}` !== expectedIdentity) throw failure('LISH_UNSAFE_PATH', 'Dataset file was replaced');
+				syscall(renamer(parent, ptr(replacement), parent, ptr(path), 0));
+			} finally {
+				await closeFd(fd);
+			}
+		});
+	}
+
 	removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
 		const path = component(name);
 		return this.use(fd => removeCaptured(fd, path, 'file', expectedIdentity, guard));

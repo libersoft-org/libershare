@@ -67,6 +67,8 @@ export type DatasetUse = (path: string) => boolean;
 /** A removal of files from a directory: what it has to leave there. Nobody new comes to use the others until `end` is called. */
 export interface DatasetRemoval {
 	readonly isUsed: DatasetUse;
+	/** Settles once the item the files are removed of is not being verified. */
+	readonly unread: () => Promise<void>;
 	readonly end: () => void;
 }
 
@@ -257,9 +259,10 @@ export async function holdDatasetFiles(manifest: ILISH, root: DatasetRoot): Prom
  * says no, the move ends at the next block it reads or before the commit, whichever comes first, with the
  * copy taken back. `beforeWrite` runs before anything is made in the destination, what it returns once the
  * directory there belongs to the move, before the first file, and `released` once a committed move holds
- * nothing open there: Windows removes no file or directory that is open.
+ * nothing open there: Windows removes no file or directory that is open. `look` tells what other items use in a
+ * directory right now and waits for none of them.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetRemoval>, isWanted?: () => boolean, beforeWrite?: () => Promise<() => void>, released?: () => void): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetRemoval>, isWanted?: () => boolean, beforeWrite?: () => Promise<() => void>, released?: () => void, look?: (directory: string) => Promise<DatasetUse>): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const assertWanted = (): void => {
 		if (isWanted?.() === false) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
@@ -283,59 +286,64 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let sourceIdentities = new Map<string, string>();
 	const linkedVersions = new Map<string, DatasetEntryInfo>();
 	let releaseFiles = (): void => {};
+	let removal: DatasetRemoval | undefined;
 	/** Whether a linked file still has its name in the source, so that the new one can go without the content going too. */
 	const hasBothNames = async (target: SafeDataset, path: string): Promise<boolean> => {
 		const identity = (await source.statFile(path))?.identity;
 		return identity !== undefined && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity;
 	};
 	/**
-	 * Copy the files of a failed move back to the source where another item keeps the linked ones: a file with two
-	 * names cannot be written to, and every later move would copy it whole. The item may be reading its files, so
-	 * those in the destination are left as they are.
+	 * Give the source files of its own again where another item uses the linked ones in the destination: a file with
+	 * two names cannot be written to, and every later move would copy it whole. The item may be reading its files,
+	 * so those in the destination are left as they are. The source is still closed to everybody new, and nobody is
+	 * waited for that may wait for it. Each copy is made under a name of its own, so that no file is ever missing.
 	 */
-	const separate = async (target: SafeDataset, isUsed: DatasetUse): Promise<void> => {
-		const shared: typeof files = [];
-		let bytes = 0n;
-		for (const file of files) {
-			if (!linkedPaths.has(file.path) || !isUsed(file.path) || !(await hasBothNames(target, file.path))) continue;
-			shared.push(file);
-			bytes += BigInt((await source.statFile(file.path))!.size);
-		}
-		await checkDatasetCopySpace(datasetRootPath(sourceRoot), bytes);
-		for (const file of shared) {
-			const identity = sourceIdentities.get(file.path)!;
-			await source.removeFile(file.path, identity);
-			let created: string | undefined;
-			try {
-				await source.prepare({ files: [file] }, { reserve: false, writable: true });
-				const input = await target.openFile(file.path, 'read');
+	const separate = async (target: SafeDataset, { unread }: DatasetRemoval): Promise<void> => {
+		// Looked at again after the copying, as somebody may have come to the destination meanwhile.
+		for (;;) {
+			const isUsed = await look?.(datasetRootPath(targetRoot));
+			const shared: typeof files = [];
+			for (const file of files) if (linkedPaths.has(file.path) && isUsed?.(file.path) && (await hasBothNames(target, file.path))) shared.push(file);
+			if (shared.length === 0) return;
+			let bytes = 0n;
+			for (const file of shared) bytes += BigInt((await source.statFile(file.path))!.size);
+			await checkDatasetCopySpace(datasetRootPath(sourceRoot), bytes);
+			for (const file of shared) {
+				const copy = [...file.path.split('/').slice(0, -1), `.lish-copy-${crypto.randomUUID()}`].join('/');
+				let created: string | undefined;
 				try {
-					const output = await source.openFile(file.path, 'create');
+					await source.prepare({ files: [{ path: copy }] }, { reserve: false, writable: true });
+					const input = await source.openFile(file.path, 'read');
 					try {
-						created = (await output.stat()).identity;
-						await copyFile(
-							input,
-							output,
-							file,
-							manifest,
-							verification,
-							() => {},
-							() => {}
-						);
+						const output = await source.openFile(copy, 'create');
+						try {
+							created = (await output.stat()).identity;
+							await copyFile(
+								input,
+								output,
+								file,
+								manifest,
+								verification,
+								() => {},
+								() => {}
+							);
+						} finally {
+							await output.close();
+						}
 					} finally {
-						await output.close();
+						await input.close();
 					}
+					// A verification takes a file that is replaced under its hands for an unsafe one.
+					await unread();
+					await source.replaceFile(file.path, copy, sourceIdentities.get(file.path)!);
+					linkedPaths.delete(file.path);
+				} catch (error) {
+					if (created) await source.removeFile(copy, created);
+					throw error;
 				} finally {
-					await input.close();
+					await source.prepare({ files: [] }, { reserve: false, writable: false });
 				}
-			} catch (error) {
-				// The item that was to move gets the content back as it was.
-				await source.prepare({ files: [file] }, { reserve: false, writable: false });
-				if (created) await source.removeFile(file.path, created);
-				await target.linkFileTo(file.path, source, identity);
-				throw error;
 			}
-			await source.prepare({ files: [] }, { reserve: false, writable: false });
 		}
 	};
 	try {
@@ -409,7 +417,6 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				}
 			}
 		}
-		let removal: DatasetRemoval | undefined;
 		// Files that stay for another item are copied from the start: a linked one could not be replaced by a
 		// copy later, as an item added in the destination may be reading it by then.
 		if (linkedMove) removal = await findUsed?.(datasetRootPath(sourceRoot));
@@ -533,9 +540,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	} catch (error) {
 		if (target && !commitStarted) {
 			try {
-				const isUsed = (await findUsed?.(datasetRootPath(targetRoot)))?.isUsed;
 				await target.prepare({ files: [] }, { reserve: false, writable: false });
-				if (isUsed) await separate(target, isUsed).catch(error => console.warn('A file another item uses stays linked to its old copy:', error));
+				if (removal && linkedPaths.size) await separate(target, removal).catch(error => console.warn('A file another item uses stays linked to its old copy:', error));
+				const isUsed = (await findUsed?.(datasetRootPath(targetRoot)))?.isUsed;
 				const rollbackIdentities = new Map(targetIdentities);
 				// The only name a file is left with is never removed.
 				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);

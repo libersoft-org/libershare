@@ -908,6 +908,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const { isUsed, over } = await registerRemoval(lishID, version, lish, place, withRoot);
 			return {
 				isUsed,
+				unread: async () => {
+					for (let run; itemVersions.get(lishID) === version && (run = [...activeVerificationRuns].find(one => one.lishID === lishID));) await run.promise;
+				},
 				end: () => {
 					over();
 					release();
@@ -919,6 +922,38 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
+	/** Everybody who is being given a place or reads one. */
+	function arrivals(): Arrival[] {
+		return [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed'), ...creating];
+	}
+
+	/** Whether removing the files of `usage` in `place` may get in the way of an arrival. */
+	async function isInWay(arrival: Arrival, usage: DatasetUsage, place: string, withRoot: boolean): Promise<boolean> {
+		// A creation only reads, so what the item does not list in the same directory is not in its way.
+		const isRead = creating.has(arrival);
+		const places = await Promise.all(arrival.places.map(realPathOf));
+		return places.some(path => (isRead ? usage.mayDisturb(path, withRoot) : mayOverlap(path, place)));
+	}
+
+	/** Take what a stored item has in `place` into `usage`. */
+	async function addStored(usage: DatasetUsage, place: string, item: { lishID: string; directory: string }): Promise<void> {
+		const root = await realPathOf(item.directory);
+		const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
+		if (other) await usage.add(root, other);
+	}
+
+	/**
+	 * Tell which files of `lish` in `directory` other items use right now, without waiting for any: whoever is still on
+	 * the way there counts as using all of them.
+	 */
+	async function lookAtUse(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<DatasetUse> {
+		const place = await realPathOf(directory);
+		const usage = new DatasetUsage(place, lish);
+		for (const arrival of arrivals()) if (await isInWay(arrival, usage, place, true)) return () => true;
+		for (const item of dataServer.getDatasetDirectories()) if (item.lishID !== lishID || itemVersions.get(lishID) !== version) await addStored(usage, place, item);
+		return usage.isUsed;
+	}
+
 	/** Ask everybody who may use the files, and register the removal in the same step in which nobody is left to ask. */
 	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: string, withRoot: boolean): Promise<{ isUsed: DatasetUse; over: () => void }> {
 		const usage = new DatasetUsage(place, lish);
@@ -926,12 +961,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const awaited = new Set<Arrival>();
 		const passed = new Map<string, { directory: string; version: object | undefined }>();
 		for (;;) {
-			const arrival = [...storing, ...[...movingLISHs.values()].filter(({ kind }) => kind === 'pointed'), ...creating].find(one => !awaited.has(one));
+			const arrival = arrivals().find(one => !awaited.has(one));
 			if (arrival) {
-				// A creation only reads, so what the item does not list in the same directory is not in its way.
-				const isRead = creating.has(arrival);
-				const places = await Promise.all(arrival.places.map(realPathOf));
-				if (places.some(path => (isRead ? usage.mayDisturb(path, withRoot) : mayOverlap(path, place)))) await Promise.allSettled([arrival.ended]);
+				if (await isInWay(arrival, usage, place, withRoot)) await Promise.allSettled([arrival.ended]);
 				awaited.add(arrival);
 				continue;
 			}
@@ -949,9 +981,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const unknown = items.filter(item => passed.get(item.lishID)?.directory !== item.directory || passed.get(item.lishID)?.version !== item.version);
 			if (unknown.length === 0) return { isUsed: usage.isUsed, over: take(removals, place) };
 			for (const item of unknown) {
-				const root = await realPathOf(item.directory);
-				const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
-				if (other) await usage.add(root, other);
+				await addStored(usage, place, item);
 				passed.set(item.lishID, item);
 			}
 		}
@@ -983,7 +1013,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; look: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -1010,6 +1040,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				endClaim = removal.end;
 				return removal;
 			},
+			look: (lish, directory) => lookAtUse(lishID, version, lish, directory),
 			endUnwanted: report => void (move.reportEnd = report),
 			release,
 			end: () => {
@@ -1287,7 +1318,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 							directory => currentMove.findUsed(lish, directory),
 							currentMove.isWanted,
 							() => currentMove.startWriting(lish),
-							currentMove.release
+							currentMove.release,
+							directory => currentMove.look(lish, directory)
 						)
 					)
 				);
@@ -1381,7 +1413,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						place => currentMove.findUsed(lish, place),
 						currentMove.isWanted,
 						() => currentMove.startWriting(lish),
-						currentMove.release
+						currentMove.release,
+						place => currentMove.look(lish, place)
 					)
 				)
 			);

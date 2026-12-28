@@ -1252,6 +1252,166 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	});
 
+	describe.skipIf(process.platform === 'win32')('a failed move whose linked files an item in the destination uses', () => {
+		const parts = [0, 4, 8, 12].map(at => PAYLOAD.slice(at, at + 4));
+		const small: ILISH = { ...manifest, chunkSize: 4, files: [{ ...manifest.files![0]!, checksums: parts.map(part => new Bun.CryptoHasher('sha256').update(part).digest('hex')) }] };
+		let source: string;
+		let place: string;
+
+		beforeEach(async () => {
+			[source, place] = [join(temp, 'moving'), join(base, 'moving')];
+			await mkdir(source);
+			await writeFile(join(source, 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...small, directory: source, chunks: small.files![0]!.checksums });
+		});
+
+		/** Move the item, and before its commit run `before` and fail. Every write but the first one of a new file in the source waits for `write`. */
+		async function failedMove(before: () => Promise<unknown>, write: () => Promise<unknown>): Promise<unknown> {
+			const { assertPathBinding, openFile } = SafeDataset.prototype;
+			let failed = false;
+			const binding = spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
+				if (!failed && placeOf(this) === place) {
+					failed = true;
+					await before();
+					throw new CodedError(ErrorCodes.IO_NOT_FOUND);
+				}
+				return assertPathBinding.call(this);
+			});
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+				const file = await openFile.call(this, path, mode);
+				if (mode === 'create' && placeOf(this) === source) {
+					const original = file.write.bind(file);
+					file.write = async (buffer, position) => {
+						if (position > 0) await write();
+						return original(buffer, position);
+					};
+				}
+				return file;
+			});
+			try {
+				return await handlers.move({ lishID: 'moving', newDirectory: base, moveData: true }).catch(error => error.code);
+			} finally {
+				binding.mockRestore();
+				opening.mockRestore();
+			}
+		}
+		const settled = async (): Promise<void> => {
+			for (let waited = 0; dataServer.list().some(({ id }) => isBusy(id) || dataServer.isVerifyPending(id as never)) && waited < 300; waited++) await Bun.sleep(10);
+		};
+
+		for (const how of ['created from', 'imported to'] as const)
+			for (const when of ['before the move fails', 'while it copies'] as const)
+				it(`lets an item ${how} the source, asked ${when}, find the whole files there`, async () => {
+					const add = (): Promise<{ lishID?: string }> => (how === 'created from' ? handlers.create({ dataPath: source, addToSharing: true, chunkSize: 4 }, null) : handlers.importManifest({ ...small, id: 'late' }, temp, share).then(() => ({ lishID: 'late' })));
+					let adding: Promise<{ lishID?: string }> | undefined;
+					let seen: string | undefined;
+					expect(
+						await failedMove(
+							async () => {
+								await handlers.importManifest({ ...small, id: 'arrived' }, base, share);
+								if (when === 'before the move fails') adding = add();
+								await Bun.sleep(50);
+								await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+							},
+							async () => {
+								if (seen !== undefined) return;
+								seen = await readFile(join(source, 'payload.bin'), 'utf8').catch(error => error.code);
+								adding ??= add();
+								// Time for it to look at the files, if it is let to them.
+								await Promise.race([adding, Bun.sleep(300)]);
+							}
+						)
+					).toBe('IO_NOT_FOUND');
+					const { lishID } = await adding!;
+					await settled();
+					expect(seen).toBe(PAYLOAD);
+					expect(dataServer.get(lishID as never)!.files!.map(({ path, size }) => ({ path, size }))).toEqual([{ path: 'payload.bin', size: PAYLOAD.length }]);
+					for (const id of [lishID, 'arrived']) expect(dataServer.getMissingChunks(id as never)).toEqual([]);
+					expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+					for (const directory of [source, place]) {
+						expect(await readdir(directory)).toEqual(['payload.bin']);
+						expect(await readFile(join(directory, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+						expect((await stat(join(directory, 'payload.bin'))).nlink).toBe(1);
+					}
+				});
+
+		it('does not disturb a verification of the item that was to move', async () => {
+			const [prepared, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const prepare = SafeDataset.prototype.prepare;
+			// The verification remembers here which files it is to read.
+			const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+				await prepare.apply(this, args);
+				if (placeOf(this) !== source || !args[1] || 'reserve' in args[1]) return;
+				prepared.resolve();
+				await gate.promise;
+			});
+			try {
+				const failed = failedMove(
+					async () => {
+						await handlers.importManifest({ ...small, id: 'arrived' }, base, share);
+						for (let waited = 0; dataServer.isVerifyPending('arrived' as never) && waited < 300; waited++) await Bun.sleep(10);
+						await handlers.verify({ lishID: 'moving' });
+						await prepared.promise;
+					},
+					async () => {}
+				);
+				await prepared.promise;
+				await Promise.race([failed, Bun.sleep(300)]);
+				gate.resolve();
+				expect(await failed).toBe('IO_NOT_FOUND');
+			} finally {
+				gate.resolve();
+				preparing.mockRestore();
+			}
+			await settled();
+			expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+			expect(dataServer.getMissingChunks('moving' as never)).toEqual([]);
+			for (const directory of [source, place]) expect((await stat(join(directory, 'payload.bin'))).nlink).toBe(1);
+		});
+
+		it('leaves the source as it was when there is no space for a whole copy', async () => {
+			await failedMove(
+				() => handlers.importManifest({ ...small, id: 'arrived' }, base, share),
+				async () => {
+					throw new CodedError(ErrorCodes.DISK_FULL);
+				}
+			);
+			await settled();
+			for (const directory of [source, place]) {
+				expect(await readdir(directory)).toEqual(['payload.bin']);
+				expect(await readFile(join(directory, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			}
+		});
+
+		it('keeps no copy for a creation from the destination that stores nothing', async () => {
+			const [written, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+				written.resolve();
+				await gate.promise;
+			});
+			let creating: Promise<unknown> | undefined;
+			try {
+				const failed = failedMove(
+					async () => {
+						creating = handlers.create({ dataPath: place, lishFile: join(base, 'new.lish') }, null);
+						await written.promise;
+					},
+					async () => {}
+				);
+				await Promise.race([failed, Bun.sleep(300)]);
+				gate.resolve();
+				expect(await failed).toBe('IO_NOT_FOUND');
+				await creating;
+			} finally {
+				gate.resolve();
+				writing.mockRestore();
+			}
+			expect(existsSync(place)).toBe(false);
+			expect(await readdir(source)).toEqual(['payload.bin']);
+			expect(await readFile(join(source, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
+	});
+
 	it('lets an item waiting for the old files in when the move fails before its commit', async () => {
 		await mkdir(join(temp, 'moving'));
 		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
