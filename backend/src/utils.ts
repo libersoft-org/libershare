@@ -96,7 +96,7 @@ function inflateDeflate(data: Uint8Array<ArrayBuffer>, options: ZlibOptions): Bu
 export class Utils {
 	static expandHome(path: string): string {
 		// expand ~ to home directory
-		if (path.startsWith('~')) {
+		if (/^~($|[\\/])/.test(path)) {
 			const home = process.env['HOME'] || process.env['USERPROFILE'];
 			if (home) return home + path.slice(1);
 		}
