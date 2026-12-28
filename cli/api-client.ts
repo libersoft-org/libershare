@@ -271,9 +271,9 @@ export class APIClient {
 		return this.connecting;
 	}
 
-	/** Whether the server has not told the end of a creation this client gave up on or lost with the connection. */
+	/** Whether the server was sent a creation and has not told its end, also one this client gave up on or lost with the connection. */
 	get creationUnconfirmed(): boolean {
-		return this.endLost || this.abandoned.size > 0;
+		return this.endLost || this.abandoned.size > 0 || [...this.pending.values()].some(request => request.progressEvent);
 	}
 
 	private error(message: string): Error {
@@ -296,7 +296,7 @@ export class APIClient {
 		} catch {}
 		if (this.ws === socket) this.ws = null;
 		// No answer comes over a connection that is gone.
-		this.endLost ||= this.abandoned.size > 0 || [...this.pending.values()].some(request => request.progressEvent);
+		this.endLost = this.creationUnconfirmed;
 		this.abandoned.clear();
 		this.onNoneAbandoned?.();
 	}

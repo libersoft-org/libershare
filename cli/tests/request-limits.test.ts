@@ -947,6 +947,21 @@ for (const [when, how, unreadable] of [
 	}, 30_000);
 }
 
+it('cli: does not warn about an import that Ctrl+C kept from being sent', async () => {
+	// Nothing is answered, so the import still waits for its events.
+	onRequest = () => {};
+	const cli = start(CLI, ['--url', url]);
+	cli.send(`datasets.import ${input}`);
+	for (let waited = 0; sent('events.subscribe').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+	cli.press('\x03');
+	for (let waited = 0; sent('lishs.stopCreate').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+	// The second one leaves without waiting for the server.
+	cli.press('\x03');
+	expect(await cli.exit()).toBe(130);
+	expect(sent('lishs.create')).toEqual([]);
+	expect(cli.output()).not.toContain('may still import');
+}, 30_000);
+
 it('cli: does not warn about an import that the lost connection kept from being sent', async () => {
 	onRequest = ws => (ws as unknown as { close(): void }).close();
 	const cli = start(CLI, ['--url', url]);
