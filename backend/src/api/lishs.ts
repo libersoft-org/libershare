@@ -188,7 +188,7 @@ interface DatasetMove extends Arrival {
 	readonly released: Promise<void>;
 	/** Items added or pointed anywhere since it began: those in its destination were verified before all files were there. */
 	readonly arrived: Set<string>;
-	/** The dataset whose files it puts in its destination, from the moment that is its own. They are stored nowhere before its commit. */
+	/** The dataset whose files it puts in its destination, from the moment that is its own until its commit. From then on the stored item tells what it uses, for as long as it is stored. */
 	writes?: ILISH;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
@@ -983,7 +983,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -1002,6 +1002,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					endClaim();
 				};
 			},
+			committed: () => void delete move.writes,
 			findUsed: async (lish, directory) => {
 				// A move that failed goes on to its copy; what waited for its last claim may be what it now waits for.
 				endClaim();
@@ -1269,6 +1270,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const commit = (): void => {
 				assertOwner();
 				dataServer.relocateDataset(p.lishID, root);
+				currentMove.committed();
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
@@ -1369,6 +1371,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						targetRoot,
 						() => {
 							dataServer.relocateDataset(lishID, targetRoot, true);
+							currentMove.committed();
 						},
 						progress,
 						'manifest',

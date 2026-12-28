@@ -292,6 +292,32 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	}
 
+	for (const requested of [false, true]) {
+		for (const first of ['moving', 'second'] as const) {
+			it(`the last of two items deleted while a ${requested ? 'requested' : 'final'} move removes the old copy takes the files away, the ${first === 'moving' ? 'moved' : 'other'} one first`, async () => {
+				// As between two disks: the names of one file are removed one after the other.
+				const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+				const removal = holdRemovalFrom(join(temp, 'moving'));
+				const { moving, release } = await heldBeforeCommit(requested);
+				const place = join(base, 'moving');
+				release();
+				try {
+					await removal.reached;
+					await handlers.importManifest({ ...manifest, id: 'second' }, base, share);
+					expect(await handlers.delete({ lishID: first, deleteLISH: true, deleteData: true })).toBe(true);
+					expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+					expect(await handlers.delete({ lishID: first === 'moving' ? 'second' : 'moving', deleteLISH: true, deleteData: true })).toBe(true);
+					expect(existsSync(place)).toBe(false);
+				} finally {
+					removal.release();
+					await moving.catch(() => {});
+					linking.mockRestore();
+				}
+				expect(existsSync(join(temp, 'moving'))).toBe(false);
+			});
+		}
+	}
+
 	it('an import of several that waits for the deletion does not keep the move and the deletion waiting', async () => {
 		const { moving, release } = await heldBeforeCommit(true);
 		const moved = moving.catch(error => error.code);
