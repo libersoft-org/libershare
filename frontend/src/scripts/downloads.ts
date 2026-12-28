@@ -693,20 +693,24 @@ export async function initDownloads(): Promise<void> {
 
 		// transfer.upload:progress — with stale timeout
 		api.on('transfer.upload:progress', (data: { lishID: string; uploadedChunks: number; bytesPerSecond: number; peers: number }) => {
-			activeUploadLishs.add(data.lishID);
+			// A chunk already on its way when the upload was switched off still reports its progress.
+			const off = get(downloads).find(d => d.id === data.lishID)?.uploadEnabled === false;
+			if (!off) activeUploadLishs.add(data.lishID);
 			const prevUlChunks = lastUploadedChunks.get(data.lishID) ?? data.uploadedChunks;
 			const deltaUlChunks = Math.max(0, data.uploadedChunks - prevUlChunks);
 			lastUploadedChunks.set(data.lishID, data.uploadedChunks);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
+					const totalUploadedBytes = d.totalUploadedBytes + (deltaUlChunks > 0 && d.chunkSize > 0 ? deltaUlChunks * d.chunkSize : 0);
+					if (off) return { ...d, totalUploadedBytes };
 					const uploadSpeed = formatSize(data.bytesPerSecond) + '/s';
 					const isDown = d.status === 'downloading' || d.status === 'downloading-uploading' || activeDownloads.has(data.lishID);
 					const status = isStatusLocked(d.status) ? d.status : computeStatus(isDown, true);
-					const totalUploadedBytes = d.totalUploadedBytes + (deltaUlChunks > 0 && d.chunkSize > 0 ? deltaUlChunks * d.chunkSize : 0);
 					return { ...d, status, uploadPeers: data.peers, uploadSpeed, rawUploadSpeed: data.bytesPerSecond, totalUploadedBytes };
 				})
 			);
+			if (off) return;
 			// Each event tells about a whole chunk, and a slow peer takes long to get one. Without an event
 			// only the speed is out of date; the end comes with transfer.upload:stopped.
 			stopTimer(uploadTimeouts, data.lishID);

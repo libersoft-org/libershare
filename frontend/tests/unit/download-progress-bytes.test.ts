@@ -805,6 +805,7 @@ test('an upload whose next chunk takes long runs until the server says that it s
 	jest.useFakeTimers();
 	try {
 		await initDownloads();
+		handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
 		handlers.get('transfer.upload:progress')!({ ...uploading, bytesPerSecond: 1000 });
 		jest.advanceTimersByTime(60_000);
 		expect(row(detail.id)).toMatchObject({ status: 'uploading', uploadPeers: 2, rawUploadSpeed: 0 });
@@ -815,4 +816,25 @@ test('an upload whose next chunk takes long runs until the server says that it s
 		jest.useRealTimers();
 		forgetTransfers();
 	}
+});
+
+test('a chunk that ends after its upload was switched off is counted, but the upload stays off', async () => {
+	await initDownloads();
+	handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
+	handlers.get('transfer.upload:progress')!(uploading);
+	const { chunkSize, totalUploadedBytes } = row(detail.id)!;
+	handlers.get('transfer.upload:disabled')!({ lishID: detail.id });
+	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 2 });
+	expect(row(detail.id)).toMatchObject({ status: 'idling', uploadEnabled: false, uploadPeers: 0, totalUploadedBytes: totalUploadedBytes + chunkSize });
+	handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
+	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 3 });
+	expect(row(detail.id)).toMatchObject({ status: 'uploading', uploadPeers: 2 });
+	forgetTransfers();
+});
+
+test('an upload that the loaded list shows as switched off is not started by a late chunk', async () => {
+	await initDownloads();
+	handlers.get('transfer.upload:progress')!(uploading);
+	expect(row(detail.id)).toMatchObject({ status: 'idling', uploadPeers: 0 });
+	forgetTransfers();
 });
