@@ -1186,6 +1186,16 @@ it('verifies the data also when the download runs already', async () => {
 	expect(downloaders).toBe(1);
 });
 
+it('refuses a verification while the network is about to restart, and lets the download run', async () => {
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	await handlers.pauseForNetworkRestart();
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: false });
+	expect(transfer.getActiveTransfers().some(({ type }) => type === 'downloading')).toBe(true);
+	handlers.resumeMutations();
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+});
+
 it('verifies from the beginning when that is asked for during a verification', async () => {
 	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
 	expect(data.isVerifyPending(ID as never)).toBe(true);
