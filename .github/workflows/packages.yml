@@ -67,7 +67,10 @@ jobs:
   package:
     if: inputs.mode == 'off' || (inputs.mode == 'test' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (inputs.mode == 'release' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ${{ matrix.target.runner }}
-    environment: ${{ inputs.mode == 'release' && matrix.target.environment || 'unsigned-builds' }}
+    environment:
+      name: ${{ inputs.mode == 'release' && matrix.target.environment || 'unsigned-builds' }}
+      # A build is not a deployment; without this every CI run would list several.
+      deployment: false
     timeout-minutes: 150
     strategy:
       fail-fast: false
