@@ -747,7 +747,88 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	});
 
+	for (const outcome of ['succeeds', 'fails', 'fails after the old move ended'] as const) {
+		const fails = outcome !== 'succeeds';
+		it(`${fails ? 'moves' : 'does not move'} an item added again whose data deletion ${outcome} while its final move waits for the old one`, async () => {
+			// Past its commit and with the data closed, so that the deletion need not wait for it.
+			const { release: commit, moving } = await heldBeforeCommit();
+			const { reached, release } = holdRemovalFrom(join(temp, 'moving'));
+			commit();
+			await reached;
+			const failing = Promise.withResolvers<void>();
+			let hold: { mockRestore: () => void } | undefined;
+			try {
+				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+				const { directory } = await handlers.importManifest(manifest, join(base, 'other'), again);
+				await writeFile(join(directory, 'payload.bin'), PAYLOAD);
+				const second = handlers.finalizeDownloadAdmitted('moving');
+				expect(handlers.list().moving).toEqual(['moving']);
+				events.length = statuses.length = 0;
+				if (fails) {
+					hold = spyOn(dataServer, 'holdChunkFiles').mockImplementationOnce(async () => {
+						await failing.promise;
+						throw new Error('the disk is gone');
+					});
+				}
+				const deleting = handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true }).catch(error => error.message);
+				if (outcome === 'fails after the old move ended') {
+					while (getBusyReason('moving') !== 'deleting') await Bun.sleep(1);
+					release();
+					await moving;
+					// The old move is over, yet whether there is anything to move is not known before the deletion ends.
+					expect(await Promise.race([second, Bun.sleep(50)])).toBeUndefined();
+					expect(events.filter(event => event.startsWith('lishs:finalize'))).toEqual([]);
+				}
+				failing.resolve();
+				expect(await deleting).toBe(fails ? 'the disk is gone' : true);
+				release();
+				await moving;
+				expect(await second).toEqual({ success: fails });
+				expect(statuses).toEqual(fails ? [true, false] : [false]);
+				expect(events.filter(event => event.startsWith('lishs:finalize:error'))).toEqual([]);
+				expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+				expect(handlers.list().moving).toEqual([]);
+				expect(existsSync(join(base, 'other', 'moving', 'payload.bin'))).toBe(fails);
+			} finally {
+				failing.resolve();
+				release();
+				hold?.mockRestore();
+				await moving.catch(() => {});
+			}
+		});
+	}
+
 	describe('as one of several in a request', () => {
+		it('does not move when its data are deleted while its final move waits for a request that then fails', async () => {
+			await mkdir(join(temp, 'moving'));
+			await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, directory: join(temp, 'moving'), finalDirectory: join(base, 'moving'), chunks: manifest.files![0]!.checksums });
+			dataServer.add({ ...first, directory: join(temp, 'first'), finalDirectory: join(base, 'first') });
+			const held = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			const destroy = async (): Promise<void> => {
+				held.resolve();
+				await gate.promise;
+				throw new Error('the request fails');
+			};
+			setActiveDownloadersRef(new Map([['first', { destroy }]]));
+			try {
+				const importing = batch().catch(error => error.message);
+				await held.promise;
+				const moving = handlers.finalizeDownloadAdmitted('moving');
+				events.length = 0;
+				expect(await handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true })).toBe(true);
+				gate.resolve();
+				expect(await importing).toBe('the request fails');
+				expect(await moving).toEqual({ success: false });
+				expect(events.filter(event => event.startsWith('lishs:finalize'))).toEqual([]);
+				expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+			} finally {
+				gate.resolve();
+				setActiveDownloadersRef(new Map());
+			}
+		});
+
 		const first: ILISH = { ...manifest, id: 'first', name: 'first' };
 		const batch = (options: object = again): Promise<unknown> => handlers.importFromJSON({ json: JSON.stringify([first, manifest]), downloadPath: join(base, 'other'), overwrite: true, ...options });
 

@@ -413,14 +413,23 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
 		// Before the first await, so the move cannot take the data to their new place any more.
 		const ownMove = movingLISHs.get(p.lishID);
-		if (!p.deleteData || !ownMove) return deleteStored(p, lish);
-		ownMove.unwanted = true;
+		if (!p.deleteData) return deleteStored(p, lish);
+		const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+		dataDeletions.set(p.lishID, ended);
+		if (ownMove) ownMove.unwanted = true;
 		try {
-			return await deleteStored(p, lish, ownMove.released);
+			const deleted = await deleteStored(p, lish, ownMove?.released);
+			for (const waiting of waitingMoves) if (waiting.lishID === p.lishID) waiting.unwanted = true;
+			return deleted;
 		} catch (error) {
-			ownMove.unwanted = false;
-			ownMove.reportEnd?.();
+			if (ownMove) {
+				ownMove.unwanted = false;
+				ownMove.reportEnd?.();
+			}
 			throw error;
+		} finally {
+			dataDeletions.delete(p.lishID);
+			end();
 		}
 	}
 
@@ -763,8 +772,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	// LISHs being moved: at a request, or as the last step of a download
 	const movingLISHs = new Map<string, DatasetMove>();
-	/** Items whose final move waits for an import or for another move to end. */
-	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined }>();
+	/** Items whose final move waits for an import, a deletion or another move to end; `unwanted` once their data are deleted. */
+	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined; unwanted?: boolean }>();
+	/** Deletions of data in progress per LISH; a final move waits for them, as only a deletion that fails leaves it something to move. */
+	const dataDeletions = new Map<string, Promise<void>>();
 	/** One object per stored item, new with every import of its ID: tells an item from the one that replaced it, whatever paths they name. */
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
@@ -1127,21 +1138,22 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const version = itemVersions.get(lishID);
 		// An item that replaced the downloaded one brings a download of its own.
 		const isDownloaded = (): boolean => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) === directory;
-		const waiting = { lishID, version };
+		const waiting: { lishID: string; version: object | undefined; unwanted?: boolean } = { lishID, version };
 		for (;;) {
 			const runs = importsRunning.get(lishID);
 			const move = movingLISHs.get(lishID);
 			// The move of an item, or of data, deleted since is still on its way out; it may hold the very same directories.
-			const waitsFor = runs ? Promise.allSettled([...runs]) : move && (move.version !== version || move.unwanted) ? move.ended : undefined;
+			const waitsFor = runs ? Promise.allSettled([...runs]) : move && (move.version !== version || move.unwanted) ? move.ended : dataDeletions.get(lishID);
 			if (!waitsFor) break;
 			waitingMoves.add(waiting);
 			await waitsFor;
 		}
-		// A list read meanwhile showed the item as moving; it does not move when it was replaced or deleted.
-		if (waitingMoves.delete(waiting) && !isDownloaded() && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
 		const lish = dataServer.get(lishID);
+		const isWanted = isDownloaded() && !waiting.unwanted;
+		// A list read meanwhile showed the item as moving; it does not move when it was replaced or deleted.
+		if (waitingMoves.delete(waiting) && !isWanted && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
-		if (!isDownloaded()) return { success: false };
+		if (!isWanted) return { success: false };
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
 		const targetRoot = storedRoot(lish, true);
