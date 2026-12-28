@@ -80,7 +80,7 @@ Options:
               AppImage always uses squashfs xz with BCJ filter (not affected).
               RPM uses rpmbuild native xz (without -e).
 
-  --docker-rebuild  Force rebuild of the Docker image (e.g. after Dockerfile changes)
+  --docker-rebuild  Force rebuild of the Docker image (e.g. to refresh its system packages)
 
   --help      Show this help
 
