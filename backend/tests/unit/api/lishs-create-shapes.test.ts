@@ -257,6 +257,42 @@ for (const when of ['while its file is written', 'during the last look at the da
 	});
 }
 
+for (const how of ['stopped once it is written', 'failing before a byte is written'] as const) {
+	for (const back of ['new/..', 'new/../link']) {
+		it.skipIf(process.platform === 'win32')(`gives a file written over what it had when the path goes through ${back} with a folder yet to be made, ${how}`, async () => {
+			const source = await tempDir('lish-back-');
+			await writeFile(join(source, 'a.bin'), 'data');
+			const out = await tempDir('lish-back-out-');
+			await mkdir(join(out, 'real'));
+			await symlink('real', join(out, 'link'));
+			const file = join(out, back === 'new/..' ? '' : 'real', 'out.lish');
+			await writeFile(file, 'mine');
+			const client = {};
+			const handler = initLISHsHandlers(
+				dataServer,
+				() => {},
+				() => {},
+				settings
+			);
+			handlers.push(handler);
+			const write = Utils.writeJSONToFile.bind(Utils);
+			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+				if (how === 'failing before a byte is written') throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+				await write(...args);
+				expect(await readFile(file, 'utf8')).not.toBe('mine');
+				await handler.stopCreate(undefined, client);
+			});
+			try {
+				await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: `${out}/${back}/out.lish` }, client)).rejects.toMatchObject({ code: how === 'failing before a byte is written' ? 'ENOSPC' : ErrorCodes.LISH_CREATE_CANCELLED });
+			} finally {
+				writing.mockRestore();
+			}
+			expect(await readFile(file, 'utf8')).toBe('mine');
+			expect(dataServer.list()).toEqual([]);
+		});
+	}
+}
+
 it.skipIf(process.platform === 'win32')('leaves a link that led nowhere, and no file behind it, when it is stopped', async () => {
 	const source = await tempDir('lish-stopped-link-');
 	await writeFile(join(source, 'a.bin'), 'data');
@@ -350,7 +386,7 @@ it('writes over a file that cannot be read', async () => {
 		settings
 	);
 	handlers.push(handler);
-	const refused = spyOn(fsPromises, 'readFile').mockImplementation(((path: string, ...rest: []) => (path === lishFile ? Promise.reject(Object.assign(new Error('not enough memory'), { code: 'ENOMEM' })) : read(path, ...rest))) as never);
+	const refused = spyOn(fsPromises, 'readFile').mockImplementation(((path: string, ...rest: []) => (basename(path) === basename(lishFile) ? Promise.reject(Object.assign(new Error('not enough memory'), { code: 'ENOMEM' })) : read(path, ...rest))) as never);
 	try {
 		await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, {});
 	} finally {
