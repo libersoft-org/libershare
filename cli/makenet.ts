@@ -1,4 +1,4 @@
-import { mkdir, open, rm } from 'node:fs/promises';
+import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
@@ -11,10 +11,27 @@ const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
 /** The name of the network a file already there holds, or nothing when there is no such file. */
 async function networkNameIn(path: string): Promise<string | undefined> {
-	const file = Bun.file(path);
-	if (!(await file.exists())) return undefined;
-	const content = await file.json().catch(() => null);
-	return String(content?.name ?? '');
+	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
+		const file = Bun.file(path);
+		if (!(await file.exists())) return undefined;
+		try {
+			return String((await file.json())?.name ?? '');
+		} catch {
+			// Another run may be just writing it.
+			if (Date.now() >= deadline) return '';
+		}
+	}
+}
+
+/** Write the file the user named, whatever it holds. One that only this run made goes when it cannot be written whole. */
+async function writeOver(path: string, content: string): Promise<void> {
+	const there = await lstat(path).catch(() => undefined);
+	try {
+		await Bun.write(path, content);
+	} catch (error) {
+		if (!there) await rm(path, { force: true }).catch(() => {});
+		throw error;
+	}
 }
 
 /** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
@@ -177,7 +194,7 @@ async function main(): Promise<void> {
 		console.log('');
 		const content = JSON.stringify(network, null, '\t');
 		if (named) await writeNamed(outputFile, name, content);
-		else await Bun.write(outputFile, content);
+		else await writeOver(outputFile, content);
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
 		const networkFile = Bun.file(outputFile);
