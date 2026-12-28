@@ -81,6 +81,9 @@ interface Running {
 	exit(): Promise<number>;
 	/** What Ctrl+C sends. Windows has no such signal to send: there it would end the program outright. */
 	interrupt(): void;
+	/** Stop the program where it is, as Ctrl+Z does, and let it go on again. Not on Windows. */
+	suspend(): void;
+	resume(): void;
 }
 
 function start(entry: string, args: string[], options: { cwd?: string; home?: string } = {}): Running {
@@ -125,6 +128,8 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 			return code;
 		},
 		interrupt: () => proc.kill('SIGINT'),
+		suspend: () => proc.kill('SIGSTOP'),
+		resume: () => proc.kill('SIGCONT'),
 	};
 }
 
@@ -945,6 +950,33 @@ for (const [when, how, unreadable] of [
 		expect(await ended).toBe(0);
 		expect(cli.output().split('may still import and share the data').length - 1).toBe(1);
 	}, 30_000);
+}
+
+for (const reports of [true, false]) {
+	it.skipIf(process.platform === 'win32')(
+		`makelish: ${reports ? 'goes on with a creation that reported' : 'gives up on a creation that was silent'} while the program was suspended for longer than the limit`,
+		async () => {
+			let progress: ReturnType<typeof setInterval> | undefined;
+			onRequest = (ws, request) => {
+				if (request.method !== 'lishs.create') return answer(ws, request, true);
+				if (reports) progress = setInterval(() => ws.send(JSON.stringify({ event: 'lishs.create:progress', data: { type: 'file-list', files: [] } })), 100);
+			};
+			try {
+				const makelish = start(MAKELISH, [...makelishArgs(), '--timeout-ms', '1000']);
+				for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+				makelish.suspend();
+				await Bun.sleep(2_000);
+				makelish.resume();
+				await Bun.sleep(2_000);
+				expect(sent('lishs.stopCreate').length).toBe(reports ? 0 : 1);
+				if (reports) makelish.interrupt();
+				expect(await makelish.exit()).toBe(reports ? 130 : 1);
+			} finally {
+				clearInterval(progress);
+			}
+		},
+		30_000
+	);
 }
 
 it('cli: does not warn about an import that Ctrl+C kept from being sent', async () => {
