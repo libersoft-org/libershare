@@ -428,8 +428,11 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		let linkPhase = false;
 		// The files to link come first, as the first of them shows whether the disk has links at all.
 		for (const file of [...files.filter(file => !shared.has(file)), ...shared]) {
-			if (linkedMove && shared.has(file)) await target.prepare({ files: [file] }, { reserve: false, writable: true });
-			else if (linkedMove) {
+			if (linkedMove && shared.has(file)) {
+				// Another move may have linked its own file there, which is no unsafe path of this item.
+				if (await target.statFile(file.path)) throw Object.assign(new Error('Destination file exists'), { code: 'EEXIST' });
+				await target.prepare({ files: [file] }, { reserve: false, writable: true });
+			} else if (linkedMove) {
 				if (!linkPhase) {
 					await target.prepare(manifest, { reserve: false, writable: false });
 					linkPhase = true;
