@@ -16,7 +16,7 @@ import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type Data
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
-import { holdDatasetFiles, type DatasetUse } from '../lish/dataset-transfer.ts';
+import { holdDatasetFiles, type DatasetRemoval, type DatasetUse } from '../lish/dataset-transfer.ts';
 import { DatasetUsage, mayOverlap, realPathOf } from '../lish/dataset-usage.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
@@ -898,7 +898,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * this one waits until the end too: two items with the same files, removed at once, would each
 	 * leave them to the other.
 	 */
-	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<{ isUsed: DatasetUse; end: () => void }> {
+	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<DatasetRemoval> {
 		const place = await realPathOf(directory);
 		const release = await claim(place);
 		try {
@@ -983,7 +983,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; findUsed: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -1007,7 +1007,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				endClaim();
 				const removal = await startRemoval(lishID, version, lish, directory);
 				endClaim = removal.end;
-				return removal.isUsed;
+				return removal;
 			},
 			endUnwanted: report => void (move.reportEnd = report),
 			release,

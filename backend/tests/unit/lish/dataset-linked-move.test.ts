@@ -112,7 +112,6 @@ for (const stopped of [false, true])
 		await writeFile(path, 'abcdefgh');
 		const checksums = ['abcd', 'efgh'].map(part => new Bun.CryptoHasher('sha256').update(part).digest('hex'));
 		const manifest: ILISH = { id: 'shared', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', files: [{ path: 'data.bin', size: 8, checksums }] };
-		let linked = false;
 		let committed = false;
 		const copied: (number | undefined)[] = [];
 		try {
@@ -124,12 +123,11 @@ for (const stopped of [false, true])
 					committed = true;
 				},
 				event => {
-					if (event.type === 'file') linked = true;
-					else if (linked && event.type === 'chunk') copied.push(event.fileBytes);
+					if (event.type === 'chunk') copied.push(event.fileBytes);
 				},
 				'manifest',
 				undefined,
-				async directory => entry => directory === join(base, 'source') && (entry === 'data.bin' || entry === ''),
+				async directory => ({ isUsed: entry => directory === join(base, 'source') && (entry === 'data.bin' || entry === ''), end: () => {} }),
 				() => !stopped || copied.length === 0
 			);
 			if (stopped) await expect(moving).rejects.toMatchObject({ code: ErrorCodes.INTERNAL_ERROR });

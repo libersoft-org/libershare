@@ -828,6 +828,41 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	}
 
+	it('does not keep a deletion in the old directory waiting while the files are copied', async () => {
+		const source = join(temp, 'moving');
+		await mkdir(source);
+		for (const path of ['payload.bin', 'other.bin']) await writeFile(join(source, path), PAYLOAD);
+		dataServer.add({ ...manifest, directory: source, chunks: manifest.files![0]!.checksums });
+		dataServer.add({ ...manifest, id: 'beside', name: 'beside', files: [{ ...manifest.files![0]!, path: 'other.bin' }], directory: source });
+		// The disk turns out to have no links only once the first one is tried.
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+		const copying = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const openFile = SafeDataset.prototype.openFile;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			if (args[1] !== 'read') {
+				copying.resolve();
+				await gate.promise;
+			}
+			return openFile.apply(this, args);
+		});
+		const moving = handlers.move({ lishID: 'moving', newDirectory: base, moveData: true });
+		let deleting: Promise<unknown> | undefined;
+		try {
+			await copying.promise;
+			deleting = handlers.delete({ lishID: 'beside', deleteLISH: true, deleteData: true });
+			expect(await Promise.race([deleting, Bun.sleep(3000)])).toBe(true);
+			gate.resolve();
+			expect(await moving).toEqual({ success: true });
+		} finally {
+			gate.resolve();
+			await Promise.allSettled([moving, deleting]);
+			opening.mockRestore();
+			linking.mockRestore();
+		}
+		expect(existsSync(source)).toBe(false);
+	});
+
 	for (const kind of ['final', 'requested'] as const) {
 		for (const how of ['within one disk', 'between two disks'] as const) {
 			const paths = ['a.bin', 'b.bin', 'c.bin'];
@@ -894,6 +929,79 @@ describe('overwrite import of a download that is being moved to its place', () =
 				expect(await handlers.move({ lishID: 'moving', newDirectory: join(base, 'further'), moveData: true })).toEqual({ success: true });
 				expect(existsSync(place)).toBe(false);
 			});
+
+			for (const ends of ['is over', 'fails'] as const)
+				it(`leaves alone the files an item added during a ${kind} move ${how} is being verified from, until the move ${ends}`, async () => {
+					const refusing = await store();
+					const [source, place] = [join(temp, 'moving'), join(target(), 'moving')];
+					// Two of the files stay for this one, so the move copies them.
+					if (ends === 'is over') dataServer.add({ ...several, id: 'staying', name: 'staying', files: several.files!.slice(0, 2), directory: source });
+					const [writing, verifying, ending] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+					const [write, verify, end] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+					let added = false;
+					const { openFile, assertPathBinding, prepare, close } = SafeDataset.prototype;
+					const spies = [
+						spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+							if (ends === 'is over' && !added && placeOf(this) === place && args[0] === 'a.bin' && args[1] !== 'read') {
+								writing.resolve();
+								await write.promise;
+							}
+							return openFile.apply(this, args);
+						}),
+						// Asked of the copy right before the commit.
+						spyOn(SafeDataset.prototype, 'assertPathBinding').mockImplementation(async function (this: SafeDataset) {
+							if (ends === 'fails' && !added && placeOf(this) === place) {
+								writing.resolve();
+								await write.promise;
+							}
+							return assertPathBinding.call(this);
+						}),
+						// The verification remembers here which files it is to read.
+						spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+							await prepare.apply(this, args);
+							if (!('id' in args[0]) || args[0].id !== 'second' || !dataServer.get('second' as never)) return;
+							verifying.resolve();
+							await verify.promise;
+						}),
+						// The last thing of a move, whether it succeeded or not.
+						spyOn(SafeDataset.prototype, 'close').mockImplementation(async function (this: SafeDataset) {
+							if (added && placeOf(this) === source) {
+								ending.resolve();
+								await end.promise;
+							}
+							return close.call(this);
+						}),
+					];
+					const moving = start().catch(error => error);
+					try {
+						await writing.promise;
+						await handlers.importManifest({ ...several, id: 'second' }, target(), share);
+						await verifying.promise;
+						if (ends === 'fails') await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+						added = true;
+						write.resolve();
+						await ending.promise;
+						verify.resolve();
+						for (let waited = 0; dataServer.isVerifyPending('second' as never) && waited < 300; waited++) await Bun.sleep(10);
+						end.resolve();
+						if (ends === 'is over') expect(await moving).toEqual({ success: true });
+						else expect(await moving).not.toEqual({ success: true });
+					} finally {
+						for (const gate of [write, verify, end]) gate.resolve();
+						await moving;
+						for (const spy of spies) spy.mockRestore();
+						refusing?.mockRestore();
+					}
+					for (let waited = 0; isBusy('second') && waited < 300; waited++) await Bun.sleep(10);
+					expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
+					expect(handlers.list().uploadEnabled).toContain('second');
+					expect(dataServer.getMissingChunks('second' as never)).toEqual([]);
+					for (const directory of [source, place])
+						for (const path of directory === source && ends === 'is over' ? paths.slice(0, 2) : paths) {
+							expect(await readFile(join(directory, path), 'utf8')).toBe(PAYLOAD);
+							expect((await stat(join(directory, path))).nlink).toBe(1);
+						}
+				});
 
 			it(`keeps the file a ${kind} move ${how} has written when an item added with it is deleted with its data`, async () => {
 				const refusing = await store();
