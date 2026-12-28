@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
@@ -256,6 +256,41 @@ for (const when of ['while its file is written', 'during the last look at the da
 		expect(await readFile(lishFile, 'utf8')).toBe('mine');
 	});
 }
+
+it('gives a file written over what it had when both were written in the same tick of the clock', async () => {
+	const source = await tempDir('lish-tick-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const lishFile = join(await tempDir('lish-tick-out-'), 'out.lish');
+	const client = {};
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const time = new Date(1_700_000_000_000);
+	const write = Utils.writeJSONToFile.bind(Utils);
+	const writing = spyOn(Utils, 'writeJSONToFile').mockImplementation(async (...args) => {
+		await write(...args);
+		await utimes(lishFile, time, time);
+	});
+	try {
+		await handler.create({ dataPath: source, chunkSize: 1024, name: 'A', lishFile }, client);
+		const first = await readFile(lishFile, 'utf8');
+		const { ino, size } = await stat(lishFile);
+		writing.mockImplementation(async (...args) => {
+			await write(...args);
+			await utimes(lishFile, time, time);
+			expect(await stat(lishFile)).toMatchObject({ ino, size });
+			await handler.stopCreate(undefined, client);
+		});
+		await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, name: 'B', lishFile }, client)).rejects.toMatchObject({ code: ErrorCodes.LISH_CREATE_CANCELLED });
+		expect(await readFile(lishFile, 'utf8')).toBe(first);
+	} finally {
+		writing.mockRestore();
+	}
+});
 
 for (const how of ['stopped once it is written', 'failing before a byte is written'] as const) {
 	for (const back of ['new/..', 'new/../link']) {
