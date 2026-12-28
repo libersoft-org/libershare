@@ -46,7 +46,7 @@ const fakeApi = {
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
 
-const { downloads, downloadsLoading, forgetTransfers, initDownloads, transfersLoaded, transferStats } = await import('../../src/scripts/downloads.ts');
+const { downloads, downloadsLoading, forgetTransfers, initDownloads, peerDetails, peerSnapshotReceived, transfersLoaded, transferStats } = await import('../../src/scripts/downloads.ts');
 
 test('progress uses the backend cumulative byte count after a fresh database snapshot', async () => {
 	await initDownloads();
@@ -637,5 +637,76 @@ test('the result of a verification that comes during a move is shown after it', 
 		expect(row(detail.id)).toMatchObject({ status: 'idling', progress: 100, files: [{ progress: 100 }] });
 	} finally {
 		fakeApi.lishs.get = getDetail;
+	}
+});
+
+const uploading = { lishID: detail.id, uploadedChunks: 1, bytesPerSecond: 1, peers: 2 };
+const peers = { lishID: detail.id, peers: [{ peerID: 'peer' }] };
+for (const [event, data, transfer] of [
+	['transfer.download:progress', progress, { type: 'downloading', downloadPeers: 4 }],
+	['transfer.upload:progress', uploading, { type: 'uploading', uploadPeers: 2 }],
+	['transfer.upload:stopped', { lishID: detail.id }, { type: 'uploading', uploadPeers: 2 }],
+	['transfer.peers', peers, { type: 'uploading', uploadPeers: 2 }],
+] as const) {
+	test(`${event} from before the connection does not end a transfer the server confirmed since`, async () => {
+		const { type, ...shown } = transfer;
+		jest.useFakeTimers();
+		try {
+			await initDownloads();
+			handlers.get(event)!(data);
+			jest.advanceTimersByTime(8000);
+			forgetTransfers();
+			expect(get(peerDetails).size).toBe(0);
+			expect(get(peerSnapshotReceived).size).toBe(0);
+			await withServer({ call: async () => [{ lishID: detail.id, type, peers: 'uploadPeers' in shown ? shown.uploadPeers : shown.downloadPeers, bytesPerSecond: 1 }] }, async () => {
+				await initDownloads();
+				peerDetails.set(new Map([[detail.id, [...peers.peers] as any]]));
+				expect(row(detail.id)).toMatchObject({ status: type, ...shown });
+				jest.advanceTimersByTime(60_000);
+				expect(row(detail.id)).toMatchObject({ status: type, ...shown });
+				expect(get(peerDetails).size).toBe(1);
+			});
+		} finally {
+			jest.useRealTimers();
+			forgetTransfers();
+		}
+	});
+}
+
+test('an upload from before the connection is not shown next to a later download', async () => {
+	await initDownloads();
+	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 5 });
+	forgetTransfers();
+	await initDownloads();
+	handlers.get('transfer.download:progress')!(progress);
+	expect(row(detail.id).status).toBe('downloading');
+	// The list already counts what was uploaded while the connection was down.
+	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 9 });
+	expect(row(detail.id).totalUploadedBytes).toBe(0);
+	forgetTransfers();
+});
+
+test('the end of one of two confirmed transfers leaves the other one shown', async () => {
+	const both = [
+		{ lishID: detail.id, type: 'downloading', peers: 1, bytesPerSecond: 1 },
+		{ lishID: detail.id, type: 'uploading', peers: 2, bytesPerSecond: 1 },
+	];
+	jest.useFakeTimers();
+	try {
+		for (const [event, data, left] of [
+			['transfer.download:progress', { ...progress, peers: 0 }, 'uploading'],
+			['transfer.upload:stopped', { lishID: detail.id }, 'downloading'],
+		] as const) {
+			await withServer({ call: async () => both }, async () => {
+				await initDownloads();
+				expect(row(detail.id).status).toBe('downloading-uploading');
+				handlers.get(event)!(data);
+				jest.advanceTimersByTime(20_000);
+				expect(row(detail.id).status).toBe(left);
+			});
+		}
+	} finally {
+		jest.useRealTimers();
+		forgetTransfers();
 	}
 });

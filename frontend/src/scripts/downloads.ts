@@ -249,6 +249,17 @@ export function forgetTransfers(): void {
 	moves.clear();
 	allocations.clear();
 	directories.clear();
+	// The timers go together with what they would end, or it would never end.
+	for (const timers of [downloadStaleTimeouts, uploadTimeouts, peerStaleTimeouts]) {
+		for (const timer of timers.values()) clearTimeout(timer);
+		timers.clear();
+	}
+	activeDownloads.clear();
+	activeUploadLishs.clear();
+	disabledDownloads.clear();
+	lastUploadedChunks.clear();
+	peerDetails.set(new Map());
+	peerSnapshotReceived.set(new Map());
 	transfersLoaded.set(false);
 	downloads.update(list => list.map(d => ({ ...d, directory: undefined, checks: undefined, chunkSize: 0, files: [] })));
 }
@@ -269,6 +280,12 @@ export const transferStats = derived(downloads, $dl => {
 });
 // Track which LISHs are actively downloading (by lishID → last progress timestamp)
 const activeDownloads = new Map<string, number>();
+// Track which LISHs are uploading (set by upload:progress, cleared by timeout)
+const activeUploadLishs = new Set<string>();
+// Timers that end a transfer, or drop its peers, when no event comes for a while
+const downloadStaleTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
+const uploadTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
+const peerStaleTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 // Track explicitly disabled downloads (prevents progress events from overriding disabled state)
 const disabledDownloads = new Set<string>();
 const lastUploadedChunks = new Map<string, number>();
@@ -509,11 +526,7 @@ export async function initDownloads(): Promise<void> {
 			})
 		);
 
-		// Track which LISHs are uploading (set by upload:progress, cleared by timeout)
-		const activeUploadLishs = new Set<string>();
-
 		// transfer.download:progress — with stale timeout to reset peers/speed
-		const downloadStaleTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 		api.on('transfer.download:progress', (data: { lishID: string; downloadedChunks: number; totalChunks: number; peers: number; totalDownloadedBytes: number; bytesPerSecond?: number; filePath?: string; fileDownloadedChunks?: number; allocatingFile?: string; allocatingFileProgress?: number; resetFiles?: boolean }) => {
 			// Allocating signal — always process (even if disabled — clears stale disabled state)
 			if (data.filePath === '__allocating__') {
@@ -686,7 +699,6 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// transfer.upload:progress — with stale timeout
-		const uploadTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 		api.on('transfer.upload:progress', (data: { lishID: string; uploadedChunks: number; bytesPerSecond: number; peers: number }) => {
 			activeUploadLishs.add(data.lishID);
 			const prevUlChunks = lastUploadedChunks.get(data.lishID) ?? data.uploadedChunks;
@@ -855,7 +867,6 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// transfer.peers — per-peer details (1s interval, on-demand via subscribePeers)
-		const peerStaleTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 		api.on('transfer.peers', (data: { lishID: string; peers: PeerDetail[] }) => {
 			peerSnapshotReceived.update(map => {
 				const m = new Map(map);
@@ -930,7 +941,14 @@ export async function initDownloads(): Promise<void> {
 	// Status = actual activity (peers > 0 only), enabled flags already set from lishs.list()
 	try {
 		const transfers = (await api.call('transfer.getActiveTransfers', {})) as { lishID: string; type: string; peers: number; bytesPerSecond: number }[];
+		if (loadedFor !== connection) return;
 		if (transfers?.length) {
+			// So that an event about one direction does not end the other one in the row.
+			for (const { lishID, type, peers } of transfers) {
+				if (peers === 0) continue;
+				if (type === 'downloading') activeDownloads.set(lishID, Date.now());
+				if (type === 'uploading') activeUploadLishs.add(lishID);
+			}
 			downloads.update(list =>
 				list.map(d => {
 					const mine = transfers.filter(t => t.lishID === d.id);
@@ -952,7 +970,7 @@ export async function initDownloads(): Promise<void> {
 				})
 			);
 		}
-		if (loadedFor === connection) transfersLoaded.set(listed && subscribed);
+		transfersLoaded.set(listed && subscribed);
 	} catch {
 		/* transfer API may not exist on older backends */
 	}
