@@ -948,13 +948,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/**
-	 * Let go of a verification the user stops, so that the next start does not resume it. One that only
-	 * waited leaves the LISH as it was, unless a download waited for it. That one, and one that began, leaves
-	 * an error: nobody knows whether the data are right. A download that runs meanwhile just goes on.
+	 * Let go of a verification the user stops, so that the next start does not resume it. One that began, or
+	 * that a download asked for, leaves an error: nobody knows whether the data are right. Any other leaves the
+	 * LISH as it was. A download that runs meanwhile just goes on.
 	 */
 	function forgetVerification(lishID: string): void {
-		// One that failed or was stopped before is over, and stays owed.
-		if (!getBusyReason(lishID) || !dataServer.isVerifyPending(lishID) || dataServer.isVerifyStopped(lishID)) return;
+		// One that failed or was stopped before is over, and stays owed. A move about to begin has ended one that ran.
+		if ((!getBusyReason(lishID) && !movingLISHs.has(lishID)) || !dataServer.isVerifyPending(lishID) || dataServer.isVerifyStopped(lishID)) return;
 		if (isDownloadRunning(lishID) || !dataServer.isVerifyUnsettled(lishID)) return dataServer.setVerifyPending(lishID, false);
 		dataServer.setVerifyStopped(lishID);
 		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
@@ -976,6 +976,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (qIDx >= 0) {
 			verificationQueue.splice(qIDx, 1);
 			broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, done: true });
+			// A download that only waited for its end goes on; one whose data are in doubt is refused there.
+			restartDownloadIfEnabled(p.lishID);
 		}
 		return { success: true };
 	}
@@ -1007,7 +1009,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Cleared before the wait for running verifications: one requested during that wait marks
 		// itself afterwards and must keep its mark.
 		for (const lishID of dataServer.getVerifyPendingLishs()) forgetVerification(lishID);
-		return stopVerifyAll();
+		const waiting = [...verificationQueue];
+		const stopped = await stopVerifyAll();
+		for (const lishID of waiting) restartDownloadIfEnabled(lishID);
+		return stopped;
 	}
 
 	async function stopCreate(_p?: unknown, client?: unknown): Promise<SuccessResponse> {
