@@ -290,6 +290,11 @@ const peerStaleTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 const disabledDownloads = new Set<string>();
 const lastUploadedChunks = new Map<string, number>();
 
+function stopTimer(timers: Map<string, ReturnType<typeof setTimeout>>, lishID: string): void {
+	clearTimeout(timers.get(lishID));
+	timers.delete(lishID);
+}
+
 export function setCurrentDetailLISHID(lishID: string | null): void {
 	currentDetailLISHID = lishID;
 }
@@ -397,6 +402,7 @@ export async function initDownloads(): Promise<void> {
 			if (currentDetailLISHID === data.lishID) navigateBack();
 			downloads.update(list => list.filter(d => d.id !== data.lishID));
 			activeDownloads.delete(data.lishID);
+			activeUploadLishs.delete(data.lishID);
 			disabledDownloads.delete(data.lishID);
 			peerSnapshotReceived.update(map => {
 				const m = new Map(map);
@@ -701,25 +707,14 @@ export async function initDownloads(): Promise<void> {
 					return { ...d, status, uploadPeers: data.peers, uploadSpeed, rawUploadSpeed: data.bytesPerSecond, totalUploadedBytes };
 				})
 			);
-			// Reset stale timer — if no progress in 15s, clear upload state
-			const prev = uploadTimeouts.get(data.lishID);
-			if (prev) clearTimeout(prev);
+			// Each event tells about a whole chunk, and a slow peer takes long to get one. Without an event
+			// only the speed is out of date; the end comes with transfer.upload:stopped.
+			stopTimer(uploadTimeouts, data.lishID);
 			uploadTimeouts.set(
 				data.lishID,
 				setTimeout(() => {
-					activeUploadLishs.delete(data.lishID);
 					uploadTimeouts.delete(data.lishID);
-					downloads.update(list =>
-						list.map(d => {
-							if (d.id !== data.lishID) return d;
-							return { ...d, uploadSpeed: '0 B/s', rawUploadSpeed: 0, uploadPeers: 0, status: isStatusLocked(d.status) ? d.status : computeStatus(activeDownloads.has(data.lishID), false) };
-						})
-					);
-					peerDetails.update(map => {
-						const m = new Map(map);
-						m.delete(data.lishID);
-						return m;
-					});
+					downloads.update(list => list.map(d => (d.id === data.lishID ? { ...d, uploadSpeed: '0 B/s', rawUploadSpeed: 0 } : d)));
 				}, 15000)
 			);
 		});
@@ -934,8 +929,15 @@ export async function initDownloads(): Promise<void> {
 			// So that an event about one direction does not end the other one in the row.
 			for (const { lishID, type, peers } of transfers) {
 				if (peers === 0) continue;
-				if (type === 'downloading') activeDownloads.set(lishID, Date.now());
-				if (type === 'uploading') activeUploadLishs.add(lishID);
+				// The answer is newer than any event before it, whose timer would end the transfer.
+				if (type === 'downloading') {
+					activeDownloads.set(lishID, Date.now());
+					stopTimer(downloadStaleTimeouts, lishID);
+				}
+				if (type === 'uploading') {
+					activeUploadLishs.add(lishID);
+					stopTimer(uploadTimeouts, lishID);
+				}
 			}
 			downloads.update(list =>
 				list.map(d => {

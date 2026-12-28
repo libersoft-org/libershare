@@ -770,3 +770,49 @@ for (const [activity, listed, transfers, event] of [
 		}
 	});
 }
+
+for (const [event, data, type, shown] of [
+	['transfer.download:progress', progress, 'downloading', { downloadPeers: 3 }],
+	['transfer.upload:progress', uploading, 'uploading', { uploadPeers: 3 }],
+	['transfer.upload:stopped', { lishID: detail.id }, 'uploading', { uploadPeers: 3 }],
+] as const) {
+	test(`${event} from the time of the loading does not end a transfer the server confirmed after it`, async () => {
+		jest.useFakeTimers();
+		try {
+			await withServer(
+				{
+					call: async () => {
+						handlers.get(event)!(data);
+						jest.advanceTimersByTime(9900);
+						return [{ lishID: detail.id, type, peers: 3, bytesPerSecond: 1 }];
+					},
+				},
+				async () => {
+					await initDownloads();
+					expect(row(detail.id)).toMatchObject({ status: type, ...shown });
+					jest.advanceTimersByTime(60_000);
+					expect(row(detail.id)).toMatchObject({ status: type, ...shown });
+				}
+			);
+		} finally {
+			jest.useRealTimers();
+			forgetTransfers();
+		}
+	});
+}
+
+test('an upload whose next chunk takes long runs until the server says that it stopped', async () => {
+	jest.useFakeTimers();
+	try {
+		await initDownloads();
+		handlers.get('transfer.upload:progress')!({ ...uploading, bytesPerSecond: 1000 });
+		jest.advanceTimersByTime(60_000);
+		expect(row(detail.id)).toMatchObject({ status: 'uploading', uploadPeers: 2, rawUploadSpeed: 0 });
+		handlers.get('transfer.upload:stopped')!({ lishID: detail.id });
+		jest.advanceTimersByTime(20_000);
+		expect(row(detail.id)).toMatchObject({ status: 'idling', uploadPeers: 0 });
+	} finally {
+		jest.useRealTimers();
+		forgetTransfers();
+	}
+});
