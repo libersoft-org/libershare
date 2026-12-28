@@ -479,6 +479,11 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const info = await source.statFile(path);
 			if (!info || info.size !== guard.size || info.modified !== guard.modified || info.changed !== guard.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 		}
+		// Somebody else may have removed a file since it was written, and the source is the only copy then.
+		for (const file of files) {
+			const current = await target.statFile(file.path);
+			if (!current || current.identity !== targetIdentities.get(file.path) || current.size !== (sourceGuards.get(file.path)?.size ?? sizes.get(file.path))) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+		}
 		for (const [path, version] of linkedVersions) {
 			const current = await target.statFile(path);
 			if (!current || current.size !== version.size || current.modified !== version.modified || current.changed !== version.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
