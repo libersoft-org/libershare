@@ -1,5 +1,7 @@
-import { lstat, mkdir, open, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { Database } from 'bun:sqlite';
+import { readFile, realpath, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
 
@@ -9,95 +11,52 @@ import { refuseUnknown, valueOf } from './arguments';
  */
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
-/** The name of the network a file already there holds, or nothing when there is no such file. */
-async function networkNameIn(path: string): Promise<string | undefined> {
-	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
-		const file = Bun.file(path);
-		if (!(await file.exists())) return undefined;
-		// What keeps it from being read is for the user to know.
-		const content = await file.text();
-		try {
-			return String(JSON.parse(content)?.name ?? '');
-		} catch {
-			// Another run may be just writing it.
-			if (Date.now() >= deadline) return '';
-		}
+/**
+ * Let one run at a time look at its file and write it, until the returned lock is closed. The system
+ * gives the lock back also when the program is ended.
+ */
+function takeTurn(): Database | undefined {
+	let lock: Database | undefined;
+	try {
+		lock = new Database(join(tmpdir(), `libershare-makenet-${process.getuid?.() ?? 'user'}.lock`));
+		lock.run('PRAGMA busy_timeout = 10000');
+		lock.run('BEGIN EXCLUSIVE');
+		return lock;
+	} catch (error: any) {
+		lock?.close();
+		if (String(error.code).startsWith('SQLITE_BUSY')) throw new Error('another makenet has been writing its file for too long');
+		// Without a place for the lock a single run still works.
+		return undefined;
 	}
 }
 
-/** Write the file the user named, whatever it holds. One that only this run made goes when it cannot be written whole. */
-async function writeOver(path: string, content: string): Promise<void> {
+/** Refuse a file that is not of the network `name`. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
+async function refuseOther(path: string, name: string): Promise<void> {
+	if (!(await Bun.file(path).exists())) return;
+	// What keeps it from being read is for the user to know.
+	const content = await Bun.file(path).text();
+	let taken: unknown;
+	try {
+		taken = JSON.parse(content)?.name;
+	} catch {}
+	if (taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
+}
+
+/** Write the file. When it cannot be written whole, what was there is put back, and a file that was not there goes. */
+async function write(path: string, content: string): Promise<void> {
 	const there = await stat(path).catch(() => undefined);
+	// A device or a pipe is only written to.
+	const before = there?.isFile() ? await readFile(path).catch(() => undefined) : undefined;
 	try {
 		await Bun.write(path, content);
 	} catch (error) {
+		// A full disk has room for what was there.
+		if (before) await Bun.write(path, before).catch(() => {});
 		// Where a link led to no file yet, the file goes and the link stays.
-		if (!there)
+		else if (!there)
 			await realpath(path)
 				.then(made => rm(made))
 				.catch(() => {});
-		throw error;
-	}
-}
-
-/** Refuse a file that holds another network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". Tells whether there is a file at all. */
-async function refuseOther(path: string, name: string): Promise<boolean> {
-	const taken = await networkNameIn(path);
-	if (taken !== undefined && taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
-	return taken !== undefined;
-}
-
-/** Write over the file of the same network. Runs at once can mix their contents, so each reads it back; the last one to write is also the last to look. */
-async function writeAgain(path: string, content: string): Promise<void> {
-	const isWhole = async (): Promise<boolean> => {
-		try {
-			return JSON.parse(await readFile(path, 'utf8')) !== null;
-		} catch {
-			return false;
-		}
-	};
-	const before = await readFile(path);
-	for (let tries = 0; tries < 20; tries++) {
-		try {
-			await writeFile(path, content);
-		} catch (error) {
-			// A full disk has room for what was there.
-			await writeFile(path, before).catch(() => {});
-			throw error;
-		}
-		if (await isWhole()) return;
-		// Another run may be about to write a whole one.
-		await Bun.sleep(Math.random() * 50);
-		if (await isWhole()) return;
-	}
-	throw new Error(`${path} is being written by other programs`);
-}
-
-/** Write a file named after its network. It is created only when it is not there, so that of two runs at once the later one sees the file of the other. */
-async function writeNamed(path: string, name: string, content: string, links = 40): Promise<void> {
-	// The write says why when the directory cannot be made.
-	await mkdir(dirname(resolve(path)), { recursive: true }).catch(() => {});
-	const file = await open(path, 'wx').catch(async (error: NodeJS.ErrnoException) => {
-		if (error.code !== 'EEXIST') throw error;
-	});
-	if (!file) {
-		if (await refuseOther(path, name)) return writeAgain(path, content);
-		// A link that leads to no file yet: the file is made there, by the same rules.
-		const target = links > 0 ? await readlink(path).catch(() => undefined) : undefined;
-		if (target !== undefined) return writeNamed(isAbsolute(target) ? target : `${dirname(path)}/${target}`, name, content, links - 1);
-		// Another run could not write it whole and removed it; whoever makes it again is the one to have it.
-		const there = await lstat(path).catch(() => undefined);
-		if (links > 0 && (!there || there.isFile())) return writeNamed(path, name, content, links - 1);
-		// Not a file: the system says what is wrong with it.
-		return writeFile(path, content);
-	}
-	try {
-		await file.writeFile(content);
-		await file.close();
-	} catch (error) {
-		await file.close().catch(() => {});
-		// What a full disk left of it would be taken for the file of another network by the next run.
-		await rm(path, { force: true }).catch(() => {});
 		throw error;
 	}
 }
@@ -212,8 +171,8 @@ async function main(): Promise<void> {
 		process.exit(1);
 	}
 	try {
-		const named = outputTemplate.includes('[NAME]');
-		if (named) await refuseOther(outputFile, name);
+		const turn = takeTurn();
+		if (outputTemplate.includes('[NAME]')) await refuseOther(outputFile, name);
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
@@ -235,8 +194,8 @@ async function main(): Promise<void> {
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
 		const content = JSON.stringify(network, null, '\t');
-		if (named) await writeNamed(outputFile, name, content);
-		else await writeOver(outputFile, content);
+		await write(outputFile, content);
+		turn?.close();
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
 		const networkFile = Bun.file(outputFile);

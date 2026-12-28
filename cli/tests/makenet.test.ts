@@ -216,6 +216,47 @@ it('keeps the file of the network when it cannot be written over', async () => {
 	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
 });
 
+it.skipIf(process.platform === 'win32')(
+	'keeps the file of the network when runs at once cannot write it over',
+	async () => {
+		const dir = mkdtempSync(join(fixture, 'closed-at-once-'));
+		const before = JSON.stringify({ name: 'Lab', networkID: 'old' });
+		writeFileSync(join(dir, 'Lab.lishnet'), before);
+		for (let round = 0; round < 25; round++) {
+			// No file may grow past one block, which holds what was there but not the new network.
+			const runs = Array.from({ length: 4 }, () => Bun.spawn(['bash', '-c', `trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exited);
+			expect(await Promise.all(runs)).toEqual([1, 1, 1, 1]);
+			expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
+		}
+	},
+	60_000
+);
+
+for (const [output, there] of [
+	['Lab.lishnet', false],
+	['[NAME].lishnet', false],
+	['[NAME].lishnet', true],
+] as const) {
+	it.skipIf(process.platform === 'win32')(
+		`leaves the file one run wrote to ${output} when others at once cannot write ${there ? 'over the old one' : 'theirs'}`,
+		async () => {
+			const dir = mkdtempSync(join(fixture, 'mixed-'));
+			for (let round = 0; round < 25; round++) {
+				rmSync(join(dir, 'Lab.lishnet'), { force: true });
+				if (there) writeFileSync(join(dir, 'Lab.lishnet'), JSON.stringify({ name: 'Lab', networkID: 'old' }));
+				// No file of the others may grow past one block, which is too little for their network.
+				const failing = Array.from({ length: 3 }, () => Bun.spawn(['bash', '-c', `trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exited);
+				const good = Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'pipe', stderr: 'ignore' });
+				const printed = await new Response(good.stdout).text();
+				expect(await good.exited).toBe(0);
+				expect(await Promise.all(failing)).toEqual([1, 1, 1]);
+				expect(printed).toContain(written(dir, 'Lab.lishnet')['networkID'] as string);
+			}
+		},
+		60_000
+	);
+}
+
 it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says why the file already there cannot be read', async () => {
 	const dir = mkdtempSync(join(fixture, 'unread-'));
 	writeFileSync(join(dir, 'Lab.lishnet'), JSON.stringify({ name: 'Lab' }), { mode: 0o000 });
