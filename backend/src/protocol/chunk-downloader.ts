@@ -276,9 +276,8 @@ export class ChunkDownloader {
 
 		// Duplicate-checksum slot map. A chunk's content can legitimately appear at multiple
 		// (fileIndex, chunkIndex) offsets (shared content across files, or repeated blocks within one).
-		// markChunkDownloaded flips `have` for ALL slots sharing a checksum, but writeChunk writes only
-		// the requested offset — so a downloaded chunk MUST be written to every shared offset that
-		// lacks it, otherwise the others stay zero-filled from allocation while reported complete (silent corruption).
+		// The queue asks for each content once and writeChunk writes only the requested offset — so a
+		// downloaded chunk MUST be written to every shared offset that lacks it.
 		// Build checksum → all-slots once; keep only checksums that occur in more than one slot.
 		const dupTargets = new Map<string, ChunkSlot[]>();
 		for (const slot of dataServer.getAllChunkSlots(lishID)) {
@@ -290,25 +289,28 @@ export class ChunkDownloader {
 		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets that lack them`);
 
 		// Write a verified chunk to its own offset, plus every other offset that shares its checksum and lacks it.
-		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<void> => {
+		// Gives the shared offsets written: a verification running beside can find another one bad meanwhile.
+		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<ChunkSlot[]> => {
+			const written: ChunkSlot[] = [];
 			const targets = dupTargets.get(c.chunkID);
 			if (!targets) {
 				await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, c.fileIndex, c.chunkIndex, payload, writes);
-				return;
+				return written;
 			}
 			for (const t of targets) {
-				if (this.deps.isDestroyed() || this.deps.isDisabled()) return;
+				if (this.deps.isDestroyed() || this.deps.isDisabled()) return written;
 				if (!dataServer.isSlotMissing(t.rowID)) continue;
 				await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, t.fileIndex, t.chunkIndex, payload, writes);
+				written.push(t);
 			}
+			return written;
 		};
 
-		const writeRetainedChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<boolean> => {
+		const writeRetainedChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<ChunkSlot[] | null> => {
 			const release = await writeRecoveryMutex.acquire();
 			try {
-				if (this.deps.isDestroyed() || this.deps.isDisabled()) return false;
-				await writeChunkToAllSlots(c, payload);
-				return true;
+				if (this.deps.isDestroyed() || this.deps.isDisabled()) return null;
+				return await writeChunkToAllSlots(c, payload);
 			} finally {
 				release();
 			}
@@ -321,11 +323,11 @@ export class ChunkDownloader {
 		//   - pause held  → wait for the owner to lift it, then retry OUR buffer; loop back to either
 		//                    land the write, become the owner (pause now free), or wait again.
 		// Only the owner increments writeRetryCount, so concurrent peers can't burn the shared limit
-		// against each other. Returns 'written' (fall through to mark), 'requeue' (file vanished →
+		// against each other. Returns the shared offsets written (fall through to mark), 'requeue' (file vanished →
 		// hand back to the normal path / ENOENT recovery), or 'abort' (fatal: limit hit, unexpected
 		// error or destroy/disable — onSetError already called where relevant). A memory-budget
 		// rejection returns 'requeue' so another peer can fetch the chunk after retained writes drain.
-		const retainedWrite = async (c: MissingChunk, payload: Uint8Array, firstCode: string): Promise<'written' | 'requeue' | 'abort'> => {
+		const retainedWrite = async (c: MissingChunk, payload: Uint8Array, firstCode: string): Promise<ChunkSlot[] | 'requeue' | 'abort'> => {
 			const releaseRetainedBytes = reserveRetainedWriteBytes(payload.byteLength);
 			if (!releaseRetainedBytes) {
 				console.warn(`[DL] ${lishID.slice(0, 8)}: retained-write memory limit reached; re-queuing ${payload.byteLength}B chunk`);
@@ -363,8 +365,7 @@ export class ChunkDownloader {
 						// that ENOENT recovery is re-allocating and verifying — go back to waiting.
 						if (pauseController.writePaused) continue;
 						try {
-							if (!(await writeRetainedChunkToAllSlots(c, payload))) return 'abort';
-							return 'written';
+							return (await writeRetainedChunkToAllSlots(c, payload)) ?? 'abort';
 						} catch (retryErr: any) {
 							const action = classify(retryErr);
 							if (action === 'retry') continue; // loop: become owner if free, else wait again
@@ -398,11 +399,12 @@ export class ChunkDownloader {
 							});
 							if (this.deps.isDestroyed() || this.deps.isDisabled()) return 'abort';
 							try {
-								if (!(await writeRetainedChunkToAllSlots(c, payload))) return 'abort';
+								const written = await writeRetainedChunkToAllSlots(c, payload);
+								if (!written) return 'abort';
 								console.log(`[DL] Write retry succeeded for ${lishID.slice(0, 8)}`);
 								this.writeRetryCount = 0;
 								notifyRetry({ errorCode: code, errorDetail: downloadDir, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
-								return 'written';
+								return written;
 							} catch (retryErr: any) {
 								const action = classify(retryErr);
 								if (action === 'retry') {
@@ -719,8 +721,9 @@ export class ChunkDownloader {
 						// Recovery verified the files from disk and may have found this chunk intact.
 						if (dataServer.isChunkDownloaded(lishID, chunk.chunkID)) continue;
 
+						let written: ChunkSlot[];
 						try {
-							await writeChunkToAllSlots(chunk, data);
+							written = await writeChunkToAllSlots(chunk, data);
 							if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 						} catch (err: any) {
 							if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
@@ -872,17 +875,19 @@ export class ChunkDownloader {
 									await requeueChunk(chunk, claim);
 									continue;
 								}
-								// 'written' \u2192 fall through to markChunkDownloaded (chunk written from retained memory)
+								written = action;
 							} else {
 								this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, err.message);
 								break;
 							}
 						}
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed() || this.deps.isDisabled()) break;
-						// Asked for once, but had from now on in every place that lacked it.
-						const places = dupTargets.get(chunk.chunkID)?.filter(slot => dataServer.isSlotMissing(slot.rowID)) ?? [chunk];
+						// Asked for once, but had from now on in every place it was written to.
+						const shared = dupTargets.has(chunk.chunkID) ? written.filter(slot => dataServer.isSlotMissing(slot.rowID)) : undefined;
+						const places = shared ?? [chunk];
 						downloadedCount += places.length;
-						dataServer.markChunkDownloaded(lishID, chunk.chunkID);
+						if (shared) dataServer.markSlotsDownloaded(shared.map(slot => slot.rowID));
+						else dataServer.markChunkDownloaded(lishID, chunk.chunkID);
 						dataServer.incrementDownloadedBytes(lishID, data.length);
 						recordDownloadBytes(lishID, peerID, data.length, lish.files?.[chunk.fileIndex]?.path);
 						this.deps.onChunkVerified?.(peerID);
