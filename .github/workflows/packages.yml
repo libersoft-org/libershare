@@ -174,16 +174,23 @@ jobs:
         run: |
           $product = Get-Content shared/src/product.json -Raw | ConvertFrom-Json
           $setup = Get-Item 'app/build/release/bundle/*_setup.exe'
-          # The desktop updater starts the installer with these switches, and /R opens the app again.
-          $run = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE', '/R', '/ARGS' -PassThru
-          # PowerShell reads the exit code later only through a handle opened while the process runs.
-          $null = $run.Handle
-          if (-not $run.WaitForExit(300000)) {
-            Stop-Process -Id $run.Id -Force
-            throw 'The installer waits for input in update mode'
-          }
-          if ($run.ExitCode) { throw "The installer ended with $($run.ExitCode)" }
           $folder = "$env:ProgramFiles\$($product.name)"
+          # The second run finds the app that the first one opened, like an update does with another copy.
+          foreach ($opened in $false, $true) {
+            for ($i = 0; $opened -and -not (Get-CimInstance Win32_Process -Filter "Name = 'lish-backend.exe'"); $i++) {
+              if ($i -ge 60) { throw 'The installer did not open the app' }
+              Start-Sleep 1
+            }
+            # The desktop updater starts the installer with these switches, and /R opens the app again.
+            $run = Start-Process $setup.FullName -ArgumentList '/P', '/UPDATE', '/R', '/ARGS' -PassThru
+            # PowerShell reads the exit code later only through a handle opened while the process runs.
+            $null = $run.Handle
+            if (-not $run.WaitForExit(300000)) {
+              Stop-Process -Id $run.Id -Force
+              throw "The installer waits for input in update mode, app opened: $opened"
+            }
+            if ($run.ExitCode) { throw "The installer ended with $($run.ExitCode), app opened: $opened" }
+          }
           foreach ($opened in Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like "$folder\*" }) { Stop-Process -Id $opened.ProcessId -Force -ErrorAction SilentlyContinue }
           $installed = (Get-Item "$folder\$($product.name).exe").VersionInfo.ProductVersion
           if ($installed -ne $product.version) { throw "Installed $installed instead of $($product.version)" }

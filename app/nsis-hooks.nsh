@@ -43,6 +43,31 @@
   Pop $0
 !macroend
 
+!macro NSIS_HOOK_PREINSTALL
+  ; The installer closes every running copy of the app, but the backend of another copy ends on its own up
+  ; to half a minute later. Its file cannot be replaced before that, and an update would stop to ask.
+  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  Push $0
+  Push $1
+  StrCpy $1 0
+  ${DoWhile} ${FileExists} "$INSTDIR\lish-backend.exe"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\lish-backend.exe" a
+    ${IfNot} ${Errors}
+      FileClose $0
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    ${If} $1 > 70
+      ${ExitDo}
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+  ClearErrors
+  Pop $1
+  Pop $0
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; An update keeps the shortcuts as the user left them, like the installer template does.
   ${If} $UpdateMode <> 1
