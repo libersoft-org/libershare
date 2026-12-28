@@ -675,6 +675,7 @@ for (const [event, data, transfer] of [
 }
 
 test('an upload that goes on during a move is shown again after it', async () => {
+	jest.useFakeTimers();
 	try {
 		await initDownloads();
 		handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
@@ -684,12 +685,14 @@ test('an upload that goes on during a move is shown again after it', async () =>
 		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
 		expect(row(detail.id)).toMatchObject({ status: 'uploading', uploadPeers: 2 });
 
-		// One that ends during the move is over after it.
+		// One that ends during the move is over after it. The next chunk may take 20 seconds.
 		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: true });
 		handlers.get('transfer.upload:stopped')!({ lishID: detail.id });
+		jest.advanceTimersByTime(20_000);
 		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
 		expect(row(detail.id).status).toBe('idling');
 	} finally {
+		jest.useRealTimers();
 		forgetTransfers();
 	}
 });
