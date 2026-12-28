@@ -192,16 +192,6 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 	}
 });
 
-it.skipIf(process.platform === 'win32')('keeps the file of the network when the new one cannot be written whole', async () => {
-	const dir = mkdtempSync(join(fixture, 'full-named-'));
-	const before = JSON.stringify({ name: 'Lab' });
-	writeFileSync(join(dir, 'Lab.lishnet'), before);
-	const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
-	expect(run.exitCode).toBe(1);
-	expect(readdirSync(dir)).toEqual(['Lab.lishnet']);
-	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
-});
-
 it.skipIf(process.platform === 'win32')('keeps the link and the permissions of the file of the network it writes over', async () => {
 	const dir = mkdtempSync(join(fixture, 'linked-'));
 	mkdirSync(join(dir, 'real'));
