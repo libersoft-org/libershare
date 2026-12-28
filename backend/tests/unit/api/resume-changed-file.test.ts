@@ -1011,6 +1011,39 @@ describe('a verification that cannot read a file', () => {
 		}
 	}
 
+	it('goes on after the verification with a download that waited for its network, which was joined during it', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+		leaveNetwork();
+		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+		const release = holdReads();
+		await verify(ID);
+		joinNetwork();
+		await Bun.sleep(20);
+		expect(running()).toBe(false);
+		release();
+		await until(running);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+	});
+
+	it('goes on with a download that waited for its network, which was joined during a move that failed', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+		leaveNetwork();
+		const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
+			joinNetwork();
+			await Bun.sleep(20);
+			throw new Error('permission denied');
+		});
+		try {
+			await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'moved'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+		} finally {
+			holding.mockRestore();
+		}
+		await until(running);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+	});
+
 	it('tells of a verification that was stopped while a move of its data ended it', async () => {
 		const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
 		const { promise: gate, resolve: go } = Promise.withResolvers<void>();

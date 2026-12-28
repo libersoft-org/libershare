@@ -1141,7 +1141,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				clearBusy(p.lishID);
 				broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
 			}
-			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) enqueueVerification(p.lishID);
+			if (!committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) {
+				if (recover) enqueueVerification(p.lishID);
+				// A lishnet the download waits for may have been joined during the move.
+				else restartDownloadIfEnabled(p.lishID);
+			}
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
 		}
