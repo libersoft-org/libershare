@@ -192,6 +192,10 @@ interface DatasetMove extends Arrival {
 	writes?: ILISH;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
+	/** Ends a wait of the move for another one, as a deletion of its data waits for it. */
+	stopWaiting: () => void;
+	/** The item is to be verified once the move is over: it lacked data while another move still wrote them. */
+	owesCheck?: boolean;
 	/** It ended because of such a deletion; says so when the deletion fails, as the data are still not in their place. */
 	reportEnd?: () => void;
 }
@@ -431,7 +435,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!p.deleteData) return deleteStored(p, lish);
 		const { promise: ended, resolve: end } = Promise.withResolvers<void>();
 		dataDeletions.set(p.lishID, ended);
-		if (ownMove) ownMove.unwanted = true;
+		if (ownMove) {
+			ownMove.unwanted = true;
+			ownMove.stopWaiting();
+		}
 		try {
 			const deleted = await deleteStored(p, lish, ownMove?.released);
 			for (const waiting of waitingMoves) if (waiting.lishID === p.lishID) waiting.unwanted = true;
@@ -931,11 +938,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (const lishID of arrived) {
 			const { directory } = directories.get(lishID) ?? {};
 			if (!directory || !mayOverlap(await realPathOf(directory), place)) continue;
-			// One that moves is verified at the end of its own move.
-			if (movingLISHs.has(lishID) || (!dataServer.isVerifyPending(lishID) && dataServer.getMissingChunks(lishID).length === 0)) continue;
-			// Waits in the queue while the network restarts, and is owed to the next start when the backend ends.
-			await verifyAdmitted({ lishID });
+			await verifyIncomplete(lishID);
 		}
+	}
+
+	/** Verify an item that was not found whole, one that moves at the end of its own move. */
+	async function verifyIncomplete(lishID: string): Promise<void> {
+		const move = movingLISHs.get(lishID);
+		if (move && move.version === itemVersions.get(lishID)) move.owesCheck = true;
+		// Waits in the queue while the network restarts, and is owed to the next start when the backend ends.
+		else if (dataServer.isVerifyPending(lishID) || dataServer.getMissingChunks(lishID).length > 0) await verifyAdmitted({ lishID });
 	}
 
 	/**
@@ -1063,15 +1075,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; look: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { waitFor: (other: Promise<void>) => Promise<void>; isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; look: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
-		const move: DatasetMove = { kind, version, places: [destination], ended: promise, released, arrived: new Set() };
+		const { promise: stopped, resolve: stopWaiting } = Promise.withResolvers<void>();
+		const move: DatasetMove = { kind, version, places: [destination], ended: promise, released, arrived: new Set(), stopWaiting };
 		let endClaim = (): void => {};
 		let endWriting = (): void => {};
 		movingLISHs.set(lishID, move);
 		return {
+			waitFor: other => Promise.race([other, stopped]),
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
 			isWanted: () => !move.unwanted,
@@ -1107,7 +1121,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				ended();
 				// The item that moved is verified by whoever moved it; another one with its ID came meanwhile.
 				if (itemVersions.get(lishID) === version) move.arrived.delete(lishID);
-				verifyArrived(move, destination).catch(error => console.error('[Verify] items added during a move:', error));
+				const failed = (error: unknown): void => console.error('[Verify] items added during a move:', error);
+				verifyArrived(move, destination).catch(failed);
+				if (move.owesCheck && itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined) verifyIncomplete(lishID).catch(failed);
 			},
 		};
 	}
@@ -1351,7 +1367,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		try {
 			if (!p.moveData || !lish.directory) await untilRemoved(newDir);
 			// The files another move still writes there have their size only at its end.
-			else await untilWritten(lish.directory);
+			else await currentMove.waitFor(untilWritten(lish.directory));
 			await stopDatasetWork(p.lishID);
 			stopped = true;
 			assertOwner();

@@ -1286,6 +1286,83 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(await readFile(join(place, 'a.bin'), 'utf8')).toBe('of another item');
 	});
 
+	for (const then of ['its own move fails', 'an old move of its ID ends', 'it is deleted'] as const)
+		it(`an item imported to the destination of a running move is settled when ${then}`, async () => {
+			const file = manifest.files![0]!;
+			const source = join(temp, 'moving');
+			await mkdir(source);
+			for (const path of ['a.bin', 'b.bin']) await writeFile(join(source, path), PAYLOAD);
+			dataServer.add({ ...manifest, files: ['a.bin', 'b.bin'].map(path => ({ ...file, path })), directory: source, chunks: file.checksums });
+			const part = { ...manifest, id: 'part', files: [{ ...file, path: 'b.bin' }] };
+			const importing = (): Promise<unknown> => handlers.importManifest(part, base, { enableSharing: false, enableDownloading: false, acceptUnverified: true });
+			const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+			const [held, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const [oldHeld, oldGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const openFile = SafeDataset.prototype.openFile;
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+				if (args[1] !== 'read' && args[0] === 'a.bin') {
+					held.resolve();
+					await gate.promise;
+				}
+				if (args[1] !== 'read' && placeOf(this) === join(base, 'old', 'moving')) {
+					oldHeld.resolve();
+					await oldGate.promise;
+				}
+				return openFile.apply(this, args);
+			});
+			const running: Promise<unknown>[] = [];
+			let holding: { mockRestore: () => void } | undefined;
+			try {
+				if (then === 'an old move of its ID ends') {
+					const old = join(temp, 'old');
+					await mkdir(old);
+					await writeFile(join(old, 'b.bin'), PAYLOAD);
+					dataServer.add({ ...part, directory: old, chunks: file.checksums });
+					running.push(handlers.move({ lishID: 'part', newDirectory: join(base, 'old'), moveData: true }).catch(() => {}));
+					await oldHeld.promise;
+					await handlers.delete({ lishID: 'part', deleteLISH: true, deleteData: false });
+				}
+				const moving = handlers.move({ lishID: 'moving', newDirectory: base, moveData: true });
+				running.push(moving);
+				await held.promise;
+				await importing();
+				for (let waited = 0; dataServer.isVerifyPending('part' as never) && waited < 300; waited++) await Bun.sleep(10);
+				expect(dataServer.getMissingChunks('part' as never)).toHaveLength(1);
+				let own: Promise<unknown> | undefined;
+				// The own move goes on only after the one it waited for has looked at what arrived.
+				const hold = dataServer.holdChunkFiles.bind(dataServer);
+				holding = spyOn(dataServer, 'holdChunkFiles').mockImplementation(async lishID => {
+					if (lishID === ('part' as never) && then === 'its own move fails') await moving.then(() => Bun.sleep(50));
+					return hold(lishID);
+				});
+				if (then !== 'an old move of its ID ends') {
+					await mkdir(join(base, 'taken', 'moving'), { recursive: true });
+					running.push((own = handlers.move({ lishID: 'part', newDirectory: join(base, 'taken'), moveData: true }).catch(error => error.code)));
+					await Bun.sleep(50);
+				}
+				if (then === 'it is deleted') {
+					const removing = handlers.delete({ lishID: 'part', deleteLISH: true, deleteData: true });
+					running.push(removing);
+					expect(await Promise.race([removing, Bun.sleep(3000)])).toBe(true);
+				}
+				gate.resolve();
+				expect(await moving).toEqual({ success: true });
+				if (then === 'its own move fails') expect(await own).toBe('FS_ALREADY_EXISTS');
+				oldGate.resolve();
+				await Promise.all(running);
+			} finally {
+				gate.resolve();
+				oldGate.resolve();
+				await Promise.allSettled(running);
+				holding?.mockRestore();
+				opening.mockRestore();
+				linking.mockRestore();
+			}
+			if (then === 'it is deleted') return;
+			for (let waited = 0; dataServer.getMissingChunks('part' as never).length > 0 && waited < 300; waited++) await Bun.sleep(10);
+			expect(dataServer.getMissingChunks('part' as never)).toEqual([]);
+		});
+
 	it('moves an item on from the destination of a running move only once its files are written there', async () => {
 		const file = manifest.files![0]!;
 		const source = join(temp, 'moving');
