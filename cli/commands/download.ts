@@ -23,7 +23,7 @@ const DOWNLOAD_EVENTS = [...['progress', 'complete', 'error', 'disabled', 'enabl
 /** The reports that take back what a run is about to say of a download as complete. That of a move is read as part of the move. */
 const FAILURE_EVENTS = ['transfer.download:error', REMOVE_EVENT];
 
-/** The reports that a download failed. They come only of one the backend was working on. */
+/** The reports that a download failed. That a check of the data did not come to its end is told in the same way also of a LISH that is no download. */
 const ERROR_EVENTS = ['transfer.download:error', 'lishs:finalize:error'];
 
 /** A LISH is told of at most once in this long while it only makes progress. */
@@ -160,6 +160,11 @@ function stateFrom(running: ReadonlySet<string>, list: ILISHListResult): ILISHSt
 /** Whether the backend still works on the download of a LISH. One started in the console runs without being on. That of complete data has not ended while they are moved to their place or checked, or while a missing empty file is made, and one that is on not before they are moved, nor while the check of the data is owed. A check goes on when the last network is left, and may find that none is needed. */
 function goesOn(lish: ILISHSummary, state: ILISHState): boolean {
 	return isComplete(lish) ? isWorkedOn(lish.id, state) || ((isUnplaced(lish) || isUnproven(lish)) && state.sets.downloadEnabled.has(lish.id)) : state.sets.downloadEnabled.has(lish.id) || state.running.has(lish.id) || (state.sets.waitingForNetwork.has(lish.id) && isChecked(lish.id, state.sets));
+}
+
+/** Whether the download of a LISH is on, also when it cannot run now. */
+function isTurnedOn(lishID: string, { running, sets }: ILISHState): boolean {
+	return running.has(lishID) || sets.downloadEnabled.has(lishID) || sets.waitingForNetwork.has(lishID);
 }
 
 /** Whether the backend moves, checks or writes the data of a LISH for its download, unlike for one that only waits. A check goes on without a network too. */
@@ -378,6 +383,11 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			if (ERROR_EVENTS.includes(report.event)) {
 				// So does one that failed before the run knew of it. Said once.
 				if (ended.get(lishID) === false) continue;
+				if (isUnproven({ errorCode: report.data['error'] as ILISHSummary['errorCode'] })) {
+					const now = await stateNow(connection, []);
+					const lish = now.items.find(item => item.id === lishID);
+					if (lish && !isUnplaced(lish) && !isTurnedOn(lishID, now)) continue;
+				}
 				if (asJSON) printLine(json(report, undefined, redact));
 				else tell(lishID, kind, lineOf(report.event, report.data));
 				end(lishID, false);

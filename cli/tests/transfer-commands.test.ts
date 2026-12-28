@@ -397,6 +397,20 @@ it('download watch without a LISH follows complete data that are being moved to 
 	expect(code).toBe(0);
 });
 
+for (const [what, waitingForNetwork, line, end] of [
+	['is only shared', [], '', 0],
+	['waits for a network', [ARCHIVE.id], 'Archive (bbbb2222): error LISH_VERIFY_STOPPED\n', 1],
+] as const) {
+	it(`download watch without a LISH ends with ${end} when the check of a LISH that ${what} is stopped`, async () => {
+		let asked = 0;
+		server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => ({ ...LIST, moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [], waitingForNetwork: [...waitingForNetwork] }) });
+		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error: 'LISH_VERIFY_STOPPED' }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+		const { code, out } = await server.run('download', 'watch');
+		expect(out).toBe(`${line}Film (aaaa1111): moved to /data/Film\n`);
+		expect(code).toBe(end);
+	}, 20_000);
+}
+
 it('download watch keeps the token out of what a report of the backend says', async () => {
 	const token = 'secret-token-5f3a91';
 	const detail = `could not reach ws://127.0.0.1:1158/?token=${token}`;
