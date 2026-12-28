@@ -942,6 +942,7 @@ describe('a verification that cannot read a file', () => {
 		});
 	}
 
+	let release: () => void;
 	/** Have verifications read nothing until the returned release. */
 	const holdReads = (): (() => void) => {
 		unreadable = false;
@@ -954,9 +955,124 @@ describe('a verification that cannot read a file', () => {
 		return release;
 	};
 
+	const running = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === ID && type === 'downloading');
+
+	for (const all of [false, true]) {
+		for (const [why, wait] of [
+			[
+				'its network was left and joined',
+				async () => {
+					leaveNetwork();
+					joinNetwork();
+				},
+			],
+			[
+				'the network was restarted',
+				async () => {
+					const paused = [transfer.pauseAll(), handlers.pauseForNetworkRestart()];
+					release();
+					await Promise.all(paused);
+					const snapshot = await transfer.clearAll({ preserveRecovery: true });
+					release = holdReads();
+					await transfer.restoreAll(data.getDownloadEnabledLishs(), snapshot);
+					transfer.resumeAll();
+					handlers.resumeMutations();
+				},
+			],
+			['it was moved', () => handlers.move({ lishID: ID, newDirectory: join(dir, 'moved'), moveData: true, createSubdirectory: false })],
+			[
+				'it was paused and resumed',
+				async () => {
+					transfer.disableDownload({ lishID: ID });
+					expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				},
+			],
+		] as [string, () => Promise<unknown>][]) {
+			it(`goes on with a download that waits for its verification since ${why}, when that is stopped before it began${all ? ' with all others' : ''}`, async () => {
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				release = holdReads();
+				await verify(pair);
+				await verify(ID);
+				await wait();
+				await until(() => handlers.list().pendingVerification.includes(ID));
+				await Bun.sleep(20);
+				expect(running()).toBe(false);
+				const stopping = all ? handlers.cancelVerifyAll() : handlers.stopVerify({ lishID: ID });
+				if (all) release();
+				await stopping;
+				// Asked for by the stop itself, not by the backend looking after its downloads a while after its start.
+				expect(transfer.getActiveTransfers()).toContainEqual(expect.objectContaining({ lishID: ID, type: expect.stringMatching(/^(starting|downloading)$/) }));
+				await until(running);
+				expect(data.isVerifyPending(ID as never)).toBe(false);
+				expect(data.listSummaries().find(({ id }) => id === ID)!.errorCode).toBeUndefined();
+				release();
+				await ended();
+			});
+		}
+	}
+
+	it('goes on after the verification with a download that waited for its network, which was joined during it', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+		leaveNetwork();
+		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+		const release = holdReads();
+		await verify(ID);
+		joinNetwork();
+		await Bun.sleep(20);
+		expect(running()).toBe(false);
+		release();
+		await until(running);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+	});
+
+	it('goes on with a download that waited for its network, which was joined during a move that failed', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+		leaveNetwork();
+		const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
+			joinNetwork();
+			await Bun.sleep(20);
+			throw new Error('permission denied');
+		});
+		try {
+			await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'moved'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+		} finally {
+			holding.mockRestore();
+		}
+		await until(running);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+	});
+
+	it('tells of a verification that was stopped while a move of its data ended it', async () => {
+		const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+		const { promise: gate, resolve: go } = Promise.withResolvers<void>();
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		const destroy = Downloader.prototype.destroy;
+		const destroying = spyOn(Downloader.prototype, 'destroy').mockImplementationOnce(async function (this: Downloader) {
+			reach();
+			await gate;
+			return destroy.call(this);
+		});
+		try {
+			release = holdReads();
+			await verify(ID);
+			const moving = handlers.move({ lishID: ID, newDirectory: join(dir, 'moved'), moveData: true, createSubdirectory: false }).catch(() => {});
+			release();
+			await reached;
+			transfer.disableDownload({ lishID: ID });
+			await handlers.stopVerify({ lishID: ID });
+			go();
+			await moving;
+		} finally {
+			destroying.mockRestore();
+		}
+		expect(data.listSummaries().find(({ id }) => id === ID)!.errorCode).toBe('LISH_VERIFY_STOPPED');
+		expect(data.getVerifyPendingLishs()).toEqual([]);
+	});
+
 	for (const back of [true, false]) {
 		it(`goes on with a download whose network was left during its verification${back ? ' and joined again before the end of it' : ' once it is joined again'}`, async () => {
-			const running = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === ID && type === 'downloading');
 			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 			const release = holdReads();
 			await verify(ID);
@@ -995,6 +1111,52 @@ describe('a verification that cannot read a file', () => {
 		});
 	}
 
+	it('goes on with the verification and the download that waits for it after a factory reset that keeps them', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		const release = holdReads();
+		await verify(ID);
+		const paused = [transfer.pauseAll(), handlers.pauseMutations()];
+		await Promise.all(paused);
+		const stopping = stop();
+		release();
+		await stopping;
+		const snapshot = await transfer.clearAll();
+		await transfer.restoreAll(data.getDownloadEnabledLishs(), snapshot);
+		handlers.resumeMutations();
+		transfer.resumeAll();
+		await until(running);
+		expect(data.isVerifyPending(ID as never)).toBe(false);
+	});
+
+	for (const what of ['deletion of its data', 'replacement'] as const) {
+		it(`goes on with a download after a ${what} that failed`, async () => {
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			unreadable = false;
+			const release = holdReads();
+			await verify(pair);
+			await verify(ID);
+			const { directory: _directory, ...manifest } = data.get(ID as never)!;
+			const failure = new Error('permission denied');
+			const prepare = SafeDataset.prototype.prepare;
+			const failing =
+				what === 'replacement'
+					? spyOn(SafeDataset.prototype, 'prepare').mockImplementation(function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+							return args[1]?.writable ? Promise.reject(failure) : prepare.apply(this, args);
+						})
+					: spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(failure);
+			try {
+				const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: false, deleteData: true });
+				await expect(failed).rejects.toThrow('permission denied');
+			} finally {
+				failing.mockRestore();
+				release();
+			}
+			await until(running);
+			expect(data.isVerifyPending(ID as never)).toBe(false);
+			expect(missing()).toBe(2);
+		});
+	}
+
 	it('says that a download waits each time its network is left during its verification', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		const release = holdReads();
@@ -1024,6 +1186,21 @@ describe('a verification that cannot read a file', () => {
 		await Bun.sleep(50);
 		expect(transfer.getActiveTransfers()).toEqual([]);
 		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	});
+
+	it('lets a running download go on when it is resumed once more during its verification', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+		const release = holdReads();
+		await verify(ID);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		expect(running()).toBe(true);
+		const stopping = handlers.stopVerify({ lishID: ID });
+		release();
+		await stopping;
+		await until(() => !isBusy(ID));
+		expect(running()).toBe(true);
+		expect(data.isVerifyPending(ID as never)).toBe(false);
 	});
 
 	for (const { removed, stopped } of [{ removed: true }, { removed: false }, { removed: false, stopped: true }]) {
@@ -1086,6 +1263,16 @@ it('verifies the data also when the download runs already', async () => {
 	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
 	await until(() => missing() === 3 && transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
 	expect(downloaders).toBe(1);
+});
+
+it('refuses a verification while the network is about to restart, and lets the download run', async () => {
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+	await handlers.pauseForNetworkRestart();
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: false });
+	expect(transfer.getActiveTransfers().some(({ type }) => type === 'downloading')).toBe(true);
+	handlers.resumeMutations();
+	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
 });
 
 it('verifies from the beginning when that is asked for during a verification', async () => {

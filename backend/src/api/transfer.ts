@@ -764,15 +764,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const busy = getBusyReason(lishID);
 		if (busy && busy !== 'verifying') return { success: false };
 		verify(lishID);
+		// Not taken on while the LISHs are held for a restart of the network: nothing would start the download again.
+		if (getBusyReason(lishID) !== 'verifying') return { success: false };
+		activeDownloaders.get(lishID)?.disable();
 		turnOnUntilVerified(lishID);
 		return { success: true };
 	}
 
 	function turnOnUntilVerified(lishID: string): void {
-		activeDownloaders.get(lishID)?.disable();
 		markDownloadEnabled(lishID);
-		// A verification that was not taken on leaves the reason why one is owed.
-		if (getBusyReason(lishID) === 'verifying') dataServer.clearError(lishID);
+		dataServer.clearError(lishID);
 		// Said now: should the verification not come to its end, nothing else tells that the download is on.
 		broadcast?.('transfer.download:enabled', { lishID });
 	}

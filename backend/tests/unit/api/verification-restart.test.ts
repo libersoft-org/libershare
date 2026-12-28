@@ -185,7 +185,7 @@ it('an explicit stop-all still removes the preserved verification queue', async 
 		const paused = f.handlers.pauseForNetworkRestart();
 		f.release.resolve();
 		await paused;
-		await f.handlers.stopVerifyAll();
+		await f.handlers.cancelVerifyAll();
 		f.handlers.resumeMutations();
 		expect(f.handlers.list().verifying).toBeNull();
 		expect(f.handlers.list().pendingVerification).toEqual([]);

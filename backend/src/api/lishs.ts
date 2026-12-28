@@ -111,7 +111,7 @@ interface LISHsHandlers {
 	stopAllCreates: () => Promise<SuccessResponse>;
 	move: (p: MoveParams) => Promise<SuccessResponse>;
 	startVerification: (lishID: string) => void;
-	/** Re-queue the verifications a stop or crash interrupted; called once at startup. */
+	/** Re-queue the verifications a stop or crash interrupted; called at startup, and once maintenance ends. */
 	resumePendingVerifications: () => void;
 	finalizeDownload: (lishID: string) => Promise<SuccessResponse>; // Move from temp to final directory after download completes
 	/** Continue finalization for a transfer lifecycle admitted before mutation shutdown. */
@@ -497,7 +497,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			try {
 				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			} catch (error) {
-				clearBusy(p.lishID);
+				// Some of the data may be gone.
+				dataServer.setVerifyUnsettled(p.lishID);
+				enqueueVerification(p.lishID);
 				throw error;
 			}
 			dataServer.resetVerification(p.lishID);
@@ -542,12 +544,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			markDownloadEnabled(lish.id);
 			broadcast('transfer.download:enabled', { lishID: lish.id });
 			// The download waits for the verification, so one stopped before it began has to leave the reason why nothing goes on.
-			unsettled.add(lish.id);
+			dataServer.setVerifyUnsettled(lish.id);
 		} else {
 			// What an item of this ID that is gone or replaced now left behind says nothing of this one.
-			unsettled.delete(lish.id);
 			dataServer.clearError(lish.id);
-			if (dataServer.isVerifyStopped(lish.id)) dataServer.setVerifyPending(lish.id, false);
+			dataServer.setVerifyPending(lish.id, false);
 		}
 		enqueueVerification(lish.id);
 	}
@@ -633,7 +634,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (existing) {
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
+		try {
+			await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
+		} catch (error) {
+			// The item that stays goes on with what was stopped for the new one.
+			if (existing) enqueueVerification(lish.id);
+			throw error;
+		}
 		return { lishID: lish.id, directory };
 	}
 
@@ -816,8 +823,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	let currentVerification: VerificationRun | null = null;
 	const activeVerificationRuns = new Set<VerificationRun>();
 	const verificationQueue: string[] = [];
-	/** LISHs with a verification that began and has not come to its end since: what is stored about their data may be wrong. */
-	const unsettled = new Set<string>();
 	let stoppingAllVerifications = false;
 
 	// Track LISHs currently being moved
@@ -828,9 +833,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (currentVerification?.lishID === lishID) return;
 		if (verificationQueue.includes(lishID)) return;
 		setBusy(lishID, 'verifying');
-		const wasStopped = dataServer.isVerifyStopped(lishID);
 		dataServer.setVerifyPending(lishID, true);
-		if (dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED) || wasStopped) unsettled.add(lishID);
+		dataServer.clearError(lishID, ErrorCodes.LISH_VERIFY_FAILED);
 		verificationQueue.push(lishID);
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, queued: true });
 		processVerificationQueue();
@@ -842,7 +846,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const ac = new AbortController();
 		const run: VerificationRun = { lishID, ac, promise: Promise.resolve() };
 		currentVerification = run;
-		unsettled.add(lishID);
+		dataServer.setVerifyUnsettled(lishID);
 		setBusy(lishID, 'verifying');
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, started: true });
 		let unsafe = false;
@@ -878,10 +882,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (isOwner) {
 					// Only a run that reached its end settles the LISH; an aborted or failed one is
 					// finished by the next start.
-					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) {
-						unsettled.delete(lishID);
-						dataServer.setVerifyPending(lishID, false);
-					}
+					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
 					if (!verificationQueue.includes(lishID)) {
 						clearBusy(lishID);
 						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
@@ -911,7 +912,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const leave = mutationAdmission.tryEnter();
 		if (!leave) return;
 		try {
-			unsettled.add(lishID);
+			dataServer.setVerifyUnsettled(lishID);
 			restartVerification(lishID);
 		} finally {
 			leave();
@@ -920,8 +921,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	function resumePendingVerifications(): void {
 		for (const lishID of dataServer.getVerifyPendingLishs()) {
+			if (getBusyReason(lishID) === 'verifying') continue;
 			console.log(`[Verify] ${lishID.slice(0, 8)}: resuming verification interrupted before restart`);
-			startVerification(lishID);
+			enqueueVerification(lishID);
 		}
 	}
 
@@ -953,16 +955,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/**
-	 * Let go of a verification the user stops, so that the next start does not resume it. One that only
-	 * waited leaves the LISH as it was, unless a download waited for it. That one, and one that began, leaves
-	 * an error: nobody knows whether the data are right. A download that runs meanwhile just goes on.
+	 * Let go of a verification the user stops, so that the next start does not resume it. One that began, or
+	 * that a download asked for, leaves an error: nobody knows whether the data are right. Any other leaves the
+	 * LISH as it was. A download that runs meanwhile just goes on.
 	 */
 	function forgetVerification(lishID: string): void {
-		// One that failed or was stopped before is over, and stays owed.
-		if (!getBusyReason(lishID) || !dataServer.isVerifyPending(lishID) || dataServer.isVerifyStopped(lishID)) return;
-		dataServer.setVerifyPending(lishID, false);
-		if (isDownloadRunning(lishID)) unsettled.delete(lishID);
-		if (!unsettled.has(lishID)) return;
+		// One that failed or was stopped before is over, and stays owed. A move about to begin has ended one that ran.
+		if ((!getBusyReason(lishID) && !movingLISHs.has(lishID)) || !dataServer.isVerifyPending(lishID) || dataServer.isVerifyStopped(lishID)) return;
+		if (isDownloadRunning(lishID) || !dataServer.isVerifyUnsettled(lishID)) return dataServer.setVerifyPending(lishID, false);
 		dataServer.setVerifyStopped(lishID);
 		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
 	}
@@ -983,6 +983,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (qIDx >= 0) {
 			verificationQueue.splice(qIDx, 1);
 			broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, done: true });
+			// A download that only waited for its end goes on; one whose data are in doubt is refused there.
+			restartDownloadIfEnabled(p.lishID);
 		}
 		return { success: true };
 	}
@@ -1014,7 +1016,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Cleared before the wait for running verifications: one requested during that wait marks
 		// itself afterwards and must keep its mark.
 		for (const lishID of dataServer.getVerifyPendingLishs()) forgetVerification(lishID);
-		return stopVerifyAll();
+		const waiting = [...verificationQueue];
+		const stopped = await stopVerifyAll();
+		for (const lishID of waiting) restartDownloadIfEnabled(lishID);
+		return stopped;
 	}
 
 	async function stopCreate(_p?: unknown, client?: unknown): Promise<SuccessResponse> {
@@ -1134,7 +1139,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				clearBusy(p.lishID);
 				broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
 			}
-			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) enqueueVerification(p.lishID);
+			if (!committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) {
+				if (recover) enqueueVerification(p.lishID);
+				// A lishnet the download waits for may have been joined during the move.
+				else restartDownloadIfEnabled(p.lishID);
+			}
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
 		}
@@ -1220,6 +1229,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function resumeMutations(): void {
 		mutationAdmission.open();
 		processVerificationQueue();
+		// A factory reset that kept the LISHs has emptied the queue, and their downloads wait for it.
+		resumePendingVerifications();
 	}
 
 	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };

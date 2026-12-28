@@ -186,8 +186,8 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 			COALESCE(v.total_chunks, 0)    AS total_chunks,
 			l.total_uploaded_bytes,
 			l.total_downloaded_bytes,
-			CASE WHEN l.verify_stopped THEN '${ErrorCodes.LISH_VERIFY_STOPPED}' ELSE l.error_code END AS error_code,
-			CASE WHEN NOT l.verify_stopped THEN l.error_detail END AS error_detail,
+			CASE WHEN l.verify_unsettled AND NOT l.verify_pending THEN '${ErrorCodes.LISH_VERIFY_STOPPED}' ELSE l.error_code END AS error_code,
+			CASE WHEN l.verify_pending OR NOT l.verify_unsettled THEN l.error_detail END AS error_detail,
 			CASE WHEN l.signature_checks IS NULL THEN l.publisher END AS publisher,
 			l.final_directory
 		FROM lishs l
