@@ -40,7 +40,7 @@ echo                 max  = xz -9e -T0  (smallest - high RAM usage!)
 echo               AppImage always uses squashfs xz with BCJ filter (not affected).
 echo               RPM uses rpmbuild native xz (without -e).
 echo.
-echo   --docker-rebuild  Force rebuild of the Docker image (e.g. after Dockerfile changes)
+echo   --docker-rebuild  Force rebuild of the Docker image (e.g. to refresh its system packages)
 echo.
 echo   --help      Show this help
 echo.
