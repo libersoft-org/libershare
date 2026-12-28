@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
-import { defaultChunkInflightBudgetBytes } from '../../../src/settings.ts';
+import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, defaultChunkInflightBudgetBytes, useNetworkSettings } from '../../../src/settings.ts';
 import type { HaveAnnouncement } from '../../../src/protocol/lish-protocol.ts';
 import type { IStoredLISH, LISHid, ChunkID } from '@shared';
 import { CodedError, ErrorCodes } from '@shared';
@@ -825,6 +825,46 @@ describe('Downloader – oversized manifest across peers', () => {
 			expect(priv(dl)['discoveryRoundsBegun']).toBe(0);
 		} finally {
 			await dl.destroy();
+		}
+	});
+
+	it('dials the seeder that waits for the only place before reporting the manifest refusal', async () => {
+		useNetworkSettings(() => ({ maxDownloadSpeed: 0, maxUploadSpeed: 0, maxDownloadPeersPerLISH: 1, maxUploadPeersPerLISH: 30, maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE, maxChunkSize: DEFAULT_MAX_CHUNK_SIZE }) as never);
+		const ds = new MockDataServer();
+		const dl = awaitingManifestDownloader(ds);
+		const peers = (priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient> }).peers;
+		const have = (peerID: string): Promise<void> => (priv(dl) as { onHaveAnnouncement(announcement: HaveAnnouncement): Promise<void> }).onHaveAnnouncement({ lishID: 'test-oversized-lish', peerID, multiaddrs: [], chunks: 'all' });
+		const seeder = new MockLISHClient();
+		seeder.requestManifestResult = { ...makeLISH(), id: 'test-oversized-lish' };
+		const dialing = Promise.withResolvers<void>();
+		const dials: string[] = [];
+		priv(dl)['connectToPeer'] = async (peerID: string): Promise<void> => {
+			dials.push(peerID);
+			if (peerID === 'peer-gone') await dialing.promise;
+			else peers.set(peerID, seeder);
+		};
+		try {
+			peers.set('peer-oversized-1', oversizedClient());
+			await have('peer-gone');
+			// Its earlier dials failed, so this one is the last.
+			const { RECONNECT_MAX_ATTEMPTS } = Downloader as unknown as { RECONNECT_MAX_ATTEMPTS: number };
+			(priv(dl)['reconnectAttempts'] as Map<string, number[]>).set('peer-gone', Array(RECONNECT_MAX_ATTEMPTS).fill(Date.now()));
+			await dl.doWork();
+			expect(dials).toEqual(['peer-gone']);
+			await (priv(dl) as { runPeerDiscoveryCycle(): Promise<void> }).runPeerDiscoveryCycle();
+			// Every answer to that round had its time: only the dial under way holds the report back.
+			priv(dl)['lastFullDiscoveryRoundAt'] = 0;
+			await have('peer-seeder');
+
+			dialing.reject(new Error('dial failed'));
+			await settled(dl);
+
+			expect(dials).toEqual(['peer-gone', 'peer-seeder']);
+			expect(dl.getError()).toBeNull();
+			expect(ds.addedLishs).toHaveLength(1);
+		} finally {
+			await dl.destroy();
+			useNetworkSettings(null);
 		}
 	});
 

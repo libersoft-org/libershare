@@ -1244,20 +1244,22 @@ export class Downloader {
 			this.turnedAway.delete(peerID);
 			if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) continue;
 			this.offered.add(peerID);
-			this.reconnectPeer(peerID)
-				.catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`))
-				.finally(() => {
-					this.offered.delete(peerID);
-					this.offerFreePlaces();
-				});
+			this.reconnectPeer(peerID).catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
 		}
 		// One round at a time: the one that runs goes on to its next peer by itself.
 		if (this.probeOwed && this.probesRunning === 0 && this.hasFreePlace()) this.probeTopicPeers().catch(e => trace(`[DL] owed probe error: ${e?.message ?? e}`));
 	}
 
+	/** Dial the peer for the place {@link offerFreePlaces} holds for it, then pass the place on. */
 	private reconnectPeer(peerID: NodeID): Promise<void> {
-		// A peer coming back can still supply the manifest, so a refusal waits for it as for any other attempt.
-		return this.trackManifestDiscovery(() => this.reconnectPeerInternal(peerID));
+		// A peer coming back can still supply the manifest, so a refusal waits for it as for any other
+		// attempt, and so it does for the next one that waits for the place.
+		return this.trackManifestDiscovery(() =>
+			this.reconnectPeerInternal(peerID).finally(() => {
+				this.offered.delete(peerID);
+				this.offerFreePlaces();
+			})
+		);
 	}
 
 	private async reconnectPeerInternal(peerID: NodeID): Promise<void> {
