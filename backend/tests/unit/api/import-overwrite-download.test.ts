@@ -124,25 +124,57 @@ describe('overwrite import that downloads', () => {
 		await until(() => !isBusy('order'));
 	});
 
-	for (const [what, other, kept] of [
-		['other content for one of its files', { checksums: [sha256(Buffer.alloc(1024, 8))] }, false],
-		['a file of its own', { path: 'b.bin', checksums: [sha256(Buffer.alloc(1024, 8))] }, true],
-		['the same content', {}, true],
+	const OTHER = Buffer.alloc(1024, 8);
+	for (const [what, other, there, kept] of [
+		['the content that one of its files has on the disk', { checksums: [sha256(OTHER)] }, OTHER, false],
+		['content that its file does not have on the disk', { checksums: [sha256(OTHER)] }, PAYLOAD, true],
+		['its file in smaller chunks', { chunkSize: 512, checksums: [sha256(PAYLOAD.subarray(512)), sha256(PAYLOAD.subarray(512))] }, PAYLOAD, true],
+		['a file of its own', { path: 'b.bin', checksums: [sha256(OTHER)] }, PAYLOAD, true],
+		['the same content', {}, PAYLOAD, true],
 	] as const) {
 		it(`${kept ? 'goes on in place' : 'downloads into a new directory'} when another item in the destination lists ${what}`, async () => {
 			const directory = join(base, 'shared');
 			await mkdir(directory);
-			const theirs = { ...manifest('theirs'), name: 'shared' };
-			theirs.files = [{ ...theirs.files![0]!, ...other, checksums: [...(other.checksums ?? theirs.files![0]!.checksums)] }];
-			await writeFile(join(directory, 'a.bin'), PAYLOAD);
+			const { chunkSize = 1024, ...listed }: { chunkSize?: number; path?: string; checksums?: readonly string[] } = other;
+			const theirs = { ...manifest('theirs'), name: 'shared', chunkSize };
+			theirs.files = [{ ...theirs.files![0]!, ...listed, checksums: [...(listed.checksums ?? theirs.files![0]!.checksums)] }];
+			await writeFile(join(directory, 'a.bin'), there);
 			dataServer.add({ ...theirs, directory, chunks: theirs.files[0]!.checksums });
 			const mine = { ...manifest('mine'), name: 'shared' };
 			await handlers.importManifest(mine, base, share);
 			const again = await handlers.importManifest(mine, base, { ...download, overwrite: true });
 			expect(again.directory).toBe(join(kept ? base : temp, 'shared'));
 			await until(() => !isBusy('mine'));
+			expect(dataServer.getMissingChunks('mine' as never)).toHaveLength(kept ? 0 : 1);
+			expect(await readFile(join(directory, 'a.bin'))).toEqual(there);
 		});
 	}
+
+	it('ends when a factory reset waits for it while it looks at a file of two items', async () => {
+		const directory = join(base, 'shared');
+		await mkdir(directory);
+		await writeFile(join(directory, 'a.bin'), PAYLOAD);
+		const theirs = { ...manifest('theirs'), name: 'shared' };
+		dataServer.add({ ...theirs, files: [{ ...theirs.files![0]!, checksums: [sha256(OTHER)] }], directory });
+		const mine = { ...manifest('mine'), name: 'shared' };
+		await handlers.importManifest(mine, base, share);
+		await until(() => !isBusy('mine'));
+		const openFile = SafeDataset.prototype.openFile;
+		let paused: Promise<void> | undefined;
+		const looking = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			paused = handlers.pauseMutations();
+			return openFile.apply(this, args);
+		});
+		try {
+			await expect(handlers.importManifest(mine, base, { ...download, overwrite: true })).rejects.toThrow('paused during factory reset');
+			await paused;
+		} finally {
+			looking.mockRestore();
+			handlers.resumeMutations();
+		}
+		expect(dataServer.get('mine' as never)?.directory).toBe(directory);
+		expect(readdirSync(temp)).toEqual([]);
+	});
 
 	it('leaves data stored under a relative path alone when the backend runs in another folder', async () => {
 		const [first, second] = [join(base, 'first'), join(base, 'second')];

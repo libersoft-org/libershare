@@ -15,6 +15,7 @@ import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { basename as nameOf } from 'path';
 import { lstat, realpath as followLinks } from 'node:fs/promises';
+import { readDatasetRange } from '../lish/dataset-chunk-io.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
@@ -711,9 +712,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * destination that exists. Undefined means a new temporary directory, also for a destination that
 	 * lacks only some of the files with data, and for either directory with a file of another size: the
 	 * download would write such a file anew, over the part of it that is right. The same with a file
-	 * another item lists with other content: that item would lose its data. Moves and deletes that
-	 * begin later wait until what is returned is disposed of: the item is to be stored with what was
-	 * found here.
+	 * that another item lists with other content and that is not on the disk as the manifest lists it:
+	 * the other item would lose its data. Moves and deletes that begin later wait until what is
+	 * returned is disposed of: the item is to be stored with what was found here.
 	 *
 	 * @throws {CodedError} `LISH_ALREADY_EXISTS` while the data are being moved, wherever the manifest
 	 * is to go: they are neither here nor there, and would all be downloaded again. The same while
@@ -873,40 +874,68 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				}
 				// With none of them there, as before the first allocation, the whole download goes there.
 				if (inPlace && present && missing) return undefined;
-				if (present && (await isListedOtherwise(existing, lish))) return undefined;
+				if (present && (await spoilsOthers(dataset, existing, lish))) return undefined;
 				// Made here where it can be: the start of the download makes it too, but takes a network for that.
 				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
 			} finally {
 				await dataset.close();
 			}
-		} catch {
+		} catch (error) {
+			if (mutationAdmission.isClosed) throw error;
 			return undefined;
 		}
 		return root;
 	}
 
-	/** Whether another item lists other content for a file the data of `existing` have: the download would write over what that item has. */
-	async function isListedOtherwise(existing: IStoredLISH, lish: ILISH): Promise<boolean> {
-		const contentIn = ({ chunkSize, checksumAlgo }: ILISH, { size, checksums }: NonNullable<ILISH['files']>[number]): string => JSON.stringify([chunkSize, checksumAlgo, size, checksums]);
+	/**
+	 * Whether the download would write over what another item has: one that lists other content for a file
+	 * the data of `existing` have. A file that is on the disk as `lish` lists it is only read.
+	 */
+	async function spoilsOthers(dataset: Awaited<ReturnType<typeof openDataset>>, existing: IStoredLISH, lish: ILISH): Promise<boolean> {
+		type ListedFile = NonNullable<ILISH['files']>[number];
+		const contentIn = ({ chunkSize, checksumAlgo }: ILISH, { size, checksums }: ListedFile): string => JSON.stringify([chunkSize, checksumAlgo, size, checksums]);
 		const place = await placeOf(pathOf(existing));
-		const own = new Map<string, { path: string; content: string }[]>();
+		const own = new Map<string, { path: string; content: string; file: ListedFile; asListed?: true }[]>();
 		for (const file of lish.files ?? []) {
 			const path = join(place, file.path);
 			const key = foldedPath(path);
-			own.set(key, [...(own.get(key) ?? []), { path, content: contentIn(lish, file) }]);
+			own.set(key, [...(own.get(key) ?? []), { path, content: contentIn(lish, file), file }]);
 		}
 		const known = new Map<string, boolean>();
-		for (const other of dataServer.getDatasets()) {
-			if (other.id === lish.id) continue;
-			const directory = await placeOf(pathOf(other));
-			for (const file of other.files ?? []) {
-				const path = join(directory, file.path);
+		const folder = foldedPath(join(place, '/'));
+		for (const { lishID, directory } of dataServer.getDatasetDirectories()) {
+			if (lishID === lish.id) continue;
+			const root = await placeOf(directory);
+			const otherFolder = foldedPath(join(root, '/'));
+			// Before the whole manifest is read.
+			if (!folder.startsWith(otherFolder) && !otherFolder.startsWith(folder)) continue;
+			const other = dataServer.get(lishID);
+			for (const file of other?.files ?? []) {
+				const path = join(root, file.path);
 				for (const mine of own.get(foldedPath(path)) ?? []) {
-					if (mine.content !== contentIn(other, file) && (await isSameEntry(mine.path, path, known))) return true;
+					if (mine.asListed || mine.content === contentIn(other!, file) || !(await isSameEntry(mine.path, path, known))) continue;
+					if (!(await isAsListed(dataset, lish, mine.file))) return true;
+					mine.asListed = true;
 				}
 			}
 		}
 		return false;
+	}
+
+	/** Whether a file is on the disk as the manifest lists it. */
+	async function isAsListed(dataset: Awaited<ReturnType<typeof openDataset>>, { chunkSize, checksumAlgo }: ILISH, { path, size, checksums }: NonNullable<ILISH['files']>[number]): Promise<boolean> {
+		const file = await dataset.openFile(path, 'read');
+		try {
+			for (const [index, checksum] of checksums.entries()) {
+				// A big file takes long, and a factory reset waits for this import.
+				if (mutationAdmission.isClosed) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'LISH changes are paused during factory reset');
+				const bytes = await readDatasetRange(file, index * chunkSize, Math.min(chunkSize, size - index * chunkSize));
+				if (new Bun.CryptoHasher(checksumAlgo as any).update(bytes).digest('hex') !== checksum) return false;
+			}
+			return true;
+		} finally {
+			await file.close();
+		}
 	}
 
 	/** Whether two roots are one place on the disk, whatever case or links their paths are written with. */
