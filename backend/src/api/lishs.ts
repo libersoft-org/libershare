@@ -579,12 +579,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-		if (overwrite && opts.enableDownloading && opts.batch) await storeNext(opts.batch);
-		// Nothing waits for a single import yet, so the deletions that wait for others will come after it.
-		const refuseBeforeDeletion = async (): Promise<void> => {
-			if (overwrite && opts.enableDownloading && !opts.batch && [...askedDeletions].some(({ waits }) => waits)) await refuseMovedData([lish]);
-		};
-		await refuseBeforeDeletion();
+		if (overwrite && opts.enableDownloading) {
+			if (opts.batch) await storeNext(opts.batch);
+			else await refuseBeforeDeletion(lish);
+		}
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -600,12 +598,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		};
 		// Owning the ID from there on: the stored state is re-read and a conflicting publisher refused
 		// before any existing work is stopped or any directory prepared.
-		const add = async (checks: LISHChecks): Promise<ImportLISHResponse> => {
-			// Again, as the user may have taken a while to answer.
-			await refuseBeforeDeletion();
-			return withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading));
-		};
-		return admission.admit(lish, opts.acceptUnverified === true, add, refuseStored);
+		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading)), refuseStored);
 	}
 
 	/**
@@ -624,6 +617,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (let leaving; (leaving = copyBeingRemoved());) await leaving.ended;
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+		// Again, as the user may have taken a while to accept it.
+		if (existing && enableDownloading) await refuseBeforeDeletion(lish);
 		// At once, so that a move never ends because of an import that is then refused for that move.
 		if (existing && enableDownloading && goesOnWith(existing, lish)) refuseDuringMove(existing);
 		if (existing) refuseDuringFinalMove(lish.id);
@@ -822,6 +817,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			}
 		}
 		refuseDuringMove(existing);
+	}
+
+	/** Refuse a manifest that would go on in data of a deletion that still waits for a batch. One of that batch is stored first. */
+	async function refuseBeforeDeletion(lish: ILISH): Promise<void> {
+		if ([...askedDeletions].some(({ waits }) => waits) && ![...batches.keys()].some(batch => batch.includes(lish))) await refuseMovedData([lish]);
 	}
 
 	/** Whether a move of the stored item runs. That of an item deleted since has nothing to do with the one added in its place. */
