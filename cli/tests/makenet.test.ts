@@ -31,9 +31,14 @@ async function makenet(...args: string[]): Promise<{ code: number; output: strin
 async function makenetWith(more: Record<string, string>, ...args: string[]): Promise<{ code: number; output: string; dir: string; left: string[] }> {
 	const dir = join(fixture, `run-${++runs}`);
 	mkdirSync(dir);
+	return { ...(await makenetIn(dir, more, ...args)), dir };
+}
+
+/** The same in a directory that is there already. */
+async function makenetIn(dir: string, more: Record<string, string>, ...args: string[]): Promise<{ code: number; output: string; left: string[] }> {
 	const proc = Bun.spawn([process.execPath, MAKENET, ...args], { cwd: dir, env: { ...env, ...more }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-	return { code, output: out + err, dir, left: readdirSync(dir) };
+	return { code, output: out + err, left: readdirSync(dir) };
 }
 
 function written(dir: string, file: string): Record<string, unknown> {
@@ -333,17 +338,11 @@ for (const [output, others, there] of [
 	['Lab.lishnet', 'Lab.lishnet', false],
 	['[NAME].lishnet', '[NAME].lishnet', false],
 	['[NAME].lishnet', '[NAME].lishnet', true],
-	// Links to the directory and to the file.
-	['Lab.lishnet', 'here/Lab.lishnet', true],
-	['Lab.lishnet', 'link', true],
-	['[NAME].lishnet', 'here/[NAME].lishnet', true],
 ] as const) {
 	it.skipIf(process.platform === 'win32')(
 		`leaves the file one run wrote to ${output} when others at once cannot write ${there ? 'over the old one' : 'theirs'} to ${others}`,
 		async () => {
 			const dir = mkdtempSync(join(fixture, 'mixed-'));
-			symlinkSync('.', join(dir, 'here'));
-			symlinkSync('Lab.lishnet', join(dir, 'link'));
 			for (let round = 0; round < 25; round++) {
 				rmSync(join(dir, 'Lab.lishnet'), { force: true });
 				if (there) writeFileSync(join(dir, 'Lab.lishnet'), JSON.stringify({ name: 'Lab', networkID: 'old' }));
@@ -359,6 +358,45 @@ for (const [output, others, there] of [
 		60_000
 	);
 }
+
+/** The lock a run leaves in a temporary directory of its own. */
+async function lockOf(cwd: string, output: string): Promise<string> {
+	const temp = withTemp(`locks-${++runs}`);
+	expect((await makenetIn(cwd, temp, '--name', 'Lab', '--bootstrap', PEER, '--output', output)).code).toBe(0);
+	const [lock, ...more] = readdirSync(temp.TMPDIR);
+	expect(more).toEqual([]);
+	return lock!;
+}
+
+it.skipIf(process.platform === 'win32')('waits for the same turn however the path to the file is written', async () => {
+	const dir = mkdtempSync(join(fixture, 'spelled-'));
+	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
+	symlinkSync('.', join(dir, 'here'));
+	symlinkSync('else/Lab.lishnet', join(dir, 'link'));
+	symlinkSync('else/deep', join(dir, 'deep'));
+	const lock = await lockOf(dir, 'else/Lab.lishnet');
+	for (const output of ['else/[NAME].lishnet', './else/deep/../Lab.lishnet', join(dir, 'else/Lab.lishnet'), 'here/else/Lab.lishnet', 'link', 'here/link', 'deep/../Lab.lishnet', 'deep/../[NAME].lishnet']) expect([output, await lockOf(dir, output)]).toEqual([output, lock]);
+	expect(await lockOf(dir, 'else/Other.lishnet')).not.toBe(lock);
+	expect(readdirSync(dir).sort()).toEqual(['deep', 'else', 'here', 'link']);
+	expect(readdirSync(join(dir, 'else')).sort()).toEqual(['Lab.lishnet', 'Other.lishnet', 'deep']);
+});
+
+it.skipIf(process.platform === 'win32')('makes a directory after ".." where the link before it leads', async () => {
+	const dir = mkdtempSync(join(fixture, 'up-'));
+	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
+	symlinkSync('else/deep', join(dir, 'link'));
+	// Its content is one directory above the one the link leads to.
+	symlinkSync('../shared/net', join(dir, 'else', 'deep', 'Lab.lishnet'));
+	for (const [output, made] of [
+		['link/../named/[NAME].lishnet', 'else/named/Lab.lishnet'],
+		['link/../whole/net', 'else/whole/net'],
+		['link/[NAME].lishnet', 'else/shared/net'],
+	] as const) {
+		expect((await makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER, '--output', output)).output).toContain(CREATED);
+		expect(written(dir, made)['name']).toBe('Lab');
+	}
+	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
+});
 
 it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says why the file already there cannot be read', async () => {
 	const dir = mkdtempSync(join(fixture, 'unread-'));

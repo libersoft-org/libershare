@@ -104,10 +104,12 @@ async function endOfLinks(path: string): Promise<string> {
 
 /** The file a path leads to, as every other path to it gives it. Makes its directory. */
 async function placeOf(path: string): Promise<string> {
-	const end = resolve(await endOfLinks(path));
+	const end = await endOfLinks(path);
+	// Left as it is typed: the system goes up with ".." from where a link leads, not from where the link is.
+	const dir = dirname(end);
 	// The write says why when the directory cannot be made.
-	await mkdir(dirname(end), { recursive: true }).catch(() => {});
-	return join(await realpath(dirname(end)).catch(() => dirname(end)), basename(end));
+	await mkdir(dir, { recursive: true }).catch(() => {});
+	return join(await realpath(dir).catch(() => resolve(dir)), basename(end));
 }
 
 /**
