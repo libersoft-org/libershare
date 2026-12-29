@@ -1078,6 +1078,26 @@ describe('a verification that cannot read a file', () => {
 		expect(getDownloadEnabledLishs().has(ID)).toBe(true);
 	});
 
+	it('leaves a download off after a verification when its start at the join of its network failed', async () => {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+		leaveNetwork();
+		const enabling = spyOn(Downloader.prototype, 'enable').mockImplementationOnce(async function (this: Downloader) {
+			(this as any).setError('IO_NOT_FOUND', dir);
+		});
+		try {
+			joinNetwork();
+			await until(() => data.listSummaries()[0]!.errorCode === 'IO_NOT_FOUND');
+		} finally {
+			enabling.mockRestore();
+		}
+		await verify(ID);
+		await until(() => !isBusy(ID));
+		await Bun.sleep(50);
+		expect(running()).toBe(false);
+		expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+	});
+
 	it('goes on with a download that waited for its network, which was joined during a move that failed', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		await until(running);

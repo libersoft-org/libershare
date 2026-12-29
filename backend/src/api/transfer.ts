@@ -126,6 +126,8 @@ let _activeDownloaders: Map<string, any> | null = null;
 // Same indirection for the suspended-by-leave map: it lives in the handler closure,
 // but LISH deletion happens outside it and must be able to forget the LISH.
 let _networkSuspended: Map<string, Set<string>> | null = null;
+/** Whether the user still has a download on that does not run: one that ended with an error is off, and its claim only keeps its lishnets. */
+let _isStoredOn: (lishID: string) => boolean = () => true;
 let _waitsForNetwork = (_lishID: string, _bound: ReadonlySet<string>): boolean => true;
 /**
  * Same indirection for the last-manual-intent record. Deleting a LISH happens outside the
@@ -147,8 +149,9 @@ let _pausedByUser: Set<string> | null = null;
 export function setActiveDownloadersRef(ref: Map<string, any>): void {
 	_activeDownloaders = ref;
 }
-export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typeof _waitsForNetwork = () => true): void {
+export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typeof _waitsForNetwork = () => true, isOn: typeof _isStoredOn = () => true): void {
 	_networkSuspended = ref;
+	_isStoredOn = isOn;
 	_waitsForNetwork = waits;
 }
 /**
@@ -308,7 +311,7 @@ export function holdDownload(lishID: string): void {
 }
 
 export function restartDownloadIfEnabled(lishID: string): void {
-	if ((downloadEnabledLishs.has(lishID) || _networkSuspended?.has(lishID)) && _enableDownloadFn) {
+	if ((downloadEnabledLishs.has(lishID) || (_networkSuspended?.has(lishID) && _isStoredOn(lishID))) && _enableDownloadFn) {
 		_enableDownloadFn({ lishID }).catch((err: any) => {
 			console.error(`[Transfer] restartDownloadIfEnabled(${lishID.slice(0, 8)}) failed:`, err?.message ?? err);
 		});
@@ -419,7 +422,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	const networkSuspended = new Map<string, Set<string>>();
 	/** Whether a lishnet a download with this claim can come from is joined. */
 	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => (bound !== undefined && bound.size > 0 ? [...bound].some(id => networks.isJoined(id)) : getJoinedEnabledNetworkIDs(networks).length > 0);
-	setNetworkSuspendedRef(networkSuspended, (lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID));
+	setNetworkSuspendedRef(
+		networkSuspended,
+		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID),
+		lishID => dataServer.getDownloadEnabledLishs().has(lishID)
+	);
 
 	// When a lishnet is left, stop any download bound EXCLUSIVELY to it: a
 	// downloader keeps running as long as at least one of its networks is still
