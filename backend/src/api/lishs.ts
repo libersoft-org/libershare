@@ -207,8 +207,6 @@ interface DatasetMove {
 	takingBack?: boolean;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
-	/** The item has its data in the new place, and the old files go whatever becomes of it. */
-	isCommitted?: boolean;
 	/** It ended because of such a deletion; says so when the deletion fails, as the data are still not in their place. */
 	reportEnd?: () => void;
 }
@@ -1134,19 +1132,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isGoing: () => boolean; committed: () => void; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, ended: promise, released };
 		movingLISHs.set(lishID, move);
-		// Asked with every progress report, so without reading the manifest.
-		const isCurrent = (): boolean => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined;
 		return {
-			isCurrent,
+			// Asked with every progress report, so without reading the manifest.
+			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
 			isWanted: () => !move.unwanted,
-			isGoing: () => move.isCommitted === true || (!move.unwanted && isCurrent()),
-			committed: () => void (move.isCommitted = true),
 			// Asked by a move that failed. An item added meanwhile may have found its data in the copy;
 			// when none did, imports wait from here on until the copy is gone.
 			isCopyUsed: async directory => {
@@ -1447,11 +1442,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				assertOwner();
 				// The user's directory is the last one: a final move of a download would take the data out of it again.
 				dataServer.relocateDataset(p.lishID, root, true);
-				currentMove.committed();
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(lish, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted, currentMove.release)), currentMove.isGoing);
+				const result = await withChunkFilesClosed(
+					lish,
+					() => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted, currentMove.release)),
+					() => committed || (currentMove.isWanted() && currentMove.isCurrent())
+				);
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -1532,6 +1530,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		setBusy(lishID, 'moving');
 		broadcast('lishs:move:status', { lishID, moving: true });
 		try {
+			let committed = false;
 			const moveFiles = (): Promise<DatasetMoveResult> =>
 				withProgress(moveProgress(lishID, currentMove.isCurrent), progress =>
 					moveDatasetData(
@@ -1540,7 +1539,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						targetRoot,
 						() => {
 							dataServer.relocateDataset(lishID, targetRoot, true);
-							currentMove.committed();
+							committed = true;
 						},
 						progress,
 						'manifest',
@@ -1552,7 +1551,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						currentMove.release
 					)
 				);
-			const result = await withChunkFilesClosed(lish, moveFiles, currentMove.isGoing);
+			const result = await withChunkFilesClosed(lish, moveFiles, () => committed || (currentMove.isWanted() && currentMove.isCurrent()));
 			if (!currentMove.isCurrent()) return { success: false };
 			reportMoveCleanup(lishID, finalDir, result);
 			broadcast('lishs:move', { lishID, directory: finalDir });
