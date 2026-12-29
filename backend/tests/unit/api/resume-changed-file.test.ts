@@ -196,6 +196,23 @@ it('shows a download that finds a peer right after a short pause as downloading'
 	}
 });
 
+it('looks at the files again when the run before a pause ends while the resume looks at the directory', async () => {
+	await rm(film);
+	const { enable } = Downloader.prototype;
+	const resuming = spyOn(Downloader.prototype, 'enable').mockImplementationOnce(async function (this: Downloader) {
+		const { workMutex } = this as unknown as { workMutex: { isLocked(): boolean } };
+		expect(workMutex.isLocked()).toBe(true);
+		await until(() => !workMutex.isLocked());
+		return enable.call(this);
+	});
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	} finally {
+		resuming.mockRestore();
+	}
+	await until(async () => missing() === 4 && (await stat(film).catch(() => null))?.size === content.length);
+});
+
 it('says that a download is on when a verification overtook its resume', async () => {
 	enabled = [];
 	holdLookup = async path => {
