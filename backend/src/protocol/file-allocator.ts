@@ -230,11 +230,11 @@ export class FileAllocator {
 						continue;
 					}
 					if (signal?.aborted) return { created, skipped };
-					filesBeingAllocated.add(path);
-					unfinished = true;
 					await fd.truncate(0);
 					let remaining = file.size;
 					let fileBytesWritten = 0;
+					filesBeingAllocated.add(path);
+					unfinished = true;
 					while (remaining > 0) {
 						if (signal?.aborted) return { created, skipped };
 						const writeSize = Math.min(remaining, ZERO_BUFFER.length);
