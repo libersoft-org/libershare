@@ -777,7 +777,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Refuse to replace an item while it is moved, or another one of `taken` or being moved now that has some of its files. */
 	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<TakenFiles>): Promise<void> {
 		refuseDuringMove(existing);
-		const starting = [...movingLISHs.keys()].filter(isMoving).map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
+		const starting = [...movingLISHs.keys()]
+			.filter(isMoving)
+			.map(id => dataServer.get(id))
+			.filter(lish => !!lish?.directory);
 		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
 		const own = new Map<string, string[]>();
