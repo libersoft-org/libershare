@@ -648,7 +648,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		try {
 			await source.assertPathBinding();
 			// The old copy is read once more before it goes; a deletion of the moved data can start before that.
-			releaseVolume = await keepVolumeReady(datasetRootPath(targetRoot));
+			releaseVolume = await keepVolumeReady(destination.base);
 			await target.close().catch(error => result.cleanupWarnings.push(cleanupWarning('target-close', error)));
 			target = undefined;
 			released?.();
