@@ -179,7 +179,7 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
 	}
 }
 
-/** Remove from the source the files that were linked to the target and are still there. */
+/** Remove from the source the files of `linked` that are still in the target. */
 async function removeOldNames(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, linked: ReadonlySet<string>, identities: ReadonlyMap<string, string>): Promise<void> {
 	const removed = new Map(identities);
 	const source = await openDataset(sourceRoot);
@@ -200,13 +200,14 @@ async function removeOldNames(manifest: ILISH, sourceRoot: DatasetRoot, targetRo
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
  * while a `commit` that fails leaves both copies, since its outcome is not known. A copy that
- * `isUsed` finds in use by then stays as well; when it is made of links, the source goes if nobody uses
- * that, as a file with two names cannot be written to. Once `isWanted` says no, the data are being deleted:
- * the move ends at the next block it reads or before the commit, whichever comes first, and the whole copy goes.
+ * `isUsed` finds in use by then stays as well; when it is made of links and nobody uses the source, the files
+ * that are `keptBy` the new user of the copy go from there, as a file with two names cannot be written to.
+ * Once `isWanted` says no, the data are being deleted: the move ends at the next block it reads or before
+ * the commit, whichever comes first, and the whole copy goes.
  * `released` is called once the move holds nothing open where the data are then: the source when it failed,
  * the copy when it was committed. Windows removes no file or directory that is open.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isUsed?: (directory: string) => Promise<boolean>, isWanted?: () => boolean, released?: () => void): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isUsed?: (directory: string) => Promise<boolean>, isWanted?: () => boolean, released?: () => void, keptBy?: (directory: string) => Promise<ReadonlySet<string>>): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const assertWanted = (): void => {
 		if (isWanted?.() !== false) return;
@@ -232,7 +233,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const result: DatasetMoveResult = { cleanupWarnings: [] };
 	let targetIdentities = new Map<string, string>();
 	let sourceIdentities = new Map<string, string>();
-	/** How the move left each file it copied: one that is not like that any more is somebody else's. */
+	/** How the move left each file: one that is not like that any more is somebody else's. */
 	const written = new Map<string, DatasetEntryInfo>();
 	const rememberWritten = async (dataset: SafeDataset, path: string): Promise<void> => {
 		const info = await dataset.statFile(path).catch(() => undefined);
@@ -330,6 +331,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				if (linkedMove) {
 					linkedPaths.add(file.path);
 					targetIdentities.set(file.path, sourceIdentities.get(file.path)!);
+					await rememberWritten(target, file.path);
 					if (verification === 'manifest') {
 						const fileHandle = await target.openFile(file.path, 'read');
 						try {
@@ -420,7 +422,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			// Before the question below: it waits for imports, and one of them may wait for the deletion that waits for this.
 			await source.close().catch(() => {});
 			// Nor may a file that was only reserved by then be taken for one put there during the wait.
-			if (target) for (const { path } of files) if (!written.has(path) && !linkedPaths.has(path)) await rememberWritten(target, path);
+			if (target) for (const { path } of files) if (!written.has(path)) await rememberWritten(target, path);
 			// An item added again may have its data in the copy, and Windows deletes nothing that is open.
 			await target?.close().catch(() => {});
 			target = undefined;
@@ -428,7 +430,13 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		}
 		if (copied && (await isUsed?.(datasetRootPath(targetRoot)))) {
 			if (linkedPaths.size > 0 && !(await isUsed?.(datasetRootPath(sourceRoot)))) {
-				await removeOldNames(manifest, sourceRoot, targetRoot, linkedPaths, sourceIdentities).catch(cleanupError => console.warn('The old names of the files could not be removed:', cleanupError));
+				try {
+					// What the new user of the copy does not list may be written over there, and stays here for whoever kept it.
+					const kept = await keptBy?.(datasetRootPath(targetRoot));
+					await removeOldNames(manifest, sourceRoot, targetRoot, new Set([...linkedPaths].filter(path => kept?.has(path))), sourceIdentities);
+				} catch (cleanupError) {
+					console.warn('The old names of the files could not be removed:', cleanupError);
+				}
 			}
 		} else if (copied) {
 			try {
@@ -437,7 +445,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const rollbackIdentities = new Map(targetIdentities);
 				// Failed link moves retain both names rather than risk removing the last surviving one.
 				// One that was turned away can take back the name of each file that still has the one in the source.
-				if (isWanted?.() !== false) {
+				const wanted = isWanted?.() !== false;
+				if (wanted) {
 					const names = turnedAway && linkedPaths.size > 0 ? await openDataset(sourceRoot).catch(() => undefined) : undefined;
 					try {
 						for (const path of linkedPaths) {
@@ -449,6 +458,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					}
 				}
 				for (const [path, { size, modified }] of written) {
+					// Of two names one can go whatever is in the file.
+					if (wanted && linkedPaths.has(path)) continue;
 					const current = await target.statFile(path);
 					if (current && (current.size !== size || current.modified !== modified)) rollbackIdentities.delete(path);
 				}
