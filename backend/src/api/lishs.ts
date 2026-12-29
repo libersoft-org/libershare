@@ -1474,6 +1474,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
 		const currentMove = startMove(lishID, 'final', finalDir);
+		let verifyMovedData = false;
 		setBusy(lishID, 'moving');
 		broadcast('lishs:move:status', { lishID, moving: true });
 		try {
@@ -1486,6 +1487,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						() => {
 							dataServer.relocateDataset(lishID, targetRoot, true);
 							currentMove.committed();
+							// One asked for during the move reads where the data were.
+							verifyMovedData = dataServer.isVerifyPending(lishID);
 						},
 						progress,
 						'manifest',
@@ -1504,7 +1507,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			reportMoveCleanup(lishID, finalDir, result);
 			broadcast('lishs:move', { lishID, directory: finalDir });
 			broadcast('lishs:finalize', { lishID, directory: finalDir });
-			return { success: true };
 		} catch (error) {
 			const code = error instanceof CodedError ? error.code : (error as NodeJS.ErrnoException).code === 'EEXIST' ? ErrorCodes.LISH_ALREADY_EXISTS : ErrorCodes.IO_NOT_FOUND;
 			const detail = error instanceof CodedError ? error.detail : (error as Error).message;
@@ -1523,6 +1525,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (getBusyReason(lishID) === 'moving') clearBusy(lishID);
 			if (currentMove.isCurrent()) broadcast('lishs:move:status', { lishID, moving: false });
 		}
+		if (verifyMovedData && !mutationAdmission.isClosed) await verifyAdmitted({ lishID });
+		return { success: true };
 	}
 
 	async function importManifest(lish: ILISH, downloadPath: string, opts?: ImportManifestOptions): Promise<ImportLISHResponse> {

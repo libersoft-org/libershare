@@ -47,9 +47,13 @@ afterEach(async () => {
 
 const add = (id: string): void => data.addDataset({ id, created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files, directory: place, chunks: [checksum] } as never, { kind: 'explicit', path: place });
 
-for (const work of ['a deletion of its data that stay for another LISH', 'its move'] as const)
+for (const work of ['a deletion of its data that stay for another LISH', 'its move', 'its final move'] as const)
 	it(`finds a LISH whole after ${work} when a verification was asked for meanwhile`, async () => {
-		if (work !== 'its move') add('y');
+		if (work.startsWith('a deletion')) add('y');
+		if (work === 'its final move') {
+			data.delete('x' as never);
+			data.add({ id: 'x', created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files, directory: place, finalDirectory: join(base, 'to'), chunks: [checksum] } as never);
+		}
 		const { openFile, assertPathBinding } = SafeDataset.prototype;
 		const [workHeld, workGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 		const [reading, readGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -68,7 +72,7 @@ for (const work of ['a deletion of its data that stay for another LISH', 'its mo
 			return openFile.apply(this, args);
 		} as never);
 		try {
-			const working = work === 'its move' ? handlers.move({ lishID: 'x', newDirectory: join(base, 'to'), moveData: true }) : handlers.delete({ lishID: 'x', deleteLISH: false, deleteData: true });
+			const working = work === 'its final move' ? handlers.finalizeDownload('x') : work === 'its move' ? handlers.move({ lishID: 'x', newDirectory: join(base, 'to'), moveData: true }) : handlers.delete({ lishID: 'x', deleteLISH: false, deleteData: true });
 			await workHeld.promise;
 			verifying = true;
 			await handlers.verify({ lishID: 'x' });
