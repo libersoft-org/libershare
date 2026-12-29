@@ -172,6 +172,39 @@ for (const [how, change, verify] of [
 	});
 }
 
+it('says that a download is on when a verification overtook its resume', async () => {
+	enabled = [];
+	holdLookup = async path => {
+		if (!path.endsWith('film.bin')) return;
+		holdLookup = undefined;
+		await verify(ID);
+	};
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	} finally {
+		holdLookup = undefined;
+	}
+	expect(enabled).toEqual([ID]);
+	expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+it('is not paused any more when the resume of whole data ended with an error', async () => {
+	await settings.set('network.autoErrorRecovery', false);
+	const [own, away] = [join(dir, 'disk'), join(dir, 'away')];
+	await mkdir(join(own, 'whole'), { recursive: true });
+	await writeFile(join(own, 'whole', 'film.bin'), content);
+	const { files, created, chunkSize, checksumAlgo } = data.get(ID as never)!;
+	data.add({ id: 'whole', created, chunkSize, checksumAlgo, directory: join(own, 'whole'), files, chunks: files![0]!.checksums } as never);
+	const resume = (options = {}): Promise<unknown> => transfer.enableDownload({ lishID: 'whole', ...options });
+	expect(await resume()).toEqual({ success: true });
+	transfer.disableDownload({ lishID: 'whole' });
+	await rename(own, away);
+	expect(await resume()).toEqual({ success: false });
+	await rename(away, own);
+	expect(await resume({ unlessPaused: true })).toEqual({ success: true });
+});
+
 it('leaves a LISH alone that replaced the resumed one while its files were looked at', async () => {
 	await writeFile(film, '');
 	const resuming = transfer.enableDownload({ lishID: ID });

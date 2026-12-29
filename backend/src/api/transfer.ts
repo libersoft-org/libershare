@@ -571,6 +571,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (networkIDs?.length) keptNetworks.set(lishID, new Set(networkIDs));
 	}
 
+	/** How many starts of a download came past the check whether its LISH is busy. A resume during which none did was refused. */
+	const startsBegun = new Map<string, number>();
+
 	/** A download that ended with an error waits for its recovery or the user, not for the join of a lishnet. */
 	function dropClaim(lishID: string): void {
 		keepNetworks(lishID, [...(networkSuspended.get(lishID) ?? [])]);
@@ -793,17 +796,17 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
 		let claim: Set<string> | undefined;
-		let pause: { readonly bound: ReadonlySet<string> | undefined; readonly epoch: number } | undefined;
+		let pause: { readonly bound: ReadonlySet<string> | undefined; readonly epoch: number; readonly begun: number | undefined } | undefined;
 		if (manual) {
 			lastManualIntent.set(p.lishID, true);
 			const bound = pausedByUser.get(p.lishID);
-			if (pausedByUser.has(p.lishID)) pause = { bound, epoch: requestEpoch.get(p.lishID) ?? 0 };
+			if (pausedByUser.has(p.lishID)) pause = { bound, epoch: requestEpoch.get(p.lishID) ?? 0, begun: startsBegun.get(p.lishID) };
 			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, (claim = new Set(bound)));
 			pausedByUser.delete(p.lishID);
 		}
 		// Refused, as during a move: the download stays paused, and the join of its lishnet must not start it later.
 		const takeBack = (): boolean => {
-			if (!pause || pause.epoch !== (requestEpoch.get(p.lishID) ?? 0) || networkSuspended.get(p.lishID) !== claim || _isStoredOn(p.lishID)) return false;
+			if (!pause || pause.begun !== startsBegun.get(p.lishID) || pause.epoch !== (requestEpoch.get(p.lishID) ?? 0) || networkSuspended.get(p.lishID) !== claim || _isStoredOn(p.lishID)) return false;
 			networkSuspended.delete(p.lishID);
 			pausedByUser.set(p.lishID, pause.bound);
 			pause = undefined;
@@ -919,7 +922,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		try {
 			const result = await attempt;
 			// Whole data have no download left; one that begins when they are lost may come from any lishnet.
-			if (result.success && !activeDownloaders.has(p.lishID) && isStoredComplete(p.lishID)) keptNetworks.delete(p.lishID);
+			if (result.success && !activeDownloaders.has(p.lishID) && !isBusy(p.lishID) && isStoredComplete(p.lishID)) keptNetworks.delete(p.lishID);
 			return settleManualIntent(p.lishID, result);
 		} finally {
 			pendingDownloads.delete(p.lishID);
@@ -1060,17 +1063,24 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// `true`, so an unchecked start writes the older request over the newer one.
 		if (lastManualIntent.get(p.lishID) === false) return { success: false };
 		if (isBusy(p.lishID)) return { success: false };
+		startsBegun.set(p.lishID, (startsBegun.get(p.lishID) ?? 0) + 1);
 		dataServer.clearError(p.lishID);
 		downloadEnabledLishs.add(p.lishID);
 		persistDownloadEnabled?.(p.lishID, true);
 		const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
+		// The download is on, and the verification that came first starts it.
+		const overtaken = (): { success: boolean } => {
+			if (!p.byUser || withdrawn() || getBusyReason(p.lishID) !== 'verifying' || !downloadEnabledLishs.has(p.lishID)) return { success: false };
+			broadcast?.('transfer.download:enabled', { lishID: p.lishID });
+			return { success: true };
+		};
 		let dl = activeDownloaders.get(p.lishID);
 		const paused = dl?.isDisabled?.() === true && !dl.getError() ? dataServer.get(p.lishID) : null;
 		if (paused) {
 			await forgetChangedFiles(paused, p.byUser, withdrawn);
 			if (withdrawn()) return { success: false };
 			// The download goes on by itself once its data are moved or verified. A move has destroyed the downloader.
-			if (isBusy(p.lishID)) return { success: false };
+			if (isBusy(p.lishID)) return overtaken();
 			dl = activeDownloaders.get(p.lishID);
 		}
 		if (dl) {
@@ -1159,7 +1169,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
 						// Deleted, moved or verified by now. The verification that a request for any of these ends with starts the download again.
-						if (isBusy(p.lishID)) return { success: false };
+						if (isBusy(p.lishID)) return overtaken();
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);
@@ -1226,7 +1236,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (stored) {
 				const failure = await directoryFailure(p.lishID, downloadDir);
 				// Moved or verified by now: the verification either ends with starts the download again.
-				if (isBusy(p.lishID)) return { success: false };
+				if (isBusy(p.lishID)) return overtaken();
 				if (failure) {
 					persistDownloadEnabled?.(p.lishID, false);
 					failOnDirectory(p.lishID, failure, downloadDir, client);
@@ -1255,7 +1265,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			return { success: true };
 		} catch (err: any) {
 			// A folder that a move has just emptied is no fault: the verification after the move starts the download again.
-			if (!withdrawn() && isBusy(p.lishID)) return { success: false };
+			if (!withdrawn() && isBusy(p.lishID)) return overtaken();
 			// That verification may be over by now, and then it left the start to this one.
 			if (!withdrawn() && dataServer.getDataPath(p.lishID) !== place) return startEnableDownload(p, client, scheduledAt, recoveryAttempt);
 			if (err instanceof DownloadStartAbandoned) {
