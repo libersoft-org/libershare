@@ -8,14 +8,15 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { disableReplacedDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, holdDownloadStarts, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, readFile, readlink, realpath, rm, stat, access, writeFile } from 'fs/promises';
-import { basename, join, dirname, isAbsolute, resolve } from 'path';
+import { readdir, readFile, rm, stat, access, writeFile } from 'fs/promises';
+import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
+import { exportToJSONFile, withExportedFile, writePlaceOf } from './exported-file.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -227,14 +228,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	function list(p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }): ILISHListResult {
+		const waitingForNetwork = getNetworkSuspendedLishs();
+		const waiting = new Set(waitingForNetwork);
 		return {
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
 			moving: [...movingLISHs],
 			uploadEnabled: [...getEnabledUploads()],
-			downloadEnabled: [...getDownloadEnabledLishs()],
-			waitingForNetwork: getNetworkSuspendedLishs(),
+			downloadEnabled: [...getDownloadEnabledLishs()].filter(lishID => !waiting.has(lishID)),
+			waitingForNetwork,
 		};
 	}
 
@@ -250,8 +253,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// `finalDirectory` goes out with the other node-local state: it is an absolute
 		// path on this machine (it carries the OS user name) and means nothing anywhere else.
 		const { directory, finalDirectory, chunks, ...exportData } = lish;
-		const filePath = Utils.expandHome(p.filePath);
-		await withLISHFile(filePath, () => Utils.writeJSONToFile(exportData, filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
+		await exportToJSONFile(exportData, p);
 		console.log(`✓ LISH exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -264,8 +266,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const { directory, finalDirectory, chunks, ...data } = lish;
 			return data;
 		});
-		const filePath = Utils.expandHome(p.filePath);
-		await withLISHFile(filePath, () => Utils.writeJSONToFile(exportData, filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
+		await exportToJSONFile(exportData, p);
 		console.log(`✓ All LISHs exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -292,48 +293,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			activeCreations.delete(ac);
 			if (currentCreation.get(owner) === ac) currentCreation.delete(owner);
-		}
-	}
-
-	/**
-	 * Where a write to `path` ends, the same before the file and its folders are made as after.
-	 * `hops` bounds the links followed that lead nowhere, all of them together, so that a loop of them ends.
-	 */
-	async function writePlace(path: string, hops = { left: 40 }): Promise<string> {
-		const parent = dirname(path);
-		if (parent === path) return realpath(path).catch(() => path);
-		// Name by name: Bun before 1.4.5 drops a `..` together with a link before it when it is asked for the whole path.
-		const folder = await writePlace(parent, hops);
-		const place = join(folder, basename(path));
-		const target = hops.left > 0 ? await readlink(place).catch(() => undefined) : undefined;
-		if (target === undefined) return realpath(place).catch(() => place);
-		// Not joined: that would drop a `..` together with the link before it, and the system follows the link first.
-		hops.left--;
-		return writePlace(isAbsolute(target) ? target : `${folder}/${target}`, hops);
-	}
-
-	/** Where a write to the path the user typed ends. Windows drops a `..` with the name before it, other systems follow a link there first. */
-	function writePlaceOf(typed: string): Promise<string> {
-		return writePlace(process.platform === 'win32' ? resolve(typed) : typed);
-	}
-
-	/**
-	 * Run `action` as the only one that writes the LISH file `path`. A creation holds it until it is
-	 * over, so that it can give back what it wrote over. A stop by `signal` ends the wait.
-	 */
-	async function withLISHFile(path: string, action: () => Promise<void>, signal?: AbortSignal): Promise<void> {
-		const place = await writePlaceOf(Utils.expandHome(path));
-		let begun = false;
-		const run = (): Promise<void> => {
-			begun = true;
-			return action();
-		};
-		try {
-			// An absolute path is never a LISH ID. A disk may take names that differ only in case or Unicode form for one.
-			await withLISHOwnership(place.normalize('NFC').toLowerCase(), run, signal);
-		} catch (error) {
-			if (!begun && signal?.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
-			throw error;
 		}
 	}
 
@@ -456,7 +415,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					throw error;
 				}
 			};
-			await withLISHFile(lishFilePath, write, ac.signal);
+			await withExportedFile(lishFilePath, write, ac.signal);
 			resultLISHFile = lishFilePath;
 		} else await store();
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };

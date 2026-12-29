@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, it } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { initSettingsHandlers } from '../../../src/api/settings.ts';
 import { Settings } from '../../../src/settings.ts';
 
 let dir: string;
@@ -22,6 +23,7 @@ for (const [path, value] of [
 	['network.announceAddresses', ['/ip4/203.0.113.5/tcp/9090', 7]],
 	['network.announceAddresses', '/ip4/203.0.113.5/tcp/9090'],
 	['network.announceAddresses', [null]],
+	['network.announceAddresses', {}],
 	['network.announceAddresses', ['']],
 	['network.announceAddresses', ['/']],
 	['network.announceAddresses', ['/ip4/203.0.113.5/tcp/9090/p2p/PEER_ID']],
@@ -56,6 +58,7 @@ for (const [path, value] of [
 	['network.peerExchange.trustedPeerIds', 'peer'],
 	['network.peerExchange', { enabled: 'false' }],
 	['network.peerExchange', null],
+	['network.primaryInterface', {}],
 	['network', null],
 	['network', 'text'],
 	['network', []],
@@ -94,6 +97,23 @@ for (const [path, value] of [
 		).toEqual({ applied: 1, skipped: [path] });
 		expect(settings.get(path)).toEqual(before);
 		expect(settings.get('network.maxDownloadSpeed')).toBe(speed);
+	});
+}
+
+for (const [name, value] of [
+	['incomingPort', {}],
+	['incomingPort', { number: 9090 }],
+	['announceAddresses', { first: '/ip4/203.0.113.5/tcp/9090', second: '/ip4/203.0.113.6/tcp/9090' }],
+	['primaryInterface', { name: 'eth0' }],
+	['allowRelay', {}],
+	['peerExchange', { trustedPeerIds: { first: 'peer' } }],
+] as const) {
+	it(`an import names the setting that takes no group: ${name} = ${JSON.stringify(value)}`, async () => {
+		const before = structuredClone(settings.get('network'));
+		const maxDownloadSpeed = before.maxDownloadSpeed + 1;
+		const { applyImported } = initSettingsHandlers(settings);
+		expect(await applyImported({ data: { network: { [name]: value, maxDownloadSpeed } } })).toEqual({ applied: 1, skipped: [name === 'peerExchange' ? 'network.peerExchange.trustedPeerIds' : `network.${name}`] });
+		expect(settings.get('network')).toEqual({ ...before, maxDownloadSpeed });
 	});
 }
 
