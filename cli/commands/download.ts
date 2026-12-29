@@ -285,11 +285,14 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	// intervals, so one more report can come after the end; it must not bring the download back
 	// and hold the run.
 	const ended = new Map<string, boolean>();
-	const take = (lishID: string, { sets }: ILISHState, lish: ILISHSummary | undefined): void => {
+	/** Those whose download is on, or was until something the backend has yet to report. One that ended complete stays on. */
+	const wereOn = new Set<string>();
+	const take = (lishID: string, now: ILISHState, lish: ILISHSummary | undefined): void => {
 		following.add(lishID);
+		if (isTurnedOn(lishID, now)) wereOn.add(lishID);
 		if (!lish) return;
 		labels.set(lishID, labelOf(lish));
-		if (isComplete(lish) && sets.moving.has(lishID)) placing.set(lishID, isUnproven(lish) ? lish : undefined);
+		if (isComplete(lish) && now.sets.moving.has(lishID)) placing.set(lishID, isUnproven(lish) ? lish : undefined);
 	};
 	/** Take in everything the backend works on. One that ended complete can be worked on again, as when it is checked once more; one that stopped short is told of already. */
 	const takeAll = (now: ILISHState): void => {
@@ -315,8 +318,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		const byID = new Map(state.items.map(lish => [lish.id, lish]));
 		for (const lishID of only) take(lishID, state, byID.get(lishID));
 	} else takeAll(state);
-	/** Those not followed that were turned on since the run began, or may have been on right before. */
-	const wereOn = new Set(state.items.filter(lish => reports.has(lish.id)).map(lish => lish.id));
+	// One that is not complete and has a report waiting may have been on right before.
+	for (const lish of state.items) if (isTurnedOn(lish.id, state) || (!isComplete(lish) && reports.has(lish.id))) wereOn.add(lish.id);
 	/** Those the last check found idle. Twice in a row means that no report about them is going to come. */
 	let idle = new Set<string>();
 	const checkState = async (): Promise<void> => {
@@ -392,10 +395,11 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		const lishID = report.data['lishID'];
 		if (typeof lishID !== 'string') continue;
 		const kind = report.event.slice(report.event.indexOf(':') + 1);
+		if (kind === 'enabled') wereOn.add(lishID);
+		else if (kind === 'disabled' && report.data['waitsForNetwork'] !== true) wereOn.delete(lishID);
 		if (!following.has(lishID)) {
 			// A download that started while everything is followed belongs to everything.
 			if (only !== undefined) continue;
-			if (kind === 'enabled') wereOn.add(lishID);
 			if (ERROR_EVENTS.includes(report.event)) {
 				// So does one that failed before the run knew of it. Said once.
 				if (ended.get(lishID) === false) continue;
@@ -404,7 +408,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 					const now = await stateNow(connection, []);
 					const lish = now.items.find(item => item.id === lishID);
 					// Something unsafe turns a download off, too: one that is off now may have run until then.
-					const ran = stoppedAtUnsafe(failure) && wereOn.has(lishID) && lish && !isComplete(lish);
+					const ran = stoppedAtUnsafe(failure) && wereOn.has(lishID);
 					if (lish && !ran && !isUnplaced(lish) && !isTurnedOn(lishID, now)) continue;
 				}
 				if (asJSON) printLine(json(report, undefined, redact));

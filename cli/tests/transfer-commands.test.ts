@@ -444,6 +444,37 @@ it('download watch without a LISH ignores something unsafe in a LISH that was ad
 	expect(code).toBe(0);
 }, 20_000);
 
+for (const [when, first] of [
+	['while the run followed it', { items: [{ ...FILM, verifiedChunks: 8 }, ARCHIVE] }],
+	['before the run', { items: [FILM, ARCHIVE] }],
+] as const)
+	it(`download watch without a LISH tells of something unsafe in a LISH whose download ended ${when}`, async () => {
+		let [asked, on, whole] = [0, [FILM.id, ARCHIVE.id], false];
+		server.answer({
+			'events.subscribe': true,
+			'transfer.getActiveTransfers': [],
+			'lishs.get': (params: Record<string, unknown>) => ({ id: params['lishID'], directory: '/data/finished', fileCount: 1, directoryCount: 0, verifiedChunks: 1, totalChunks: 1 }),
+			'lishs.list': () => ({ ...LIST, ...(asked++ === 0 ? first : { items: [FILM, whole ? WHOLE : ARCHIVE] }), downloadEnabled: on }),
+		});
+		server.afterRequest(request => {
+			if (request.method !== 'lishs.list' || asked !== 1) return;
+			asked++;
+			if (first.items[0].verifiedChunks === 8) server.emit('transfer.download:complete', { lishID: FILM.id });
+			setTimeout(() => {
+				// The backend turns the download off with it, and keeps what it knew of the data.
+				on = [ARCHIVE.id];
+				server.emit('transfer.download:error', { lishID: FILM.id, error: 'LISH_UNSAFE_PATH' });
+			}, 300);
+			setTimeout(() => {
+				whole = true;
+				server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+			}, 900);
+		});
+		const { code, out } = await server.run('download', 'watch');
+		expect(out.trimEnd().split('\n').slice(-2)).toEqual(['Film (aaaa1111): error LISH_UNSAFE_PATH', 'Archive (bbbb2222): complete']);
+		expect(code).toBe(1);
+	}, 20_000);
+
 it('download watch without a LISH tells of a download that met something unsafe before the run knew of it', async () => {
 	let asked = 0;
 	const [before, after] = [
