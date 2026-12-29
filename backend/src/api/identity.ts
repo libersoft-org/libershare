@@ -1,5 +1,6 @@
 import { type Networks } from '../lishnet/lishnets.ts';
 import { Utils } from '../utils.ts';
+import { exportToJSONFile } from './exported-file.ts';
 import { type CompressionAlgorithm, type SuccessResponse, CodedError, ErrorCodes } from '@shared';
 import { privateKeyFromProtobuf } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
@@ -61,11 +62,10 @@ export function initIdentityHandlers(networks: Networks): IdentityHandlers {
 
 	async function exportToFile(p: { filePath: string; minifyJSON?: boolean; compress?: boolean; compressionAlgorithm?: CompressionAlgorithm }): Promise<SuccessResponse> {
 		assert(p, ['filePath']);
-		const resolved = Utils.expandHome(p.filePath);
 		const backup = get();
 		const file: IdentityFile = { privateKey: backup.privateKey };
-		await Utils.writeJSONToFile(file, resolved, p.minifyJSON, p.compress, p.compressionAlgorithm);
-		console.log(`✓ Identity exported to: ${resolved}`);
+		await exportToJSONFile(file, p);
+		console.log(`✓ Identity exported to: ${Utils.expandHome(p.filePath)}`);
 		return { success: true };
 	}
 
