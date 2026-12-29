@@ -1,6 +1,7 @@
 import { type Settings, type SettingsData } from '../settings.ts';
 import { persistAndApplyNetworkLimits } from '../protocol/network-limits.ts';
 import { Utils } from '../utils.ts';
+import { exportToJSONFile } from './exported-file.ts';
 import { SettingsCommittedError } from './network-restart.ts';
 import { type CompressionAlgorithm, type SuccessResponse, type ISettingsImportResult, CodedError, ErrorCodes } from '@shared';
 const assert = Utils.assertParams;
@@ -82,10 +83,8 @@ export function initSettingsHandlers(settings: Settings): SettingsHandlers {
 
 	async function exportToFile(p: { filePath: string; minifyJSON?: boolean; compress?: boolean; compressionAlgorithm?: CompressionAlgorithm }): Promise<SuccessResponse> {
 		assert(p, ['filePath']);
-		const resolved = Utils.expandHome(p.filePath);
-		const data = settings.list();
-		await Utils.writeJSONToFile(data, resolved, p.minifyJSON, p.compress, p.compressionAlgorithm);
-		console.log(`✓ Settings exported to: ${resolved}`);
+		await exportToJSONFile(settings.list(), p);
+		console.log(`✓ Settings exported to: ${Utils.expandHome(p.filePath)}`);
 		return { success: true };
 	}
 

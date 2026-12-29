@@ -1,0 +1,53 @@
+import { readlink, realpath } from 'fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'path';
+import { CodedError, ErrorCodes, type CompressionAlgorithm } from '@shared';
+import { withLISHOwnership } from '../lish/lish-ownership.ts';
+import { Utils } from '../utils.ts';
+
+/**
+ * Where a write to `path` ends, the same before the file and its folders are made as after.
+ * `hops` bounds the links followed that lead nowhere, all of them together, so that a loop of them ends.
+ */
+async function writePlace(path: string, hops = { left: 40 }): Promise<string> {
+	const parent = dirname(path);
+	if (parent === path) return realpath(path).catch(() => path);
+	// Name by name: Bun before 1.4.5 drops a `..` together with a link before it when it is asked for the whole path.
+	const folder = await writePlace(parent, hops);
+	const place = join(folder, basename(path));
+	const target = hops.left > 0 ? await readlink(place).catch(() => undefined) : undefined;
+	if (target === undefined) return realpath(place).catch(() => place);
+	// Not joined: that would drop a `..` together with the link before it, and the system follows the link first.
+	hops.left--;
+	return writePlace(isAbsolute(target) ? target : `${folder}/${target}`, hops);
+}
+
+/** Where a write to the path the user typed ends. Windows drops a `..` with the name before it, other systems follow a link there first. */
+export function writePlaceOf(typed: string): Promise<string> {
+	return writePlace(process.platform === 'win32' ? resolve(typed) : typed);
+}
+
+/**
+ * Run `action` as the only one that writes the exported file `path`. A creation holds it until it is
+ * over, so that it can give back what it wrote over. A stop of the creation by `signal` ends the wait.
+ */
+export async function withExportedFile(path: string, action: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+	const place = await writePlaceOf(path);
+	let begun = false;
+	const run = (): Promise<void> => {
+		begun = true;
+		return action();
+	};
+	try {
+		// An absolute path is never a LISH ID. A disk may take names that differ only in case or Unicode form for one.
+		await withLISHOwnership(place.normalize('NFC').toLowerCase(), run, signal);
+	} catch (error) {
+		if (!begun && signal?.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+		throw error;
+	}
+}
+
+/** Write `data` to the file an export was asked for, see {@link withExportedFile}. */
+export async function exportToJSONFile(data: unknown, p: { filePath: string; minifyJSON?: boolean; compress?: boolean; compressionAlgorithm?: CompressionAlgorithm }): Promise<void> {
+	const filePath = Utils.expandHome(p.filePath);
+	await withExportedFile(filePath, () => Utils.writeJSONToFile(data, filePath, p.minifyJSON, p.compress, p.compressionAlgorithm));
+}
