@@ -1354,9 +1354,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const root: DatasetRoot = p.createSubdirectory === false ? { kind: 'explicit', path: base } : { kind: 'derived', base, component: datasetRootName(lish) };
 		const newDir = datasetRootPath(root);
 		const recoveryToken = {};
-		const wasDownloading = getDownloadEnabledLishs().has(p.lishID);
-		const wasUploading = getEnabledUploads().has(p.lishID);
-		const wasVerifying = currentVerification?.lishID === p.lishID || verificationQueue.includes(p.lishID);
+		let wasDownloading = false;
+		let wasUploading = false;
+		let wasVerifying = false;
 		let stopped = false;
 		let committed = false;
 		let recover = false;
@@ -1370,6 +1370,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (!p.moveData || !lish.directory) await untilRemoved(newDir);
 			// The files another move still writes there have their size only at its end.
 			else await currentMove.waitFor(untilWritten(lish.directory));
+			// Only now: the wait may be long, and the user may start any of these during it.
+			wasDownloading = getDownloadEnabledLishs().has(p.lishID);
+			wasUploading = getEnabledUploads().has(p.lishID);
+			wasVerifying = currentVerification?.lishID === p.lishID || verificationQueue.includes(p.lishID);
 			await stopDatasetWork(p.lishID);
 			stopped = true;
 			assertOwner();

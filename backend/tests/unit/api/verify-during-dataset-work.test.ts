@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { setEnableDownloadFn } from '../../../src/api/transfer.ts';
+import { getDownloadEnabledLishs, markDownloadEnabled, setEnableDownloadFn } from '../../../src/api/transfer.ts';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
@@ -88,4 +88,63 @@ for (const work of ['a deletion of its data that stay for another LISH', 'its mo
 		expect((await readdir(data.getDirectory('x' as never)!)).sort()).toEqual(['a', 'b']);
 		expect(data.getMissingChunks('x' as never)).toEqual([]);
 		expect(data.isVerifyPending('x' as never)).toBe(false);
+	});
+
+for (const work of ['verification', 'download'] as const)
+	it(`goes on with a ${work} started while a move that then fails was waiting for another one`, async () => {
+		const [source, taken] = [join(base, 'source'), join(base, 'taken')];
+		await mkdir(source);
+		await mkdir(taken);
+		await writeFile(join(taken, 'sentinel'), 'keep');
+		for (const { path } of files) await writeFile(join(source, path), CONTENT);
+		data.addDataset({ id: 'z', created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files, directory: source, chunks: [checksum] } as never, { kind: 'explicit', path: source });
+		const { prepare, openFile } = SafeDataset.prototype;
+		const [writing, writeGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const [reading, readGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+			if (args[1]?.exclusive) {
+				writing.resolve();
+				await writeGate.promise;
+			}
+			return prepare.apply(this, args);
+		});
+		const started: string[] = [];
+		setEnableDownloadFn(async ({ lishID }) => {
+			started.push(lishID);
+			return { success: true };
+		});
+		let opening: { mockRestore: () => void } | undefined;
+		try {
+			const writer = handlers.move({ lishID: 'z', newDirectory: place, moveData: true });
+			await writing.promise;
+			const waiting = handlers.move({ lishID: 'x', newDirectory: taken, createSubdirectory: false, moveData: true }).then(
+				() => 'moved',
+				error => error.code
+			);
+			await Bun.sleep(20);
+			if (work === 'download') markDownloadEnabled('x');
+			else {
+				opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+					reading.resolve();
+					await readGate.promise;
+					return openFile.apply(this, args);
+				} as never);
+				await handlers.verify({ lishID: 'x' });
+				await reading.promise;
+			}
+			writeGate.resolve();
+			await writer;
+			await Bun.sleep(20);
+			readGate.resolve();
+			expect(await waiting).toBe('FS_ALREADY_EXISTS');
+			for (let waited = 0; (isBusy('x') || data.isVerifyPending('x' as never)) && waited < 300; waited++) await Bun.sleep(10);
+			expect(data.isVerifyPending('x' as never)).toBe(false);
+			if (work === 'download') expect(started).toContain('x');
+		} finally {
+			writeGate.resolve();
+			readGate.resolve();
+			opening?.mockRestore();
+			preparing.mockRestore();
+			getDownloadEnabledLishs().delete('x');
+		}
 	});
