@@ -118,10 +118,10 @@ async function writeNamed(path: string, name: string, content: string | Uint8Arr
 			}
 			return;
 		}
-		if (await refuseOther(path, name)) return write(path, content);
-		// Something that is no file is for the write to complain of. Else the run that made it could not fill it and removed it.
+		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
-		if (there && !there.isFile()) return write(path, content);
+		if (there && (!there.isFile() || (await refuseOther(path, name)))) return write(path, content);
+		// Not there any more: the run that made it could not fill it.
 	}
 	// A link in a circle says so here.
 	await stat(path);

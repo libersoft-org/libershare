@@ -155,6 +155,19 @@ for (const temp of ['of its own', 'that is not there'])
 		}
 	}, 120_000);
 
+it.skipIf(process.platform === 'win32')(
+	'writes into a pipe that has the name of the file',
+	async () => {
+		const dir = mkdtempSync(join(fixture, 'pipe-'));
+		expect(Bun.spawnSync(['mkfifo', join(dir, 'Lab.lishnet')]).exitCode).toBe(0);
+		const reader = Bun.spawn(['cat', join(dir, 'Lab.lishnet')], { stdout: 'pipe' });
+		const { code } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'));
+		expect(code).toBe(0);
+		expect(JSON.parse(await new Response(reader.stdout).text()).name).toBe('Lab');
+	},
+	20_000
+);
+
 it.skipIf(process.platform === 'win32')('says that a link of the name of the file leads to itself', async () => {
 	const dir = mkdtempSync(join(fixture, 'circle-'));
 	symlinkSync('Lab.lishnet', join(dir, 'Lab.lishnet'));
