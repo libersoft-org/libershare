@@ -1912,9 +1912,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(await readdir(two)).toEqual(['from one']);
 	});
 
-	// Windows opens and removes the files of one disk one after another, and lets others read what it removes.
 	for (const what of ['deleted', 'moved', 'verified', 'sent to a peer'] as const) {
-		it.skipIf(process.platform === 'win32')(`an item can be ${what} while a move removes the old copy of a file they share under two names`, async () => {
+		it(`an item can be ${what} while a move removes the old copy of a file they share under two names`, async () => {
 			const chunk = new Uint8Array(1024 * 1024);
 			const checksum = new Bun.CryptoHasher('sha256').update(chunk).digest('hex');
 			const count = 64;
@@ -1936,6 +1935,16 @@ describe('overwrite import of a download that is being moved to its place', () =
 			let used: Promise<unknown> | undefined;
 			const removeFile = SafeDataset.prototype.removeFile;
 			const removal = spyOn(SafeDataset.prototype, 'removeFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['removeFile']>) {
+				if (process.platform === 'win32' && placeOf(this) === own && !used) {
+					// One worker looks at the files of a disk one after another, so the only time for others is before the last question.
+					const [path, identity, guard, confirm] = args;
+					return removeFile.call(this, path, identity, guard, async () => {
+						used = use().catch(error => error);
+						// A peer gets a file that is being removed only once that is over.
+						await Promise.race([used, Bun.sleep(2000)]);
+						await confirm?.();
+					});
+				}
 				let removed = false;
 				const removing = removeFile.apply(this, args).finally(() => (removed = true));
 				if (placeOf(this) === own && !used) {
