@@ -263,13 +263,13 @@ export function stopRecoveryForLISH(lishID: string): void {
 	_stopRecoveryFn?.(lishID);
 }
 
-/** Restart download for a LISH if it was enabled, or waits for a lishnet, which may have been joined meanwhile. Called after busy state clears. */
+/** Restart download for a LISH if it was enabled. Called after busy state clears. */
 let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>) | null = null;
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
 }
 export function restartDownloadIfEnabled(lishID: string): void {
-	if ((downloadEnabledLishs.has(lishID) || _networkSuspended?.has(lishID)) && _enableDownloadFn) {
+	if (downloadEnabledLishs.has(lishID) && _enableDownloadFn) {
 		_enableDownloadFn({ lishID }).catch((err: any) => {
 			console.error(`[Transfer] restartDownloadIfEnabled(${lishID.slice(0, 8)}) failed:`, err?.message ?? err);
 		});
