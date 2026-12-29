@@ -668,6 +668,58 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		});
 	}
 
+	it('dials a known seeder again without waiting for a question that a search asked it meanwhile', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		(dl as any).requestPeerManifest = (client: { abort(error: Error): void }): Promise<never> => new Promise((_, reject) => (client.abort = reject));
+		(dl as any).transitionTo('downloading', 'test', true);
+		await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+		(priv(dl)['peerManager'] as { remove(id: string, reason: string): void }).remove('peer-a', 'disconnect');
+		s.net.getTopicPeers = (): string[] => ['peer-a'];
+		lost(dl, 'peer-a');
+		dl.triggerPeerDiscovery();
+		await settle(1100);
+		expect(peerManager(dl).has('peer-a')).toBe(true);
+		expect(peerManager(dl).isDropped('peer-a')).toBe(false);
+	});
+
+	for (const by of ['a resume', 'an announcement', 'a search', 'a question for its manifest'] as const) {
+		it(`takes the connection of a seeder that announces itself while ${by} has it dialed at addresses that lead nowhere`, async () => {
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			const have = (): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-moved', multiaddrs: [RELAYED], chunks: 'all' });
+			let dials = 0;
+			const connect = s.net.dialProtocol.bind(s.net);
+			const dial = (_target: unknown, _protocol: string, signal: AbortSignal): Promise<never> => {
+				// Once the seeder has connected, a dial has that connection at once.
+				if (dials++ !== 0) return connect([RELAYED]);
+				return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+			};
+			Object.assign(s.net, { dialProtocol: dial, dialProtocolByPeerId: dial });
+			(dl as any).transitionTo('downloading', 'test', true);
+			let first: Promise<void> | undefined;
+			if (by === 'a resume') {
+				dl.disable();
+				await have();
+				await dl.enable();
+			} else if (by !== 'an announcement') {
+				(dl as any).requestPeerManifest = async (): Promise<unknown> => makeLISH();
+				(dl as any).network.getTopicPeers = (): string[] => ['peer-moved'];
+				(dl as any).needsManifest = by !== 'a search';
+				// The question goes through; the dial after it is what gets stuck.
+				if (by === 'a search') dials = -1;
+				dl.triggerPeerDiscovery();
+			} else first = have();
+			await settle(50);
+			expect(peerManager(dl).has('peer-moved')).toBe(false);
+			await have();
+			await first;
+			await settle(50);
+			expect(peerManager(dl).has('peer-moved')).toBe(true);
+			expect(dials).toBe(2);
+		});
+	}
+
 	it('still drops a peer that has nothing and said nothing since it was asked', async () => {
 		const s = await setup(resumeDirectory());
 		dl = s.dl;

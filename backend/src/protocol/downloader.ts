@@ -160,8 +160,8 @@ export class Downloader {
 	private readonly doubtful = new Map<NodeID, number>();
 	/** Downloads that take peers, for {@link offerPlacesOfAll}. */
 	private static readonly takingPeers = new Set<Downloader>();
-	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends or has taken too long, also when a pause comes meanwhile. */
-	private readonly offered = new Map<NodeID, { holds: boolean; readonly timer: ReturnType<typeof setTimeout>; readonly question?: AbortController | undefined }>();
+	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends or has taken too long, also when a pause comes meanwhile. One that `asks` is reached and is sending its manifest. */
+	private readonly offered = new Map<NodeID, { holds: boolean; asks: boolean; readonly timer: ReturnType<typeof setTimeout>; readonly attempt: AbortController }>();
 	/** A dial tries the addresses of a peer one after another, for up to 6 s each. The later ones, such as a relay, may be the only ones that work, so the dial goes on, but after this time another peer is dialed as well. */
 	private static readonly PLACE_HOLD_MS = 10_000;
 	/** Peers found by a discovery round were passed over, because dials under way held every place. Another round looks at them once a place is free. */
@@ -1081,14 +1081,17 @@ export class Downloader {
 				this.probeOwed = true;
 				break;
 			}
-			const question = new AbortController();
-			this.holdPlace(peerID, question);
+			const place = this.holdPlace(peerID);
 			const have = this.seederHave.get(peerID);
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
 				let manifest: import('@shared').IStoredLISH | null = null;
 				try {
-					manifest = await withLISHClient(this.network, peerID, AbortSignal.any([this.abortController.signal, question.signal]), client => this.requestPeerManifest(client));
+					manifest = await withLISHClient(this.network, peerID, place.signal, client => {
+						place.asks = true;
+						if (this.turnedAway.has(peerID)) this.endQuestion(peerID);
+						return this.requestPeerManifest(client);
+					});
 				} catch (error: any) {
 					// Any manifest error (unreachable, malformed, over-limit) → this peer is dropped below and
 					// another serves it. Keep over-limit and publisher refusals pending while any
@@ -1102,8 +1105,8 @@ export class Downloader {
 
 				// A peer holding only a placeholder has nothing to give; probing it again never ends.
 				if (!manifest || isMetadataOnly(manifest)) {
-					// One that announced the LISH since it was asked has it now, whatever came of the question.
-					if (this.seederHave.get(peerID) === have) {
+					// One that announced the LISH since it was asked, or whose question was needless, has it, whatever came of that.
+					if (!place.attempt.signal.aborted && this.seederHave.get(peerID) === have) {
 						this.peerManager.remove(peerID, 'drop');
 						// A pause during the question owes it a dial, and the resume forgets who was dropped.
 						this.pausedPeers.delete(peerID);
@@ -1126,7 +1129,8 @@ export class Downloader {
 				}
 				if (this.destroyed) return;
 
-				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, this.abortController.signal);
+				place.asks = false;
+				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, place.signal);
 				// Re-checked after the dial: the download may have been stopped or finished while it ran.
 				if (this.wantsNoPeers()) {
 					dlStream.abort(new Error('download no longer wants peers'));
@@ -1216,6 +1220,7 @@ export class Downloader {
 			const others = this.doubtful.has(peerID) ? [] : [...this.turnedAway];
 			for (const other of others) this.turnedAway.delete(other);
 			for (const next of [peerID, ...others]) this.turnedAway.add(next);
+			this.endQuestion(peerID);
 			this.offerFreePlaces();
 			// With nobody left to dial, a refusal that waited for this timer is due.
 			this.reportManifestRefusal();
@@ -1263,17 +1268,27 @@ export class Downloader {
 		return [...this.offered.values()].filter(({ holds }) => holds).length;
 	}
 
-	/** Hold a place for the peer while it is dialed, or asked by `question` whether it has the LISH. */
-	private holdPlace(peerID: NodeID, question?: AbortController): void {
-		const dial = {
+	/** Hold a place for the peer while it is dialed, or also asked whether it has the LISH. The download or `attempt` ends that by the `signal`. */
+	private holdPlace(peerID: NodeID): { asks: boolean; readonly attempt: AbortController; readonly signal: AbortSignal } {
+		const attempt = new AbortController();
+		const place = {
 			holds: true,
-			question,
+			asks: false,
+			attempt,
+			signal: AbortSignal.any([this.abortController.signal, attempt.signal]),
 			timer: setTimeout(() => {
-				dial.holds = false;
+				place.holds = false;
 				this.offerFreePlaces();
 			}, Downloader.PLACE_HOLD_MS),
 		};
-		this.offered.set(peerID, dial);
+		this.offered.set(peerID, place);
+		return place;
+	}
+
+	/** Spare a peer that has announced the LISH the question whether it has it: the whole manifest of a big one would hold up its first chunk. */
+	private endQuestion(peerID: NodeID): void {
+		const place = this.offered.get(peerID);
+		if (place?.asks && !this.needsManifest && this.seederHave.has(peerID)) place.attempt.abort();
 	}
 
 	/** The dial of the peer is over: the place is taken by it or goes to the next one. */
@@ -1299,33 +1314,33 @@ export class Downloader {
 			if (this.offered.has(peerID)) continue;
 			this.turnedAway.delete(peerID);
 			if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) continue;
-			this.holdPlace(peerID);
-			this.reconnectPeer(peerID).catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
+			const { signal } = this.holdPlace(peerID);
+			this.reconnectPeer(peerID, signal).catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
 		}
 		// One round at a time: the one that runs goes on to its next peer by itself.
 		if (this.probeOwed && this.probesRunning === 0 && this.hasFreePlace()) this.probeTopicPeers().catch(e => trace(`[DL] owed probe error: ${e?.message ?? e}`));
 	}
 
 	/** Dial the peer for the place {@link offerFreePlaces} holds for it, then pass the place on. */
-	private reconnectPeer(peerID: NodeID): Promise<void> {
+	private reconnectPeer(peerID: NodeID, signal: AbortSignal): Promise<void> {
 		// A peer coming back can still supply the manifest, so a refusal waits for it as for any other
 		// attempt, and so it does for the next one that waits for the place.
 		return this.trackManifestDiscovery(() =>
-			this.reconnectPeerInternal(peerID).finally(() => {
+			this.reconnectPeerInternal(peerID, signal).finally(() => {
 				this.releasePlace(peerID);
 			})
 		);
 	}
 
-	private async reconnectPeerInternal(peerID: NodeID): Promise<void> {
+	private async reconnectPeerInternal(peerID: NodeID, signal: AbortSignal): Promise<void> {
 		if (this.wantsNoPeers() || this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) return;
 		const have = this.seederHave.get(peerID);
 		const pauses = this.pauses;
 		try {
-			if (have) await this.connectToPeer(peerID, have.multiaddrs);
+			if (have) await this.connectToPeer(peerID, have.multiaddrs, signal);
 			else {
 				// Found by probing a gossip neighbour, so no HAVE was kept: dial by identity.
-				const { stream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, this.abortController.signal);
+				const { stream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, signal);
 				const client = new LISHClient(stream);
 				// Re-checked after the dial: the download or the peer may have been ruled out while it ran.
 				if (this.wantsNoPeers() || this.isPeerRuledOut(peerID) || !this.addPeer(peerID, client, connectionType)) {
@@ -1448,17 +1463,19 @@ export class Downloader {
 			this.chunkDownloader?.notifyPeerHave(ann.peerID, ann.chunks);
 			return;
 		}
-		// The dials under way hold places too, and one of them may be to this very peer: it is dialed again only if that one fails.
+		// The dials under way hold places too, and one of them may be to this very peer.
 		if (this.offered.has(ann.peerID) || !this.hasFreePlace()) {
 			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
 			this.turnedAway.add(ann.peerID);
-			// This answers whether it has the LISH; the whole manifest of a big one would hold up its first chunk.
-			if (!this.needsManifest) this.offered.get(ann.peerID)?.question?.abort();
+			this.endQuestion(ann.peerID);
+			// It has connected to say this, while the dial may go on through addresses it has left, one after another.
+			const place = this.offered.get(ann.peerID);
+			if (place && !place.asks) place.attempt.abort();
 			return;
 		}
-		this.holdPlace(ann.peerID);
+		const { signal } = this.holdPlace(ann.peerID);
 		try {
-			await this.connectToPeer(ann.peerID, ann.multiaddrs);
+			await this.connectToPeer(ann.peerID, ann.multiaddrs, signal);
 		} catch (err: any) {
 			console.debug(`[DL] connectToPeer failed: ${peerIDShort}: ${err.message?.slice(0, 80)}`);
 			return;
@@ -1473,10 +1490,10 @@ export class Downloader {
 			});
 	}
 
-	private async connectToPeer(peerID: NodeID, multiaddrStrings: string[]): Promise<void> {
+	private async connectToPeer(peerID: NodeID, multiaddrStrings: string[], signal: AbortSignal): Promise<void> {
 		const multiaddrs: Multiaddr[] = multiaddrStrings.map(ma => multiaddr(ma));
 		trace(`[DL] dialing ${peerID.slice(0, 12)} via ${multiaddrs.length} addrs`);
-		const { stream, connectionType } = await this.network.dialProtocol(multiaddrs, LISH_PROTOCOL, this.abortController.signal);
+		const { stream, connectionType } = await this.network.dialProtocol(multiaddrs, LISH_PROTOCOL, signal);
 		// Re-checked after the dial: the download or the peer may have been ruled out while it ran.
 		if (this.wantsNoPeers() || this.isPeerRuledOut(peerID)) {
 			stream.abort(new Error('download no longer wants peers'));
