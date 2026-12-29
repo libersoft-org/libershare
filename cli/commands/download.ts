@@ -32,6 +32,9 @@ const PROGRESS_LINE_INTERVAL_MS = 1_000;
 /** How often the backend is asked whether a verification is over. */
 const VERIFIED_POLL_MS = 250;
 
+/** How many times a resume asks whether the move it began is over before it leaves that to the user. */
+const MOVE_POLLS = 8;
+
 /**
  * How often the state of what is followed is asked for. The backend says nothing when it does not
  * start a download, so its reports alone would leave the run waiting without an end.
@@ -569,8 +572,14 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					strands = offline !== undefined || response?.waitsForNetwork === true;
 				}
 				const running = (await runningDownloads(api)).has(lish.id);
-				const now = await api.lishs.list(undefined, undefined, [lish.id]);
+				let now = await api.lishs.list(undefined, undefined, [lish.id]);
+				// A move is refused within moments when its place is taken, and only its end tells so.
+				for (let asked = 0; waits && asked < MOVE_POLLS && setsOf(now).moving.has(lish.id); asked++) {
+					await Bun.sleep(VERIFIED_POLL_MS);
+					now = await api.lishs.list(undefined, undefined, [lish.id]);
+				}
 				const sets = setsOf(now);
+				if (waits && sets.moving.has(lish.id)) return invocation.show({ success: true, lishID: lish.id }, () => `The data are being moved to their place; "${TOOL_NAME} download watch ${lish.id}" shows how it ends`);
 				const whole = now.items.some(item => item.id === lish.id && isComplete(item) && !item.diskFault);
 				// The backend refuses while it verifies the data, or checks first what it kept, and downloads by itself afterwards when the download is on.
 				if (isChecked(lish.id, sets) && sets.downloadEnabled.has(lish.id)) {

@@ -849,8 +849,14 @@ it('download resume moves whole data that wait in the temporary directory', asyn
 	server.answer({ ...waiting, 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, moving: [FILM.id] }) });
 	const { code, out, err } = await server.run('download', 'resume', FILM.id);
 	expect(err).toBe('');
-	expect(out.trim()).toBe(`Download resumed: ${FILM.id}`);
+	expect(out.trim()).toBe(`The data are being moved to their place; "libershare-cli download watch ${FILM.id}" shows how it ends`);
 	expect(code).toBe(0);
+	lists = 0;
+	const taken = { ...FILM, errorCode: 'LISH_ALREADY_EXISTS', errorDetail: 'EEXIST' };
+	server.answer({ ...waiting, 'lishs.list': () => (++lists === 2 ? { ...LIST, moving: [FILM.id] } : { ...LIST, items: [taken] }) });
+	const refused = await server.run('download', 'resume', FILM.id);
+	expect(refused.err).toContain(`The backend did not resume the download of ${FILM.id}: error LISH_ALREADY_EXISTS`);
+	expect(refused.code).toBe(1);
 	server.answer({ ...waiting, 'lishs.list': LIST });
 	const left = await server.run('download', 'resume', FILM.id);
 	expect(left.err.trim()).toBe(`Error: ${FILM.id} is complete, but still in the temporary directory: the backend did not move it`);
