@@ -556,6 +556,36 @@ describe('overwrite import of a download that is being moved to its place', () =
 		for (const directory of [from, join(base, 'moving')]) expect(await readFile(join(directory, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
 
+	it('says that the files are missing once an item is pointed at a copy that is being taken back', async () => {
+		// As on a disk without links.
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+		const { moving, release } = await heldBeforeCommit();
+		const removal = holdRemovalFrom(join(base, 'moving'));
+		const settled = async (): Promise<void> => {
+			for (let waited = 0; (isBusy('other') || dataServer.isVerifyPending('other' as never)) && waited < 300; waited++) await Bun.sleep(10);
+		};
+		try {
+			dataServer.add({ ...manifest, id: 'other', directory: join(temp, 'other') });
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			release();
+			await removal.reached;
+			const pointing = handlers.move({ lishID: 'other', newDirectory: base, moveData: false });
+			await Promise.race([pointing.then(settled), Bun.sleep(300)]);
+			removal.release();
+			await pointing;
+			await moving;
+			await settled();
+		} finally {
+			release();
+			removal.release();
+			linking.mockRestore();
+			await moving.catch(() => {});
+		}
+		expect(dataServer.get('other' as never)?.directory).toBe(join(base, 'moving'));
+		expect(existsSync(join(base, 'moving', 'payload.bin'))).toBe(false);
+		expect(dataServer.getMissingChunks('other' as never)).toHaveLength(1);
+	});
+
 	for (const how of ['edits', 'replaces'] as const) {
 		it(`leaves a file that the user ${how} in the copy while the move waits to remove it`, async () => {
 			// As on a disk without links.

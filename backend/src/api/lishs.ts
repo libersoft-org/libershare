@@ -1112,6 +1112,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, currentMove.isUsed, currentMove.isWanted, currentMove.release)));
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
+				// A move that takes its copy back there would leave the item without the files it is verified with.
+				using _pointing = await holdCopies(p.lishID);
 				const target = await openDataset(root, true);
 				try {
 					await target.prepare(lish, { reserve: false, writable: true });
