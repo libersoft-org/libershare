@@ -315,8 +315,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		const byID = new Map(state.items.map(lish => [lish.id, lish]));
 		for (const lishID of only) take(lishID, state, byID.get(lishID));
 	} else takeAll(state);
-	/** Those that were only shared, or paused, when the run began, and have not been turned on since. */
-	const off = new Set(only ? [] : state.items.filter(lish => !following.has(lish.id) && !reports.has(lish.id)).map(lish => lish.id));
+	/** Those not followed that were turned on since the run began, or may have been on right before. */
+	const wereOn = new Set(state.items.filter(lish => reports.has(lish.id)).map(lish => lish.id));
 	/** Those the last check found idle. Twice in a row means that no report about them is going to come. */
 	let idle = new Set<string>();
 	const checkState = async (): Promise<void> => {
@@ -395,7 +395,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		if (!following.has(lishID)) {
 			// A download that started while everything is followed belongs to everything.
 			if (only !== undefined) continue;
-			if (kind === 'enabled') off.delete(lishID);
+			if (kind === 'enabled') wereOn.add(lishID);
 			if (ERROR_EVENTS.includes(report.event)) {
 				// So does one that failed before the run knew of it. Said once.
 				if (ended.get(lishID) === false) continue;
@@ -404,7 +404,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 					const now = await stateNow(connection, []);
 					const lish = now.items.find(item => item.id === lishID);
 					// Something unsafe turns a download off, too: one that is off now may have run until then.
-					const ran = stoppedAtUnsafe(failure) && !off.has(lishID) && lish && !isComplete(lish);
+					const ran = stoppedAtUnsafe(failure) && wereOn.has(lishID) && lish && !isComplete(lish);
 					if (lish && !ran && !isUnplaced(lish) && !isTurnedOn(lishID, now)) continue;
 				}
 				if (asJSON) printLine(json(report, undefined, redact));

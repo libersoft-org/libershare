@@ -431,6 +431,19 @@ for (const [what, error, waitingForNetwork, line, end] of [
 	}, 20_000);
 }
 
+it('download watch without a LISH ignores something unsafe in a LISH that was added meanwhile and is no download', async () => {
+	let asked = 0;
+	const [before, after] = [
+		{ ...LIST, items: [FILM], moving: [FILM.id], downloadEnabled: [] },
+		{ ...LIST, downloadEnabled: [] },
+	];
+	server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => (asked++ === 0 ? before : after) });
+	emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error: 'LISH_UNSAFE_PATH' }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out).toBe('Film (aaaa1111): moved to /data/Film\n');
+	expect(code).toBe(0);
+}, 20_000);
+
 it('download watch without a LISH tells of a download that met something unsafe before the run knew of it', async () => {
 	let asked = 0;
 	const [before, after] = [
