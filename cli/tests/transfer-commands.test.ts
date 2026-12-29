@@ -57,6 +57,14 @@ for (const [what, now, moved] of [
 		expect(code).toBe(0);
 	});
 
+for (const watch of [true, false])
+	it(`download start${watch ? ' --watch' : ''} says what it added when the backend answers nothing about it any more`, async () => {
+		server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishs.list': new Failure('INTERNAL_ERROR', 'boom'), 'transfer.getActiveTransfers': [], 'lishnets.list': [] });
+		const { code, out } = await server.run('download', 'start', 'archive.lish', ...(watch ? ['--watch'] : []));
+		expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Then moved into:  /data/finished', 'Sharing:          on']);
+		expect(code).toBe(watch ? 1 : 0);
+	});
+
 it('download start takes the same options as lish import', async () => {
 	server.answer({ 'lishs.importFromURL': { lishID: ARCHIVE.id, directory: '/srv/temp/Archive' }, 'lishs.list': LIST, 'lishs.get': ARCHIVE });
 	await server.run('download', 'start', 'https://example.com/a.lish', '--to', '/srv', '--no-share', '--overwrite', '--accept-unverified');

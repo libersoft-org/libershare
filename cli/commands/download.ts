@@ -497,9 +497,9 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 }
 
 /** Whether the data of the LISH just added stay where they are downloaded, with no move to come. */
-async function staysThere({ api }: Connection, added: Added, state: ILISHState | undefined): Promise<boolean> {
+async function staysThere({ api }: Connection, added: Added, state: Promise<ILISHState> | undefined): Promise<boolean> {
 	if (added.lishIDs.length > 1) return false;
-	const { finalDirectory } = (state ?? (await api.lishs.list())).items.find(lish => lish.id === added.lishID) ?? {};
+	const { finalDirectory } = (await (state ?? api.lishs.list())).items.find(lish => lish.id === added.lishID) ?? {};
 	// One that is not there may also mean that the data were moved by now.
 	return (finalDirectory ?? (await api.lishs.get(added.lishID))?.directory) === added.directory;
 }
@@ -517,9 +517,10 @@ const start: Command = {
 		const added = await addLISH(invocation, true, 'download start');
 		// With --watch the lines of the download follow, so JSON goes out as lines too.
 		if (watch && invocation.json) printLine(json({ event: 'started', data: added }, undefined, connection.redact));
-		const state = reports && (await stateOf(connection, added.lishIDs));
+		const asked = reports && stateOf(connection, added.lishIDs);
 		if (!watch || !invocation.json) {
-			const stays = !invocation.json && (await staysThere(connection, added, state));
+			// The LISH is added whatever comes of the question.
+			const stays = !invocation.json && (await staysThere(connection, added, asked).catch(() => false));
 			invocation.show(added, added =>
 				fields([
 					['Download started', added.lishIDs],
@@ -529,11 +530,12 @@ const start: Command = {
 				])
 			);
 		}
-		if (!reports || !state) {
+		if (!reports || !asked) {
 			const strands = await withoutNetwork(connection.api);
 			if (strands) console.error(`The download waits for a network: ${strands}.`);
 			return 0;
 		}
+		const state = await asked;
 		const lish = added.lishIDs.length > 1 ? undefined : state.items.find(item => item.id === added.lishID);
 		// What is already here needs no download: the backend found the data in place.
 		if (lish && (await isSettled(connection, reports, lish.id, state))) {
