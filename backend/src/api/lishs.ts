@@ -936,15 +936,26 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (const move of movingLISHs.values()) move.arrived.add(lishID);
 	}
 
-	/** Verify the items that were given `destination` while a move was still writing there, unless they were found whole anyway. One that failed has removed files, maybe also one a download had completed. */
-	async function verifyArrived({ arrived }: DatasetMove, destination: string, failed: boolean): Promise<void> {
+	/** Verify the items that were given `destination` while a move was still writing there, unless they were found whole anyway. */
+	async function verifyArrived({ arrived }: DatasetMove, destination: string): Promise<void> {
 		if (arrived.size === 0) return;
 		const place = await realPathOf(destination);
 		const directories = new Map(dataServer.getDatasetDirectories().map(item => [item.lishID as string, item]));
 		for (const lishID of arrived) {
 			const { directory } = directories.get(lishID) ?? {};
 			if (!directory || !mayOverlap(await realPathOf(directory), place)) continue;
-			await verifyIncomplete(lishID, failed);
+			await verifyIncomplete(lishID);
+		}
+	}
+
+	/** Verify the other items that list a file of `lish`, whose move to `destination` failed: it has removed what it wrote there, maybe also a file one of them had found or completed. */
+	async function verifySharing(lishID: string, version: object | undefined, lish: ILISH, destination: string): Promise<void> {
+		const place = await realPathOf(destination);
+		for (const item of dataServer.getDatasetDirectories()) {
+			if (item.lishID === lishID && itemVersions.get(lishID) === version) continue;
+			const usage = new DatasetUsage(place, lish);
+			await addStored(usage, place, item);
+			if (lish.files?.some(({ path }) => usage.isUsed(path))) await verifyIncomplete(item.lishID, true);
 		}
 	}
 
@@ -1129,7 +1140,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (itemVersions.get(lishID) === version) move.arrived.delete(lishID);
 				const failed = (error: unknown): void => console.error('[Verify] items added during a move:', error);
 				// Its commit takes the manifest from it.
-				verifyArrived(move, destination, move.writes !== undefined).catch(failed);
+				(move.writes ? verifySharing(lishID, version, move.writes, destination) : verifyArrived(move, destination)).catch(failed);
 				if (move.owesCheck && itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined) verifyIncomplete(lishID).catch(failed);
 			},
 		};

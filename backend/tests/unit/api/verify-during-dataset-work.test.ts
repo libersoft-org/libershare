@@ -155,8 +155,13 @@ for (const work of ['verification', 'download'] as const)
 		}
 	}, 20_000);
 
-for (const found of ['whole', 'damaged'] as const)
-	it(`a move that fails leaves another LISH in its destination with a file it completed itself, found ${found}`, async () => {
+for (const [found, came] of [
+	['whole', 'meanwhile'],
+	['damaged', 'meanwhile'],
+	['whole', 'before'],
+	['damaged', 'before'],
+] as const)
+	it(`a move that fails leaves another LISH that came to its destination ${came} with a file it completed itself, found ${found}`, async () => {
 		const [source, elsewhere, target] = [join(base, 'source'), join(base, 'elsewhere'), join(base, 'target')];
 		const own = ['a', 'b'].map(path => ({ path, content: `content of ${path}` })).map(({ path, content }) => ({ path, content, size: content.length, checksums: [new Bun.CryptoHasher('sha256').update(content).digest('hex')] }));
 		await mkdir(source);
@@ -170,6 +175,7 @@ for (const found of ['whole', 'damaged'] as const)
 		const [first, second] = own.map(({ checksums }) => checksums[0]!);
 		data.addDataset({ ...manifest, id: 'moved', directory: source, chunks: [first, second] } as never, { kind: 'explicit', path: source });
 		data.addDataset({ ...manifest, id: 'other', directory: elsewhere } as never, { kind: 'explicit', path: elsewhere });
+		const point = (): Promise<unknown> => handlers.move({ lishID: 'other', newDirectory: target, createSubdirectory: false, moveData: false });
 		const settled = async (): Promise<void> => {
 			for (let waited = 0; (isBusy('other') || data.isVerifyPending('other' as never)) && waited < 300; waited++) await Bun.sleep(10);
 		};
@@ -178,15 +184,20 @@ for (const found of ['whole', 'damaged'] as const)
 		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
 			// The second file is about to be copied: the other LISH comes, and its download gets that file.
 			if (args[0] === 'b' && args[1] === 'write' && copied++ === 0) {
-				await handlers.move({ lishID: 'other', newDirectory: target, createSubdirectory: false, moveData: false });
+				if (came === 'meanwhile') await point();
 				await settled();
 				await writeFile(join(target, 'b'), found === 'whole' ? own[1]!.content : 'x'.repeat(own[1]!.size));
 				data.markChunkDownloaded('other' as never, second as never);
-				expect(data.getMissingChunks('other' as never)).toEqual([]);
+				expect(data.getMissingChunks('other' as never).length).toBe(came === 'meanwhile' ? 0 : 1);
 				throw new Error('input/output error');
 			}
 			return openFile.apply(this, args);
 		} as never);
+		if (came === 'before') {
+			await mkdir(target);
+			await point();
+			await settled();
+		}
 		try {
 			await expect(handlers.move({ lishID: 'moved', newDirectory: target, createSubdirectory: false, moveData: true })).rejects.toThrow('input/output error');
 		} finally {
