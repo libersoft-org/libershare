@@ -811,7 +811,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Refuse to replace an item whose data are being moved, or were since it was read. */
 	function refuseDuringMove({ id, directory }: IStoredLISH): void {
 		const now = dataServer.get(id);
-		if (now && (isMoving(id) || now.directory !== directory)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
+		// A move that a deletion turned away takes nothing any more: the import has its turn after the deletion.
+		if (now && ((isMoving(id) && !movingLISHs.get(id)!.unwanted) || now.directory !== directory)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
 	}
 
 	/** Refuse manifests that would go on in data that a move is taking away. */
