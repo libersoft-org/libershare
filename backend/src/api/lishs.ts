@@ -905,8 +905,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const folder = foldedPath(join(place, '/'));
 		for (const { lishID, directory } of dataServer.getDatasetDirectories()) {
 			if (lishID === lish.id) continue;
-			const root = await placeOf(directory);
-			const otherFolder = foldedPath(join(root, '/'));
+			const { root, folder: otherFolder } = places.get(directory) ?? (await findPlace(directory));
 			// Before the whole manifest is read.
 			if (!folder.startsWith(otherFolder) && !otherFolder.startsWith(folder)) continue;
 			const other = dataServer.get(lishID);
@@ -960,15 +959,30 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Batches being stored that a move or a delete which begins meanwhile would cut in half. */
 	const batches = new Map<readonly ILISH[], ReturnType<typeof Promise.withResolvers<void>>>();
 
+	/** Where the data of the other items really are, kept while a batch is stored: every item of it asks about all of them. */
+	const places = new Map<string, { root: string; folder: string }>();
+
+	async function findPlace(directory: string): Promise<{ root: string; folder: string }> {
+		const found = await followLinks(directory).catch(() => undefined);
+		const root = found ?? directory;
+		const place = { root, folder: foldedPath(join(root, '/')) };
+		// A directory that is not there may be made meanwhile.
+		if (found !== undefined && batches.size > 0) places.set(directory, place);
+		return place;
+	}
+
+	function releaseBatch(lishs: readonly ILISH[]): void {
+		const batch = batches.get(lishs);
+		batches.delete(lishs);
+		if (batches.size === 0) places.clear();
+		batch?.resolve();
+	}
+
 	/** Have every move and delete that begins from now on wait for the returned release, as for a batch. */
 	function holdMoves(): () => void {
 		const held: ILISH[] = [];
-		const stored = Promise.withResolvers<void>();
-		batches.set(held, stored);
-		return () => {
-			batches.delete(held);
-			stored.resolve();
-		};
+		batches.set(held, Promise.withResolvers<void>());
+		return () => releaseBatch(held);
 	}
 
 	/** Wait until no batch is being stored. What is stored under an ID may be another item then. */
@@ -1019,11 +1033,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Let go what waits for a batch once its import is over. One that ends with a question is stored by the answer. */
 	function endingBatch(lishs: readonly ILISH[], run: Promise<ImportLISHResponse>): Promise<ImportLISHResponse> {
-		const end = (): void => {
-			const batch = batches.get(lishs);
-			batches.delete(lishs);
-			batch?.resolve();
-		};
+		const end = (): void => releaseBatch(lishs);
 		run.then(end, end);
 		return run;
 	}
