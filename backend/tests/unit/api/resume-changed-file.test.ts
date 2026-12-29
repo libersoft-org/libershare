@@ -598,37 +598,71 @@ describe('a folder that is away while something reads it', () => {
 	});
 });
 
-it('goes on in the new folder when a download is moved while its files are looked at', async () => {
-	const stored = data.get(ID as never)!;
-	const [from, to] = [join(dir, 'from'), join(dir, 'to')];
-	await removeDownloadState(ID);
-	await mkdir(from);
-	await writeFile(join(from, 'film.bin'), await readFile(film));
-	data.addDataset({ ...stored, directory: from }, { kind: 'explicit', path: from });
-	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
-	const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
-	const { download } = Downloader.prototype;
-	const started: string[] = [];
-	const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
-		started.push(this.getDownloadDirectory());
-		return download.call(this);
+for (const [when, held] of [
+	['its files are looked at', undefined],
+	['its downloader is made, which takes longer than the move', 'moved'],
+	['its downloader is made, which ends during the move', 'moving'],
+] as const)
+	it(`goes on in the new folder when a download is moved while ${when}`, async () => {
+		const stored = data.get(ID as never)!;
+		const [from, to] = [join(dir, 'from'), join(dir, 'to')];
+		await removeDownloadState(ID);
+		await mkdir(from);
+		await writeFile(join(from, 'film.bin'), await readFile(film));
+		data.addDataset({ ...stored, directory: from }, { kind: 'explicit', path: from });
+		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+		const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+		const { download } = Downloader.prototype;
+		const started: string[] = [];
+		const [making, made] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const [moveHeld, goOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const { initFromManifest } = Downloader.prototype;
+		const preparing =
+			held &&
+			spyOn(Downloader.prototype, 'initFromManifest').mockImplementationOnce(async function (this: Downloader, ...args: Parameters<typeof initFromManifest>) {
+				making.resolve();
+				await made.promise;
+				return initFromManifest.apply(this, args);
+			});
+		const holdChunkFiles = data.holdChunkFiles.bind(data);
+		const holding =
+			held === 'moving' &&
+			spyOn(data, 'holdChunkFiles').mockImplementationOnce(async lishID => {
+				moveHeld.resolve();
+				await goOn.promise;
+				return holdChunkFiles(lishID);
+			});
+		const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+			started.push(this.getDownloadDirectory());
+			return download.call(this);
+		});
+		try {
+			const resuming = transfer.enableDownload({ lishID: ID });
+			if (held) await making.promise;
+			else for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+			const moving = handlers.move({ lishID: ID, newDirectory: to, moveData: true, createSubdirectory: false });
+			if (held === 'moved') {
+				await moving;
+				await until(() => !isBusy(ID));
+			} else if (held) await moveHeld.promise;
+			made.resolve();
+			await resuming;
+			goOn.resolve();
+			await moving;
+			await until(() => !isBusy(ID) && downloading());
+		} finally {
+			made.resolve();
+			goOn.resolve();
+			starting.mockRestore();
+			if (preparing) preparing.mockRestore();
+			if (holding) holding.mockRestore();
+		}
+		expect(started).toEqual([to]);
+		expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
+		expect(missing()).toBe(2);
+		expect(await stat(join(from, 'film.bin')).catch(() => null)).toBeNull();
+		expect((await stat(join(to, 'film.bin'))).size).toBe(content.length);
 	});
-	try {
-		const resuming = transfer.enableDownload({ lishID: ID });
-		for (let turn = 0; turn < 20; turn++) await Promise.resolve();
-		const moving = handlers.move({ lishID: ID, newDirectory: to, moveData: true, createSubdirectory: false });
-		await resuming;
-		await moving;
-		await until(() => !isBusy(ID) && downloading());
-	} finally {
-		starting.mockRestore();
-	}
-	expect(started).toEqual([to]);
-	expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
-	expect(missing()).toBe(2);
-	expect(await stat(join(from, 'film.bin')).catch(() => null)).toBeNull();
-	expect((await stat(join(to, 'film.bin'))).size).toBe(content.length);
-});
 
 it('moves whole data that waited in the temporary directory to their place', async () => {
 	const stored = data.get(ID as never)!;

@@ -622,11 +622,18 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		return true;
 	}
 
-	type PreparedStoredDownloader = { downloader: Downloader; scheduledAt: number; requireEnabled: boolean; destroy(): Promise<void> };
+	/** `place` is where the data were when the downloader was made for them. */
+	type PreparedStoredDownloader = { downloader: Downloader; place: string | undefined; scheduledAt: number; requireEnabled: boolean; destroy(): Promise<void> };
 
 	function storedStartRefusal(lishID: string, prepared: PreparedStoredDownloader, disabled: boolean): string | undefined {
 		// Withdrawal takes precedence over suspension, which would otherwise revive a deleted download.
 		if ((requestEpoch.get(lishID) ?? 0) !== prepared.scheduledAt || (prepared.requireEnabled && !downloadEnabledLishs.has(lishID))) return 'download withdrawn while starting';
+		if (isBusy(lishID)) {
+			// Moved or verified by now: the verification either ends with starts the download again.
+			downloadEnabledLishs.add(lishID);
+			return 'data moved or verified while starting';
+		}
+		if (dataServer.getDataPath(lishID) !== prepared.place) return 'data moved while starting';
 		if (disabled) return undefined;
 		const networkIDs = prepared.downloader.getNetworkIDs();
 		if (!networkIDs.some(id => networks.isJoined(id))) {
@@ -661,7 +668,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 		const downloader = new Downloader(dataServer.getDatasetRoot(lishID) ?? conservativeDatasetRoot(downloadDir), networks.getRunningNetwork(), dataServer, networkIDs, originalNetworkIDs);
 		await downloader.initFromManifest(lish);
-		const prepared = { downloader, requireEnabled, scheduledAt, destroy: () => downloader.destroy() };
+		const prepared = { downloader, place: stored, requireEnabled, scheduledAt, destroy: () => downloader.destroy() };
 		const refusal = storedStartRefusal(lishID, prepared, disabled);
 		if (refusal) return abandonStoredDownload(lishID, prepared, refusal);
 		return prepared;
@@ -1044,6 +1051,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			persistDownloadEnabled?.(p.lishID, false);
 			return { success: false };
 		}
+		const place = dataServer.getDataPath(p.lishID);
 		try {
 			const missing = dataServer.getMissingChunks(p.lishID);
 			// Without a single chunk only a real manifest (folders, empty files) is complete; a placeholder still waits for one.
@@ -1162,6 +1170,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			send('transfer.download:enabled', { lishID: p.lishID });
 			return { success: true };
 		} catch (err: any) {
+			// A folder that a move has just emptied is no fault: the verification after the move starts the download again.
+			if (!withdrawn() && isBusy(p.lishID)) return { success: false };
+			// That verification may be over by now, and then it left the start to this one.
+			if (!withdrawn() && dataServer.getDataPath(p.lishID) !== place) return startEnableDownload(p, client, scheduledAt, recoveryAttempt);
 			if (err instanceof DownloadStartAbandoned) {
 				console.log(`[Transfer] ${err.message}`);
 				return { success: false };
