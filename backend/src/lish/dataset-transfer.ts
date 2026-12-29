@@ -188,6 +188,20 @@ async function verifyLinkedFile(handle: DatasetFileHandle, file: NonNullable<ILI
 	return after;
 }
 
+/** Whether a file has all the data the manifest lists for it. */
+async function isWhole(dataset: SafeDataset, file: NonNullable<ILISH['files']>[number], manifest: ILISH): Promise<boolean> {
+	const handle = await dataset.openFile(file.path, 'read').catch(() => undefined);
+	if (!handle) return false;
+	try {
+		await verifyLinkedFile(handle, file, manifest, () => {});
+		return true;
+	} catch {
+		return false;
+	} finally {
+		await handle.close();
+	}
+}
+
 async function checkCopySources(source: SafeDataset, files: NonNullable<ILISH['files']>, identities: ReadonlyMap<string, string>): Promise<void> {
 	// Another program may have a file open for a moment.
 	let retries = 20;
@@ -569,8 +583,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const rollbackIdentities = new Map(targetIdentities);
 				// The only name a file is left with is never removed.
 				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);
-				// A file whose copying did not end has nothing for anybody.
-				const unfinished = new Set(files.map(({ path }) => path).filter(path => !finished.has(path)));
+				// A file whose copying did not end has nothing for anybody, unless the download of another item has completed it since.
+				const unfinished = new Set<string>();
+				for (const file of files) if (!finished.has(file.path) && !(isUsed?.(file.path) && (await isWhole(target, file, manifest)))) unfinished.add(file.path);
 				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => !unfinished.has(path) && !!isUsed?.(path));
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);

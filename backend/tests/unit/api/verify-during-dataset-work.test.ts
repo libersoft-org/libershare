@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isBusy } from '../../../src/api/busy.ts';
@@ -153,6 +153,50 @@ for (const work of ['verification', 'download'] as const)
 			preparing.mockRestore();
 			getDownloadEnabledLishs().delete('x');
 		}
+	}, 20_000);
+
+for (const found of ['whole', 'damaged'] as const)
+	it(`a move that fails leaves another LISH in its destination with a file it completed itself, found ${found}`, async () => {
+		const [source, elsewhere, target] = [join(base, 'source'), join(base, 'elsewhere'), join(base, 'target')];
+		const own = ['a', 'b'].map(path => ({ path, content: `content of ${path}` })).map(({ path, content }) => ({ path, content, size: content.length, checksums: [new Bun.CryptoHasher('sha256').update(content).digest('hex')] }));
+		await mkdir(source);
+		await mkdir(elsewhere);
+		for (const { path, content } of own) {
+			await writeFile(join(source, path), content);
+			// A file with a second name is copied, for which the destination gets all its files at the start.
+			await link(join(source, path), join(base, `second-${path}`));
+		}
+		const manifest = { created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files: own.map(({ content: _content, ...file }) => file) };
+		const [first, second] = own.map(({ checksums }) => checksums[0]!);
+		data.addDataset({ ...manifest, id: 'moved', directory: source, chunks: [first, second] } as never, { kind: 'explicit', path: source });
+		data.addDataset({ ...manifest, id: 'other', directory: elsewhere } as never, { kind: 'explicit', path: elsewhere });
+		const settled = async (): Promise<void> => {
+			for (let waited = 0; (isBusy('other') || data.isVerifyPending('other' as never)) && waited < 300; waited++) await Bun.sleep(10);
+		};
+		const { openFile } = SafeDataset.prototype;
+		let copied = 0;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+			// The second file is about to be copied: the other LISH comes, and its download gets that file.
+			if (args[0] === 'b' && args[1] === 'write' && copied++ === 0) {
+				await handlers.move({ lishID: 'other', newDirectory: target, createSubdirectory: false, moveData: false });
+				await settled();
+				await writeFile(join(target, 'b'), found === 'whole' ? own[1]!.content : 'x'.repeat(own[1]!.size));
+				data.markChunkDownloaded('other' as never, second as never);
+				expect(data.getMissingChunks('other' as never)).toEqual([]);
+				throw new Error('input/output error');
+			}
+			return openFile.apply(this, args);
+		} as never);
+		try {
+			await expect(handlers.move({ lishID: 'moved', newDirectory: target, createSubdirectory: false, moveData: true })).rejects.toThrow('input/output error');
+		} finally {
+			opening.mockRestore();
+		}
+		await Bun.sleep(100);
+		await settled();
+		expect((await readdir(target)).sort()).toEqual(found === 'whole' ? ['a', 'b'] : ['a']);
+		if (found === 'whole') expect(await readFile(join(target, 'b'), 'utf8')).toBe(own[1]!.content);
+		expect(data.getMissingChunks('other' as never).map(({ chunkID }) => chunkID as string)).toEqual(found === 'whole' ? [] : [second!]);
 	}, 20_000);
 
 for (const when of ['queued', 'running'] as const)

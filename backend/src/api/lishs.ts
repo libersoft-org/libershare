@@ -934,24 +934,24 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (const move of movingLISHs.values()) move.arrived.add(lishID);
 	}
 
-	/** Verify the items that were given `destination` while a move was still writing there, unless they were found whole anyway. */
-	async function verifyArrived({ arrived }: DatasetMove, destination: string): Promise<void> {
+	/** Verify the items that were given `destination` while a move was still writing there, unless they were found whole anyway. One that failed has removed files, maybe also one a download had completed. */
+	async function verifyArrived({ arrived }: DatasetMove, destination: string, failed: boolean): Promise<void> {
 		if (arrived.size === 0) return;
 		const place = await realPathOf(destination);
 		const directories = new Map(dataServer.getDatasetDirectories().map(item => [item.lishID as string, item]));
 		for (const lishID of arrived) {
 			const { directory } = directories.get(lishID) ?? {};
 			if (!directory || !mayOverlap(await realPathOf(directory), place)) continue;
-			await verifyIncomplete(lishID);
+			await verifyIncomplete(lishID, failed);
 		}
 	}
 
-	/** Verify an item that was not found whole, one that moves at the end of its own move. */
-	async function verifyIncomplete(lishID: string): Promise<void> {
+	/** Verify an item that was not found whole, or any with `always`; one that moves at the end of its own move. */
+	async function verifyIncomplete(lishID: string, always = false): Promise<void> {
 		const move = movingLISHs.get(lishID);
 		if (move && move.version === itemVersions.get(lishID)) move.owesCheck = true;
 		// Waits in the queue while the network restarts, and is owed to the next start when the backend ends.
-		else if (dataServer.isVerifyPending(lishID) || dataServer.getMissingChunks(lishID).length > 0) await verifyAdmitted({ lishID });
+		else if (always || dataServer.isVerifyPending(lishID) || dataServer.getMissingChunks(lishID).length > 0) await verifyAdmitted({ lishID });
 	}
 
 	/**
@@ -1126,7 +1126,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				// The item that moved is verified by whoever moved it; another one with its ID came meanwhile.
 				if (itemVersions.get(lishID) === version) move.arrived.delete(lishID);
 				const failed = (error: unknown): void => console.error('[Verify] items added during a move:', error);
-				verifyArrived(move, destination).catch(failed);
+				// Its commit takes the manifest from it.
+				verifyArrived(move, destination, move.writes !== undefined).catch(failed);
 				if (move.owesCheck && itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined) verifyIncomplete(lishID).catch(failed);
 			},
 		};
