@@ -713,8 +713,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function answerUnverified(p: { token: string; accept: boolean }): Promise<ImportLISHResponse | null> {
 		assert(p, ['token']);
 		if (typeof p.token !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'token must be a string');
-		const added = await admission.answer(p.token, p.accept === true, runMutation);
-		return added && { lishIDs: [added.lishID], ...added };
+		return admission.answer(p.token, p.accept === true, runMutation);
 	}
 
 	/**
@@ -730,6 +729,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			else checkManifestVersion(lish);
 		}
 		return lishs;
+	}
+
+	/** {@link answerUnverified} with the LISH it added named as the other imports name theirs. */
+	async function answerUnverifiedWithIDs(p: { token: string; accept: boolean }): Promise<ImportLISHResponse | null> {
+		const added = await answerUnverified(p);
+		return added && { lishIDs: [added.lishID], ...added };
 	}
 
 	async function parseFromFile(p: { filePath: string }): Promise<ILISH[]> {
@@ -1178,5 +1183,5 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
-	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
+	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified: answerUnverifiedWithIDs, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
 }
