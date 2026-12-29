@@ -359,16 +359,26 @@ describe('overwrite import that downloads', () => {
 	const holdMove = (): { reached: Promise<void>; release: () => void } => {
 		const reached = Promise.withResolvers<void>();
 		const gate = Promise.withResolvers<void>();
-		const method = process.platform === 'win32' ? 'openFile' : 'linkFileTo';
-		const original = SafeDataset.prototype[method] as (...args: unknown[]) => Promise<unknown>;
-		const spy = spyOn(SafeDataset.prototype, method as 'linkFileTo').mockImplementationOnce(async function (this: SafeDataset, ...args: unknown[]) {
-			const done = await original.apply(this, args);
-			spy.mockRestore();
-			reached.resolve();
-			await gate.promise;
-			return done as void;
+		// A file is linked, or copied where that is not possible.
+		const spies = (['openFile', 'linkFileTo'] as const).map(method => {
+			const original = SafeDataset.prototype[method] as (...args: unknown[]) => Promise<unknown>;
+			return spyOn(SafeDataset.prototype, method as 'linkFileTo').mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
+				const done = await original.apply(this, args);
+				if (method === 'openFile' && args[1] === 'read') return done as void;
+				restore();
+				reached.resolve();
+				await gate.promise;
+				return done as void;
+			});
 		});
-		return { reached: reached.promise, release: gate.resolve };
+		const restore = (): void => {
+			for (const spy of spies) spy.mockRestore();
+		};
+		const release = (): void => {
+			restore();
+			gate.resolve();
+		};
+		return { reached: reached.promise, release };
 	};
 	/** Stop the next start of a download at the end of its look at the data, which need a folder named `folder`. */
 	const holdLook = (): { reached: Promise<void>; release: () => void } => {
@@ -444,7 +454,7 @@ describe('overwrite import that downloads', () => {
 	}
 
 	for (const ends of [false, true]) {
-		it(`is refused when a move of the same data starts${ends ? ' and may end' : ''} while it looks at them`, async () => {
+		it(`does not replace data that a move takes away${ends ? ', and may end that,' : ''} while it looks at them`, async () => {
 			const id = `meanwhile-${ends}`;
 			const [source, target] = [join(base, 'a'), join(base, 'b')];
 			await mkdir(join(source, id), { recursive: true });
@@ -452,12 +462,17 @@ describe('overwrite import that downloads', () => {
 			await handlers.importManifest(manifest(id), source, share);
 			await until(() => !isBusy(id));
 			const { reached, release } = holdMove();
-			let moving!: Promise<unknown>;
+			let moving!: Promise<boolean>;
+			let began = false;
+			void reached.then(() => (began = true));
 			const original = SafeDataset.prototype.statFile;
 			const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementationOnce(async function (this: SafeDataset, path) {
 				look.mockRestore();
-				moving = handlers.move({ lishID: id, newDirectory: target, moveData: true });
-				// Where a move waits for the imports that have begun, it does not get there, and is still under way after the release.
+				moving = handlers.move({ lishID: id, newDirectory: target, moveData: true }).then(
+					() => true,
+					() => false
+				);
+				// Where a move is turned away by an import that has begun, it does not get there.
 				await Promise.race([reached, Bun.sleep(500)]);
 				if (ends) {
 					release();
@@ -465,15 +480,17 @@ describe('overwrite import that downloads', () => {
 				}
 				return original.call(this, path);
 			});
+			let outcome: string;
 			try {
-				expect(await outcomeOf(handlers.importManifest(manifest(id), source, { ...download, overwrite: true }))).toBe(refused(id));
+				outcome = await outcomeOf(handlers.importManifest(manifest(id), source, { ...download, overwrite: true }));
 			} finally {
 				look.mockRestore();
 				release();
-				await moving?.catch(() => {});
+				await moving;
 			}
-			expect(await moving).toEqual({ success: true });
-			expect(await readFile(join(target, id, 'a.bin'))).toEqual(PAYLOAD);
+			expect(outcome).toBe(began ? refused(id) : 'imported');
+			expect(await moving).toBe(began);
+			expect(await readFile(join(began ? target : source, id, 'a.bin'))).toEqual(PAYLOAD);
 			expect(readdirSync(temp)).toEqual([]);
 		});
 	}
@@ -499,7 +516,7 @@ describe('overwrite import that downloads', () => {
 			let moving: Promise<unknown> | undefined;
 			const move = async (): Promise<void> => {
 				moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
-				await reached;
+				await (when === 'before' ? reached : Promise.race([reached, Bun.sleep(500)]));
 			};
 			const original = SafeDataset.prototype.statFile;
 			const look = spyOn(SafeDataset.prototype, 'statFile');
