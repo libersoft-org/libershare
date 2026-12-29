@@ -326,6 +326,42 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 	}
 });
 
+it.skipIf(process.platform === 'win32')('removes what it could not write whole behind a "..", and not a file of that name elsewhere', async () => {
+	const dir = mkdtempSync(join(fixture, 'full-up-'));
+	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
+	symlinkSync(join('else', 'deep'), join(dir, 'link'));
+	writeFileSync(join(dir, 'net.lishnet'), 'unrelated');
+	// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
+	const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', 'link/../net.lishnet'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
+	expect(run.exitCode).toBe(1);
+	expect(readFileSync(join(dir, 'net.lishnet'), 'utf8')).toBe('unrelated');
+	expect(readdirSync(join(dir, 'else'))).toEqual(['deep']);
+});
+
+for (const output of ['[NAME].lishnet', 'Lab.lishnet']) {
+	it(`writes ${output} once also when another program takes it away at once`, async () => {
+		const dir = mkdtempSync(join(fixture, 'taken-away-'));
+		const taken: string[] = [];
+		for (let run = 0; run < 5; run++) {
+			let ended = false;
+			const code = Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited.finally(() => (ended = true));
+			while (!ended) {
+				try {
+					taken.push(JSON.parse(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).networkID);
+					rmSync(join(dir, 'Lab.lishnet'));
+				} catch {
+					// Not there, or not whole yet.
+				}
+				await new Promise(resolve => setImmediate(resolve));
+			}
+			expect(await code).toBe(0);
+			rmSync(join(dir, 'Lab.lishnet'), { force: true });
+			expect(taken.length).toBeLessThanOrEqual(run + 1);
+		}
+		expect(taken.length).toBeGreaterThan(0);
+	});
+}
+
 it('keeps the file of the network when it cannot be written over', async () => {
 	const dir = mkdtempSync(join(fixture, 'closed-'));
 	const before = JSON.stringify({ name: 'Lab', networkID: 'old' });
