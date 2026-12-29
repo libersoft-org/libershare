@@ -131,3 +131,15 @@ test('a download that waits for a network is shown on, a paused one is not', asy
 	handlers.get('transfer.download:disabled')!({ lishID: detail.id });
 	expect(isOn(detail.id)).toBe(false);
 });
+
+test('a download that waits for a network after its recovery is shown on and without its error', async () => {
+	await initDownloads();
+	const row = () => get(downloads).find(download => download.id === detail.id)!;
+	handlers.get('transfer.download:error')!({ lishID: detail.id, error: 'IO_NOT_FOUND', errorDetail: '/gone' });
+	handlers.get('transfer.download:disabled')!({ lishID: detail.id });
+	expect(row()).toMatchObject({ status: 'error', errorCode: 'IO_NOT_FOUND', downloadEnabled: false });
+	handlers.get('transfer.download:disabled')!({ lishID: detail.id, waitsForNetwork: true });
+	expect(row().status).not.toBe('error');
+	expect(row().errorCode).toBeUndefined();
+	expect(row().downloadEnabled).toBe(true);
+});
