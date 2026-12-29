@@ -207,6 +207,13 @@ export class SafeDataset {
 			try {
 				const info = await file.stat();
 				if (mode !== 'read') writable(info);
+				const alias = this.identities.get(info.identity);
+				if (mode === 'create' && alias !== undefined && alias !== path) {
+					// What was just made cannot be there under another name: the disk gave it the number of a file removed since.
+					await file.close();
+					await parent.handle.removeFile(name, info.identity);
+					throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+				}
 				this.remember(path, info, allowAliases);
 				if (mode === 'create' && this.reserving) this.created.push({ path, info });
 				return file;
