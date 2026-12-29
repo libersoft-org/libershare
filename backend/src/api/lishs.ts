@@ -41,6 +41,8 @@ interface CreateLISHParams {
 /** The files of an item whose data are being moved or deleted. */
 interface TakenFiles {
 	readonly id: string;
+	/** Which item with that ID it was. */
+	readonly version: object | undefined;
 	/** Reads the manifest, so it is called only when an import has to know. */
 	readonly files: () => Promise<string[]>;
 }
@@ -700,7 +702,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 */
 	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<KeptRoot | undefined> {
 		if (!goesOnWith(existing, lish)) return undefined;
-		const taken = new Set(takenFiles);
+		const taken = new Set(takenNow());
 		looks.add(taken);
 		try {
 			await refuseDuringMoves(existing, taken);
@@ -774,13 +776,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return root ? datasetRootPath(root) : directory!;
 	}
 
-	/** Refuse to replace an item while it is moved, or another one of `taken` or being moved now that has some of its files; those of a deletion are among `taken`, too. */
-	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<TakenFiles>): Promise<void> {
+	/** Refuse to replace an item while it is moved, or another one that has some of its files and is among `taken` or being moved or deleted now. */
+	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Pick<TakenFiles, 'id' | 'files'>>): Promise<void> {
 		refuseDuringMove(existing);
-		const starting = [...movingLISHs.keys()]
-			.filter(isMoving)
-			.map(id => dataServer.get(id))
-			.filter(lish => !!lish?.directory);
+		// Those that take no files yet, as they first have the work on them stopped.
+		const starting = [...new Set([...[...movingLISHs.keys()].filter(isMoving), ...dataDeletions.keys()])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
 		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
 		const own = new Map<string, string[]>();
@@ -819,7 +819,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function refuseMovedData(lishs: readonly ILISH[]): Promise<void> {
 		for (const lish of lishs) {
 			const existing = dataServer.get(lish.id);
-			if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenFiles);
+			if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenNow());
 		}
 	}
 
@@ -1376,6 +1376,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Files a move or a delete is taking away, as they were when it began. */
 	const takenFiles = new Set<TakenFiles>();
+	/** Those of items that are still stored: one added since in the place of a deleted item has its own files. */
+	function takenNow(): TakenFiles[] {
+		return [...takenFiles].filter(({ id, version }) => version === itemVersions.get(id));
+	}
 	/** What each import that looks at the data of its item has to know of: also what began and ended during the look. */
 	const looks = new Set<Set<TakenFiles>>();
 
@@ -1390,7 +1394,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const lish = dataServer.get(lishID);
 			return lish?.directory ? filesOf(lish, place ?? placeOf(lish.directory)) : Promise.resolve([]);
 		};
-		const taken = { id: lishID, files: () => (files ??= read()) };
+		const taken = { id: lishID, version: itemVersions.get(lishID), files: () => (files ??= read()) };
 		takenFiles.add(taken);
 		for (const look of looks) {
 			look.add(taken);

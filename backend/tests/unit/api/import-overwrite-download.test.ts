@@ -559,6 +559,61 @@ describe('overwrite import that downloads', () => {
 		expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe('imported');
 	});
 
+	for (const several of [true, false]) {
+		it(`is refused ${several ? 'with all others ' : ''}while a deletion of another item with some of the same files waits for its verification to stop`, async () => {
+			const { a, b, source } = await sharing(`shared-stopping-${several}`);
+			const verification = holdCall('openFile');
+			await handlers.verify({ lishID: a.id });
+			await verification.reached;
+			const deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
+			const added = manifest('added-with-shared');
+			try {
+				await Bun.sleep(50);
+				const lishs = several ? [added, b] : b;
+				expect(await outcomeOf(handlers.importFromJSON({ json: JSON.stringify(lishs), downloadPath: source, overwrite: true, ...download }))).toBe(`LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}`);
+				expect(dataServer.get(added.id as never)).toBeNull();
+			} finally {
+				verification.release();
+				await deleting;
+			}
+		});
+	}
+
+	it('is not refused by the unfinished move of another item that was deleted and added again since', async () => {
+		const { a, b, source, target } = await sharing('shared-again');
+		const place = dataServer.get(b.id as never)!.directory!;
+		// The end of a move waits for every import.
+		const slow = Promise.withResolvers<void>();
+		const other = manifest('slow-import');
+		const prepare = SafeDataset.prototype.prepare;
+		const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+			if ((args[0] as { id?: string }).id === other.id) await slow.promise;
+			return prepare.apply(this, args);
+		});
+		const { reached, release } = holdMove();
+		const moving = outcomeOf(handlers.move({ lishID: a.id, newDirectory: target, moveData: true }));
+		let importing: Promise<unknown> | undefined;
+		try {
+			await reached;
+			importing = handlers.importManifest(other, join(base, 'z'), share);
+			await Bun.sleep(50);
+			const deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
+			await Bun.sleep(50);
+			release();
+			await deleting;
+			await writeFile(join(place, 'common.bin'), PAYLOAD);
+			await handlers.importManifest(a, source, share);
+			await until(() => !isBusy(a.id));
+			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe('imported');
+		} finally {
+			release();
+			slow.resolve();
+			await importing;
+			await moving;
+			preparing.mockRestore();
+		}
+	});
+
 	for (const moved of ['itself', 'another with a file of it'] as const) {
 		it(`has a move of ${moved} that begins right before the item is stored wait for that`, async () => {
 			const { a, b, source, target } = await sharing(`late-${moved === 'itself'}`);
