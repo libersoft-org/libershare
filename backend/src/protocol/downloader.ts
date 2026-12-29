@@ -717,6 +717,11 @@ export class Downloader {
 		return operation;
 	}
 
+	/** Whether work that waited for something must end: the download was destroyed, or failed meanwhile and only {@link enable} takes it up again. */
+	private isOver(): boolean {
+		return this.destroyed || this.state === 'error';
+	}
+
 	private async doWorkInternal(): Promise<void> {
 		if (this.destroyed) return;
 		if (this.disabled) return;
@@ -744,7 +749,7 @@ export class Downloader {
 					try {
 						manifest = await this.requestPeerManifest(client);
 					} catch (error: any) {
-						if (this.destroyed) return;
+						if (this.isOver()) return;
 						this.noteManifestRefusal(error, peerID);
 						if (error instanceof CodedError && error.code === ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE) {
 							// Any peer can claim an over-limit chunk size under this ID, so one answer
@@ -763,7 +768,7 @@ export class Downloader {
 						}
 						console.warn(`[DL] Manifest request failed: ${error.message?.slice(0, 120) ?? error}`);
 					}
-					if (this.destroyed) return;
+					if (this.isOver()) return;
 					if (manifest && isMetadataOnly(manifest)) {
 						// The peer holds a placeholder itself; asking it again on every pass never ends.
 						this.peerManager.remove(peerID, 'drop');
@@ -796,12 +801,12 @@ export class Downloader {
 				try {
 					await access(checkPath, constants.R_OK | constants.W_OK);
 				} catch (err: any) {
-					if (this.destroyed) return;
+					if (this.isOver()) return;
 					const code = err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.IO_NOT_FOUND;
 					this.setError(code, this.downloadDir);
 					return;
 				}
-				if (this.destroyed) return;
+				if (this.isOver()) return;
 				// Empty-manifest recovery: a LISH that lists nothing and has no chunk on record is a
 				// placeholder, so we need a manifest re-fetch before we can do anything else. (Was the
 				// side-effect inside the former needsFileAllocation() — kept here to preserve control flow.)
@@ -811,7 +816,7 @@ export class Downloader {
 					this.transitionTo('awaiting-manifest', 'doWork phase 2: empty manifest, re-fetch');
 				}
 				const missingBeforeAlloc = await this.fileAllocator.findMissingFiles(this.lish);
-				if (this.destroyed) return;
+				if (this.isOver()) return;
 				if (this.localPublisher !== null && hasDownloadedChunks && missingBeforeAlloc.length > 0) {
 					for (const index of missingBeforeAlloc) this.dataServer.resetFileChunks(this.lishID, index);
 					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
@@ -829,12 +834,12 @@ export class Downloader {
 				console.debug(`[DL] preparing ${this.lishID.slice(0, 8)}: ${downloadedForProgress}/${totalChunksForProgress}, missing=${this.missingChunks.length}`);
 				// Folders are created only by an allocation, so a missing one calls for it as a missing file does.
 				const allocate = missingBeforeAlloc.length > 0 || (!this.needsManifest && (await this.fileAllocator.hasMissingDirectories(this.lish)));
-				if (this.destroyed) return;
+				if (this.isOver()) return;
 				if (allocate) {
 					console.debug(`[DL] allocating files for ${this.lishID.slice(0, 8)}`);
 					this.progressReporter.emit({ downloadedChunks: 0, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0, filePath: '__allocating__' });
 					await this.fileAllocator.allocateStructure(this.lish, (p: AllocationProgress) => this.emitAllocProgress(p, totalChunksForProgress), this.abortController.signal, this.forgetChunks);
-					if (this.destroyed) return;
+					if (this.isOver()) return;
 					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 				} else {
 					trace(`[DL] skipping allocation for ${this.lishID.slice(0, 8)} (files exist)`);
