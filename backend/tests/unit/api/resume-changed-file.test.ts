@@ -1857,6 +1857,8 @@ describe('a download that belongs to one of two joined networks', () => {
 		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		await until(running);
+		// Windows renames no folder that a look at the files has open.
+		await until(() => (current as any).state === 'downloading');
 	});
 
 	/** Have the recovery try soon. */
