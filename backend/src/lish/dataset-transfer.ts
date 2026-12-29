@@ -116,6 +116,15 @@ export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot, isUs
 interface WrittenFile {
 	info: DatasetEntryInfo;
 	readonly checksums: readonly string[];
+	/** When {@link info} was read, by `performance.now()`. */
+	at: number;
+	/** When its content was last read and right. */
+	checkedAt: number;
+}
+
+/** Whether a change made to a file since its content was checked shows in its times: a disk gives the changes of a few milliseconds, FAT those of two seconds, the same time. */
+function showsChanges({ info, at, checkedAt }: WrittenFile): boolean {
+	return checkedAt - at > (info.changed?.endsWith('00000') ? 2500 : 50);
 }
 
 /** Copy a file and read the copy back. `written` is called once all of it is in the target. */
@@ -155,7 +164,7 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 	}
 	await target.truncate(info.size);
 	// From before the reading, so that a change during it shows as well.
-	const copy = { info: await target.stat(), checksums: copiedChecksums };
+	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), checkedAt: 0 };
 	// Read back the new file before committing its location.
 	let offset = 0;
 	for (const checksum of copiedChecksums) {
@@ -170,6 +179,7 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 		}
 		if (hasher.digest('hex') !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
 	}
+	copy.checkedAt = performance.now();
 	const current = await source.stat();
 	if (current.size !== info.size || current.modified !== info.modified || current.changed !== info.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	return { guard: { size: info.size, modified: info.modified, changed: info.changed, checksum: contentHash.digest('hex') }, copy };
@@ -221,11 +231,13 @@ async function isWhole(dataset: SafeDataset, file: NonNullable<ILISH['files']>[n
 async function isAsWritten(dataset: SafeDataset, file: NonNullable<ILISH['files']>[number], manifest: ILISH, copy: WrittenFile, assertWanted: () => void): Promise<boolean> {
 	const current = await dataset.statFile(file.path);
 	if (!current || current.identity !== copy.info.identity || current.size !== copy.info.size) return false;
-	if (current.modified === copy.info.modified && current.changed === copy.info.changed) return true;
+	const sameTimes = current.modified === copy.info.modified && current.changed === copy.info.changed;
+	if (sameTimes && showsChanges(copy)) return true;
 	// New rights or another name change the times of a file too, so its content decides.
+	const at = sameTimes ? copy.at : performance.now();
 	const handle = await dataset.openFile(file.path, 'read');
 	try {
-		copy.info = await verifyFile(handle, file, manifest, assertWanted, copy);
+		Object.assign(copy, { info: await verifyFile(handle, file, manifest, assertWanted, copy), at, checkedAt: performance.now() });
 		return true;
 	} catch (error) {
 		if (error instanceof CodedError && error.code !== ErrorCodes.INTERNAL_ERROR) return false;
