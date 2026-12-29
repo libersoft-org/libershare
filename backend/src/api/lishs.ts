@@ -505,8 +505,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			removeUploadState(p.lishID);
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
-			clearBusy(p.lishID);
-			if (p.deleteData && lish.directory) await deleteData();
+			// A download turned on meanwhile must not take the data for whole ones.
+			if (p.deleteData) setBusy(p.lishID, 'deleting');
+			try {
+				if (p.deleteData && lish.directory) await deleteData();
+			} finally {
+				clearBusy(p.lishID);
+			}
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
 				// Not merely removed: an item a download stores has none, and would pass for this one.

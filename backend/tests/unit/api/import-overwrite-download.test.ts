@@ -633,6 +633,26 @@ describe('overwrite import that downloads', () => {
 		expect(await moving).toEqual({ success: true });
 	});
 
+	it('says nothing of whole data as complete when the download is turned on while the item is deleted with them', async () => {
+		const lish = manifest('on-while-deleted');
+		const place = join(temp, lish.id);
+		await mkdir(place);
+		await writeFile(join(place, 'a.bin'), PAYLOAD);
+		dataServer.add({ ...lish, directory: place, finalDirectory: join(base, lish.id), chunks: lish.files!.flatMap(({ checksums }) => checksums) } as never);
+		const removal = holdCall('removeFile');
+		events.length = 0;
+		const deleting = handlers.delete({ lishID: lish.id, deleteLISH: true, deleteData: true });
+		try {
+			await removal.reached;
+			expect(await transfer.enableDownload({ lishID: lish.id })).toEqual({ success: false });
+			expect(events).not.toContain('transfer.download:complete');
+		} finally {
+			removal.release();
+			await deleting;
+		}
+		expect(isBusy(lish.id)).toBe(false);
+	});
+
 	for (const end of ['a deletion of the data', 'a move'] as const) {
 		it(`says nothing of whole data as complete once ${end} has begun behind a verification the user stopped`, async () => {
 			const lish = manifest(`behind-stopped-${end.length}`);
