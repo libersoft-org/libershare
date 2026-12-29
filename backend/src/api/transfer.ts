@@ -162,7 +162,8 @@ export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typ
 /**
  * The downloads that go on by themselves once a lishnet they belong to is joined. One that is on
  * may still be kept for that, such as whole data that waited for a verification: it waits for nothing.
- * Neither does one whose lishnet is joined again but whose start failed.
+ * Neither does one whose lishnet is joined again but whose start failed, unless a verification it
+ * is owed kept it from starting: the next one that comes to its end starts it.
  */
 export function getNetworkSuspendedLishs(): string[] {
 	return [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound)).map(([lishID]) => lishID);
@@ -455,7 +456,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => [...(bound?.size ? bound : getJoinedEnabledNetworkIDs(networks))].some(id => networks.isJoinAnnounced(id));
 	setNetworkSuspendedRef(
 		networkSuspended,
-		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID),
+		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID) || dataServer.isVerifyPending(lishID),
 		lishID => dataServer.getDownloadEnabledLishs().has(lishID)
 	);
 

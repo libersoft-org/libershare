@@ -144,6 +144,54 @@ async function until(done: () => boolean | Promise<boolean>): Promise<void> {
 	expect(await done()).toBe(true);
 }
 
+for (const stopped of [true, false]) {
+	it(`a download whose verification failed${stopped ? ' and was stopped when it was repeated' : ''} stays on when its network is left and joined, until the next one starts it`, async () => {
+		const runs = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === ID && type === 'downloading');
+		const isOn = (): boolean => {
+			const { downloadEnabled, waitingForNetwork } = handlers.list();
+			return downloadEnabled.includes(ID) || waitingForNetwork.includes(ID);
+		};
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(runs);
+		const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+		let repeated = false;
+		const original = SafeDataset.prototype.openFile;
+		const open = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof original>) {
+			if (getBusyReason(ID) !== 'verifying') return original.apply(this, args);
+			if (!repeated) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+			reach();
+			await gate;
+			return original.apply(this, args);
+		} as typeof original);
+		try {
+			await verify(ID);
+			await until(() => !isBusy(ID));
+			if (stopped) {
+				repeated = true;
+				await verify(ID);
+				await reached;
+				const stopping = handlers.stopVerify({ lishID: ID });
+				release();
+				await stopping;
+				await until(() => !isBusy(ID));
+			}
+		} finally {
+			release();
+			open.mockRestore();
+		}
+		expect(data.listSummaries().find(({ id }) => id === ID)?.errorCode).toBe(stopped ? 'LISH_VERIFY_STOPPED' : 'LISH_VERIFY_FAILED');
+		leaveNetwork();
+		expect(isOn()).toBe(true);
+		joinNetwork();
+		await Bun.sleep(50);
+		expect(runs()).toBe(false);
+		expect(isOn()).toBe(true);
+		await verify(ID);
+		await until(runs);
+	});
+}
+
 it('downloads the chunks a changed file of the same size no longer has', async () => {
 	await writeFile(film, Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
 	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
