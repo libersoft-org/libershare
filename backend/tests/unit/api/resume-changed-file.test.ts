@@ -46,6 +46,8 @@ let otherJoined: boolean;
 let events: string[];
 /** Whether each download the backend said does not run waits for a network. */
 let waiting: (true | undefined)[];
+/** Downloads whose error the backend said it cleared while they wait. */
+let cleared: string[];
 /** Downloads the backend said are on. */
 let enabled: string[];
 let leaveNetwork: () => void;
@@ -80,6 +82,7 @@ beforeEach(async () => {
 	events = [];
 	enabled = [];
 	waiting = [];
+	cleared = [];
 	leaveNetwork = (): void => {
 		joined = false;
 		networks.onNetworkLeft!('network-a');
@@ -98,6 +101,7 @@ beforeEach(async () => {
 		(event, report) => {
 			if (event === 'transfer.download:enabled') enabled.push(report.lishID);
 			if (event === 'transfer.download:disabled') waiting.push(report.waitsForNetwork);
+			if (event === 'transfer.download:disabled' && report.errorCleared) cleared.push(report.lishID);
 		},
 		settings,
 		lishs.startVerification,
@@ -1751,6 +1755,7 @@ describe('a download that belongs to one of two joined networks', () => {
 			await until(() => getNetworkSuspendedLishs().includes(ID));
 			await until(() => waiting.length > 0);
 			expect(waiting).toEqual([true]);
+			expect(cleared).toEqual([ID]);
 			expect(errorCode()).toBeUndefined();
 		} finally {
 			restore();
@@ -1772,6 +1777,43 @@ describe('a download that belongs to one of two joined networks', () => {
 			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(paused ? { success: false, paused: true } : { success: false, waitsForNetwork: true });
 			expect(running()).toBe(false);
 		});
+
+	it('says nothing of a cleared error when its network is left while a verification that failed is owed', async () => {
+		const reading = spyOn(SafeDataset.prototype, 'openFile').mockRejectedValue(new Error('permission denied'));
+		try {
+			await verify(ID);
+			await until(() => errorCode() === 'LISH_VERIFY_FAILED' && !isBusy(ID));
+		} finally {
+			reading.mockRestore();
+		}
+		waiting = [];
+		leaveNetwork();
+		expect(waiting).toContain(true);
+		expect(cleared).toEqual([]);
+		expect(errorCode()).toBe('LISH_VERIFY_FAILED');
+	});
+
+	it('stays paused when a resume was refused during a move', async () => {
+		transfer.disableDownload({ lishID: ID });
+		let answer: unknown;
+		const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
+			answer = await transfer.enableDownload({ lishID: ID });
+			throw new Error('permission denied');
+		});
+		try {
+			await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+		} finally {
+			holding.mockRestore();
+		}
+		expect(answer).toEqual({ success: false });
+		expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+		leaveNetwork();
+		expect(getNetworkSuspendedLishs()).toEqual([]);
+		joinNetwork();
+		await Bun.sleep(100);
+		expect(running()).toBe(false);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	});
 
 	it('is started in any network once it was whole', async () => {
 		otherJoined = true;
