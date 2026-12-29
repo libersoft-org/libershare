@@ -468,21 +468,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		assert(p, ['lishID']);
-		return withLISHOwnership(p.lishID, async () => {
-			const restoreDownload = rememberDownloadState(p.lishID);
-			try {
-				return await deleteOwned(p);
-			} catch (error) {
-				if (p.deleteData && dataServer.get(p.lishID)) {
-					restoreDownload();
-					keepUndeleted(p.lishID);
-				}
-				throw error;
-			}
-		});
+		return withLISHOwnership(p.lishID, () => deleteOwned(p));
 	}
 
-	async function deleteOwned(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
+	async function deleteStopped(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		const lish = dataServer.get(p.lishID);
 		if (!lish) return false;
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
@@ -514,11 +503,20 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return true;
 	}
 
-	/** Have a LISH that stays because its deletion failed verified, as some of the data may be gone, and share it again. */
-	function keepUndeleted(lishID: string): void {
-		if (dataServer.getUploadEnabledLishs().has(lishID)) enableUpload(lishID);
-		dataServer.setVerifyUnsettled(lishID);
-		enqueueVerification(lishID);
+	/** Delete a LISH or its data. One that stays because that failed is verified, as some of the data may be gone, and goes on with what was stopped for it. */
+	async function deleteOwned(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
+		const restoreDownload = rememberDownloadState(p.lishID);
+		try {
+			return await deleteStopped(p);
+		} catch (error) {
+			if (p.deleteData && dataServer.get(p.lishID)) {
+				restoreDownload();
+				if (dataServer.getUploadEnabledLishs().has(p.lishID)) enableUpload(p.lishID);
+				dataServer.setVerifyUnsettled(p.lishID);
+				enqueueVerification(p.lishID);
+			}
+			throw error;
+		}
 	}
 
 	/**
