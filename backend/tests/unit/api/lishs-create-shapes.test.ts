@@ -11,6 +11,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
+import { initFsHandlers } from '../../../src/api/fs.ts';
 import { initIdentityHandlers } from '../../../src/api/identity.ts';
 import { initLISHnetsHandlers } from '../../../src/api/lishnets.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
@@ -177,7 +178,7 @@ it('leaves the file to another creation that waited to write it', async () => {
 	expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
 });
 
-for (const what of ['a network', 'all networks', 'the settings', 'the identity'] as const) {
+for (const what of ['a network', 'all networks', 'the settings', 'the identity', 'a text', 'a compressed text'] as const) {
 	it(`leaves the file to an export of ${what} that came while it was written`, async () => {
 		const source = await tempDir('lish-stopped-export-');
 		await writeFile(join(source, 'a.bin'), 'data');
@@ -209,6 +210,8 @@ for (const what of ['a network', 'all networks', 'the settings', 'the identity']
 			'all networks': () => lishnets.exportAllToFile({ filePath: lishFile }),
 			'the settings': () => initSettingsHandlers(settings).exportToFile({ filePath: lishFile }),
 			'the identity': () => initIdentityHandlers(networks).exportToFile({ filePath: lishFile }),
+			'a text': () => initFsHandlers().writeText({ path: lishFile, content: 'a text' }),
+			'a compressed text': () => initFsHandlers().writeCompressed({ path: lishFile, content: 'a text' }),
 		};
 		let exported: Promise<unknown> | undefined;
 		const write = Utils.writeJSONToFile.bind(Utils);
