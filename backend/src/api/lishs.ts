@@ -818,7 +818,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isUsed: (directory: string) => Promise<boolean>; keptBy: (lish: ILISH) => (directory: string) => Promise<ReadonlySet<string>>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -850,6 +850,23 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					}
 					for (const other of unknown) realPaths.set(other, await realPath(other).catch(() => other));
 				}
+			},
+			// Asked after that, while imports wait: which files the items in the copy list with the content they have there.
+			keptBy: lish => async directory => {
+				const content = ({ chunkSize, checksumAlgo }: ILISH, { size, checksums }: NonNullable<ILISH['files']>[number]): string => JSON.stringify([chunkSize, checksumAlgo, size, checksums]);
+				const copy = await realPath(directory);
+				const own = new Map((lish.files ?? []).map(file => [join(copy, file.path), { path: file.path, content: content(lish, file) }]));
+				const kept = new Set<string>();
+				const replaced = new Set<string>();
+				for (const other of dataServer.getDatasets()) {
+					const root = await realPath(datasetRootPath(storedRoot(other))).catch(() => undefined);
+					for (const file of (root !== undefined && other.files) || []) {
+						const mine = own.get(join(root!, file.path));
+						if (mine) (mine.content === content(other, file) ? kept : replaced).add(mine.path);
+					}
+				}
+				for (const path of replaced) kept.delete(path);
+				return kept;
 			},
 			endUnwanted: report => void (move.reportEnd = report),
 			release,
@@ -1109,7 +1126,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, currentMove.isUsed, currentMove.isWanted, currentMove.release)));
+				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, currentMove.isUsed, currentMove.isWanted, currentMove.release, currentMove.keptBy(lish))));
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				// A move that takes its copy back there would leave the item without the files it is verified with.
@@ -1199,7 +1216,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						},
 						currentMove.isUsed,
 						currentMove.isWanted,
-						currentMove.release
+						currentMove.release,
+						currentMove.keptBy(lish)
 					)
 				)
 			);

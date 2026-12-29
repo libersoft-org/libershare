@@ -556,6 +556,22 @@ describe('overwrite import of a download that is being moved to its place', () =
 		for (const directory of [from, join(base, 'moving')]) expect(await readFile(join(directory, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
 
+	for (const requested of [false, true]) {
+		for (const size of [PAYLOAD.length, PAYLOAD.length + 1]) {
+			it(`leaves the data that the user kept when an item with ${size === PAYLOAD.length ? 'other content' : 'a file of another size'} is added to the copy a ${requested ? 'requested' : 'final'} move made`, async () => {
+				const { moving, release } = await heldBeforeCommit(requested);
+				try {
+					await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+					await handlers.importManifest({ ...manifest, id: 'other', files: [{ path: 'payload.bin', size, checksums: ['0'.repeat(64)] }] }, base, share);
+				} finally {
+					release();
+					await moving.catch(() => {});
+				}
+				expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			});
+		}
+	}
+
 	it('says that the files are missing once an item is pointed at a copy that is being taken back', async () => {
 		// As on a disk without links.
 		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
