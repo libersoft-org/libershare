@@ -1771,6 +1771,32 @@ describe('a download that belongs to one of two joined networks', () => {
 		expect(current.getOriginalNetworkIDs()).toEqual(['network-a']);
 	});
 
+	it('goes on after a verification that overtook a resume waiting for an earlier one', async () => {
+		transfer.disableDownload({ lishID: ID });
+		const gate = Promise.withResolvers<void>();
+		let looked = false;
+		holdLookup = path => {
+			if (!path.endsWith('film.bin')) return Promise.resolve();
+			looked = true;
+			return gate.promise;
+		};
+		try {
+			const first = transfer.enableDownload({ lishID: ID });
+			await until(() => looked);
+			transfer.disableDownload({ lishID: ID });
+			const second = transfer.enableDownload({ lishID: ID });
+			await verify(ID);
+			expect(getBusyReason(ID)).toBe('verifying');
+			gate.resolve();
+			expect(await first).toMatchObject({ success: false });
+			expect(await second).toEqual({ success: true });
+		} finally {
+			gate.resolve();
+			holdLookup = undefined;
+		}
+		await until(running);
+	});
+
 	it('says that it runs to the last of several resumes with pauses between them', async () => {
 		transfer.disableDownload({ lishID: ID });
 		holdLookup = path => (path.endsWith('film.bin') ? Bun.sleep(300) : Promise.resolve());
