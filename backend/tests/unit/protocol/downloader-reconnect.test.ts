@@ -642,6 +642,32 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		}
 	}
 
+	for (const needed of [false, true]) {
+		it(`${needed ? 'still waits for the manifest it needs from' : 'does not wait for the whole manifest of'} a seeder that announces itself while a search asks it`, async () => {
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			let stopped = false;
+			s.net.getTopicPeers = (): string[] => ['peer-a'];
+			// The manifest of a big LISH: it goes on until the client is closed.
+			(dl as any).requestPeerManifest = (client: { abort(error: Error): void }): Promise<never> =>
+				new Promise((_, reject) => {
+					client.abort = error => {
+						stopped = true;
+						reject(error);
+					};
+				});
+			(dl as any).transitionTo('downloading', 'test', true);
+			(dl as any).needsManifest = needed;
+			dl.triggerPeerDiscovery();
+			await settle(20);
+			await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+			await settle(50);
+			expect(stopped).toBe(!needed);
+			expect(peerManager(dl).has('peer-a')).toBe(!needed);
+			expect(s.net.dials.map(({ kind }) => kind)).toEqual(needed ? ['id'] : ['id', 'addrs']);
+		});
+	}
+
 	it('still drops a peer that has nothing and said nothing since it was asked', async () => {
 		const s = await setup(resumeDirectory());
 		dl = s.dl;

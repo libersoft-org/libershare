@@ -161,7 +161,7 @@ export class Downloader {
 	/** Downloads that take peers, for {@link offerPlacesOfAll}. */
 	private static readonly takingPeers = new Set<Downloader>();
 	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends or has taken too long, also when a pause comes meanwhile. */
-	private readonly offered = new Map<NodeID, { holds: boolean; readonly timer: ReturnType<typeof setTimeout> }>();
+	private readonly offered = new Map<NodeID, { holds: boolean; readonly timer: ReturnType<typeof setTimeout>; readonly question?: AbortController | undefined }>();
 	/** A dial tries the addresses of a peer one after another, for up to 6 s each. The later ones, such as a relay, may be the only ones that work, so the dial goes on, but after this time another peer is dialed as well. */
 	private static readonly PLACE_HOLD_MS = 10_000;
 	/** Peers found by a discovery round were passed over, because dials under way held every place. Another round looks at them once a place is free. */
@@ -1081,13 +1081,14 @@ export class Downloader {
 				this.probeOwed = true;
 				break;
 			}
-			this.holdPlace(peerID);
+			const question = new AbortController();
+			this.holdPlace(peerID, question);
 			const have = this.seederHave.get(peerID);
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
 				let manifest: import('@shared').IStoredLISH | null = null;
 				try {
-					manifest = await withLISHClient(this.network, peerID, this.abortController.signal, client => this.requestPeerManifest(client));
+					manifest = await withLISHClient(this.network, peerID, AbortSignal.any([this.abortController.signal, question.signal]), client => this.requestPeerManifest(client));
 				} catch (error: any) {
 					// Any manifest error (unreachable, malformed, over-limit) → this peer is dropped below and
 					// another serves it. Keep over-limit and publisher refusals pending while any
@@ -1216,9 +1217,9 @@ export class Downloader {
 			for (const other of others) this.turnedAway.delete(other);
 			for (const next of [peerID, ...others]) this.turnedAway.add(next);
 			this.offerFreePlaces();
-		}, 1000 * recent.length);
 			// With nobody left to dial, a refusal that waited for this timer is due.
 			this.reportManifestRefusal();
+		}, 1000 * recent.length);
 		this.reconnectTimers.set(timer, peerID);
 	}
 
@@ -1262,10 +1263,11 @@ export class Downloader {
 		return [...this.offered.values()].filter(({ holds }) => holds).length;
 	}
 
-	/** Hold a place for the peer while it is dialed. */
-	private holdPlace(peerID: NodeID): void {
+	/** Hold a place for the peer while it is dialed, or asked by `question` whether it has the LISH. */
+	private holdPlace(peerID: NodeID, question?: AbortController): void {
 		const dial = {
 			holds: true,
+			question,
 			timer: setTimeout(() => {
 				dial.holds = false;
 				this.offerFreePlaces();
@@ -1450,6 +1452,8 @@ export class Downloader {
 		if (this.offered.has(ann.peerID) || !this.hasFreePlace()) {
 			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
 			this.turnedAway.add(ann.peerID);
+			// This answers whether it has the LISH; the whole manifest of a big one would hold up its first chunk.
+			if (!this.needsManifest) this.offered.get(ann.peerID)?.question?.abort();
 			return;
 		}
 		this.holdPlace(ann.peerID);
