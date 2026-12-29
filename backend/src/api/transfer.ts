@@ -799,6 +799,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, (claim = new Set(bound)));
 			pausedByUser.delete(p.lishID);
 		}
+		// Refused, as during a move: the download stays paused, and the join of its lishnet must not start it later.
+		const takeBack = (): boolean => {
+			if (!claim || networkSuspended.get(p.lishID) !== claim || dataServer.getDownloadEnabledLishs().has(p.lishID)) return false;
+			networkSuspended.delete(p.lishID);
+			pausedByUser.set(p.lishID, claim);
+			return true;
+		};
 		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
 		const refused = (): { success: false; paused?: true } => ({ success: false, ...(pausedByUser.has(p.lishID) ? { paused: true } : {}) });
 		try {
@@ -824,17 +831,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: true, ...(waitsForNetwork(p.lishID) ? { waitsForNetwork: true } : {}) };
 			}
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
+			if (!started.success && takeBack()) return { success: false };
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
 			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, errorCleared: true });
 			if (started.success) return started;
 			const refusal = refused();
 			return !refusal.paused && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
 		} finally {
-			// Refused, as during a move: the download stays paused, and the join of its lishnet must not start it later.
-			if (claim && networkSuspended.get(p.lishID) === claim && isAnyJoined(claim) && !downloadEnabledLishs.has(p.lishID)) {
-				networkSuspended.delete(p.lishID);
-				pausedByUser.set(p.lishID, claim);
-			}
+			takeBack();
 			leave();
 		}
 	}
@@ -990,8 +994,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	async function forgetChangedFiles(lish: IStoredLISH, byUser: boolean, withdrawn: () => boolean): Promise<void> {
 		const directory = dataServer.getDataPath(lish.id);
 		if (!directory) return;
-		if ((await isGone(directory)) && (!byUser || !(await canBeMade(directory)))) return;
-		await forgetResizedFiles(dataServer, lish, withdrawn);
+		const mayForget = async (): Promise<boolean> => !(await isGone(directory)) || (byUser && (await canBeMade(directory)));
+		if (await mayForget()) await forgetResizedFiles(dataServer, lish, mayForget, withdrawn);
 	}
 
 	/** Forget all data of a download whose whole folder is gone, where a new one can be made. */
@@ -1000,7 +1004,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (busy && busy !== 'verifying') return;
 		const lish = dataServer.get(lishID);
 		const directory = dataServer.getDataPath(lishID);
-		if (lish && directory && (await isGone(directory)) && (await canBeMade(directory))) await forgetResizedFiles(dataServer, lish, withdrawn);
+		if (!lish || !directory) return;
+		const mayForget = async (): Promise<boolean> => (await isGone(directory)) && (await canBeMade(directory));
+		if (await mayForget()) await forgetResizedFiles(dataServer, lish, mayForget, withdrawn);
 	}
 
 	function isGone(directory: string): Promise<boolean> {
