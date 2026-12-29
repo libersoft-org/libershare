@@ -231,7 +231,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const result: DatasetMoveResult = { cleanupWarnings: [] };
 	let targetIdentities = new Map<string, string>();
 	let sourceIdentities = new Map<string, string>();
-	/** How the move left each file it copied: one that is not like that any more is somebody else's. */
+	/** How the move left each file: one that is not like that any more is somebody else's. */
 	const written = new Map<string, DatasetEntryInfo>();
 	const rememberWritten = async (dataset: SafeDataset, path: string): Promise<void> => {
 		const info = await dataset.statFile(path).catch(() => undefined);
@@ -329,6 +329,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				if (linkedMove) {
 					linkedPaths.add(file.path);
 					targetIdentities.set(file.path, sourceIdentities.get(file.path)!);
+					await rememberWritten(target, file.path);
 					if (verification === 'manifest') {
 						const fileHandle = await target.openFile(file.path, 'read');
 						try {
@@ -419,7 +420,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			// Before the question below: it waits for imports, and one of them may wait for the deletion that waits for this.
 			await source.close().catch(() => {});
 			// Nor may a file that was only reserved by then be taken for one put there during the wait.
-			if (target) for (const { path } of files) if (!written.has(path) && !linkedPaths.has(path)) await rememberWritten(target, path);
+			if (target) for (const { path } of files) if (!written.has(path)) await rememberWritten(target, path);
 			// An item added again may have its data in the copy, and Windows deletes nothing that is open.
 			await target?.close().catch(() => {});
 			target = undefined;
@@ -436,7 +437,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const rollbackIdentities = new Map(targetIdentities);
 				// Failed link moves retain both names rather than risk removing the last surviving one.
 				// One that was turned away can take back the name of each file that still has the one in the source.
-				if (isWanted?.() !== false) {
+				const wanted = isWanted?.() !== false;
+				if (wanted) {
 					const names = turnedAway && linkedPaths.size > 0 ? await openDataset(sourceRoot).catch(() => undefined) : undefined;
 					try {
 						for (const path of linkedPaths) {
@@ -448,6 +450,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					}
 				}
 				for (const [path, { size, modified }] of written) {
+					// Of two names one can go whatever is in the file.
+					if (wanted && linkedPaths.has(path)) continue;
 					const current = await target.statFile(path);
 					if (current && (current.size !== size || current.modified !== modified)) rollbackIdentities.delete(path);
 				}

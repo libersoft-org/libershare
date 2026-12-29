@@ -586,6 +586,36 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(dataServer.getMissingChunks('other' as never)).toHaveLength(1);
 	});
 
+	it('leaves a file that the user edits in the copy after its data were deleted', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const file = join(base, 'moving', 'payload.bin');
+		const adding = Promise.withResolvers<void>();
+		const added = Promise.withResolvers<void>();
+		const prepare = SafeDataset.prototype.prepare;
+		const prepared = spyOn(SafeDataset.prototype, 'prepare').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+			adding.resolve();
+			await added.promise;
+			return prepare.apply(this, args);
+		});
+		try {
+			const importing = handlers.importManifest({ ...manifest, id: 'other' }, base, share).catch(error => error.message);
+			await adding.promise;
+			const deleting = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true });
+			release();
+			await Promise.race([deleting, Bun.sleep(300)]);
+			await writeFile(file, 'edited by a user');
+			added.reject(new Error('not added after all'));
+			expect(await importing).toBe('not added after all');
+			expect(await deleting).toBe(true);
+		} finally {
+			added.resolve();
+			release();
+			prepared.mockRestore();
+			await moving.catch(() => {});
+		}
+		expect(await readFile(file, 'utf8')).toBe('edited by a user');
+	});
+
 	for (const how of ['edits', 'replaces'] as const) {
 		it(`leaves a file that the user ${how} in the copy while the move waits to remove it`, async () => {
 			// As on a disk without links.
@@ -603,14 +633,14 @@ describe('overwrite import of a download that is being moved to its place', () =
 					await added.promise;
 					return prepare.apply(this, args);
 				});
-				const importing = handlers.importManifest({ ...manifest, id: 'other', name: 'other' }, base, share);
+				const importing = handlers.importManifest({ ...manifest, id: 'other' }, base, share).catch(error => error.message);
 				await adding.promise;
 				release();
 				await Bun.sleep(100);
 				if (how === 'replaces') await rm(file);
 				await writeFile(file, 'edited by a user');
-				added.resolve();
-				await importing;
+				added.reject(new Error('not added after all'));
+				expect(await importing).toBe('not added after all');
 				expect(await moving).toEqual({ success: false });
 			} finally {
 				added.resolve();
