@@ -1563,6 +1563,23 @@ it('download list tells of data in which a verification met something unsafe', a
 	expect((await server.run('download', 'list')).out).toContain('error LISH_UNSAFE_PATH, paused');
 });
 
+it('download pause and resume do not call data complete in which a verification met something unsafe', async () => {
+	let verifying = false;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, verifying: verifying ? WHOLE.id : null, items: [verifying ? WHOLE : { ...WHOLE, errorCode: 'LISH_UNSAFE_PATH' }], uploadEnabled: [], downloadEnabled: verifying ? [WHOLE.id] : [] }) as never,
+		'transfer.getActiveTransfers': [],
+		'transfer.disableDownload': { success: true },
+		'transfer.enableDownload': ({ verify }: Record<string, unknown>) => ({ success: (verifying = verify === true) }),
+		'lishnets.infoAll': [{ networkID: 'net', name: 'Net', enabled: true, joined: true }],
+	});
+	const paused = await server.run('download', 'pause', WHOLE.id);
+	expect(paused.err).toBe('');
+	expect(paused.code).toBe(0);
+	const resumed = await server.run('download', 'resume', WHOLE.id);
+	expect(resumed.out).toContain('goes on once the data are verified');
+	expect(resumed.code).toBe(0);
+});
+
 for (const errorCode of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED']) {
 	for (const on of [true, false]) {
 		it(`keeps a download that is ${on ? 'on' : 'off'} among the unfinished ones after ${errorCode}, whatever is stored about its data`, async () => {

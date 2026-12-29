@@ -142,7 +142,7 @@ With `--overwrite`, the data of the LISH may be downloaded again or written over
 
 Whole data are not moved over a directory that is already in their place: they stay in the temporary directory, and the LISH shows the error `LISH_ALREADY_EXISTS`. Move away what is there, then run `download resume`.
 
-`download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it, also when it runs already: `download pause` keeps the file then. It is also refused when a file or a folder cannot be looked at. Move away what you want to keep, or give `--overwrite`: the backend then verifies the data and downloads what does not match. A file changed without changing its size is not noticed.
+`download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it, also when it runs already: `download pause` keeps the file then. It is also refused when a file or a folder cannot be looked at. Move away what you want to keep, or give `--overwrite`: the backend then verifies the data and downloads what does not match. A file changed without changing its size is not noticed. After the error `LISH_UNSAFE_PATH`, when something else had the place of a file or a folder, `download resume` always has the data verified first.
 
 ### Sharing
 

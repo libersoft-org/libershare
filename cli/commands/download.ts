@@ -1,7 +1,7 @@
 import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
-import { busyWith, isRunningDownload, isUnproven, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -551,7 +551,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
 			let { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: name === 'resume' });
 			// The download of whole data stays on: it begins anew when they are deleted.
-			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !isTurnedOn(lish.id, stateFrom(before, list));
+			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !stoppedAtUnsafe(lish) && !isTurnedOn(lish.id, stateFrom(before, list));
 			// The disk is looked at only when it decides: that takes long for many files, and a verification of them longer still.
 			if (name === 'pause' && hasNothingToPause()) ({ lish, list } = await findLISH(api, lish.id, { checkDisk: true }));
 			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.
@@ -564,7 +564,8 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const inTemp = name === 'resume' && (await whereIs({ api }, lish.id)) === 'temp';
 			const ask = (how: { verify?: true; unlessPaused?: true }): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> => api.call(method, { lishID: lish.id, ...how });
-			let response = await ask(overwrite ? { verify: true } : {});
+			const verifies = overwrite || (name === 'resume' && stoppedAtUnsafe(lish));
+			let response = await ask(verifies ? { verify: true } : {});
 			if (name === 'resume') {
 				if (response?.paused) throw new Error(`The download of ${lish.id} was paused before it went on`);
 				const offline = await withoutNetwork(api);
@@ -577,7 +578,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					return again;
 				};
 				// Without a network a refusal looks the same whether it came from that or from a verification that is over by now.
-				if (strands && ((await verified(connection, lish.id)) || overwrite || isUnproven(lish) || response?.success !== true)) {
+				if (strands && ((await verified(connection, lish.id)) || verifies || isUnproven(lish) || response?.success !== true)) {
 					response = await askAgain();
 					strands = offline !== undefined || response?.waitsForNetwork === true;
 				}
@@ -611,13 +612,13 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				const unproven = isChecked(lish.id, sets);
 				// A resume refused during a verification or a move that is over by now is asked for again too. Whole data need no network.
 				const refused = response?.success !== true;
-				if ((!strands || (waits && whole)) && !sets.moving.has(lish.id) && (refused || (!running && !sets.downloadEnabled.has(lish.id) && (overwrite || unproven || isUnproven(lish) || isChecked(lish.id, setsOf(list)))))) {
+				if ((!strands || (waits && whole)) && !sets.moving.has(lish.id) && (refused || (!running && !sets.downloadEnabled.has(lish.id) && (verifies || unproven || isUnproven(lish) || isChecked(lish.id, setsOf(list)))))) {
 					const again = await askAgain();
 					// Of whole data that were taken over already, the second answer has nothing to add.
 					if (!whole || unproven || refused) response = again;
 				}
 				if (waits && whole && !running && !sets.moving.has(lish.id) && !isChecked(lish.id, sets) && (await whereIs({ api }, lish.id)) === 'temp') throw new Error(`${lish.id} is complete, but still in the temporary directory: the backend did not move it${reason}`);
-				if ((response?.success !== true || (overwrite && !running && !whole)) && strands) throw new Error(`The download of ${lish.id} waits for a network: ${offline ?? OWN_NETWORK}`);
+				if ((response?.success !== true || (verifies && !running && !whole)) && strands) throw new Error(`The download of ${lish.id} waits for a network: ${offline ?? OWN_NETWORK}`);
 				// Only the backend sees whether the files of a complete LISH are still there; it downloads what is gone.
 				if (!waits && !running && !unproven && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
 			}
@@ -648,8 +649,7 @@ const listDownloads: Command = {
 		const running = new Map(transfers.filter(isRunningDownload).map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
 		const state = { running: new Set(running.keys()), items: list.items, sets };
-		// A check that met something unsafe in the place of a file stopped there, too; its data are whole only by what was stored before.
-		const rows = list.items.filter(lish => !isComplete(lish) || isUnplaced(lish) || isUnproven(lish) || lish.errorCode === 'LISH_UNSAFE_PATH' || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
+		const rows = list.items.filter(lish => !isComplete(lish) || isUnplaced(lish) || isUnproven(lish) || stoppedAtUnsafe(lish) || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
 		invocation.show(rows, rows => {
 			if (rows.length === 0) return 'No unfinished downloads.';
 			return table(
