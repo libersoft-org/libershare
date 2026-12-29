@@ -291,7 +291,7 @@ export function stopRecoveryForLISH(lishID: string): void {
 	_stopRecoveryFn?.(lishID);
 }
 
-/** Restart download for a LISH if it is on or waits for a lishnet, which may have been joined while the LISH was busy. Called after busy state clears. */
+/** Restart download for a LISH if it was enabled, or waits for a lishnet, which may have been joined meanwhile. Called after busy state clears. */
 let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>) | null = null;
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
