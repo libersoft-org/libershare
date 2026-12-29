@@ -37,6 +37,7 @@ let data: DataServer;
 let transfer: ReturnType<typeof initTransferHandlers>;
 let stop: () => Promise<unknown>;
 let handlers: ReturnType<typeof initLISHsHandlers>;
+let settings: Settings;
 let verify: (lishID: string) => Promise<unknown>;
 let joined: boolean;
 /** Whether a second network, to which the download does not belong, is joined. */
@@ -57,7 +58,7 @@ beforeEach(async () => {
 	film = join(dir, 'film.bin');
 	db = openDatabase(dir);
 	data = new DataServer(db);
-	const settings = await Settings.create(dir);
+	settings = await Settings.create(dir);
 	await settings.set('storage.tempPath', join(dir, 'temp'));
 	const lishs = initLISHsHandlers(
 		data,
@@ -1714,6 +1715,38 @@ describe('a download that belongs to one of two joined networks', () => {
 		expect(running()).toBe(false);
 		expect(errorCode()).toBe('DISK_FULL');
 		expect(data.getDownloadEnabledLishs().has(ID as never)).toBe(false);
+	});
+
+	for (const why of ['a resume after a pause', 'the join of its network'])
+		it(`stays off when ${why} ends with an error and its network is joined again`, async () => {
+			await settings.set('network.autoErrorRecovery', false);
+			if (why === 'a resume after a pause') transfer.disableDownload({ lishID: ID });
+			else leaveNetwork();
+			await Bun.sleep(50);
+			// With its disk, so that no new folder can be made.
+			await rename(join(dir, 'disk'), join(dir, 'away'));
+			if (why === 'a resume after a pause') await transfer.enableDownload({ lishID: ID });
+			else joinNetwork();
+			await until(() => errorCode() === 'IO_NOT_FOUND');
+			await rename(join(dir, 'away'), join(dir, 'disk'));
+			leaveNetwork();
+			expect(getNetworkSuspendedLishs()).toEqual([]);
+			joinNetwork();
+			await Bun.sleep(100);
+			expect(running()).toBe(false);
+			expect(errorCode()).toBe('IO_NOT_FOUND');
+		});
+
+	it('is started in any network once it was whole', async () => {
+		otherJoined = true;
+		await writeFile(join(own, 'film.bin'), content);
+		await handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
+		await until(() => !isBusy(ID) && missing() === 0);
+		await Bun.sleep(100);
+		leaveNetwork();
+		await rm(join(dir, 'to', 'film.bin'));
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
 	});
 
 	it('waits for its network when the user resumes it after an error', async () => {
