@@ -1,6 +1,6 @@
 import { constants, Database } from 'bun:sqlite';
 import { realpathSync } from 'node:fs';
-import { mkdir, open, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, readlink, realpath, rm, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
@@ -57,9 +57,28 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 	return true;
 }
 
-/** Write the file. When it cannot be written whole, what was there is put back, and a file that was not there goes. */
+/** Fill a file this run has just made. When it cannot be written whole, it goes, unless another run has put its own in its place. */
+async function fill(file: FileHandle, place: string, content: string): Promise<void> {
+	try {
+		await file.writeFile(content);
+		await file.close();
+	} catch (error) {
+		await file.close().catch(() => {});
+		const left = await readFile(place).catch(() => undefined);
+		if (left && Buffer.from(content).subarray(0, left.length).equals(left)) await rm(place, { force: true }).catch(() => {});
+		throw error;
+	}
+}
+
+/** Write the file. When it cannot be written whole, what was there is put back, and a file that this run made goes. */
 async function write(path: string, content: string): Promise<void> {
 	const there = await stat(path).catch(() => undefined);
+	if (!there) {
+		// Where a link leads to no file yet, only the file is made and may go.
+		const place = await endOfLinks(path);
+		const file = await open(place, 'wx').catch(() => undefined);
+		if (file) return fill(file, place, content);
+	}
 	// A device or a pipe is only written to.
 	const before = there?.isFile() ? await readFile(path).catch(() => undefined) : undefined;
 	try {
@@ -67,16 +86,8 @@ async function write(path: string, content: string): Promise<void> {
 	} catch (error) {
 		// A full disk has room for what was there.
 		if (before) await Bun.write(path, before).catch(() => {});
-		// Where a link led to no file yet, the file goes and the link stays.
-		else if (!there) await removePart(await endOfLinks(path), content);
 		throw error;
 	}
-}
-
-/** Remove a file that could not be written whole, unless another run has put its own in its place. */
-async function removePart(place: string, content: string): Promise<void> {
-	const left = await readFile(place).catch(() => undefined);
-	if (!left || Buffer.from(content).subarray(0, left.length).equals(left)) await rm(place, { force: true }).catch(() => {});
 }
 
 /**
@@ -149,14 +160,7 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 			if (error.code !== 'EEXIST') throw error;
 		});
 		if (file) {
-			try {
-				await file.writeFile(content);
-				await file.close();
-			} catch (error) {
-				await file.close().catch(() => {});
-				await removePart(place, content);
-				throw error;
-			}
+			await fill(file, place, content);
 			// A run that was given the whole path does not wait for this one and may have written at the same time.
 			const left = await readFile(place).catch(() => undefined);
 			return left && !isWhole(left) ? writeOver(path, content) : undefined;

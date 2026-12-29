@@ -89,6 +89,7 @@ describe('restoreAll through the real transfer handlers', () => {
 			getRunningNetwork: (): any => ({ onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true }),
 			getEnabled: (): any[] => [{ networkID: NET }],
 			isJoined: (id: string): boolean => id === NET,
+			isJoinAnnounced: (id: string): boolean => id === NET,
 			set onNetworkLeft(_cb: unknown) {},
 			set onNetworkJoined(_cb: unknown) {},
 		} as unknown as Networks;

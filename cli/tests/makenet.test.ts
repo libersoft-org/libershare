@@ -1,6 +1,6 @@
 import { afterAll, expect, it } from 'bun:test';
 import { join } from 'node:path';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 /** makenet as a real process: it talks to no backend and leaves one file behind. */
@@ -336,6 +336,13 @@ it.skipIf(process.platform === 'win32')('removes what it could not write whole b
 	expect(run.exitCode).toBe(1);
 	expect(readFileSync(join(dir, 'net.lishnet'), 'utf8')).toBe('unrelated');
 	expect(readdirSync(join(dir, 'else'))).toEqual(['deep']);
+});
+
+it.skipIf(process.platform === 'win32')('leaves a link that leads in a circle', async () => {
+	const dir = mkdtempSync(join(fixture, 'circle-'));
+	symlinkSync('Lab.lishnet', join(dir, 'Lab.lishnet'));
+	for (const output of ['Lab.lishnet', '[NAME].lishnet']) expect(await Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited).toBe(1);
+	expect(readlinkSync(join(dir, 'Lab.lishnet'))).toBe('Lab.lishnet');
 });
 
 for (const output of ['[NAME].lishnet', 'Lab.lishnet']) {
