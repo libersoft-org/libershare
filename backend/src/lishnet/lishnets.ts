@@ -1143,6 +1143,13 @@ export class Networks {
 		return this.joinedNetworks.has(id);
 	}
 
+	/**
+	 * Check if a lishnet is joined and its join is over, which is when the downloads that wait for it are told.
+	 */
+	isJoinAnnounced(id: string): boolean {
+		return this.isJoined(id) && this.announcedJoined.get(id) === true;
+	}
+
 	getFirstJoinedNetworkID(): string | undefined {
 		return this.joinedNetworks.values().next().value;
 	}

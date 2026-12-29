@@ -72,11 +72,13 @@ describe('enableDownload — concurrent attempts', () => {
 
 	it('waits for its network only until that is joined, whether or not the start then succeeds', async () => {
 		let joined = false;
+		let announced = false;
 		let onJoined = (_networkID: string): void => {};
 		const networks = {
 			getRunningNetwork: (): any => ({}),
 			getEnabled: (): any[] => [{ networkID: 'net-a' }],
 			isJoined: (): boolean => joined,
+			isJoinAnnounced: (): boolean => announced,
 			set onNetworkLeft(_cb: unknown) {},
 			set onNetworkJoined(cb: typeof onJoined) {
 				onJoined = cb;
@@ -86,6 +88,9 @@ describe('enableDownload — concurrent attempts', () => {
 		await handlers.enableDownload({ lishID: LISH_ID });
 		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
 		joined = true;
+		// Its peers are still being called.
+		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
+		announced = true;
 		setBusy(LISH_ID, 'verifying');
 		expect(getNetworkSuspendedLishs()).toEqual([]);
 		clearBusy(LISH_ID);
