@@ -476,8 +476,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (!lish) return false;
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
 		if (p.deleteLISH) {
-			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
-			stopRecoveryForLISH(p.lishID);
+			// Full deletion — stop transfers, stop verification, clean up, delete DB row
 			removeUploadState(p.lishID);
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
@@ -511,12 +510,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Delete a LISH or its data. One that stays because that failed is verified, as some of the data may be gone, and goes on with what was stopped for it. */
 	async function deleteOwned(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		const restoreDownload = rememberDownloadState(p.lishID);
+		const resumeRecovery = p.deleteLISH ? stopRecoveryForLISH(p.lishID) : undefined;
 		try {
 			return await deleteStopped(p);
 		} catch (error) {
 			if (p.deleteData && dataServer.get(p.lishID)) {
 				restoreDownload();
 				if (dataServer.getUploadEnabledLishs().has(p.lishID)) enableUpload(p.lishID);
+				resumeRecovery?.();
 				dataServer.setVerifyUnsettled(p.lishID);
 				enqueueVerification(p.lishID);
 			}
