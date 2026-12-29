@@ -90,10 +90,11 @@ async function write(path: string, content: string | Uint8Array): Promise<void> 
  * Write over a file until what is in it is what was written. Runs that do not share the lock can do so at once and
  * mix their contents; the one that writes last also looks last.
  */
-async function writeOver(path: string, content: string): Promise<void> {
+async function writeOver(path: string, content: string | Uint8Array): Promise<void> {
+	const bytes = typeof content === 'string' ? Buffer.from(content) : content;
 	for (let tries = 0; tries < 40; tries++) {
 		await write(path, content);
-		if ((await readFile(path)).equals(Buffer.from(content))) return;
+		if ((await readFile(path)).equals(bytes)) return;
 	}
 	throw new Error(`${path} is being written by other programs`);
 }
