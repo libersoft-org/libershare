@@ -445,7 +445,7 @@ for (const [what, error, waitingForNetwork, line, end] of [
 	it(`download watch without a LISH ends with ${end} when the check of a LISH that ${what} ends with ${error}`, async () => {
 		let asked = 0;
 		server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => ({ ...LIST, moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [], waitingForNetwork: [...waitingForNetwork] }) });
-		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error, ...(what === 'is only shared' && error === 'LISH_UNSAFE_PATH' ? { downloadWasOff: true } : {}) }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error, ...(what === 'is only shared' ? { downloadWasOff: true } : {}) }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 		const { code, out } = await server.run('download', 'watch');
 		expect(out).toBe(`${line}Film (aaaa1111): moved to /data/Film\n`);
 		expect(code).toBe(end);
@@ -467,11 +467,33 @@ for (const error of ['LISH_UNSAFE_PATH', 'LISH_VERIFY_FAILED', 'LISH_VERIFY_STOP
 		let asked = 0;
 		const paused = { ...ARCHIVE, verifiedChunks: ARCHIVE.totalChunks, finalDirectory: '/data/finished/Archive' };
 		server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => ({ ...LIST, items: [FILM, paused], moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [] }) });
-		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error, ...(error === 'LISH_UNSAFE_PATH' ? { downloadWasOff: true } : {}) }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error, downloadWasOff: true }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 		const { code, out } = await server.run('download', 'watch');
 		expect(out).toBe('Film (aaaa1111): moved to /data/Film\n');
 		expect(code).toBe(0);
 	}, 20_000);
+
+for (const error of ['LISH_UNSAFE_PATH', 'LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED'])
+	for (const wasOff of [true, false])
+		for (const alone of [true, false])
+			it(`download watch without a LISH ${wasOff ? 'ignores' : 'tells of'} ${error} of a LISH that was ${wasOff ? 'only shared' : 'downloaded'} and is deleted by the time it asks, ${alone ? 'alone' : 'next to a download that ends well'}`, async () => {
+				let asked = 0;
+				const [items, moving] = alone ? [[], []] : [[FILM], [FILM.id]];
+				server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => ({ ...LIST, items: asked === 0 ? [...items, ARCHIVE] : items, moving: asked++ === 0 ? moving : [], downloadEnabled: [] }) });
+				const reports: [string, Record<string, unknown>][] = [
+					['transfer.download:error', { lishID: ARCHIVE.id, error, ...(wasOff ? { downloadWasOff: true } : {}) }],
+					['lishs:remove', { lishID: ARCHIVE.id }],
+				];
+				if (alone) {
+					server.afterRequest(request => {
+						if (request.method === 'events.subscribe') for (const [event, data] of reports) server.emit(event, data);
+					});
+				} else emitAfterList(...reports, ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+				const { code, out } = await server.run('download', 'watch');
+				const told = wasOff ? [] : [`Archive (bbbb2222): error ${error}`];
+				expect(out.trim().split('\n')).toEqual(alone && wasOff ? ['Nothing is downloading.'] : [...told, ...(alone ? [] : ['Film (aaaa1111): moved to /data/Film'])]);
+				expect(code).toBe(wasOff ? 0 : 1);
+			}, 20_000);
 
 it('download watch without a LISH ignores something unsafe in a LISH added again only for sharing', async () => {
 	let asked = 0;

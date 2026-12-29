@@ -30,6 +30,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 	/** One run of the backend over the data dir: a fresh database connection, data server and handlers. */
 	// Verifications of a LISH listed here fail in openDataset the way a permission error does.
 	const failing = new Set<string>();
+	const reports: { event: string; data: any }[] = [];
 	const start = async () => {
 		const db = openDatabase(base);
 		const data = new DataServer(db);
@@ -42,7 +43,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 		const handlers = initLISHsHandlers(
 			data,
 			() => {},
-			() => {},
+			(event, data) => reports.push({ event, data }),
 			await Settings.create(base)
 		);
 		return { db, data, handlers };
@@ -68,7 +69,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 		run.db.close();
 		await rm(base, { recursive: true, force: true });
 	};
-	return { run: () => run, id, hold, failing, settle, restart, cleanup };
+	return { run: () => run, id, hold, failing, reports, settle, restart, cleanup };
 }
 
 test('the start-up download resume leaves a LISH alone while its failed verification is still owed', async () => {
@@ -267,6 +268,30 @@ test('a verification the user stopped is not resumed', async () => {
 		await cleanup();
 	}
 });
+
+for (const error of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED'])
+	for (const on of [true, false])
+		test(`the report of ${error} says that the download was off only when it was, on=${on}`, async () => {
+			const { run, id, hold, failing, reports, settle, cleanup } = await setup('off-mark');
+			initDownloadState(new Set(on ? [id] : []), () => {});
+			try {
+				if (error === 'LISH_VERIFY_FAILED') {
+					failing.add(id);
+					await run().handlers.verify({ lishID: id });
+					await settle();
+				} else {
+					const release = hold(id);
+					await run().handlers.verify({ lishID: id });
+					const stopping = run().handlers.stopVerify({ lishID: id });
+					release();
+					await stopping;
+				}
+				expect(reports.filter(({ event }) => event === 'transfer.download:error').map(({ data }) => [data.error, data.downloadWasOff])).toEqual([[error, on ? undefined : true]]);
+			} finally {
+				initDownloadState(new Set(), () => {});
+				await cleanup();
+			}
+		});
 
 for (const all of [false, true]) {
 	test(`after a restart only a verification that ever began leaves an error when the user stops ${all ? 'all' : 'each'}`, async () => {

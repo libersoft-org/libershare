@@ -406,14 +406,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			if (ERROR_EVENTS.includes(report.event)) {
 				// So does one that failed before the run knew of it. Said once.
 				if (ended.get(lishID) === false) continue;
-				const failure = { errorCode: report.data['error'] as ILISHSummary['errorCode'] };
-				if (isUnproven(failure)) {
-					const now = await stateNow(connection, []);
-					const lish = now.items.find(item => item.id === lishID);
-					// Something unsafe turns a download off, too, so the backend says when it was off before.
-					const ran = stoppedAtUnsafe(failure) && report.data['downloadWasOff'] !== true;
-					if (lish && !ran && !isTurnedOn(lishID, now)) continue;
-				}
+				// The state may be another one by now, so the backend says when the check was that of a LISH that is no download.
+				if (report.data['downloadWasOff'] === true) continue;
 				if (asJSON) printLine(json(report, undefined, redact));
 				else tell(lishID, kind, lineOf(report.event, report.data));
 				end(lishID, false);
