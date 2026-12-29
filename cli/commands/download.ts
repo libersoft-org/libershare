@@ -270,8 +270,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	// No other progress follows while a download waits for peers, so that line is never held back.
 	const tell = (lishID: string, kind: string, line: string | undefined): void => {
 		const last = told.get(lishID);
-		if (line === undefined || (kind === 'progress' && last && (line === last.line || (Date.now() - last.progressAt < PROGRESS_LINE_INTERVAL_MS && !line.endsWith(WAITS_FOR_PEERS))))) return;
-		told.set(lishID, { line, progressAt: kind === 'progress' ? Date.now() : -Infinity });
+		if (line === undefined || (kind === 'progress' && last && (line === last.line || (performance.now() - last.progressAt < PROGRESS_LINE_INTERVAL_MS && !line.endsWith(WAITS_FOR_PEERS))))) return;
+		told.set(lishID, { line, progressAt: kind === 'progress' ? performance.now() : -Infinity });
 		// The detail of an error is a path or a message the backend took from elsewhere, an address with the token included.
 		printLine(redact(`${labels.get(lishID) ?? clean(lishID.slice(0, 8))}: ${clean(line)}`));
 	};

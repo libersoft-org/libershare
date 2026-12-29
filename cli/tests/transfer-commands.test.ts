@@ -1,7 +1,9 @@
 import { expect, it } from 'bun:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ARCHIVE, ARCHIVE_DETAIL, BROKEN, FILM, LIST, SETTINGS, TRANSFERS, UNSIGNED_DETAIL } from './samples.ts';
-import { Failure, standIn } from './stand-in.ts';
+import { BINARY, Failure, standIn } from './stand-in.ts';
 
 /** The `download` commands: starting, pausing, resuming, listing and watching downloads. */
 
@@ -603,6 +605,28 @@ it('download watch fails when the finished data could not be moved to its place'
 	expect(out.trimEnd().split('\n')).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): not moved to its place: IO_NOT_FOUND: /data/finished is gone']);
 	expect(code).toBe(1);
 });
+
+it.skipIf(BINARY !== undefined)(
+	'download watch goes on telling of the progress when the clock is set back',
+	async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'libershare-clock-'));
+		try {
+			const preload = join(dir, 'clock.ts').replaceAll('\\', '/');
+			await writeFile(preload, 'const { now } = Date;\nconst start = now();\nDate.now = () => (now() - start > 1500 ? now() - 3_600_000 : now());\n');
+			server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+			let sent = 0;
+			const sending = setInterval(() => {
+				if (++sent <= 20) server.emit('transfer.download:progress', { lishID: ARCHIVE.id, downloadedChunks: sent, totalChunks: 20, peers: 1, bytesPerSecond: 0 });
+				else server.emit('lishs:remove', { lishID: ARCHIVE.id });
+			}, 300);
+			const { out } = await server.runWith({ env: { BUN_OPTIONS: `--preload=${preload}` } }, 'download', 'watch', ARCHIVE.id).finally(() => clearInterval(sending));
+			expect(out.trimEnd().split('\n').length).toBeGreaterThan(4);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	},
+	20_000
+);
 
 it('download watch says what to do when something is in the place of the data', async () => {
 	moveAfterDownload({}, ['lishs:finalize:error', { lishID: ARCHIVE.id, error: 'LISH_ALREADY_EXISTS', errorDetail: 'EEXIST' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
