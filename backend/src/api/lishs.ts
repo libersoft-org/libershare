@@ -1104,6 +1104,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		let endClaim = (): void => {};
 		let endWriting = (): void => {};
 		movingLISHs.set(lishID, move);
+		/** Wait for a place, but no longer than until the data are being deleted, as the deletion waits for the move. */
+		const unlessUnwanted = async (taking: Promise<() => void>): Promise<() => void> => {
+			await Promise.race([taking, stopped]);
+			if (!move.unwanted) return taking;
+			taking.then(giveBack => giveBack()).catch(() => {});
+			throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
+		};
 		return {
 			waitFor: other => Promise.race([other, stopped]),
 			// Asked with every progress report, so without reading the manifest.
@@ -1112,8 +1119,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			startWriting: async lish => {
 				// Until the destination is made, a deletion there must neither begin nor spare files for a move that may be refused.
 				const place = await realPathOf(destination);
-				endClaim = await claim(place);
-				endWriting = await startWritingTo(place);
+				endClaim = await unlessUnwanted(claim(place));
+				endWriting = await unlessUnwanted(startWritingTo(place));
 				return () => {
 					move.writes = lish;
 					endClaim();

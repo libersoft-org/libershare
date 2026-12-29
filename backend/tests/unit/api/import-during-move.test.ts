@@ -2013,6 +2013,42 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	it('has a deletion not wait for a creation that only the move of the item waits for', async () => {
+		const place = join(base, 'read');
+		await mkdir(place);
+		await writeFile(join(place, 'big.bin'), PAYLOAD);
+		await mkdir(join(temp, 'moving'));
+		await writeFile(join(temp, 'moving', 'payload.bin'), PAYLOAD);
+		dataServer.addDataset({ ...manifest, directory: join(temp, 'moving'), chunks: manifest.files![0]!.checksums }, { kind: 'derived', base: temp, component: 'moving' });
+		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+			reached.resolve();
+			await gate.promise;
+		});
+		let ended = false;
+		const creating = handlers.create({ dataPath: place, lishFile: join(base, 'new.lish') }, null);
+		let deleting: Promise<unknown> | undefined;
+		try {
+			await reached.promise;
+			const moving = handlers.move({ lishID: 'moving', newDirectory: place, moveData: true }).catch(error => error.code);
+			await Bun.sleep(100);
+			deleting = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true }).then(() => (ended = true));
+			await Promise.race([deleting, Bun.sleep(3_000)]);
+			expect(ended).toBe(true);
+			expect(await moving).toBe('INTERNAL_ERROR');
+			expect(await readdir(place)).toEqual(['big.bin']);
+			expect(existsSync(join(temp, 'moving'))).toBe(false);
+		} finally {
+			gate.resolve();
+			await creating;
+			await deleting;
+			writing.mockRestore();
+		}
+		// Nobody holds the place the move did not get.
+		dataServer.add({ ...manifest, id: 'later', directory: place, files: [{ ...manifest.files![0]!, path: 'big.bin' }] });
+		expect(await handlers.delete({ lishID: 'later', deleteLISH: true, deleteData: true })).toBe(true);
+	});
+
 	describe('a creation and a move that writes where it reads', () => {
 		let source: string;
 		let target: string;
