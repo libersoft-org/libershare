@@ -21,6 +21,16 @@ function withTemp(name: string): Record<'TMPDIR' | 'TEMP' | 'TMP', string> {
 	return { TMPDIR: place, TEMP: place, TMP: place };
 }
 
+/** Windows lets only some users make links. */
+function canLink(): boolean {
+	try {
+		symlinkSync('nowhere', join(fixture, 'tried'), 'file');
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 let runs = 0;
 /** Run makenet in an empty directory of its own and list what it left there. */
 async function makenet(...args: string[]): Promise<{ code: number; output: string; dir: string; left: string[] }> {
@@ -134,6 +144,16 @@ for (const output of ['[NAME].lishnet', 'Lab.lishnet'])
 			expect(written(dir, 'Lab.lishnet')['name']).toBe('Lab');
 		}
 	}, 120_000);
+
+it('leaves a whole file when a run that names it after the network and one given its path, which do not share a temporary directory, make it at once', async () => {
+	for (let round = 0; round < 40; round++) {
+		const dir = mkdtempSync(join(fixture, 'both-'));
+		// Of different length, so what is mixed of them cannot be read.
+		const runs = await Promise.all([makenetIn(dir, withTemp('temp-named'), '--name', 'Lab', '--bootstrap', PEER, '--output', '[NAME].lishnet'), makenetIn(dir, withTemp('temp-given'), '--name', 'Lab', '--bootstrap', PEER, '--description', 'x'.repeat(3000), '--output', 'Lab.lishnet')]);
+		expect(runs.map(({ code }) => code)).toEqual([0, 0]);
+		expect(written(dir, 'Lab.lishnet')['name']).toBe('Lab');
+	}
+}, 120_000);
 
 it.skipIf(process.platform === 'win32')(
 	'does not wait for a run that cannot finish another file',
@@ -385,16 +405,28 @@ it.skipIf(process.platform === 'win32')('makes a directory after ".." where the 
 	const dir = mkdtempSync(join(fixture, 'up-'));
 	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
 	symlinkSync('else/deep', join(dir, 'link'));
-	// Its content is one directory above the one the link leads to.
-	symlinkSync('../shared/net', join(dir, 'else', 'deep', 'Lab.lishnet'));
 	for (const [output, made] of [
 		['link/../named/[NAME].lishnet', 'else/named/Lab.lishnet'],
 		['link/../whole/net', 'else/whole/net'],
-		['link/[NAME].lishnet', 'else/shared/net'],
 	] as const) {
 		expect((await makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER, '--output', output)).output).toContain(CREATED);
 		expect(written(dir, made)['name']).toBe('Lab');
 	}
+	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
+});
+
+it.skipIf(!canLink())('finds the file of a link that is in a linked directory', async () => {
+	const dir = mkdtempSync(join(fixture, 'far-'));
+	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
+	symlinkSync(join('else', 'deep'), join(dir, 'link'), 'dir');
+	symlinkSync(join('..', 'shared', 'net'), join(dir, 'else', 'deep', 'Lab.lishnet'), 'file');
+	const make = () => makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER, '--output', 'link/[NAME].lishnet');
+	expect((await make()).output).toContain(CREATED);
+	expect(written(join(dir, 'else', 'shared'), 'net')['name']).toBe('Lab');
+	const other = JSON.stringify({ name: 'Other' });
+	writeFileSync(join(dir, 'else', 'shared', 'net'), other);
+	expect((await make()).output).toContain('is not of the network "Lab"');
+	expect(readFileSync(join(dir, 'else', 'shared', 'net'), 'utf8')).toBe(other);
 	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
 });
 
