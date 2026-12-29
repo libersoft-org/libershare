@@ -98,6 +98,21 @@ export class ErrorRecovery {
 		this.removeEntry(lishID);
 	}
 
+	/**
+	 * Stop the recovery for something that may fail.
+	 *
+	 * @returns schedules it again, unless something else has stopped it since.
+	 */
+	suspend(lishID: string): () => void {
+		const pending = this.entries.get(lishID);
+		this.stop(lishID);
+		const { generation } = this;
+		const lishGeneration = this.lishGenerations.get(lishID)!;
+		return () => {
+			if (pending && this.isCurrent(lishID, generation, lishGeneration)) this.start(lishID, pending.errorCode, { downloadEnabled: pending.downloadWasEnabled, uploadEnabled: pending.uploadWasEnabled });
+		};
+	}
+
 	/** Completing one direction must not discard the other direction's pending retry. */
 	completeDirection(lishID: string, direction: 'download' | 'upload'): void {
 		const pending = this.entries.get(lishID);

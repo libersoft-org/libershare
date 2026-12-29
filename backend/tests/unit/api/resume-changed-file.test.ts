@@ -1582,3 +1582,100 @@ it('moves whole data to their place when the last network was left', async () =>
 	await until(() => data.get(id as never)!.finalDirectory === undefined);
 	expect(await readFile(join(final, '1.bin'))).toEqual(Buffer.from(part(1)));
 });
+
+describe('a download that belongs to one of two joined networks', () => {
+	const running = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === ID && (type === 'downloading' || type === 'allocating'));
+	let own: string;
+
+	beforeEach(async () => {
+		own = join(dir, 'own');
+		const stored = data.get(ID as never)!;
+		await mkdir(own);
+		await writeFile(join(own, 'film.bin'), await readFile(film));
+		await removeDownloadState(ID);
+		data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
+		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(running);
+	});
+
+	/** Have the recovery try soon. */
+	function hurry(): () => void {
+		const wait = globalThis.setTimeout;
+		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms > 5000 ? 200 : ms, ...args)) as never);
+		return () => sooner.mockRestore();
+	}
+
+	it('waits for its network when it was paused before that was left', async () => {
+		transfer.disableDownload({ lishID: ID });
+		otherJoined = true;
+		leaveNetwork();
+		await Bun.sleep(50);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false, waitsForNetwork: true });
+		expect(running()).toBe(false);
+		joinNetwork();
+		await until(running);
+	});
+
+	it('stays in its network when its data are moved', async () => {
+		otherJoined = true;
+		await handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
+		await until(() => !isBusy(ID) && running());
+		leaveNetwork();
+		expect(running()).toBe(false);
+	});
+
+	it('stays in its network when its folder was away at a restart of the network', async () => {
+		otherJoined = true;
+		const snapshot = await transfer.clearAll({ preserveRecovery: true });
+		await rename(own, join(dir, 'away'));
+		const slow = hurry();
+		try {
+			await transfer.restoreAll(new Set([ID]), snapshot);
+			expect(running()).toBe(false);
+			await rename(join(dir, 'away'), own);
+			transfer.resumeAll();
+			await until(running);
+		} finally {
+			slow();
+		}
+		leaveNetwork();
+		expect(running()).toBe(false);
+	});
+
+	for (const stopped of [false, true])
+		it(`${stopped ? 'leaves its sharing off that the user turned off during a deletion that failed' : 'has its sharing back that waited for its folder when a deletion failed'}`, async () => {
+			enableUpload(ID);
+			await rename(own, join(dir, 'away'));
+			const slow = hurry();
+			const failing = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
+				if (stopped) transfer.disableUpload({ lishID: ID });
+				throw new Error('permission denied');
+			});
+			try {
+				const frame = lpEncode.single(encode({ type: 'getChunk', lishID: ID, chunkID: data.get(ID as never)!.files![0]!.checksums[0] } as never)).subarray();
+				await handleLISHProtocol(
+					{
+						status: 'open',
+						send: () => true,
+						close: async () => {},
+						abort() {},
+						async *[Symbol.asyncIterator]() {
+							for (let asked = 0; asked < 3; asked++) yield frame;
+						},
+					} as never,
+					data,
+					'peer-a'
+				);
+				expect(getEnabledUploads().has(ID)).toBe(false);
+				await expect(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true })).rejects.toThrow('permission denied');
+				await rename(join(dir, 'away'), own);
+				if (stopped) await Bun.sleep(1500);
+				else await until(() => getEnabledUploads().has(ID));
+				expect(getEnabledUploads().has(ID)).toBe(!stopped);
+			} finally {
+				slow();
+				failing.mockRestore();
+			}
+		});
+});
