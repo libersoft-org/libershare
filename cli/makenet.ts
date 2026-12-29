@@ -45,13 +45,22 @@ function takeTurn(): Database | undefined {
 
 /** Refuse a file that is not of the network `name`; tells whether there is one of that network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
 async function refuseOther(path: string, name: string): Promise<boolean> {
-	if (!(await Bun.file(path).exists())) return false;
-	// What keeps it from being read is for the user to know.
-	const content = await Bun.file(path).bytes();
 	let taken: unknown;
-	try {
-		taken = parse(path, content)?.name;
-	} catch {}
+	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
+		if (!(await Bun.file(path).exists())) return false;
+		// What keeps it from being read is for the user to know.
+		const content = await readFile(path).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'ENOENT') throw error;
+		});
+		if (!content) return false;
+		try {
+			taken = parse(path, content)?.name;
+			break;
+		} catch {
+			// A run that does not share the lock may be just writing it.
+			if (Date.now() >= deadline) break;
+		}
+	}
 	if (taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
 	return true;
 }
@@ -109,9 +118,13 @@ async function writeNamed(path: string, name: string, content: string | Uint8Arr
 			}
 			return;
 		}
-		// Not there any more: the run that made it could not fill it. Something that is no file is for the write to complain of.
-		if ((await refuseOther(path, name)) || (await stat(path).catch(() => undefined))) return write(path, content);
+		if (await refuseOther(path, name)) return write(path, content);
+		// Something that is no file is for the write to complain of. Else the run that made it could not fill it and removed it.
+		const there = await stat(path).catch(() => undefined);
+		if (there && !there.isFile()) return write(path, content);
 	}
+	// A link in a circle says so here.
+	await stat(path);
 	throw new Error(`${path} is being written by other programs`);
 }
 

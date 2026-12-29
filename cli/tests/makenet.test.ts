@@ -137,10 +137,11 @@ for (const linked of [false, true]) {
 }
 
 for (const temp of ['of its own', 'that is not there'])
-	it(`lets only one of two networks with the same file name write it when each run has a temporary directory ${temp}`, async () => {
+	it(`lets only one of two networks with the same file name write it, and every run of one network, when each run has a temporary directory ${temp}`, async () => {
 		for (let round = 0; round < 25; round++) {
 			const dir = join(fixture, `apart-${temp.length}-${round}`);
-			const names = ['A:B', 'A_B', 'A?B', 'A*B'];
+			// The last rounds are of one network, whose runs write over the file of each other.
+			const names = round < 15 ? ['A:B', 'A_B', 'A?B', 'A*B'] : ['A:B', 'A:B', 'A:B', 'A:B'];
 			const runs = await Promise.all(
 				names.map((name, index) => {
 					const place = join(fixture, `temp-${temp.length}-${index}`);
@@ -149,10 +150,18 @@ for (const temp of ['of its own', 'that is not there'])
 				})
 			);
 			const created = names.filter((_, index) => runs[index]!.code === 0);
-			expect(created).toHaveLength(1);
+			expect(created).toHaveLength(round < 15 ? 1 : names.length);
 			expect(written(dir, 'A_B.lishnet')['name']).toBe(created[0]);
 		}
 	}, 120_000);
+
+it.skipIf(process.platform === 'win32')('says that a link of the name of the file leads to itself', async () => {
+	const dir = mkdtempSync(join(fixture, 'circle-'));
+	symlinkSync('Lab.lishnet', join(dir, 'Lab.lishnet'));
+	const { code, output } = await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'));
+	expect(code).toBe(1);
+	expect(output).toContain('ELOOP');
+});
 
 it('lets every run for the same network write its file when they run at once', async () => {
 	for (let round = 0; round < 20; round++) {
