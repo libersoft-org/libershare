@@ -836,9 +836,12 @@ describe('overwrite import of a download that is being moved to its place', () =
 				await held.promise;
 				const moving = handlers.finalizeDownloadAdmitted('moving');
 				events.length = 0;
-				expect(await handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true })).toBe(true);
+				// Whether the deletion waits for the request or not.
+				const deleting = handlers.delete({ lishID: 'moving', deleteLISH: false, deleteData: true });
+				await Promise.race([deleting, Bun.sleep(100)]);
 				gate.resolve();
 				expect(await importing).toBe('the request fails');
+				expect(await deleting).toBe(true);
 				expect(await moving).toEqual({ success: false });
 				expect(events.filter(event => event.startsWith('lishs:finalize'))).toEqual([]);
 				expect(dataServer.listSummaries().filter(({ errorCode }) => errorCode)).toEqual([]);
