@@ -792,10 +792,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (!leave) return { success: false };
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
+		let claim: Set<string> | undefined;
 		if (manual) {
 			lastManualIntent.set(p.lishID, true);
 			const bound = pausedByUser.get(p.lishID);
-			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, new Set(bound));
+			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, (claim = new Set(bound)));
 			pausedByUser.delete(p.lishID);
 		}
 		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
@@ -824,11 +825,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			}
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
-			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
+			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, errorCleared: true });
 			if (started.success) return started;
 			const refusal = refused();
 			return !refusal.paused && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
 		} finally {
+			// Refused, as during a move: the download stays paused, and the join of its lishnet must not start it later.
+			if (claim && networkSuspended.get(p.lishID) === claim && isAnyJoined(claim) && !downloadEnabledLishs.has(p.lishID)) {
+				networkSuspended.delete(p.lishID);
+				pausedByUser.set(p.lishID, claim);
+			}
 			leave();
 		}
 	}
