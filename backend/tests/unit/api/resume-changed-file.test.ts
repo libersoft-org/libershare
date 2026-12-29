@@ -724,6 +724,53 @@ for (const moveData of [true, false])
 		}
 	});
 
+it('leaves no downloader behind that was started while a move stopped the one before', async () => {
+	const to = join(dir, 'to');
+	const stored = data.get(ID as never)!;
+	const own = join(dir, 'own');
+	await mkdir(own);
+	await writeFile(join(own, 'film.bin'), await readFile(film));
+	await removeDownloadState(ID);
+	data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
+	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+	const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+	const working = new Set<Downloader>();
+	const { download, destroy } = Downloader.prototype;
+	const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+		working.add(this);
+		return download.call(this);
+	});
+	const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	let first = true;
+	const destroying = spyOn(Downloader.prototype, 'destroy').mockImplementation(async function (this: Downloader) {
+		const holds = first;
+		first = false;
+		await destroy.call(this);
+		working.delete(this);
+		if (!holds) return;
+		reached.resolve();
+		await gate.promise;
+	});
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(downloading);
+		const [old] = working;
+		const moving = handlers.move({ lishID: ID, newDirectory: to, moveData: true, createSubdirectory: false });
+		await reached.promise;
+		// As a start does that finds the old one in an error.
+		spyOn(old!, 'getError').mockReturnValue({ code: 'IO_NOT_FOUND' } as never);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		gate.resolve();
+		await moving;
+		await until(() => !isBusy(ID) && downloading());
+		expect([...working].map(one => one.getDownloadDirectory())).toEqual([to]);
+	} finally {
+		gate.resolve();
+		starting.mockRestore();
+		destroying.mockRestore();
+	}
+});
+
 it('moves whole data that waited in the temporary directory to their place', async () => {
 	const stored = data.get(ID as never)!;
 	await removeDownloadState(ID);

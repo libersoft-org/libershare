@@ -189,10 +189,10 @@ export async function forceDisableDownload(lishID: string): Promise<void> {
 
 /** Destroy and remove active downloader WITHOUT changing DB flags. */
 export async function destroyActiveDownloader(lishID: string): Promise<void> {
-	const dl = _activeDownloaders?.get(lishID);
-	if (dl) {
+	// A start may put a new one in its place while it ends, which must not go on with nobody knowing of it.
+	for (let dl; (dl = _activeDownloaders?.get(lishID));) {
 		await dl.destroy();
-		_activeDownloaders!.delete(lishID);
+		if (_activeDownloaders!.get(lishID) === dl) _activeDownloaders!.delete(lishID);
 	}
 }
 
