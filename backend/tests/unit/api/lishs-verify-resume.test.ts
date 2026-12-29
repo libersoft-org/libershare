@@ -6,7 +6,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { getDownloadEnabledLishs, initDownloadState, initTransferHandlers, setEnableDownloadFn } from '../../../src/api/transfer.ts';
+import { getDownloadEnabledLishs, initDownloadState, initTransferHandlers, setActiveDownloadersRef, setEnableDownloadFn, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 
 /**
@@ -270,10 +270,12 @@ test('a verification the user stopped is not resumed', async () => {
 });
 
 for (const error of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED'])
-	for (const on of [true, false])
-		test(`the report of ${error} says that the download was off only when it was, on=${on}`, async () => {
+	for (const download of ['on', 'running without being on', 'waiting for its network', 'off'])
+		test(`the report of ${error} says that the download was off only when it was: ${download}`, async () => {
 			const { run, id, hold, failing, reports, settle, cleanup } = await setup('off-mark');
-			initDownloadState(new Set(on ? [id] : []), () => {});
+			initDownloadState(new Set(download === 'on' ? [id] : []), () => {});
+			setActiveDownloadersRef(new Map(download === 'running without being on' ? [[id, { isDisabled: () => false, getError: () => undefined, disable: () => {} }]] : []));
+			setNetworkSuspendedRef(new Map(download === 'waiting for its network' ? [[id, new Set(['network-a'])]] : []));
 			try {
 				if (error === 'LISH_VERIFY_FAILED') {
 					failing.add(id);
@@ -286,9 +288,13 @@ for (const error of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED'])
 					release();
 					await stopping;
 				}
-				expect(reports.filter(({ event }) => event === 'transfer.download:error').map(({ data }) => [data.error, data.downloadWasOff])).toEqual([[error, on ? undefined : true]]);
+				// A download that runs just goes on when its check is stopped, so there is no error to report.
+				const none = error === 'LISH_VERIFY_STOPPED' && download === 'running without being on';
+				expect(reports.filter(({ event }) => event === 'transfer.download:error').map(({ data }) => [data.error, data.downloadWasOff])).toEqual(none ? [] : [[error, download === 'off' ? true : undefined]]);
 			} finally {
 				initDownloadState(new Set(), () => {});
+				setActiveDownloadersRef(new Map());
+				setNetworkSuspendedRef(new Map());
 				await cleanup();
 			}
 		});
