@@ -412,7 +412,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 					const lish = now.items.find(item => item.id === lishID);
 					// Something unsafe turns a download off, too, so the backend says when it was off before.
 					const ran = stoppedAtUnsafe(failure) && report.data['downloadWasOff'] !== true;
-					if (lish && !ran && !isUnplaced(lish) && !isTurnedOn(lishID, now)) continue;
+					if (lish && !ran && !isTurnedOn(lishID, now)) continue;
 				}
 				if (asJSON) printLine(json(report, undefined, redact));
 				else tell(lishID, kind, lineOf(report.event, report.data));

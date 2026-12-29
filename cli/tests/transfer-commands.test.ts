@@ -441,6 +441,17 @@ it('download watch without a LISH ignores something unsafe in a LISH that is onl
 	expect(code).toBe(0);
 }, 20_000);
 
+for (const error of ['LISH_UNSAFE_PATH', 'LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED'])
+	it(`download watch without a LISH ignores ${error} of a paused download whose data are all in the temporary directory`, async () => {
+		let asked = 0;
+		const paused = { ...ARCHIVE, verifiedChunks: ARCHIVE.totalChunks, finalDirectory: '/data/finished/Archive' };
+		server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => ({ ...LIST, items: [FILM, paused], moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [] }) });
+		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error, ...(error === 'LISH_UNSAFE_PATH' ? { downloadWasOff: true } : {}) }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+		const { code, out } = await server.run('download', 'watch');
+		expect(out).toBe('Film (aaaa1111): moved to /data/Film\n');
+		expect(code).toBe(0);
+	}, 20_000);
+
 it('download watch without a LISH ignores something unsafe in a LISH added again only for sharing', async () => {
 	let asked = 0;
 	server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => ({ ...LIST, moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [] }) });
