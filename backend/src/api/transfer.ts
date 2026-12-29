@@ -823,6 +823,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				while (pendingDownloads.has(p.lishID)) await Bun.sleep(10);
 				if ((requestEpoch.get(p.lishID) ?? 0) !== asked) return refused();
 				const verified = enableOnceVerified(p.lishID, triggerVerification);
+				if (verified && !verified.success) return (takeBack(), verified);
 				if (verified) return waitsForNetwork(p.lishID) ? { ...verified, waitsForNetwork: true } : verified;
 			}
 			// Its end starts the download, which only has to be on by then.
@@ -836,7 +837,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, errorCleared: true });
 			if (started.success) return started;
 			const refusal = refused();
-			return !refusal.paused && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
+			return !refusal.paused && networkSuspended.has(p.lishID) && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
 		} finally {
 			takeBack();
 			leave();
