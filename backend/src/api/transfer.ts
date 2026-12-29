@@ -571,10 +571,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (networkIDs?.length) keptNetworks.set(lishID, new Set(networkIDs));
 	}
 
+	/** Pauses the user wants to end, with the lishnets of each, until it is known that the resume was not refused. */
+	const pausesInDoubt = new Map<string, { readonly bound: ReadonlySet<string> | undefined; readonly epoch: number }>();
+
 	/** A download that ended with an error waits for its recovery or the user, not for the join of a lishnet. */
 	function dropClaim(lishID: string): void {
 		keepNetworks(lishID, [...(networkSuspended.get(lishID) ?? [])]);
 		networkSuspended.delete(lishID);
+		pausesInDoubt.delete(lishID);
 	}
 
 	async function download(p: { networkID: string; lishPath: string; acceptUnverified?: boolean }, client: any): Promise<DownloadResponse> {
@@ -796,14 +800,17 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (manual) {
 			lastManualIntent.set(p.lishID, true);
 			const bound = pausedByUser.get(p.lishID);
+			if (pausedByUser.has(p.lishID)) pausesInDoubt.set(p.lishID, { bound, epoch: requestEpoch.get(p.lishID) ?? 0 });
 			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, (claim = new Set(bound)));
 			pausedByUser.delete(p.lishID);
 		}
 		// Refused, as during a move: the download stays paused, and the join of its lishnet must not start it later.
 		const takeBack = (): boolean => {
-			if (!claim || networkSuspended.get(p.lishID) !== claim || dataServer.getDownloadEnabledLishs().has(p.lishID)) return false;
+			const pause = pausesInDoubt.get(p.lishID);
+			pausesInDoubt.delete(p.lishID);
+			if (!pause || pause.epoch !== (requestEpoch.get(p.lishID) ?? 0) || networkSuspended.get(p.lishID) !== claim || dataServer.getDownloadEnabledLishs().has(p.lishID)) return false;
 			networkSuspended.delete(p.lishID);
-			pausedByUser.set(p.lishID, claim);
+			pausedByUser.set(p.lishID, pause.bound);
 			return true;
 		};
 		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
@@ -835,6 +842,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (!started.success && takeBack()) return { success: false };
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
 			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, errorCleared: true });
+			if (started.success) pausesInDoubt.delete(p.lishID);
 			if (started.success) return started;
 			const refusal = refused();
 			return !refusal.paused && networkSuspended.has(p.lishID) && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;

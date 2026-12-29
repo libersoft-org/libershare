@@ -1817,6 +1817,30 @@ describe('a download that belongs to one of two joined networks', () => {
 			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		});
 
+	it('stays paused when whole data were resumed during a move', async () => {
+		await writeFile(join(own, 'film.bin'), content);
+		await removeDownloadState(ID);
+		await verify(ID);
+		await until(() => !isBusy(ID) && missing() === 0);
+		transfer.disableDownload({ lishID: ID });
+		const resume = (options = {}): Promise<unknown> => transfer.enableDownload({ lishID: ID, ...options });
+		expect(await resume({ unlessPaused: true })).toEqual({ success: false, paused: true });
+		let answers: unknown[] = [];
+		const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
+			answers = await Promise.all([resume(), resume()]);
+			throw new Error('permission denied');
+		});
+		try {
+			await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+		} finally {
+			holding.mockRestore();
+		}
+		expect(answers).toHaveLength(2);
+		for (const answer of answers) expect(answer).toMatchObject({ success: false });
+		expect(await resume({ unlessPaused: true })).toEqual({ success: false, paused: true });
+		expect(await resume()).toEqual({ success: true });
+	});
+
 	for (const how of ['with a verification', 'after an error'])
 		it(`does not say that it waits for its network when a resume ${how} was refused during a move`, async () => {
 			if (how === 'after an error') {
