@@ -581,7 +581,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
 		if (overwrite && opts.enableDownloading) {
 			if (opts.batch) await storeNext(opts.batch);
-			else if (precedesDeletion(lish)) await refuseMovedData([lish]);
+			else {
+				continuing.add(lish);
+				if (deletionWaits()) await refuseMovedData([lish]);
+			}
 		}
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
@@ -614,8 +617,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
-		// Again, as the user may have taken a while to accept it.
-		if (overwrite && enableDownloading && precedesDeletion(lish)) await refuseMovedData([lish]);
 		for (let leaving; (leaving = copyBeingRemoved());) await leaving.ended;
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
@@ -819,9 +820,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		refuseDuringMove(existing);
 	}
 
-	/** Whether some deletion waits for a batch that the manifest is not from: it would delete what the import goes on in. */
-	function precedesDeletion(lish: ILISH): boolean {
-		return [...askedDeletions].some(({ waits }) => waits) && ![...batches.keys()].some(batch => batch.includes(lish));
+	/** Whether some deletion waits for others: a single import does not, so that would delete what the import goes on in. */
+	function deletionWaits(): boolean {
+		return [...askedDeletions].some(({ waits }) => waits);
 	}
 
 	/** Whether a move of the stored item runs. That of an item deleted since has nothing to do with the one added in its place. */
@@ -1031,7 +1032,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function answerUnverified(p: { token: string; accept: boolean }): Promise<ImportLISHResponse | null> {
 		assert(p, ['token']);
 		if (typeof p.token !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'token must be a string');
-		return admission.answer(p.token, p.accept === true, (resume, held) => runMutation(() => (Array.isArray(held) ? endingBatch(held, resume()) : resume())));
+		return admission.answer(p.token, p.accept === true, (resume, held) =>
+			runMutation(async () => {
+				if (Array.isArray(held)) return endingBatch(held, resume());
+				// Again, as the user may have taken a while to accept it.
+				if (continuing.has(held as ILISH) && deletionWaits()) await refuseMovedData([held as ILISH]);
+				return resume();
+			})
+		);
 	}
 
 	/**
@@ -1133,6 +1141,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const dataDeletions = new Map<string, Promise<void>>();
 	/** Deletions of data from the request on. One that `waits` begins only once every batch is stored. */
 	const askedDeletions = new Set<{ readonly lishID: string; waits: boolean }>();
+	/** Manifests of single imports that overwrite and download, looked at again when the user accepts one. */
+	const continuing = new WeakSet<ILISH>();
 	/** One object per stored item, new with every import of its ID: tells an item from the one that replaced it, whatever paths they name. */
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
