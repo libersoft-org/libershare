@@ -305,6 +305,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		const createTargetsIndividually = linkedMove;
 		await target.prepare(manifest, { reserve: linkedMove ? 'directories' : true, writable: true, exclusive: true });
 		targetIdentities = await snapshot(target, manifest);
+		// Also those that are only reserved yet: another program can write into one long before its turn comes.
+		for (const { path } of files) await rememberWritten(target, path);
 		const totalFiles = files.length;
 		const totalBytes = files.reduce((sum, file) => sum + sizes.get(file.path)!, 0);
 		let completedFiles = 0;
@@ -420,8 +422,6 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		if (!commitStarted) {
 			// Before the question below: it waits for imports, and one of them may wait for the deletion that waits for this.
 			await source.close().catch(() => {});
-			// Nor may a file that was only reserved by then be taken for one put there during the wait.
-			if (target) for (const { path } of files) if (!written.has(path)) await rememberWritten(target, path);
 			// An item added again may have its data in the copy, and Windows deletes nothing that is open.
 			await target?.close().catch(() => {});
 			target = undefined;

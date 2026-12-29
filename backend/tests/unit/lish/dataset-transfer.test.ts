@@ -1,5 +1,5 @@
 import { afterEach, expect, test, spyOn } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink, link } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link } from 'node:fs/promises';
 import { renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -281,3 +281,41 @@ test('a precommit native error remains the result when closing also fails', asyn
 		closing.mockRestore();
 	}
 });
+
+for (const [when, written] of [
+	['before the move came to it', 'later.bin'],
+	['after it was copied', 'data.bin'],
+] as const)
+	test(`keeps a file of the copy that another program wrote ${when} when the move then fails`, async () => {
+		const f = await fixture();
+		f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+		await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+		// As between two disks, where every file is made before the first one is copied.
+		const statFile = SafeDataset.prototype.statFile;
+		const looks = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+			const info = await statFile.call(this, path);
+			if (!info) return info;
+			const { device, ...rest } = info;
+			return rest;
+		});
+		try {
+			await expect(
+				moveDatasetData(
+					f.manifest,
+					f.root,
+					f.target,
+					() => {},
+					event => {
+						if (event.type !== 'file') return;
+						writeFileSync(join(f.base, 'target', written), 'written by another program');
+						throw new Error('the next file cannot be read');
+					}
+				)
+			).rejects.toThrow('the next file cannot be read');
+		} finally {
+			looks.mockRestore();
+		}
+		expect(await readFile(join(f.base, 'target', written), 'utf8')).toBe('written by another program');
+		expect(await readdir(join(f.base, 'target'))).toEqual([written]);
+		for (const { path } of f.manifest.files!) expect(await readFile(join(f.source, path), 'utf8')).toBe('abcdefgh');
+	});
