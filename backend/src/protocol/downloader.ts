@@ -762,215 +762,217 @@ export class Downloader {
 			trace(`[DL] doWork skipped — workMutex locked`);
 			return;
 		}
-		await this.workMutex.runExclusive(() =>
-			this.runWork().catch(error => {
-				this.runFailed = true;
-				throw error;
-			})
-		);
-	}
-
-	/** One run of the download, from the manifest to the chunks. The caller holds the work mutex. */
-	private async runWork(): Promise<void> {
-		// Re-check after acquiring the mutex — destroy() may have fired while we were queued.
-		if (this.destroyed) return;
-		const pausesAtStart = this.pauses;
-		const pausedSinceStart = (): boolean => this.disabled || this.pauses !== pausesAtStart;
-		// Phase 1: fetch manifest from a peer if needed
-		if (this.state === 'awaiting-manifest') {
-			if (this.peerManager.size() === 0) return;
-			// LIVE iteration on purpose (Map iterators tolerate deletes and visit entries
-			// added mid-loop): a peer joining via HAVE while we await another's manifest
-			// gets its turn in THIS pass — its doWork() trigger no-ops on the locked mutex.
-			for (const [peerID, client] of this.peerManager.entries()) {
-				let manifest: import('@shared').IStoredLISH | null = null;
-				try {
-					manifest = await this.requestPeerManifest(client);
-				} catch (error: any) {
+		await this.runExclusively(async () => {
+			// Re-check after acquiring the mutex — destroy() may have fired while we were queued.
+			if (this.destroyed) return;
+			const pausesAtStart = this.pauses;
+			const pausedSinceStart = (): boolean => this.disabled || this.pauses !== pausesAtStart;
+			// Phase 1: fetch manifest from a peer if needed
+			if (this.state === 'awaiting-manifest') {
+				if (this.peerManager.size() === 0) return;
+				// LIVE iteration on purpose (Map iterators tolerate deletes and visit entries
+				// added mid-loop): a peer joining via HAVE while we await another's manifest
+				// gets its turn in THIS pass — its doWork() trigger no-ops on the locked mutex.
+				for (const [peerID, client] of this.peerManager.entries()) {
+					let manifest: import('@shared').IStoredLISH | null = null;
+					try {
+						manifest = await this.requestPeerManifest(client);
+					} catch (error: any) {
+						if (this.destroyed) return;
+						this.noteManifestRefusal(error, peerID);
+						if (error instanceof CodedError && error.code === ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE) {
+							// Any peer can claim an over-limit chunk size under this ID, so one answer
+							// must not end the download while another peer may serve the real manifest.
+							// It fails only once no connected peer is left to ask (see after the loop).
+							this.peerManager.remove(peerID, 'drop');
+							continue;
+						}
+						// A structurally malformed manifest (mapped to PEER_INVALID_REQUEST) is this
+						// peer's fault — keeping it would leave the download stuck asking the same
+						// bad peer forever while discovery skips it as "connected". A peer whose message
+						// limit is below the manifest size cannot send it until its operator raises the limit.
+						if (error instanceof CodedError && (error.code === ErrorCodes.PEER_INVALID_REQUEST || error.code === ErrorCodes.PEER_MANIFEST_TOO_LARGE)) {
+							this.peerManager.remove(peerID, 'drop');
+							continue;
+						}
+						console.warn(`[DL] Manifest request failed: ${error.message?.slice(0, 120) ?? error}`);
+					}
 					if (this.destroyed) return;
-					this.noteManifestRefusal(error, peerID);
-					if (error instanceof CodedError && error.code === ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE) {
-						// Any peer can claim an over-limit chunk size under this ID, so one answer
-						// must not end the download while another peer may serve the real manifest.
-						// It fails only once no connected peer is left to ask (see after the loop).
+					if (manifest && isMetadataOnly(manifest)) {
+						// The peer holds a placeholder itself; asking it again on every pass never ends.
 						this.peerManager.remove(peerID, 'drop');
 						continue;
 					}
-					// A structurally malformed manifest (mapped to PEER_INVALID_REQUEST) is this
-					// peer's fault — keeping it would leave the download stuck asking the same
-					// bad peer forever while discovery skips it as "connected". A peer whose message
-					// limit is below the manifest size cannot send it until its operator raises the limit.
-					if (error instanceof CodedError && (error.code === ErrorCodes.PEER_INVALID_REQUEST || error.code === ErrorCodes.PEER_MANIFEST_TOO_LARGE)) {
-						this.peerManager.remove(peerID, 'drop');
-						continue;
+					if (manifest) {
+						// Refused only when destroyed or when an import stored another publisher meanwhile;
+						// that import disables this download (forceDisableDownload → destroy), so the peer is not dropped.
+						if (!(await this.storeManifest(manifest))) return;
+						this.onManifestImported?.(this.lishID);
+						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+						this.needsManifest = false;
+						this.manifestRefusal = null;
+						console.log(`[DL] Got manifest: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
+						this.transitionTo('preparing', 'doWork() got manifest');
+						break;
 					}
-					console.warn(`[DL] Manifest request failed: ${error.message?.slice(0, 120) ?? error}`);
 				}
-				if (this.destroyed) return;
-				if (manifest && isMetadataOnly(manifest)) {
-					// The peer holds a placeholder itself; asking it again on every pass never ends.
-					this.peerManager.remove(peerID, 'drop');
-					continue;
-				}
-				if (manifest) {
-					// Refused only when destroyed or when an import stored another publisher meanwhile;
-					// that import disables this download (forceDisableDownload → destroy), so the peer is not dropped.
-					if (!(await this.storeManifest(manifest))) return;
-					this.onManifestImported?.(this.lishID);
-					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
-					this.needsManifest = false;
-					this.manifestRefusal = null;
-					console.log(`[DL] Got manifest: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
-					this.transitionTo('preparing', 'doWork() got manifest');
-					break;
-				}
-			}
-			if (this.needsManifest) {
-				this.reportManifestRefusal();
-				return;
-			}
-		}
-		// Phase 2: create directory structure (skip if already has downloaded chunks — files already allocated)
-		if (this.state === 'preparing') {
-			// Validate download directory: if resuming (some chunks exist), check the dir itself;
-			// for fresh downloads, check parent (dir will be created by mkdir)
-			const hasDownloadedChunks = this.dataServer.getAllChunkCount(this.lishID) > this.dataServer.getMissingChunks(this.lishID).length;
-			const checkPath = hasDownloadedChunks ? this.downloadDir : dirname(this.downloadDir);
-			try {
-				await access(checkPath, constants.R_OK | constants.W_OK);
-			} catch (err: any) {
-				if (this.destroyed) return;
-				const code = err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.IO_NOT_FOUND;
-				this.setError(code, this.downloadDir);
-				return;
-			}
-			if (this.destroyed) return;
-			// Empty-manifest recovery: a LISH that lists nothing and has no chunk on record is a
-			// placeholder, so we need a manifest re-fetch before we can do anything else. (Was the
-			// side-effect inside the former needsFileAllocation() — kept here to preserve control flow.)
-			if (isMetadataOnly(this.lish) && this.dataServer.getAllChunkCount(this.lishID) === 0) {
-				console.warn(`[DL] ${this.lishID.slice(0, 8)}: nothing listed in the manifest, requesting manifest from peers`);
-				this.needsManifest = true;
-				this.transitionTo('awaiting-manifest', 'doWork phase 2: empty manifest, re-fetch');
-			}
-			const missingBeforeAlloc = await this.fileAllocator.findMissingFiles(this.lish);
-			if (this.destroyed) return;
-			if (this.localPublisher !== null && hasDownloadedChunks && missingBeforeAlloc.length > 0) {
-				for (const index of missingBeforeAlloc) this.dataServer.resetFileChunks(this.lishID, index);
-				this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
-			}
-			// A chunk no in-flight budget can hold would be refused at its first request anyway.
-			// Checked here so that its files do not take up the disk first, and after the reset
-			// above, which can make a stored chunk missing again.
-			const oversized = this.chunkDownloader?.oversizedChunk();
-			if (oversized) {
-				this.setError(oversized.code, oversized.detail);
-				return;
-			}
-			const totalChunksForProgress = this.dataServer.getAllChunkCount(this.lishID) || this.missingChunks.length;
-			const downloadedForProgress = totalChunksForProgress - this.missingChunks.length;
-			console.debug(`[DL] preparing ${this.lishID.slice(0, 8)}: ${downloadedForProgress}/${totalChunksForProgress}, missing=${this.missingChunks.length}`);
-			// Folders are created only by an allocation, so a missing one calls for it as a missing file does.
-			const allocate = missingBeforeAlloc.length > 0 || (!this.needsManifest && (await this.fileAllocator.hasMissingDirectories(this.lish)));
-			if (this.destroyed) return;
-			if (allocate) {
-				console.debug(`[DL] allocating files for ${this.lishID.slice(0, 8)}`);
-				this.progressReporter.emit({ downloadedChunks: 0, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0, filePath: '__allocating__' });
-				await this.fileAllocator.allocateStructure(this.lish, (p: AllocationProgress) => this.emitAllocProgress(p, totalChunksForProgress), this.abortController.signal);
-				if (this.destroyed) return;
-			} else {
-				trace(`[DL] skipping allocation for ${this.lishID.slice(0, 8)} (files exist)`);
-			}
-			trace(`[DL] phase 2 done: ${this.lishID.slice(0, 8)}`);
-			this.progressReporter.emit({ downloadedChunks: downloadedForProgress, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0 });
-			this.transitionTo('downloading', 'doWork() phase 2 complete');
-		}
-		// Phase 3: download chunks
-		if (this.state === 'downloading') {
-			if (this.missingChunks.length === 0) {
-				const missingFileIndexes = await this.fileAllocator.findMissingFiles(this.lish);
-				if (this.destroyed) return;
-				if (missingFileIndexes.length === 0) {
-					console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
-					this.transitionTo('downloaded', 'doWork() all chunks present');
-					this.downloadResolve?.();
+				if (this.needsManifest) {
+					this.reportManifestRefusal();
 					return;
 				}
-				// Reset only the missing files' chunks (surgical, not full manifest re-fetch)
-				console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${missingFileIndexes.length} files missing on disk, resetting their chunks`);
-				for (const fi of missingFileIndexes) {
-					await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal);
-					if (this.destroyed) return;
-					this.dataServer.resetFileChunks(this.lishID, fi);
-				}
-				this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
-				// Continue downloading the reset chunks
 			}
-			if (this.peerManager.size() === 0) {
-				console.debug(`[DL] no peers, calling for peers (banned: ${this.peerManager.bannedSize()})`);
-				await this.callForPeers();
+			// Phase 2: create directory structure (skip if already has downloaded chunks — files already allocated)
+			if (this.state === 'preparing') {
+				// Validate download directory: if resuming (some chunks exist), check the dir itself;
+				// for fresh downloads, check parent (dir will be created by mkdir)
+				const hasDownloadedChunks = this.dataServer.getAllChunkCount(this.lishID) > this.dataServer.getMissingChunks(this.lishID).length;
+				const checkPath = hasDownloadedChunks ? this.downloadDir : dirname(this.downloadDir);
+				try {
+					await access(checkPath, constants.R_OK | constants.W_OK);
+				} catch (err: any) {
+					if (this.destroyed) return;
+					const code = err.code === 'EACCES' || err.code === 'EPERM' ? ErrorCodes.DIRECTORY_ACCESS_DENIED : ErrorCodes.IO_NOT_FOUND;
+					this.setError(code, this.downloadDir);
+					return;
+				}
 				if (this.destroyed) return;
-				// Wait briefly for have responses via GossipSub before giving up
-				if (this.peerManager.size() === 0) await new Promise(r => setTimeout(r, 2000));
-				// A pause is not a search that found nobody: the resume starts the next one.
-				if (this.destroyed || pausedSinceStart()) return;
+				// Empty-manifest recovery: a LISH that lists nothing and has no chunk on record is a
+				// placeholder, so we need a manifest re-fetch before we can do anything else. (Was the
+				// side-effect inside the former needsFileAllocation() — kept here to preserve control flow.)
+				if (isMetadataOnly(this.lish) && this.dataServer.getAllChunkCount(this.lishID) === 0) {
+					console.warn(`[DL] ${this.lishID.slice(0, 8)}: nothing listed in the manifest, requesting manifest from peers`);
+					this.needsManifest = true;
+					this.transitionTo('awaiting-manifest', 'doWork phase 2: empty manifest, re-fetch');
+				}
+				const missingBeforeAlloc = await this.fileAllocator.findMissingFiles(this.lish);
+				if (this.destroyed) return;
+				if (this.localPublisher !== null && hasDownloadedChunks && missingBeforeAlloc.length > 0) {
+					for (const index of missingBeforeAlloc) this.dataServer.resetFileChunks(this.lishID, index);
+					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+				}
+				// A chunk no in-flight budget can hold would be refused at its first request anyway.
+				// Checked here so that its files do not take up the disk first, and after the reset
+				// above, which can make a stored chunk missing again.
+				const oversized = this.chunkDownloader?.oversizedChunk();
+				if (oversized) {
+					this.setError(oversized.code, oversized.detail);
+					return;
+				}
+				const totalChunksForProgress = this.dataServer.getAllChunkCount(this.lishID) || this.missingChunks.length;
+				const downloadedForProgress = totalChunksForProgress - this.missingChunks.length;
+				console.debug(`[DL] preparing ${this.lishID.slice(0, 8)}: ${downloadedForProgress}/${totalChunksForProgress}, missing=${this.missingChunks.length}`);
+				// Folders are created only by an allocation, so a missing one calls for it as a missing file does.
+				const allocate = missingBeforeAlloc.length > 0 || (!this.needsManifest && (await this.fileAllocator.hasMissingDirectories(this.lish)));
+				if (this.destroyed) return;
+				if (allocate) {
+					console.debug(`[DL] allocating files for ${this.lishID.slice(0, 8)}`);
+					this.progressReporter.emit({ downloadedChunks: 0, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0, filePath: '__allocating__' });
+					await this.fileAllocator.allocateStructure(this.lish, (p: AllocationProgress) => this.emitAllocProgress(p, totalChunksForProgress), this.abortController.signal);
+					if (this.destroyed) return;
+				} else {
+					trace(`[DL] skipping allocation for ${this.lishID.slice(0, 8)} (files exist)`);
+				}
+				trace(`[DL] phase 2 done: ${this.lishID.slice(0, 8)}`);
+				this.progressReporter.emit({ downloadedChunks: downloadedForProgress, totalChunks: totalChunksForProgress, peers: 0, bytesPerSecond: 0 });
+				this.transitionTo('downloading', 'doWork() phase 2 complete');
+			}
+			// Phase 3: download chunks
+			if (this.state === 'downloading') {
+				if (this.missingChunks.length === 0) {
+					const missingFileIndexes = await this.fileAllocator.findMissingFiles(this.lish);
+					if (this.destroyed) return;
+					if (missingFileIndexes.length === 0) {
+						console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
+						this.transitionTo('downloaded', 'doWork() all chunks present');
+						this.downloadResolve?.();
+						return;
+					}
+					// Reset only the missing files' chunks (surgical, not full manifest re-fetch)
+					console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${missingFileIndexes.length} files missing on disk, resetting their chunks`);
+					for (const fi of missingFileIndexes) {
+						await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal);
+						if (this.destroyed) return;
+						this.dataServer.resetFileChunks(this.lishID, fi);
+					}
+					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+					// Continue downloading the reset chunks
+				}
 				if (this.peerManager.size() === 0) {
-					console.debug(`[DL] no peers found, retry in 10s`);
+					console.debug(`[DL] no peers, calling for peers (banned: ${this.peerManager.bannedSize()})`);
+					await this.callForPeers();
+					if (this.destroyed) return;
+					// Wait briefly for have responses via GossipSub before giving up
+					if (this.peerManager.size() === 0) await new Promise(r => setTimeout(r, 2000));
+					// A pause is not a search that found nobody: the resume starts the next one.
+					if (this.destroyed || pausedSinceStart()) return;
+					if (this.peerManager.size() === 0) {
+						console.debug(`[DL] no peers found, retry in 10s`);
+						this.lastExhaustedTime = Date.now();
+						this.scheduleRetry();
+						return;
+					}
+				}
+				// The peers of before the pause wait for this run to end before they are dialed.
+				if (pausedSinceStart()) return;
+				if (this.peerManager.size() !== 0) {
+					this.resetRetryBackoff();
+					this.downloadActive = true;
+					try {
+						await this.chunkDownloader!.run();
+					} finally {
+						this.downloadActive = false;
+						// Reset for next doWork iteration. Dead-code `lastServingPeerCount` never goes non-zero
+						// but stays reset here to preserve the original semantics (separate audit item).
+						this.lastServingPeerCount = 0;
+					}
+					if (this.destroyed) return;
+					const remaining = this.dataServer.getMissingChunks(this.lishID);
+					if (remaining.length === 0) {
+						const missingFiles = await this.fileAllocator.findMissingFiles(this.lish);
+						if (this.destroyed) return;
+						if (missingFiles.length === 0) {
+							console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
+							this.transitionTo('downloaded', 'doWork() complete after downloadChunks');
+							this.downloadResolve?.();
+							return;
+						}
+						console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${missingFiles.length} files missing on disk after downloadChunks, resetting`);
+						for (const fi of missingFiles) {
+							await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal);
+							if (this.destroyed) return;
+							this.dataServer.resetFileChunks(this.lishID, fi);
+						}
+						// Fall through to retry with reset chunks
+					}
+					// A pause closed the peers under the run; they did not run out, and the resume dials them again.
+					if (pausedSinceStart()) return;
+					// The run closed its peers as it ended, so these were connected since then and nobody has asked them yet.
+					if (this.peerManager.size() > 0) {
+						void this.workMutex
+							.waitForUnlock()
+							.then(() => this.doWork())
+							.catch(e => {
+								if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
+							});
+						return;
+					}
+					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
 					this.lastExhaustedTime = Date.now();
 					this.scheduleRetry();
 					return;
 				}
 			}
-			// The peers of before the pause wait for this run to end before they are dialed.
-			if (pausedSinceStart()) return;
-			if (this.peerManager.size() !== 0) {
-				this.resetRetryBackoff();
-				this.downloadActive = true;
-				try {
-					await this.chunkDownloader!.run();
-				} finally {
-					this.downloadActive = false;
-					// Reset for next doWork iteration. Dead-code `lastServingPeerCount` never goes non-zero
-					// but stays reset here to preserve the original semantics (separate audit item).
-					this.lastServingPeerCount = 0;
-				}
-				if (this.destroyed) return;
-				const remaining = this.dataServer.getMissingChunks(this.lishID);
-				if (remaining.length === 0) {
-					const missingFiles = await this.fileAllocator.findMissingFiles(this.lish);
-					if (this.destroyed) return;
-					if (missingFiles.length === 0) {
-						console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
-						this.transitionTo('downloaded', 'doWork() complete after downloadChunks');
-						this.downloadResolve?.();
-						return;
-					}
-					console.warn(`[DL] ${this.lishID.slice(0, 8)}: ${missingFiles.length} files missing on disk after downloadChunks, resetting`);
-					for (const fi of missingFiles) {
-						await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal);
-						if (this.destroyed) return;
-						this.dataServer.resetFileChunks(this.lishID, fi);
-					}
-					// Fall through to retry with reset chunks
-				}
-				// A pause closed the peers under the run; they did not run out, and the resume dials them again.
-				if (pausedSinceStart()) return;
-				// The run closed its peers as it ended, so these were connected since then and nobody has asked them yet.
-				if (this.peerManager.size() > 0) {
-					void this.workMutex
-						.waitForUnlock()
-						.then(() => this.doWork())
-						.catch(e => {
-							if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
-						});
-					return;
-				}
-				console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
-				this.lastExhaustedTime = Date.now();
-				this.scheduleRetry();
-				return;
-			}
-		}
+		});
+	}
+
+	/** Hold the work mutex for one run of the download. */
+	private runExclusively(run: () => Promise<void>): Promise<void> {
+		return this.workMutex.runExclusive(() =>
+			run().catch(error => {
+				this.runFailed = true;
+				throw error;
+			})
+		);
 	}
 
 	static setMaxDownloadSpeed(kbPerSec: number): void {
