@@ -1,7 +1,7 @@
 import { type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
-import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type Added, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -496,6 +496,14 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 	return [...ended.values()].every(complete => complete) ? 0 : 1;
 }
 
+/** Whether the data of the LISH just added stay where they are downloaded, with no move to come. */
+async function staysThere({ api }: Connection, added: Added, state: ILISHState | undefined): Promise<boolean> {
+	if (added.lishIDs.length > 1) return false;
+	const { finalDirectory } = (state ?? (await api.lishs.list())).items.find(lish => lish.id === added.lishID) ?? {};
+	// One that is not there may also mean that the data were moved by now.
+	return (finalDirectory ?? (await api.lishs.get(added.lishID))?.directory) === added.directory;
+}
+
 const start: Command = {
 	name: 'start',
 	summary: 'Add a LISH from a LISH file or an address and start downloading it',
@@ -509,21 +517,23 @@ const start: Command = {
 		const added = await addLISH(invocation, true, 'download start');
 		// With --watch the lines of the download follow, so JSON goes out as lines too.
 		if (watch && invocation.json) printLine(json({ event: 'started', data: added }, undefined, connection.redact));
-		else
+		const state = reports && (await stateOf(connection, added.lishIDs));
+		if (!watch || !invocation.json) {
+			const stays = !invocation.json && (await staysThere(connection, added, state));
 			invocation.show(added, added =>
 				fields([
 					['Download started', added.lishIDs],
 					['Downloading to', added.lishIDs.length > 1 ? undefined : added.directory],
-					['Then moved into', added.downloadPath],
+					['Then moved into', stays ? undefined : added.downloadPath],
 					['Sharing', added.sharing ? 'on' : 'off'],
 				])
 			);
-		if (!reports) {
+		}
+		if (!reports || !state) {
 			const strands = await withoutNetwork(connection.api);
 			if (strands) console.error(`The download waits for a network: ${strands}.`);
 			return 0;
 		}
-		const state = await stateOf(connection, added.lishIDs);
 		const lish = added.lishIDs.length > 1 ? undefined : state.items.find(item => item.id === added.lishID);
 		// What is already here needs no download: the backend found the data in place.
 		if (lish && (await isSettled(connection, reports, lish.id, state))) {

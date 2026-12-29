@@ -37,15 +37,28 @@ function moveAfterDownload(others: Record<string, object>, ...end: [string, obje
 }
 
 it('download start adds the LISH and starts downloading it', async () => {
-	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' } });
+	server.answer({ 'settings.list': SETTINGS, 'lishs.list': { ...LIST, items: [{ ...ARCHIVE, finalDirectory: '/data/finished/Archive' }] }, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' } });
 	const { code, out } = await server.run('download', 'start', '/lish/archive.lish');
 	expect(server.sent('lishs.importFromFile')[0]!.params).toEqual({ filePath: '/lish/archive.lish', downloadPath: '/data/finished', overwrite: false, enableSharing: true, enableDownloading: true, acceptUnverified: false });
 	expect(out.trimEnd().split('\n')).toEqual([`Download started: ${ARCHIVE.id}`, 'Downloading to:   /data/temp/Archive', 'Then moved into:  /data/finished', 'Sharing:          on']);
 	expect(code).toBe(0);
 });
 
+for (const [what, now, moved] of [
+	['stay where they are', { directory: '/data/finished/Archive' }, false],
+	['are to be moved onto themselves', { directory: '/data/finished/Archive', finalDirectory: '/data/finished/Archive' }, false],
+	['were moved by the time it asks', { directory: '/data/elsewhere/Archive' }, true],
+] as const)
+	it(`download start ${moved ? 'names' : 'does not name'} a directory they are moved to when the data ${what}`, async () => {
+		server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }, 'lishs.list': { ...LIST, items: [{ ...ARCHIVE, ...('finalDirectory' in now ? { finalDirectory: now.finalDirectory } : {}) }] }, 'lishs.get': { ...ARCHIVE, ...now } });
+		const { code, out } = await server.run('download', 'start', 'archive.lish');
+		expect(out).toContain('Downloading to:   /data/finished/Archive');
+		expect(out.includes('Then moved into')).toBe(moved);
+		expect(code).toBe(0);
+	});
+
 it('download start takes the same options as lish import', async () => {
-	server.answer({ 'lishs.importFromURL': { lishID: ARCHIVE.id, directory: '/srv/temp/Archive' } });
+	server.answer({ 'lishs.importFromURL': { lishID: ARCHIVE.id, directory: '/srv/temp/Archive' }, 'lishs.list': LIST, 'lishs.get': ARCHIVE });
 	await server.run('download', 'start', 'https://example.com/a.lish', '--to', '/srv', '--no-share', '--overwrite', '--accept-unverified');
 	expect(server.sent('lishs.importFromURL')[0]!.params).toEqual({ url: 'https://example.com/a.lish', downloadPath: '/srv', overwrite: true, enableSharing: false, enableDownloading: true, acceptUnverified: true });
 });
