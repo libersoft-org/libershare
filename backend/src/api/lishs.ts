@@ -916,7 +916,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
 					if (!verificationQueue.includes(lishID)) {
 						clearBusy(lishID);
-						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
+						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true, stopped: true });
 					}
 					currentVerification = null;
 				}
@@ -1013,7 +1013,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const qIDx = verificationQueue.indexOf(p.lishID);
 		if (qIDx >= 0) {
 			verificationQueue.splice(qIDx, 1);
-			broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, done: true });
+			broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, done: true, stopped: true });
 			// A download that only waited for its end goes on; one whose data are in doubt is refused there.
 			restartDownloadIfEnabled(p.lishID);
 		}
@@ -1026,7 +1026,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		while (verificationQueue.length > 0) {
 			const lishID = verificationQueue.shift()!;
 			clearBusy(lishID);
-			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
+			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true, stopped: true });
 		}
 		for (const run of activeVerificationRuns) {
 			clearBusy(run.lishID);

@@ -46,6 +46,7 @@ const fakeApi = {
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
 
 const { downloads, initDownloads } = await import('../../src/scripts/downloads.ts');
+const { notifications } = await import('../../src/scripts/notifications.ts');
 
 test('progress uses the backend cumulative byte count after a fresh database snapshot', async () => {
 	await initDownloads();
@@ -73,6 +74,15 @@ test('a LISH that lists only folders shows as complete, a placeholder without a 
 	handlers.get('transfer.download:progress')!({ lishID: foldersOnly.id, downloadedChunks: 0, totalChunks: 0, peers: 0, bytesPerSecond: 0, totalDownloadedBytes: 0 });
 	expect(progressOf(foldersOnly.id)).toBe(100);
 });
+
+for (const stopped of [true, false])
+	test(`a verification that ${stopped ? 'was stopped is not' : 'came to its end is'} said to have succeeded`, async () => {
+		await initDownloads();
+		notifications.set([]);
+		handlers.get('lishs:verify')!({ lishID: detail.id, filePath: '', verifiedChunks: 0, queued: true });
+		handlers.get('lishs:verify')!({ lishID: detail.id, filePath: '', verifiedChunks: 0, done: true, ...(stopped ? { stopped } : {}) });
+		expect(get(notifications).map(({ type }) => type)).toEqual(stopped ? [] : ['success']);
+	});
 
 for (const [error, on] of [
 	['LISH_VERIFY_STOPPED', true],
