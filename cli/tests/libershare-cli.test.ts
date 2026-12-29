@@ -190,10 +190,22 @@ it('refuses an address it cannot read', async () => {
 	expect(code).toBe(1);
 });
 
-it('names LISH_URL when the address it cannot read came from there', async () => {
-	const { code, err } = await server.bare(['lish', 'list'], { env: { LISH_URL: 'not an address' } });
-	expect(err).toContain('Invalid LISH_URL');
-	expect(code).toBe(1);
+for (const command of [['lish', 'list'], ['lish', 'create', '--input', '/data/film'], ['console']])
+	it(`names LISH_URL when the address ${command.slice(0, 2).join(' ')} cannot read came from there`, async () => {
+		const { code, out, err } = await server.bare(command, { env: { LISH_URL: 'not an address' } });
+		expect(err).toBe('Invalid LISH_URL: the URL cannot be parsed\n');
+		expect(out).toBe('');
+		expect(code).toBe(1);
+	});
+
+it('needs no address from LISH_URL for the help of an older program or when one is given to it', async () => {
+	const env = { LISH_URL: 'not an address' };
+	for (const words of [
+		['console', '--help'],
+		['--help', 'lish', 'create'],
+	])
+		expect(await server.bare(words, { env })).toMatchObject({ code: 0, err: '' });
+	expect(await server.bare(['console', '-u', NOWHERE], { env })).toMatchObject({ code: 1, out: `Connecting to ${NOWHERE}/...\n` });
 });
 
 it('prints the whole of a long answer before it ends', async () => {

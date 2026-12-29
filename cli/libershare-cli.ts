@@ -42,14 +42,19 @@ function redact(text: string, tool: ToolOptions): string {
 	return redactTokens(text, address(tool).url, process.env['LISH_TOKEN']);
 }
 
-async function open(tool: ToolOptions): Promise<Connection> {
+/** A client for the backend the tool talks to, not connected yet. */
+function clientOf(tool: ToolOptions): APIClient {
 	const { url, source } = address(tool);
-	let client: APIClient;
 	try {
-		client = new APIClient(url, { requestTimeoutMs: tool.timeoutMs });
+		return new APIClient(url, { requestTimeoutMs: tool.timeoutMs });
 	} catch (error) {
 		throw new Plain(String(error instanceof Error ? error.message : error).replace(/^Invalid --url/, `Invalid ${source}`));
 	}
+}
+
+async function open(tool: ToolOptions): Promise<Connection> {
+	const { url, source } = address(tool);
+	const client = clientOf(tool);
 	try {
 		await client.connect();
 	} catch (error) {
@@ -108,6 +113,8 @@ async function startProgram(program: Program, path: string, words: readonly stri
 	// ones after its name, and of two it uses the later.
 	if (program.connects) {
 		const { url } = address(tool);
+		// The program would call one from LISH_URL that cannot be read its --url. Its help and an address given to it need none.
+		if (tool.url === undefined && !tool.help && !words.some(word => ['--url', '-u', '--help', '-h'].includes(word))) clientOf(tool);
 		if (tool.url !== undefined || process.env['LISH_URL']) argv.unshift('--url', url);
 		if (tool.timeoutMs !== undefined) argv.unshift('--timeout-ms', String(tool.timeoutMs));
 	}
