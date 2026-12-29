@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeEach } from 'bun:test';
+import { describe, it, expect, beforeEach, jest } from 'bun:test';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs } from '../../../src/api/transfer.ts';
 import { clearBusy, setBusy } from '../../../src/api/busy.ts';
+import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { type DataServer } from '../../../src/lish/data-server.ts';
 import { type Settings } from '../../../src/settings.ts';
@@ -98,5 +99,45 @@ describe('enableDownload — concurrent attempts', () => {
 		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
 		expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
 		expect(getNetworkSuspendedLishs()).toEqual([]);
+	});
+
+	it('waits for its network from the start of the backend, before the downloads that were on are started again', async () => {
+		let announced = false;
+		const networks = {
+			getRunningNetwork: (): any => ({}),
+			getEnabled: (): any[] => [{ networkID: 'net-a' }],
+			isJoined: (): boolean => announced,
+			isJoinAnnounced: (): boolean => announced,
+			set onNetworkLeft(_cb: unknown) {},
+			set onNetworkJoined(_cb: unknown) {},
+		} as unknown as Networks;
+		const COMPLETE = 'lish-complete';
+		const CHECKED = 'lish-checked';
+		const dataServer = Object.assign(makeDataServer(), { getMissingChunks: (lishID: string): string[] => (lishID === COMPLETE ? [] : ['chunk-0']), listSummaries: () => [] });
+		initDownloadState(new Set([LISH_ID, COMPLETE, CHECKED]), () => {});
+		setBusy(CHECKED, 'verifying');
+		jest.useFakeTimers();
+		try {
+			initTransferHandlers(networks, dataServer, tmpdir(), () => {}, undefined, settings);
+			const { list } = initLISHsHandlers(
+				dataServer,
+				() => {},
+				() => {},
+				settings
+			);
+			const shown = (): string[][] => [list().downloadEnabled, list().waitingForNetwork];
+			expect(shown()).toEqual([[COMPLETE, CHECKED], [LISH_ID]]);
+			announced = true;
+			expect(shown()).toEqual([[LISH_ID, COMPLETE, CHECKED], []]);
+			announced = false;
+			jest.advanceTimersByTime(3000);
+			jest.useRealTimers();
+			await Bun.sleep(20);
+			// The whole one is off now, as its data are not there.
+			expect(shown()).toEqual([[CHECKED], [LISH_ID]]);
+		} finally {
+			jest.useRealTimers();
+			clearBusy(CHECKED);
+		}
 	});
 });

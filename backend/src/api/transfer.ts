@@ -123,6 +123,7 @@ let _activeDownloaders: Map<string, any> | null = null;
 // but LISH deletion happens outside it and must be able to forget the LISH.
 let _networkSuspended: Map<string, Set<string>> | null = null;
 let _waitsForNetwork = (_lishID: string, _bound: ReadonlySet<string>): boolean => true;
+let _waitsToResume = (_lishID: string): boolean => false;
 /**
  * Same indirection for the last-manual-intent record. Deleting a LISH happens outside the
  * handler closure, and an enable already waiting on an in-flight attempt re-reads this to
@@ -141,17 +142,20 @@ let _requestEpoch: Map<string, number> | null = null;
 export function setActiveDownloadersRef(ref: Map<string, any>): void {
 	_activeDownloaders = ref;
 }
-export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typeof _waitsForNetwork = () => true): void {
+export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typeof _waitsForNetwork = () => true, waitsToResume: typeof _waitsToResume = () => false): void {
 	_networkSuspended = ref;
 	_waitsForNetwork = waits;
+	_waitsToResume = waitsToResume;
 }
 /**
  * The downloads that go on by themselves once a lishnet they belong to is joined. One that is on
  * may still be kept for that, such as whole data that waited for a verification: it waits for nothing.
  * Neither does one whose lishnet is joined again but whose start failed.
+ * Right after the start of the backend, one that was on before waits as well, although it is still on.
  */
 export function getNetworkSuspendedLishs(): string[] {
-	return [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound)).map(([lishID]) => lishID);
+	const suspended = [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound)).map(([lishID]) => lishID);
+	return [...suspended, ...[...downloadEnabledLishs].filter(lishID => _waitsToResume(lishID))];
 }
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 	_lastManualIntent = ref;
@@ -379,7 +383,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	const networkSuspended = new Map<string, Set<string>>();
 	/** Whether a lishnet a download with this claim can come from is joined, and the download was told so. */
 	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => [...(bound?.size ? bound : getJoinedEnabledNetworkIDs(networks))].some(id => networks.isJoinAnnounced(id));
-	setNetworkSuspendedRef(networkSuspended, (lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID));
+	/** The downloads that were on before the restart have been started, or suspended for want of a lishnet. */
+	let resumed = false;
+	setNetworkSuspendedRef(
+		networkSuspended,
+		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID),
+		lishID => !resumed && !isAnyJoined(undefined) && !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID)
+	);
 
 	// When a lishnet is left, stop any download bound EXCLUSIVELY to it: a
 	// downloader keeps running as long as at least one of its networks is still
@@ -1085,6 +1095,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 	// Auto-resume downloads that were enabled before restart (skip errored)
 	setTimeout(() => {
+		resumed = true;
 		for (const lishID of downloadEnabledLishs) {
 			if (!activeDownloaders.has(lishID) && !isBusy(lishID)) {
 				console.log(`[Auto-resume] Resuming download for ${lishID.slice(0, 8)}...`);

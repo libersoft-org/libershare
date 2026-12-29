@@ -227,14 +227,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	function list(p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }): ILISHListResult {
+		const waitingForNetwork = getNetworkSuspendedLishs();
+		const waiting = new Set(waitingForNetwork);
 		return {
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
 			moving: [...movingLISHs],
 			uploadEnabled: [...getEnabledUploads()],
-			downloadEnabled: [...getDownloadEnabledLishs()],
-			waitingForNetwork: getNetworkSuspendedLishs(),
+			downloadEnabled: [...getDownloadEnabledLishs()].filter(lishID => !waiting.has(lishID)),
+			waitingForNetwork,
 		};
 	}
 
