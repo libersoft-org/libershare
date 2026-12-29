@@ -489,6 +489,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			dataDeletions.delete(p.lishID);
+			if (getBusyReason(p.lishID) === 'deleting') clearBusy(p.lishID);
 			end();
 		}
 	}
@@ -507,11 +508,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await stopDatasetWork(p.lishID);
 			// A download turned on meanwhile must not take the data for whole ones.
 			if (p.deleteData) setBusy(p.lishID, 'deleting');
-			try {
-				if (p.deleteData && lish.directory) await deleteData();
-			} finally {
-				clearBusy(p.lishID);
-			}
+			else clearBusy(p.lishID);
+			if (p.deleteData && lish.directory) await deleteData();
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
 				// Not merely removed: an item a download stores has none, and would pass for this one.
