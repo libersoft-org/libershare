@@ -562,6 +562,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (networkIDs?.length) keptNetworks.set(lishID, new Set(networkIDs));
 	}
 
+	/** A download that ended with an error waits for its recovery or the user, not for the join of a lishnet. */
+	function dropClaim(lishID: string): void {
+		keepNetworks(lishID, [...(networkSuspended.get(lishID) ?? [])]);
+		networkSuspended.delete(lishID);
+	}
+
 	async function download(p: { networkID: string; lishPath: string; acceptUnverified?: boolean }, client: any): Promise<DownloadResponse> {
 		const leave = transferAdmission.tryEnter();
 		if (!leave) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, 'Transfers are paused during factory reset');
@@ -754,6 +760,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (err instanceof CodedError && err.code === ErrorCodes.DOWNLOAD_CANCELLED) return;
 				const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
 				const detail = err instanceof CodedError ? err.detail : err.message;
+				dropClaim(lishID);
 				dataServer.setError(lishID, code, detail);
 				downloadEnabledLishs.delete(lishID);
 				persistDownloadEnabled?.(lishID, false);
@@ -885,7 +892,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const attempt = Promise.resolve().then(() => ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt ? { success: false } : startEnableDownload(p, client, scheduledAt, recoveryAttempt)));
 		pendingDownloads.set(p.lishID, attempt);
 		try {
-			return settleManualIntent(p.lishID, await attempt);
+			const result = await attempt;
+			// Whole data have no download left; one that begins when they are lost may come from any lishnet.
+			if (result.success && !activeDownloaders.has(p.lishID) && isStoredComplete(p.lishID)) keptNetworks.delete(p.lishID);
+			return settleManualIntent(p.lishID, result);
 		} finally {
 			pendingDownloads.delete(p.lishID);
 		}
@@ -1004,6 +1014,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	function failOnDirectory(lishID: string, code: string, directory: string, client?: any): void {
 		console.warn(`[Transfer] ${lishID.slice(0, 8)}: download dir inaccessible (${code}): ${directory}`);
 		const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
+		dropClaim(lishID);
 		dataServer.setError(lishID, code, directory);
 		downloadEnabledLishs.delete(lishID);
 		send('transfer.download:error', { error: code, errorDetail: directory, lishID });
@@ -1060,6 +1071,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (dl.getError()) {
 					const err = dl.getError()!;
 					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
+					dropClaim(p.lishID);
 					dataServer.setError(p.lishID, err.code, err.detail);
 					downloadEnabledLishs.delete(p.lishID);
 					persistDownloadEnabled?.(p.lishID, false);
@@ -1226,6 +1238,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
 			const detail = err instanceof CodedError ? err.detail : err.message;
 			console.error(`[Transfer] ${p.lishID.slice(0, 8)}: enableDownload failed (${code}): ${detail}`);
+			dropClaim(p.lishID);
 			dataServer.setError(p.lishID, code, detail);
 			downloadEnabledLishs.delete(p.lishID);
 			persistDownloadEnabled?.(p.lishID, false);
@@ -1532,6 +1545,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				keepNetworks(lishID, networkIDs);
 			},
 			complete: lishID => {
+				keptNetworks.delete(lishID);
 				downloadEnabledLishs.add(lishID);
 				broadcast?.('transfer.download:enabled', { lishID });
 			},
