@@ -1217,6 +1217,8 @@ export class Downloader {
 			for (const next of [peerID, ...others]) this.turnedAway.add(next);
 			this.offerFreePlaces();
 		}, 1000 * recent.length);
+			// With nobody left to dial, a refusal that waited for this timer is due.
+			this.reportManifestRefusal();
 		this.reconnectTimers.set(timer, peerID);
 	}
 
