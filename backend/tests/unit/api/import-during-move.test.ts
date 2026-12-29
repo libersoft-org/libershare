@@ -1553,6 +1553,60 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(dataServer.getMissingChunks('part' as never)).toEqual([]);
 		});
 
+	it('does not verify an item that is being deleted when a move that wrote to its files fails', async () => {
+		const file = manifest.files![0]!;
+		const source = join(temp, 'moving');
+		await mkdir(source);
+		for (const path of ['a.bin', 'b.bin']) await writeFile(join(source, path), PAYLOAD);
+		dataServer.add({ ...manifest, files: ['a.bin', 'b.bin'].map(path => ({ ...file, path })), directory: source, chunks: file.checksums });
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+		const [held, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const openFile = SafeDataset.prototype.openFile;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			if (args[1] !== 'read' && args[0] === 'b.bin') {
+				held.resolve();
+				await gate.promise;
+				throw Object.assign(new Error('disk is full'), { code: 'ENOSPC' });
+			}
+			return openFile.apply(this, args);
+		});
+		const verifying = spyOn(dataServer, 'setVerifyPending');
+		const running: Promise<unknown>[] = [];
+		let removal: { mockRestore: () => void } | undefined;
+		try {
+			const moving = handlers.move({ lishID: 'moving', newDirectory: base, moveData: true }).catch(error => error);
+			running.push(moving);
+			await held.promise;
+			await handlers.importManifest({ ...manifest, id: 'part', files: [{ ...file, path: 'a.bin' }] }, base, { enableSharing: false, enableDownloading: false, acceptUnverified: true });
+			for (let waited = 0; (isBusy('part') || dataServer.isVerifyPending('part' as never)) && waited < 300; waited++) await Bun.sleep(10);
+			verifying.mockClear();
+			const removeFile = SafeDataset.prototype.removeFile;
+			let started = false;
+			const deleting = handlers.delete({ lishID: 'part', deleteLISH: true, deleteData: true });
+			running.push(deleting);
+			removal = spyOn(SafeDataset.prototype, 'removeFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['removeFile']>) {
+				if (dataServer.getDirectory('moving' as never) && !isBusy('moving') && !started) {
+					started = true;
+					await Bun.sleep(100);
+				}
+				return removeFile.apply(this, args);
+			});
+			gate.resolve();
+			expect(await moving).toMatchObject({ code: 'ENOSPC' });
+			expect(await deleting).toBe(true);
+			expect(started).toBe(true);
+			expect(verifying.mock.calls.filter(([id, pending]) => (id as string) === 'part' && pending)).toEqual([]);
+		} finally {
+			gate.resolve();
+			await Promise.allSettled(running);
+			removal?.mockRestore();
+			verifying.mockRestore();
+			opening.mockRestore();
+			linking.mockRestore();
+		}
+		expect(existsSync(join(base, 'moving'))).toBe(false);
+	});
+
 	it('moves an item on from the destination of a running move only once its files are written there', async () => {
 		const file = manifest.files![0]!;
 		const source = join(temp, 'moving');

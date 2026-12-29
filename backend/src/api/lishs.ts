@@ -966,6 +966,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Verify an item that was not found whole, or any with `always`; one that moves at the end of its own move. */
 	async function verifyIncomplete(lishID: string, always = false): Promise<void> {
+		// Windows removes no file that a verification has open.
+		while (dataDeletions.has(lishID)) await dataDeletions.get(lishID);
+		if (dataServer.getDirectory(lishID) === undefined) return;
 		const move = movingLISHs.get(lishID);
 		if (move && move.version === itemVersions.get(lishID)) move.owesCheck = true;
 		// Waits in the queue while the network restarts, and is owed to the next start when the backend ends.
