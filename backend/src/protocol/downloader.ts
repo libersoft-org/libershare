@@ -1,5 +1,5 @@
 import { access, constants } from 'fs/promises';
-import { dirname } from 'path';
+import { dirname, resolve } from 'path';
 import { type IStoredLISH, type LISHid, CodedError, ErrorCodes, isMetadataOnly, signedManifestBytes } from '@shared';
 import { describePublisher } from '../db/lishs.ts';
 import type { ExpectedPublisher } from '../lish/manifest-admission.ts';
@@ -720,8 +720,9 @@ export class Downloader {
 	private endFailedRun(error: any): void {
 		// A resume looks at the disk again anyway.
 		if (this.isOver() || this.disabled) throw error;
-		if (error?.code === 'EACCES' || error?.code === 'EPERM') return this.setError(ErrorCodes.DIRECTORY_ACCESS_DENIED, this.downloadDir);
-		if (error?.code === 'ENOENT') return this.setError(ErrorCodes.IO_NOT_FOUND, this.downloadDir);
+		const place = error?.path ? resolve(this.downloadDir, error.path) : this.downloadDir;
+		if (error?.code === 'EACCES' || error?.code === 'EPERM') return this.setError(ErrorCodes.DIRECTORY_ACCESS_DENIED, place);
+		if (error?.code === 'ENOENT') return this.setError(ErrorCodes.IO_NOT_FOUND, place);
 		// The caller of a download that has not begun reports the failure.
 		if (this.downloadReject) this.scheduleRetry();
 		throw error;
