@@ -1370,6 +1370,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (!p.moveData || !lish.directory) await untilRemoved(newDir);
 			// The files another move still writes there have their size only at its end.
 			else await currentMove.waitFor(untilWritten(lish.directory));
+			// Another item with this ID may have come meanwhile, and its work is not to be stopped.
+			assertOwner();
 			// Only now: the wait may be long, and the user may start any of these during it.
 			wasDownloading = getDownloadEnabledLishs().has(p.lishID);
 			wasUploading = getEnabledUploads().has(p.lishID);

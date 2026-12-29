@@ -152,3 +152,64 @@ for (const work of ['verification', 'download'] as const)
 			getDownloadEnabledLishs().delete('x');
 		}
 	});
+
+for (const when of ['queued', 'running'] as const)
+	it(`leaves the ${when} verification of an item added again while a move of the old one waited`, async () => {
+		const [source, again] = [join(base, 'source'), join(base, 'again')];
+		for (const directory of [source, join(again, 'x')]) {
+			await mkdir(directory, { recursive: true });
+			for (const { path } of files) await writeFile(join(directory, path), CONTENT);
+		}
+		data.addDataset({ id: 'z', created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files, directory: source, chunks: [checksum] } as never, { kind: 'explicit', path: source });
+		const { prepare, openFile } = SafeDataset.prototype;
+		const [writing, writeGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const [reading, readGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+			if (args[1]?.exclusive) {
+				writing.resolve();
+				await writeGate.promise;
+			}
+			return prepare.apply(this, args);
+		});
+		let opening: { mockRestore: () => void } | undefined;
+		try {
+			const writer = handlers.move({ lishID: 'z', newDirectory: place, moveData: true });
+			await writing.promise;
+			const waiting = handlers.move({ lishID: 'x', newDirectory: join(base, 'to'), moveData: true }).then(
+				() => 'moved',
+				error => error.code
+			);
+			await Bun.sleep(20);
+			opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+				reading.resolve();
+				await readGate.promise;
+				return openFile.apply(this, args);
+			} as never);
+			if (when === 'queued') {
+				// The verification of another item is under way.
+				const other = join(base, 'other');
+				await mkdir(other);
+				for (const { path } of files) await writeFile(join(other, path), CONTENT);
+				data.addDataset({ id: 'other', created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files, directory: other, chunks: [checksum] } as never, { kind: 'explicit', path: other });
+				await handlers.verify({ lishID: 'other' });
+				await reading.promise;
+			}
+			await handlers.delete({ lishID: 'x', deleteLISH: true, deleteData: false });
+			await handlers.importManifest({ id: 'x', name: 'x', created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files } as never, again, { enableSharing: false, enableDownloading: false, acceptUnverified: true });
+			await reading.promise;
+			writeGate.resolve();
+			await writer;
+			await Bun.sleep(50);
+			readGate.resolve();
+			expect(await waiting).toBe('INTERNAL_ERROR');
+			for (let waited = 0; (isBusy('x') || data.isVerifyPending('x' as never)) && waited < 300; waited++) await Bun.sleep(10);
+			expect(isBusy('x')).toBe(false);
+			expect(data.isVerifyPending('x' as never)).toBe(false);
+			expect(data.getMissingChunks('x' as never)).toEqual([]);
+		} finally {
+			writeGate.resolve();
+			readGate.resolve();
+			opening?.mockRestore();
+			preparing.mockRestore();
+		}
+	});
