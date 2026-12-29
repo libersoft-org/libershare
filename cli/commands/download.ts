@@ -541,7 +541,11 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const { api, client } = connection;
 			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
 			let { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: name === 'resume' });
-			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !isWorkedOn(lish.id, { ...stateFrom(before, list), sets: { ...setsOf(list), moving: new Set() } });
+			// The download of whole data stays on: it begins anew when they are deleted. A pause does not stop their move.
+			const hasNothingToPause = (): boolean => {
+				const state = stateFrom(before, list);
+				return isComplete(lish) && !isUnproven(lish) && !(state.sets.moving.has(lish.id) ? isWorkedOn(lish.id, { ...state, sets: { ...state.sets, moving: new Set() } }) : isTurnedOn(lish.id, state));
+			};
 			// The disk is looked at only when it decides: that takes long for many files, and a verification of them longer still.
 			if (name === 'pause' && hasNothingToPause()) ({ lish, list } = await findLISH(api, lish.id, { checkDisk: true }));
 			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.

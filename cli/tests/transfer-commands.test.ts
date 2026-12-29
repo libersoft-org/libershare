@@ -1035,6 +1035,7 @@ it('download resume of a LISH with all its data says when something is still che
 for (const [what, state, code] of [
 	['is still checked for its download', { pendingVerification: [ARCHIVE.id], downloadEnabled: [ARCHIVE.id] }, 0],
 	['is still checked for a download that waits for its network', { verifying: ARCHIVE.id, downloadEnabled: [], waitingForNetwork: [ARCHIVE.id] }, 0],
+	['would be downloaded again if they were deleted', { downloadEnabled: [ARCHIVE.id] }, 0],
 	['is checked without a download', { verifying: ARCHIVE.id, downloadEnabled: [] }, 1],
 	['is only moved to its place', { moving: [ARCHIVE.id], downloadEnabled: [ARCHIVE.id] }, 1],
 ] as const) {
@@ -1043,7 +1044,7 @@ for (const [what, state, code] of [
 		const paused = await server.run('download', 'pause', ARCHIVE.id);
 		expect(server.sent('transfer.disableDownload')).toHaveLength(code === 0 ? 1 : 0);
 		expect(paused.code).toBe(code);
-		if (!('moving' in state)) expect((await server.run('download', 'list')).out.includes(ARCHIVE.id)).toBe(code === 0);
+		if (!('moving' in state)) expect((await server.run('download', 'list')).out.includes(ARCHIVE.id)).toBe('verifying' in state ? code === 0 : 'pendingVerification' in state);
 	});
 }
 
