@@ -524,13 +524,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
+	/** What puts back the download of an item that is being replaced, until the new one is added. */
+	const replacedDownloads = new Map<string, () => void>();
+
 	/**
 	 * Single entry point for adding any LISH (locally created, imported from .lish/JSON/URL,
 	 * or received as a manifest from a peer) into the data-server. Validates structure, persists,
 	 * broadcasts, applies sharing/downloading flags, and starts verification.
 	 * Caller must have already resolved `lish.directory` (and optionally `lish.finalDirectory`).
 	 */
-	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; signal?: AbortSignal; onStored?: () => void; onRefused?: () => void }): Promise<void> {
+	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks; signal?: AbortSignal; onStored?: () => void }): Promise<void> {
+		const restoreDownload = replacedDownloads.get(lish.id);
+		replacedDownloads.delete(lish.id);
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
 		const dataset = await openDataset(opts.root);
@@ -539,7 +544,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} catch (error) {
 			// The item that was to be replaced stays, and goes on with what was stopped for the new one.
 			if (opts.requireNew === false) {
-				opts.onRefused?.();
+				restoreDownload?.();
 				enqueueVerification(lish.id);
 			}
 			throw error;
@@ -652,11 +657,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// kept beside it, and nothing in what the user accepted is changed.
 			...(checks.signed ? { publisher: lish.publisher!, nonce: lish.nonce!, signature: lish.signature! } : {}),
 		};
-		const restoreDownload = rememberDownloadState(lish.id);
 		if (existing) {
+			replacedDownloads.set(lish.id, rememberDownloadState(lish.id));
 			await stopDatasetWork(lish.id);
 		}
-		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks, onRefused: restoreDownload });
+		await addLISH(storedLISH, { root, ...(enableDownloading ? { finalRoot } : {}), enableSharing, enableDownloading, requireNew: !existing, checks });
 		return { lishID: lish.id, directory };
 	}
 
