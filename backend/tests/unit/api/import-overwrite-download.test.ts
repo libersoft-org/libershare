@@ -740,6 +740,60 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	for (const how of ['alone', 'in a batch', 'when the user accepts it'] as const) {
+		for (const deleteData of [true, false]) {
+			it(`is refused ${how} while a deletion of the same item ${deleteData ? 'with' : 'without'} its data waits for a batch`, async () => {
+				const item = manifest(`own-${how.replaceAll(' ', '-')}-${deleteData}`);
+				const place = join(base, item.id);
+				await mkdir(place);
+				await writeFile(join(place, 'a.bin'), PAYLOAD);
+				await handlers.importManifest(item, base, share);
+				await until(() => !isBusy(item.id));
+				const batch = [manifest(`${item.id}-1`), manifest(`${item.id}-2`)];
+				const added = manifest(`${item.id}-3`);
+				const again = { ...download, overwrite: true };
+				const question = how === 'when the user accepts it' ? await handlers.importManifest(item, base, { ...again, acceptUnverified: false }).catch(error => error) : undefined;
+				const last = batch[1]!.id;
+				const held = holdPrepare(last);
+				const storing = handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+				let deleting: Promise<unknown> | undefined;
+				try {
+					await held[last]!.reached;
+					deleting = handlers.delete({ lishID: item.id, deleteLISH: true, deleteData });
+					const importing = question ? handlers.answerUnverified({ token: JSON.parse(question.detail).token, accept: true }) : how === 'alone' ? handlers.importManifest(item, base, again) : handlers.importFromJSON({ json: JSON.stringify([added, item]), downloadPath: base, ...again });
+					expect(await outcomeOf(importing)).toBe(`LISH_ALREADY_EXISTS: Waits to be deleted: ${item.id}`);
+					expect(dataServer.get(added.id as never)).toBeNull();
+				} finally {
+					held[last]!.go();
+					await storing;
+					held.restore();
+				}
+				expect(await deleting).toBe(true);
+				expect(dataServer.get(item.id as never)).toBeNull();
+				expect(existsSync(join(place, 'a.bin'))).toBe(!deleteData);
+				expect(await outcomeOf(handlers.importManifest(item, base, again))).toBe('imported');
+			});
+		}
+	}
+
+	it('stores a whole batch before a deletion of one of its items that was asked for meanwhile', async () => {
+		const batch = [manifest('cut-1'), manifest('cut-2'), manifest('cut-3')];
+		dataServer.add({ ...batch[2]!, directory: join(base, 'cut-3') });
+		const held = holdPrepare('cut-2');
+		const storing = handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+		let deleting: Promise<string> | undefined;
+		try {
+			await held['cut-2']!.reached;
+			deleting = outcomeOf(handlers.delete({ lishID: 'cut-3', deleteLISH: true, deleteData: true }));
+		} finally {
+			held['cut-2']!.go();
+			expect(await outcomeOf(storing)).toBe('imported');
+			held.restore();
+		}
+		expect(dataServer.get('cut-2' as never)).not.toBeNull();
+		await deleting;
+	});
+
 	for (const what of ['deleted with its data', 'losing its data', 'moved'] as const) {
 		it(`says nothing of whole data as complete when an item being ${what} is verified meanwhile`, async () => {
 			const lish = manifest(`verified-while-${what.replaceAll(' ', '-')}`);
@@ -1173,8 +1227,9 @@ describe('overwrite import that downloads', () => {
 				let acting: Promise<string> | undefined;
 				const slow = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
 					if ((args[0] as { id?: string }).id === batch[1]!.id && !acting) {
+						const adding = again ? handlers.importManifest(item, fresh, { ...share, overwrite: true }) : undefined;
 						acting = outcomeOf(act(id));
-						if (again) await handlers.importManifest(item, fresh, { ...share, overwrite: true });
+						await adding;
 					}
 					return prepare.apply(this, args);
 				});

@@ -431,8 +431,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return runRequest(p, async () => {
 			// Reads the whole manifest, so only when something may store the item again before the delete has its turn.
 			const asked = batches.size > 0 || lishOwnershipUsers(p.lishID) > 0 ? placedItem(p.lishID) : undefined;
-			const deletion = { lishID: p.lishID, waits: batches.size > 0 };
-			if (p.deleteData) askedDeletions.add(deletion);
+			const deletion = { lishID: p.lishID, takesData: p.deleteData, waits: batches.size > 0 };
+			askedDeletions.add(deletion);
 			try {
 				if (deletion.waits) {
 					if (!asked) return false;
@@ -578,6 +578,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
+		if (!opts.batch) refuseBeforeDeletion(lish.id);
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
 		if (overwrite && opts.enableDownloading) {
 			if (opts.batch) await storeNext(opts.batch);
@@ -797,7 +798,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Pick<TakenFiles, 'id' | 'files'>>, begins = false): Promise<void> {
 		refuseDuringMove(existing);
 		// Those that take no files yet, as they first have the work on them stopped or wait for their turn.
-		const deleting = new Set([...askedDeletions].filter(({ waits }) => begins || !waits).map(({ lishID }) => lishID));
+		const deleting = new Set([...askedDeletions].filter(({ takesData, waits }) => takesData && (begins || !waits)).map(({ lishID }) => lishID));
 		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...deleting])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
 		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
@@ -822,7 +823,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Whether some deletion waits for others: a single import does not, so that would delete what the import goes on in. */
 	function deletionWaits(): boolean {
-		return [...askedDeletions].some(({ waits }) => waits);
+		return [...askedDeletions].some(({ takesData, waits }) => takesData && waits);
+	}
+
+	/** Refuse an import of an item whose deletion was asked for before and still waits for others: it would come after the import and remove what that stored. */
+	function refuseBeforeDeletion(lishID: string): void {
+		if ([...askedDeletions].some(deletion => deletion.waits && deletion.lishID === lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `Waits to be deleted: ${lishID}`);
 	}
 
 	/** Whether a move of the stored item runs. That of an item deleted since has nothing to do with the one added in its place. */
@@ -972,6 +978,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			return lastResponse;
 		};
 		const refuseMoving = (): void => {
+			for (const { id } of lishs) refuseBeforeDeletion(id);
 			if (opts.overwrite) for (const { id } of lishs) if (dataServer.getDirectory(id) !== undefined) refuseDuringFinalMove(id);
 		};
 		const importBatch = (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
@@ -1036,6 +1043,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			runMutation(async () => {
 				if (Array.isArray(held)) return endingBatch(held, resume());
 				// Again, as the user may have taken a while to accept it.
+				refuseBeforeDeletion((held as ILISH).id);
 				if (continuing.has(held as ILISH) && deletionWaits()) await refuseMovedData([held as ILISH]);
 				return resume();
 			})
@@ -1139,8 +1147,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined; unwanted?: boolean }>();
 	/** Deletions of data in progress per LISH; a final move waits for them, as only a deletion that fails leaves it something to move. */
 	const dataDeletions = new Map<string, Promise<void>>();
-	/** Deletions of data from the request on. One that `waits` begins only once every batch is stored. */
-	const askedDeletions = new Set<{ readonly lishID: string; waits: boolean }>();
+	/** Deletions from the request on; one that `takesData` is not only of the item. One that `waits` begins only once every batch is stored. */
+	const askedDeletions = new Set<{ readonly lishID: string; readonly takesData: boolean; waits: boolean }>();
 	/** Manifests of single imports that overwrite and download, looked at again when the user accepts one. */
 	const continuing = new WeakSet<ILISH>();
 	/** One object per stored item, new with every import of its ID: tells an item from the one that replaced it, whatever paths they name. */
