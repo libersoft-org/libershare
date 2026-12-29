@@ -491,6 +491,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				clearBusy(p.lishID);
 				throw error;
 			}
+			// One asked for meanwhile has counted chunks that the reset forgets, and would pass for the one below.
+			await stopDatasetWork(p.lishID);
 			dataServer.resetVerification(p.lishID);
 			// Transition directly from 'deleting' to 'verifying' — no busy gap
 			setBusy(p.lishID, 'verifying');
@@ -1433,7 +1435,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
 		}
-		if (verifyMovedData) enqueueVerification(p.lishID);
+		// Afresh: one asked for during the move reads where the data were.
+		if (verifyMovedData) await verifyAdmitted({ lishID: p.lishID });
 		return { success: true };
 	}
 
