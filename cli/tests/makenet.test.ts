@@ -145,6 +145,16 @@ it.skipIf(process.platform === 'win32')(
 		const stuck = Bun.spawn([process.execPath, MAKENET, '--name', 'Stuck', '--bootstrap', PEER, '--description', 'x'.repeat(100_000)], { cwd: dir, env, stdout: Bun.file(join(dir, 'said')), stderr: 'ignore', stdin: 'ignore' });
 		try {
 			while (
+it('leaves a whole file when a run that names it after the network and one given its path, which do not share a temporary directory, make it at once', async () => {
+	for (let round = 0; round < 40; round++) {
+		const dir = mkdtempSync(join(fixture, 'both-'));
+		// Of different length, so what is mixed of them cannot be read.
+		const runs = await Promise.all([makenetIn(dir, withTemp('temp-named'), '--name', 'Lab', '--bootstrap', PEER, '--output', '[NAME].lishnet'), makenetIn(dir, withTemp('temp-given'), '--name', 'Lab', '--bootstrap', PEER, '--description', 'x'.repeat(3000), '--output', 'Lab.lishnet')]);
+		expect(runs.map(({ code }) => code)).toEqual([0, 0]);
+		expect(written(dir, 'Lab.lishnet')['name']).toBe('Lab');
+	}
+}, 120_000);
+
 				stuck.exitCode === null &&
 				!(
 					await Bun.file(join(dir, 'said'))

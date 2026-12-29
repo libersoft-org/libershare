@@ -116,6 +116,16 @@ async function placeOf(path: string): Promise<string> {
 }
 
 /**
+/** Whether a file holds one network and not a part of one or what two runs mixed. */
+function isWhole(content: Buffer): boolean {
+	try {
+		JSON.parse(content.toString());
+		return true;
+	} catch {
+		return false;
+	}
+}
+
  * Write a file named after its network. Only the run that makes the file fills it, so of two networks with one
  * file name the later one finds the file of the other, also when the runs do not share the lock.
  */
@@ -134,7 +144,12 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 				await rm(place, { force: true }).catch(() => {});
 				throw error;
 			}
-			return;
+			// A run that was given the whole path does not wait for this one and may have written at the same time.
+			const left = await readFile(place).catch((error: NodeJS.ErrnoException) => error);
+			if (left instanceof Error ? left.code !== 'ENOENT' : isWhole(left)) return;
+			if (!(left instanceof Error)) return writeOver(path, content);
+			// It could not finish, and took this file away as its own.
+			continue;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
