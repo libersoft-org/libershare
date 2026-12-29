@@ -1,5 +1,5 @@
 import { type DataServer } from '../lish/data-server.ts';
-import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
+import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
@@ -41,9 +41,8 @@ interface CreateLISHParams {
 /** The files of an item whose data are being moved or deleted. */
 interface TakenFiles {
 	readonly id: string;
-	/** Which item with that ID it was. */
-	readonly version: object | undefined;
-	/** Reads the manifest, so it is called only when an import has to know. */
+	/** Whether they still go: a move that lost its item or its data before its commit takes nothing. */
+	readonly isGoing: () => boolean;
 	readonly files: () => Promise<string[]>;
 }
 
@@ -208,6 +207,8 @@ interface DatasetMove {
 	takingBack?: boolean;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
+	/** The item has its data in the new place, and the old files go whatever becomes of it. */
+	isCommitted?: boolean;
 	/** It ended because of such a deletion; says so when the deletion fails, as the data are still not in their place. */
 	reportEnd?: () => void;
 }
@@ -494,7 +495,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function deleteStored(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, lish: IStoredLISH, released?: Promise<void>): Promise<boolean> {
 		const deleteData = (): Promise<void> =>
-			withChunkFilesClosed(p.lishID, async () => {
+			withChunkFilesClosed(lish, async () => {
 				await released;
 				await deleteDatasetData(lish, storedRoot(lish));
 			});
@@ -780,7 +781,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Pick<TakenFiles, 'id' | 'files'>>): Promise<void> {
 		refuseDuringMove(existing);
 		// Those that take no files yet, as they first have the work on them stopped.
-		const starting = [...new Set([...[...movingLISHs.keys()].filter(isMoving), ...dataDeletions.keys()])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
+		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...dataDeletions.keys()])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
 		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
 		const own = new Map<string, string[]>();
@@ -1133,16 +1134,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isGoing: () => boolean; committed: () => void; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
 		const move: DatasetMove = { kind, version, ended: promise, released };
 		movingLISHs.set(lishID, move);
+		// Asked with every progress report, so without reading the manifest.
+		const isCurrent = (): boolean => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined;
 		return {
-			// Asked with every progress report, so without reading the manifest.
-			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
+			isCurrent,
 			isWanted: () => !move.unwanted,
+			isGoing: () => move.isCommitted === true || (!move.unwanted && isCurrent()),
+			committed: () => void (move.isCommitted = true),
 			// Asked by a move that failed. An item added meanwhile may have found its data in the copy;
 			// when none did, imports wait from here on until the copy is gone.
 			isCopyUsed: async directory => {
@@ -1376,31 +1380,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Files a move or a delete is taking away, as they were when it began. */
 	const takenFiles = new Set<TakenFiles>();
-	/** Those of items that are still stored: one added since in the place of a deleted item has its own files. */
 	function takenNow(): TakenFiles[] {
-		return [...takenFiles].filter(({ id, version }) => version === itemVersions.get(id));
+		return [...takenFiles].filter(({ isGoing }) => isGoing());
 	}
 	/** What each import that looks at the data of its item has to know of: also what began and ended during the look. */
 	const looks = new Set<Set<TakenFiles>>();
 
-	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. */
-	async function withChunkFilesClosed<T>(lishID: string, operation: () => Promise<T>): Promise<T> {
-		const release = await dataServer.holdChunkFiles(lishID as LISHid);
-		const root = dataServer.getDatasetRoot(lishID as LISHid);
+	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. `isGoing` is that of {@link TakenFiles}. */
+	async function withChunkFilesClosed<T>(lish: IStoredLISH, operation: () => Promise<T>, isGoing: () => boolean = () => true): Promise<T> {
+		const release = await dataServer.holdChunkFiles(lish.id);
 		// Taken now: the directory may be gone, or the item stored with another one, once somebody asks.
-		const place = root ? placeOf(datasetRootPath(root)) : undefined;
+		const place = placeOf(pathOf(lish));
 		let files: Promise<string[]> | undefined;
-		const read = (): Promise<string[]> => {
-			const lish = dataServer.get(lishID);
-			return lish?.directory ? filesOf(lish, place ?? placeOf(lish.directory)) : Promise.resolve([]);
-		};
-		const taken = { id: lishID, version: itemVersions.get(lishID), files: () => (files ??= read()) };
+		const taken = { id: lish.id, isGoing, files: () => (files ??= filesOf(lish, place)) };
 		takenFiles.add(taken);
-		for (const look of looks) {
-			look.add(taken);
-			// A delete leaves no manifest to read once it ends.
-			void taken.files();
-		}
+		for (const look of looks) look.add(taken);
 		try {
 			await place;
 			return await operation();
@@ -1453,10 +1447,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				assertOwner();
 				// The user's directory is the last one: a final move of a download would take the data out of it again.
 				dataServer.relocateDataset(p.lishID, root, true);
+				currentMove.committed();
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted, currentMove.release)));
+				const result = await withChunkFilesClosed(lish, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted, currentMove.release)), currentMove.isGoing);
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -1537,7 +1532,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		setBusy(lishID, 'moving');
 		broadcast('lishs:move:status', { lishID, moving: true });
 		try {
-			const result = await withChunkFilesClosed(lishID, () =>
+			const moveFiles = (): Promise<DatasetMoveResult> =>
 				withProgress(moveProgress(lishID, currentMove.isCurrent), progress =>
 					moveDatasetData(
 						lish,
@@ -1545,6 +1540,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						targetRoot,
 						() => {
 							dataServer.relocateDataset(lishID, targetRoot, true);
+							currentMove.committed();
 						},
 						progress,
 						'manifest',
@@ -1555,8 +1551,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						currentMove.isWanted,
 						currentMove.release
 					)
-				)
-			);
+				);
+			const result = await withChunkFilesClosed(lish, moveFiles, currentMove.isGoing);
 			if (!currentMove.isCurrent()) return { success: false };
 			reportMoveCleanup(lishID, finalDir, result);
 			broadcast('lishs:move', { lishID, directory: finalDir });

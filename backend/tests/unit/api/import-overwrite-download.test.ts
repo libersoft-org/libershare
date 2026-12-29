@@ -579,40 +579,62 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
-	it('is not refused by the unfinished move of another item that was deleted and added again since', async () => {
-		const { a, b, source, target } = await sharing('shared-again');
-		const place = dataServer.get(b.id as never)!.directory!;
-		// The end of a move waits for every import.
-		const slow = Promise.withResolvers<void>();
-		const other = manifest('slow-import');
-		const prepare = SafeDataset.prototype.prepare;
-		const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
-			if ((args[0] as { id?: string }).id === other.id) await slow.promise;
-			return prepare.apply(this, args);
+	for (const again of [true, false]) {
+		it(`is not refused by the unfinished move of another item ${again ? 'that was deleted and added again' : 'whose data were deleted'} since`, async () => {
+			const { a, b, source, target } = await sharing(`shared-ended-${again}`);
+			const place = dataServer.get(b.id as never)!.directory!;
+			// The end of a move waits for every import.
+			const slow = Promise.withResolvers<void>();
+			const other = manifest('slow-import');
+			const prepare = SafeDataset.prototype.prepare;
+			const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+				if ((args[0] as { id?: string }).id === other.id) await slow.promise;
+				return prepare.apply(this, args);
+			});
+			const { reached, release } = holdMove();
+			const moving = outcomeOf(handlers.move({ lishID: a.id, newDirectory: target, moveData: true }));
+			let importing: Promise<unknown> | undefined;
+			try {
+				await reached;
+				importing = handlers.importManifest(other, join(base, 'z'), share);
+				await Bun.sleep(50);
+				const deleting = handlers.delete({ lishID: a.id, deleteLISH: again, deleteData: true });
+				await Bun.sleep(50);
+				release();
+				await deleting;
+				await writeFile(join(place, 'common.bin'), PAYLOAD);
+				if (again) await handlers.importManifest(a, source, share);
+				await until(() => !isBusy(a.id));
+				expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe('imported');
+			} finally {
+				release();
+				slow.resolve();
+				await importing;
+				await moving;
+				preparing.mockRestore();
+			}
 		});
-		const { reached, release } = holdMove();
-		const moving = outcomeOf(handlers.move({ lishID: a.id, newDirectory: target, moveData: true }));
-		let importing: Promise<unknown> | undefined;
-		try {
-			await reached;
-			importing = handlers.importManifest(other, join(base, 'z'), share);
-			await Bun.sleep(50);
-			const deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
-			await Bun.sleep(50);
-			release();
-			await deleting;
-			await writeFile(join(place, 'common.bin'), PAYLOAD);
-			await handlers.importManifest(a, source, share);
-			await until(() => !isBusy(a.id));
-			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe('imported');
-		} finally {
-			release();
-			slow.resolve();
-			await importing;
-			await moving;
-			preparing.mockRestore();
-		}
-	});
+	}
+
+	for (const deleteData of [true, false]) {
+		it(`is refused while a move that is done but for the old files removes them, also once its item is deleted ${deleteData ? 'with' : 'without'} its data`, async () => {
+			const { a, b, source, target } = await sharing(`shared-leaving-${deleteData}`);
+			const removal = holdCall('removeFile');
+			const moving = outcomeOf(handlers.move({ lishID: a.id, newDirectory: target, moveData: true }));
+			// A move that leaves the files another item has removes none, and is in nobody's way.
+			const removes = await Promise.race([removal.reached.then(() => true), moving.then(() => false)]);
+			const deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData });
+			try {
+				if (!deleteData) await deleting;
+				else await Promise.race([deleting, Bun.sleep(300)]);
+				expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(removes ? refused(a.id) : 'imported');
+			} finally {
+				removal.release();
+				await moving;
+				await deleting;
+			}
+		});
+	}
 
 	for (const moved of ['itself', 'another with a file of it'] as const) {
 		it(`has a move of ${moved} that begins right before the item is stored wait for that`, async () => {
