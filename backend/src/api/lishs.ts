@@ -494,7 +494,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteData && lish.directory) {
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'deleting');
-			await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+			try {
+				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
+			} catch (error) {
+				clearBusy(p.lishID);
+				throw error;
+			}
 			dataServer.resetVerification(p.lishID);
 			// Transition directly from 'deleting' to 'verifying' — no busy gap
 			setBusy(p.lishID, 'verifying');
