@@ -244,6 +244,11 @@ export class Downloader {
 		return this.destroyed || this.disabled || this.state === 'downloaded';
 	}
 
+	/** Whether work that waited for something must end: the download was destroyed, or failed meanwhile and only {@link enable} takes it up again. */
+	private isOver(): boolean {
+		return this.destroyed || this.state === 'error';
+	}
+
 	/**
 	 * True when a decision taken after a dial was planned rules this seeder out: it was banned
 	 * or dropped (a refusal, bad data), or the network layer forbids dialing it — we left the
@@ -715,11 +720,6 @@ export class Downloader {
 			() => this.activeLifecyclePromises.delete(operation)
 		);
 		return operation;
-	}
-
-	/** Whether work that waited for something must end: the download was destroyed, or failed meanwhile and only {@link enable} takes it up again. */
-	private isOver(): boolean {
-		return this.destroyed || this.state === 'error';
 	}
 
 	private async doWorkInternal(): Promise<void> {
