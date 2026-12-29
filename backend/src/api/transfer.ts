@@ -917,7 +917,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// LISH — a switch-off, a delete — bumps the counter, and the scheduled body then knows
 		// it belongs to a request nobody is waiting for any more.
 		const scheduledAt = requestEpoch.get(p.lishID) ?? 0;
-		const attempt = Promise.resolve().then(() => ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt ? { success: false } : startEnableDownload(p, client, scheduledAt, recoveryAttempt)));
+		const attempt = Promise.resolve().then(async () => {
+			const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
+			if (withdrawn()) return { success: false };
+			const begun = startsBegun.get(p.lishID);
+			const result = await startEnableDownload(p, client, scheduledAt, recoveryAttempt);
+			if (result.success || !p.byUser || startsBegun.get(p.lishID) === begun || withdrawn() || getBusyReason(p.lishID) !== 'verifying' || !downloadEnabledLishs.has(p.lishID)) return result;
+			// The download is on, and the verification that overtook this start begins it.
+			broadcast?.('transfer.download:enabled', { lishID: p.lishID });
+			return { success: true };
+		});
 		pendingDownloads.set(p.lishID, attempt);
 		try {
 			const result = await attempt;
@@ -1068,19 +1077,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		downloadEnabledLishs.add(p.lishID);
 		persistDownloadEnabled?.(p.lishID, true);
 		const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
-		// The download is on, and the verification that came first starts it.
-		const overtaken = (): { success: boolean } => {
-			if (!p.byUser || withdrawn() || getBusyReason(p.lishID) !== 'verifying' || !downloadEnabledLishs.has(p.lishID)) return { success: false };
-			broadcast?.('transfer.download:enabled', { lishID: p.lishID });
-			return { success: true };
-		};
 		let dl = activeDownloaders.get(p.lishID);
 		const paused = dl?.isDisabled?.() === true && !dl.getError() ? dataServer.get(p.lishID) : null;
 		if (paused) {
 			await forgetChangedFiles(paused, p.byUser, withdrawn);
 			if (withdrawn()) return { success: false };
 			// The download goes on by itself once its data are moved or verified. A move has destroyed the downloader.
-			if (isBusy(p.lishID)) return overtaken();
+			if (isBusy(p.lishID)) return { success: false };
 			dl = activeDownloaders.get(p.lishID);
 		}
 		if (dl) {
@@ -1169,7 +1172,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
 						// Deleted, moved or verified by now. The verification that a request for any of these ends with starts the download again.
-						if (isBusy(p.lishID)) return overtaken();
+						if (isBusy(p.lishID)) return { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);
@@ -1236,7 +1239,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (stored) {
 				const failure = await directoryFailure(p.lishID, downloadDir);
 				// Moved or verified by now: the verification either ends with starts the download again.
-				if (isBusy(p.lishID)) return overtaken();
+				if (isBusy(p.lishID)) return { success: false };
 				if (failure) {
 					persistDownloadEnabled?.(p.lishID, false);
 					failOnDirectory(p.lishID, failure, downloadDir, client);
@@ -1265,7 +1268,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			return { success: true };
 		} catch (err: any) {
 			// A folder that a move has just emptied is no fault: the verification after the move starts the download again.
-			if (!withdrawn() && isBusy(p.lishID)) return overtaken();
+			if (!withdrawn() && isBusy(p.lishID)) return { success: false };
 			// That verification may be over by now, and then it left the start to this one.
 			if (!withdrawn() && dataServer.getDataPath(p.lishID) !== place) return startEnableDownload(p, client, scheduledAt, recoveryAttempt);
 			if (err instanceof DownloadStartAbandoned) {
