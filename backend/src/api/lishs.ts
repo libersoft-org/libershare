@@ -581,7 +581,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
 		if (overwrite && opts.enableDownloading) {
 			if (opts.batch) await storeNext(opts.batch);
-			else await refuseBeforeDeletion(lish);
+			else if (precedesDeletion(lish)) await refuseMovedData([lish]);
 		}
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
@@ -618,7 +618,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		// Again, as the user may have taken a while to accept it.
-		if (existing && enableDownloading) await refuseBeforeDeletion(lish);
+		if (existing && enableDownloading && precedesDeletion(lish)) await refuseMovedData([lish]);
 		// At once, so that a move never ends because of an import that is then refused for that move.
 		if (existing && enableDownloading && goesOnWith(existing, lish)) refuseDuringMove(existing);
 		if (existing) refuseDuringFinalMove(lish.id);
@@ -819,9 +819,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		refuseDuringMove(existing);
 	}
 
-	/** Refuse a manifest that would go on in data of a deletion that still waits for a batch. One of that batch is stored first. */
-	async function refuseBeforeDeletion(lish: ILISH): Promise<void> {
-		if ([...askedDeletions].some(({ waits }) => waits) && ![...batches.keys()].some(batch => batch.includes(lish))) await refuseMovedData([lish]);
+	/** Whether some deletion waits for a batch that the manifest is not from: it would delete what the import goes on in. */
+	function precedesDeletion(lish: ILISH): boolean {
+		return [...askedDeletions].some(({ waits }) => waits) && ![...batches.keys()].some(batch => batch.includes(lish));
 	}
 
 	/** Whether a move of the stored item runs. That of an item deleted since has nothing to do with the one added in its place. */
