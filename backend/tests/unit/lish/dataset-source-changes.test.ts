@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
 import { mkdtemp, mkdir, readFile, rm, writeFile, open } from 'node:fs/promises';
-import { appendFileSync, existsSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
@@ -98,47 +98,148 @@ test.skipIf(process.platform !== 'win32')('keeps the source when another Windows
 	}
 });
 
-test.each([
-	['removed', 'copied'],
-	['truncated', 'copied'],
-	['removed', 'linked'],
-])('keeps the source when a file is %s from the destination after it was %s there', async (change, how) => {
+/** A dataset of two files in `source`, to be moved to `target` next to it, as a copy unless `linked`. */
+async function twoFiles(linked = false) {
 	const base = await mkdtemp(join(tmpdir(), 'lish-target-change-'));
-	const source = join(base, 'source');
-	const target = join(base, 'target');
+	const [source, target] = [join(base, 'source'), join(base, 'target')];
 	await mkdir(source);
 	const names = ['a.bin', 'b.bin'];
 	for (const name of names) await writeFile(join(source, name), 'abcd');
-	const manifest: ILISH = { id: 'target-change', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', files: names.map(path => ({ path, size: 4, checksums: [new Bun.CryptoHasher('sha256').update('abcd').digest('hex')] })) };
-	const refusing =
-		how === 'linked'
-			? undefined
-			: spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async () => {
-					throw new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED);
-				});
-	let committed = false;
-	try {
-		await expect(
+	const manifest: ILISH = { id: 'target-change', created: '2026-01-01', chunkSize: 2, checksumAlgo: 'sha256', files: names.map(path => ({ path, size: 4, checksums: ['ab', 'cd'].map(part => new Bun.CryptoHasher('sha256').update(part).digest('hex')) })) };
+	const refusing = linked
+		? undefined
+		: spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async () => {
+				throw new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED);
+			});
+	return {
+		source,
+		target,
+		names,
+		move: (hooks: { onFile?: (path: string) => void; commit?: () => void; isWanted?: () => boolean }) =>
 			moveDatasetData(
 				manifest,
 				{ kind: 'derived', base, component: 'source' },
 				{ kind: 'derived', base, component: 'target' },
-				() => {
-					committed = true;
-				},
+				() => hooks.commit?.(),
 				event => {
-					if (event.type !== 'file' || event.path !== 'a.bin') return;
-					if (change === 'removed') rmSync(join(target, 'a.bin'));
-					else truncateSync(join(target, 'a.bin'), 1);
+					if (event.type === 'file') hooks.onFile?.(event.path!);
 				},
-				'source'
-			)
-		).rejects.toMatchObject({ code: 'FS_FILE_CHANGED' });
+				'source',
+				undefined,
+				undefined,
+				hooks.isWanted
+			),
+		[Symbol.asyncDispose]: async () => {
+			refusing?.mockRestore();
+			await rm(base, { recursive: true, force: true });
+		},
+	};
+}
+
+/** What somebody else may do to a file, and what it has then. */
+const CHANGES: Record<string, { change: (path: string) => void; left: string | undefined }> = {
+	removed: { change: path => rmSync(path), left: undefined },
+	truncated: { change: path => truncateSync(path, 1), left: 'a' },
+	'written over': { change: path => writeFileSync(path, 'WXYZ'), left: 'WXYZ' },
+	replaced: {
+		change: path => {
+			// Some disks give the new file the number of the removed one.
+			rmSync(path);
+			writeFileSync(path, 'WXYZ');
+		},
+		left: 'WXYZ',
+	},
+};
+
+const contentOf = (path: string): string | undefined => (existsSync(path) ? readFileSync(path, 'utf8') : undefined);
+
+for (const [what, { change, left }] of Object.entries(CHANGES))
+	test(`keeps the source when a file is ${what} in the destination after it was copied there`, async () => {
+		await using dataset = await twoFiles();
+		let committed = false;
+		const moving = dataset.move({
+			onFile: path => {
+				if (path === 'a.bin') change(join(dataset.target, path));
+			},
+			commit: () => {
+				committed = true;
+			},
+		});
+		await expect(moving).rejects.toMatchObject({ code: expect.stringMatching(/^(FS_FILE_CHANGED|LISH_UNSAFE_PATH)$/) });
 		expect(committed).toBe(false);
-		for (const name of names) expect(await readFile(join(source, name), 'utf8')).toBe('abcd');
-		expect(existsSync(target)).toBe(false);
-	} finally {
-		refusing?.mockRestore();
-		await rm(base, { recursive: true, force: true });
+		for (const name of dataset.names) expect(contentOf(join(dataset.source, name))).toBe('abcd');
+		// What somebody else put there is not taken back with the copy.
+		expect(contentOf(join(dataset.target, 'a.bin'))).toBe(left);
+		expect(existsSync(dataset.target)).toBe(left !== undefined);
+		expect(existsSync(join(dataset.target, 'b.bin'))).toBe(false);
+	});
+
+test('keeps the source when a file is removed from the destination after it was linked there', async () => {
+	await using dataset = await twoFiles(process.platform !== 'win32');
+	await expect(
+		dataset.move({
+			onFile: path => {
+				if (path === 'a.bin') rmSync(join(dataset.target, path));
+			},
+		})
+	).rejects.toMatchObject({ code: 'FS_FILE_CHANGED' });
+	for (const name of dataset.names) expect(contentOf(join(dataset.source, name))).toBe('abcd');
+	expect(existsSync(dataset.target)).toBe(false);
+});
+
+for (const linked of process.platform === 'win32' ? [false] : [false, true])
+	for (const [what, { change, left }] of Object.entries(CHANGES)) {
+		// A linked file has its content under both names, so only the loss of the new name counts.
+		if (linked && !['removed', 'replaced'].includes(what)) continue;
+		test(`keeps the old copy of a file that is ${what} in the destination right before that would go, linked=${linked}`, async () => {
+			await using dataset = await twoFiles(linked);
+			const remove = SafeDataset.prototype.removeFile;
+			const removing = spyOn(SafeDataset.prototype, 'removeFile').mockImplementation(async function (this: SafeDataset, path, identity, guard, confirm) {
+				await remove.call(this, path, identity, guard, async () => {
+					if (path === 'b.bin') change(join(dataset.target, path));
+					await confirm?.();
+				});
+			});
+			try {
+				expect((await dataset.move({})).cleanupWarnings).toEqual([{ stage: 'source-cleanup', code: 'FS_FILE_CHANGED' }]);
+			} finally {
+				removing.mockRestore();
+			}
+			expect(contentOf(join(dataset.source, 'a.bin'))).toBeUndefined();
+			expect(contentOf(join(dataset.source, 'b.bin'))).toBe('abcd');
+			expect(contentOf(join(dataset.target, 'a.bin'))).toBe('abcd');
+			expect(contentOf(join(dataset.target, 'b.bin'))).toBe(left);
+		});
 	}
+
+for (const [what, content, change] of [
+	['only gets other times', 'abcd', (path: string) => utimesSync(path, 1, 1)],
+	// The download of another item in the destination does that.
+	['is completed as the manifest lists it', 'abXX', (path: string) => writeFileSync(path, 'abcd')],
+] as const)
+	test(`moves the data although a copied file ${what} meanwhile`, async () => {
+		await using dataset = await twoFiles();
+		writeFileSync(join(dataset.source, 'a.bin'), content);
+		const result = await dataset.move({
+			onFile: path => {
+				if (path === 'a.bin') change(join(dataset.target, path));
+			},
+		});
+		expect(result.cleanupWarnings).toEqual([]);
+		expect(existsSync(dataset.source)).toBe(false);
+		for (const name of dataset.names) expect(contentOf(join(dataset.target, name))).toBe('abcd');
+	});
+
+test('removes the old copy of data that are being deleted, also when the new one is gone already', async () => {
+	await using dataset = await twoFiles();
+	let wanted = true;
+	const result = await dataset.move({
+		commit: () => {
+			wanted = false;
+			for (const name of dataset.names) rmSync(join(dataset.target, name));
+		},
+		isWanted: () => wanted,
+	});
+	expect(result.cleanupWarnings).toEqual([]);
+	expect(existsSync(dataset.source)).toBe(false);
 });

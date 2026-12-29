@@ -167,6 +167,11 @@ class WindowsFile extends WindowsHandle {
 		info.writeBigInt64LE(BigInt(size));
 		if (!native().kernel.symbols.SetFileInformationByHandle(this.value(), 6, ptr(info), info.length)) windowsError('Truncate file');
 	}
+	/** Remove the entry once its handle is closed. The handle has to be one from hold(). */
+	discard() {
+		const disposition = new Uint8Array([1]);
+		if (!native().kernel.symbols.SetFileInformationByHandle(this.value(), 4, ptr(disposition), disposition.length)) windowsError('Delete dataset child');
+	}
 }
 class WindowsDirectory extends WindowsHandle {
 	openChild(name, access, create, directory, share = SHARE_READ_WRITE) {
@@ -205,7 +210,8 @@ class WindowsDirectory extends WindowsHandle {
 		await child.requireKind('file');
 		return child;
 	}
-	async remove(name, kind, expectedIdentity, guard) {
+	/** Open an entry that is to be removed, once it is sure that it is the right one. */
+	async hold(name, kind, expectedIdentity, guard) {
 		// A guarded delete refuses existing writers and new write opens through any hardlink.
 		const child = new WindowsFile(this.openChild(name, DELETE | (guard ? 1 : 0), false, kind === 'directory', guard ? 1 : SHARE_READ_WRITE), this);
 		try {
@@ -225,8 +231,16 @@ class WindowsDirectory extends WindowsHandle {
 				const after = await child.stat();
 				if (hash.digest('hex') !== guard.checksum || after.size !== info.size || after.modified !== info.modified || after.changed !== info.changed) fail('FS_FILE_CHANGED', 'Source file changed');
 			}
-			const disposition = new Uint8Array([1]);
-			if (!native().kernel.symbols.SetFileInformationByHandle(child.value(), 4, ptr(disposition), disposition.length)) windowsError('Delete dataset child');
+			return child;
+		} catch (error) {
+			await child.close();
+			throw error;
+		}
+	}
+	async remove(name, kind, expectedIdentity, guard) {
+		const child = await this.hold(name, kind, expectedIdentity, guard);
+		try {
+			child.discard();
 		} finally {
 			await child.close();
 		}
@@ -287,6 +301,10 @@ async function dispatch(request) {
 			return handle.removeFile(request.name, request.identity, request.guard);
 		case 'removeDirectory':
 			return handle.removeDirectory(request.name, request.identity);
+		case 'holdFile':
+			return remember(await handle.hold(request.name, 'file', request.identity, request.guard));
+		case 'discard':
+			return handle.discard();
 		case 'close':
 			try {
 				await handle.close();

@@ -72,7 +72,7 @@ function directoryRemovalFlag(): number {
 }
 
 /** Capture a name before checking it. Never unlink whatever later appears at the original name. */
-async function removeCaptured(parent: number, name: Buffer, kind: 'file' | 'directory', expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
+async function removeCaptured(parent: number, name: Buffer, kind: 'file' | 'directory', expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void> {
 	renamer ??= loadRenamer();
 	const workspaceName = `.lish-remove-${crypto.randomUUID()}`;
 	const workspace = component(workspaceName);
@@ -92,8 +92,8 @@ async function removeCaptured(parent: number, name: Buffer, kind: 'file' | 'dire
 			if (info.kind !== kind || info.identity !== expectedIdentity) throw failure('LISH_UNSAFE_PATH', 'Dataset entry changed before removal');
 			if (guard && (info.size !== guard.size || info.modified !== guard.modified)) throw failure('FS_FILE_CHANGED', 'Source file changed');
 			// Content with another name outlives this one, and a lease would keep that name from being opened.
-			// No await from this look to the removal, so that no other name can go in between.
-			if (guard && fstatSync(fd).nlink === 1) {
+			const isLast = guard !== undefined && fstatSync(fd).nlink === 1;
+			if (isLast) {
 				if (process.platform === 'linux') lease = acquireMoveLease(fd);
 				const hash = new Bun.CryptoHasher('sha256');
 				const buffer = new Uint8Array(256 * 1024);
@@ -105,10 +105,12 @@ async function removeCaptured(parent: number, name: Buffer, kind: 'file' | 'dire
 					position += count;
 				}
 				if (hash.digest('hex') !== guard.checksum) throw failure('FS_FILE_CHANGED', 'Source file changed');
-				// Linux holds a lease here. macOS copy moves require other programs to leave the source unchanged.
-				const final = fstatSync(fd, { bigint: true });
-				if (final.size !== BigInt(info.size) || final.mtimeNs.toString() !== info.modified || final.ctimeNs.toString() !== info.changed) throw failure('FS_FILE_CHANGED', 'Source file changed');
 			}
+			await confirm?.();
+			// No await from this look to the removal, so that no other name can go in between.
+			// Linux holds a lease here. macOS copy moves require other programs to leave the source unchanged.
+			const final = fstatSync(fd, { bigint: true });
+			if (isLast ? final.size !== BigInt(info.size) || final.mtimeNs.toString() !== info.modified || final.ctimeNs.toString() !== info.changed : guard && final.nlink === 1n) throw failure('FS_FILE_CHANGED', 'Source file changed');
 			lease?.check();
 			syscall(nativeApi().api.symbols.unlinkat(directory, ptr(item), kind === 'directory' ? directoryRemovalFlag() : 0));
 			captured = false;
@@ -287,9 +289,9 @@ class DirectoryHandle extends Descriptor implements DatasetDirectoryHandle {
 		});
 	}
 
-	removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
+	removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void> {
 		const path = component(name);
-		return this.use(fd => removeCaptured(fd, path, 'file', expectedIdentity, guard));
+		return this.use(fd => removeCaptured(fd, path, 'file', expectedIdentity, guard, confirm));
 	}
 
 	removeDirectory(name: string, expectedIdentity: string): Promise<void> {

@@ -386,7 +386,7 @@ export class SafeDataset {
 		}
 	}
 
-	async removeFile(path: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
+	async removeFile(path: string, expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void> {
 		const info = await this.statFile(path);
 		if (!info) return;
 		if (info.identity !== expectedIdentity) unsafe('Dataset file was replaced before removal');
@@ -394,7 +394,7 @@ export class SafeDataset {
 		const name = parts.pop()!;
 		const parent = await this.directory(parts, false);
 		try {
-			await parent.handle.removeFile(name, expectedIdentity, guard);
+			await parent.handle.removeFile(name, expectedIdentity, guard, confirm);
 			this.entries.delete(path);
 			this.identities.delete(info.identity);
 		} catch (error) {

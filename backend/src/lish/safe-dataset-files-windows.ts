@@ -5,11 +5,11 @@ import { windowsDatasetError } from './windows-dataset-error.ts';
 import { realpath } from 'node:fs/promises';
 import { win32 } from 'node:path';
 
-type Request = { operation: 'openRoot'; path: string } | { operation: 'stat' | 'close'; handle: number } | { operation: 'openDirectory' | 'createDirectory'; handle: number; name: string } | { operation: 'openFile'; handle: number; name: string; mode: 'read' | 'write' | 'create' } | { operation: 'removeFile' | 'removeDirectory'; handle: number; name: string; identity: string; guard?: DatasetContentGuard } | { operation: 'read'; handle: number; length: number; position: number } | { operation: 'write'; handle: number; bytes: Uint8Array; position: number } | { operation: 'truncate'; handle: number; size: number };
+type Request = { operation: 'openRoot'; path: string } | { operation: 'stat' | 'close' | 'discard'; handle: number } | { operation: 'openDirectory' | 'createDirectory'; handle: number; name: string } | { operation: 'openFile'; handle: number; name: string; mode: 'read' | 'write' | 'create' } | { operation: 'removeFile' | 'removeDirectory' | 'holdFile'; handle: number; name: string; identity: string; guard?: DatasetContentGuard } | { operation: 'read'; handle: number; length: number; position: number } | { operation: 'write'; handle: number; bytes: Uint8Array; position: number } | { operation: 'truncate'; handle: number; size: number };
 
 type Reply = { id: number; value?: unknown; error?: { message: string; code?: string; operation?: string; number?: number } };
 
-const OPENS_HANDLE = new Set<Request['operation']>(['openRoot', 'openDirectory', 'createDirectory', 'openFile']);
+const OPENS_HANDLE = new Set<Request['operation']>(['openRoot', 'openDirectory', 'createDirectory', 'openFile', 'holdFile']);
 
 class WindowsIO {
 	private readonly worker = new Worker(workerPath);
@@ -128,6 +128,12 @@ class WindowsFile extends WindowsHandle implements DatasetFileHandle {
 		this.active();
 		await this.io.call({ operation: 'truncate', handle: this.handle, size });
 	}
+
+	/** Remove the file once the handle is closed. */
+	async discard(): Promise<void> {
+		this.active();
+		await this.io.call({ operation: 'discard', handle: this.handle });
+	}
 }
 
 class WindowsDirectory extends WindowsHandle implements DatasetDirectoryHandle {
@@ -146,9 +152,17 @@ class WindowsDirectory extends WindowsHandle implements DatasetDirectoryHandle {
 		return new WindowsFile(this.io, await this.io.call({ operation: 'openFile', handle: this.handle, name, mode }));
 	}
 
-	async removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
+	async removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void> {
 		this.active();
-		await this.io.call({ operation: 'removeFile', handle: this.handle, name, identity: expectedIdentity, ...(guard ? { guard } : {}) });
+		const request = { handle: this.handle, name, identity: expectedIdentity, ...(guard ? { guard } : {}) };
+		if (!confirm) return this.io.call({ operation: 'removeFile', ...request });
+		const file = new WindowsFile(this.io, await this.io.call({ operation: 'holdFile', ...request }));
+		try {
+			await confirm();
+			await file.discard();
+		} finally {
+			await file.close();
+		}
 	}
 
 	async removeDirectory(name: string, expectedIdentity: string): Promise<void> {

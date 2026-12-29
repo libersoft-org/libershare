@@ -35,7 +35,8 @@ export interface DatasetDirectoryHandle {
 	checkFileForCopyMove?(name: string, expectedIdentity: string): Promise<void>;
 	/** Give the file `by` the name of another one in the directory, which is never without a file on the way. */
 	replaceFile?(name: string, by: string, expectedIdentity: string): Promise<void>;
-	removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void>;
+	/** `confirm` is asked last, when nothing but the removal is left to do; what it throws keeps the file. */
+	removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void>;
 	removeDirectory(name: string, expectedIdentity: string): Promise<void>;
 	close(): Promise<void>;
 }
