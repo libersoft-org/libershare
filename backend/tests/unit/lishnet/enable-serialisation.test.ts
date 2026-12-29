@@ -166,6 +166,21 @@ describe('Networks.setEnabled — serialised per lishnet', () => {
 		expect(net.unsubscribed).toEqual([NET]);
 	});
 
+	it('a join is announced once its peers were called, and no longer when the lishnet is left', async () => {
+		const gate = deferred();
+		net.dialGate = gate.promise;
+		const { networks } = makeNetworks(net, db, []);
+
+		const enabling = networks.setEnabled(NET, true);
+		for (let i = 0; i < 10; i++) await Promise.resolve();
+		expect([networks.isJoined(NET), networks.isJoinAnnounced(NET)]).toEqual([true, false]);
+		gate.resolve();
+		await enabling;
+		expect(networks.isJoinAnnounced(NET)).toBe(true);
+		await networks.setEnabled(NET, false);
+		expect(networks.isJoinAnnounced(NET)).toBe(false);
+	});
+
 	it('a disable overtaken by an enable finishes its cleanup before the rejoin', async () => {
 		net.topicPeers.set(NET, ['p-only-a']);
 		const gate = deferred();

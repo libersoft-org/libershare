@@ -420,8 +420,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	// restart. Empty means no known binding; otherwise resume only on a bound network.
 	// Explicit disable removes the claim so a later rejoin cannot override the user.
 	const networkSuspended = new Map<string, Set<string>>();
-	/** Whether a lishnet a download with this claim can come from is joined. */
-	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => (bound !== undefined && bound.size > 0 ? [...bound].some(id => networks.isJoined(id)) : getJoinedEnabledNetworkIDs(networks).length > 0);
+	/** Whether a lishnet a download with this claim can come from is joined, and the download was told so. */
+	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => [...(bound?.size ? bound : getJoinedEnabledNetworkIDs(networks))].some(id => networks.isJoinAnnounced(id));
 	setNetworkSuspendedRef(
 		networkSuspended,
 		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID),
