@@ -591,8 +591,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Refuse to replace an item whose finished data are being moved to their place: they would end up with no item. */
 	function refuseDuringFinalMove(lishID: string): void {
 		const move = movingLISHs.get(lishID);
-		// The move of an item deleted since has nothing to do with the one added in its place.
-		if (move?.kind === 'final' && move.version === itemVersions.get(lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
+		// The move of an item deleted since has nothing to do with the one added in its place, and one that a deletion turned away takes nothing any more.
+		if (move?.kind === 'final' && !move.unwanted && move.version === itemVersions.get(lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
 	}
 
 	function tempDirectory(): string {
@@ -854,10 +854,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		run.then(untrack, untrack);
 		return run;
 	}
-	/** The stored items that move or wait to. The move of an item deleted since may still be on its way out; the one added in its place does not move. */
+	/** The stored items that move or wait to. The move of an item deleted since may still be on its way out; the one added in its place does not move, nor does one whose data are deleted. */
 	function movingNow(): string[] {
-		const moves = [...[...movingLISHs].map(([lishID, { version }]) => ({ lishID, version })), ...waitingMoves];
-		return [...new Set(moves.filter(({ lishID, version }) => version === itemVersions.get(lishID) && dataServer.getDirectory(lishID) !== undefined).map(({ lishID }) => lishID))];
+		const moves = [...[...movingLISHs].map(([lishID, { version, unwanted }]) => ({ lishID, version, unwanted })), ...waitingMoves];
+		return [...new Set(moves.filter(({ lishID, version, unwanted }) => !unwanted && version === itemVersions.get(lishID) && dataServer.getDirectory(lishID) !== undefined).map(({ lishID }) => lishID))];
 	}
 
 	/** Wait for everything that is removing files in a directory an item is about to be given. */
