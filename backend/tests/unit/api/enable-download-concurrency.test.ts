@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'bun:test';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs } from '../../../src/api/transfer.ts';
+import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { type DataServer } from '../../../src/lish/data-server.ts';
 import { type Settings } from '../../../src/settings.ts';
@@ -85,6 +86,9 @@ describe('enableDownload — concurrent attempts', () => {
 		await handlers.enableDownload({ lishID: LISH_ID });
 		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
 		joined = true;
+		setBusy(LISH_ID, 'verifying');
+		expect(getNetworkSuspendedLishs()).toEqual([]);
+		clearBusy(LISH_ID);
 		onJoined('net-a');
 		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
 		expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });

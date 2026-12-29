@@ -379,7 +379,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	const networkSuspended = new Map<string, Set<string>>();
 	/** Whether a lishnet a download with this claim can come from is joined. */
 	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => (bound !== undefined && bound.size > 0 ? [...bound].some(id => networks.isJoined(id)) : getJoinedEnabledNetworkIDs(networks).length > 0);
-	setNetworkSuspendedRef(networkSuspended, (lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID));
+	setNetworkSuspendedRef(networkSuspended, (lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID));
 
 	// When a lishnet is left, stop any download bound EXCLUSIVELY to it: a
 	// downloader keeps running as long as at least one of its networks is still
