@@ -568,7 +568,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		getLISH: lishID => {
 			if (!dataServer.get(lishID)) return null;
 			const directory = dataServer.getDataPath(lishID);
-			return { id: lishID, hasData: dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length, ...(directory ? { directory } : {}) };
+			const missing = dataServer.getMissingChunks(lishID).length;
+			return { id: lishID, hasData: dataServer.getAllChunkCount(lishID) > missing, missing, ...(directory ? { directory } : {}) };
 		},
 		checkAccess: async (path, downloadID): Promise<void> => {
 			await access(path, constants.R_OK | constants.W_OK);
@@ -1192,7 +1193,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				}
 				const send = broadcast ?? (() => {});
 				networkSuspended.delete(p.lishID);
-				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
+				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download', p.byUser);
 				send('transfer.download:enabled', { lishID: p.lishID });
 				return { success: true };
 			}
@@ -1328,7 +1329,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: false };
 			}
 			networkSuspended.delete(p.lishID);
-			if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
+			if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download', p.byUser);
 			const send = broadcast ?? (() => {});
 			send('transfer.download:enabled', { lishID: p.lishID });
 			return { success: true };
