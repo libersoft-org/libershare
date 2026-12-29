@@ -423,6 +423,27 @@ describe('a folder that is away while something reads it', () => {
 		await handleLISHProtocol(stream as never, data, 'peer-a');
 	}
 
+	it('shares whole data again once their folder is back, also when a verification failed on it', async () => {
+		await place(4);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		enableUpload(ID);
+		await rename(own, away);
+		await verify(ID);
+		await until(() => !isBusy(ID));
+		expect(data.isVerifyPending(ID as never)).toBe(true);
+		const wait = globalThis.setTimeout;
+		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+		try {
+			await peerAsks(3);
+			expect(getEnabledUploads().has(ID)).toBe(false);
+			await rename(away, own);
+			await until(() => getEnabledUploads().has(ID));
+		} finally {
+			sooner.mockRestore();
+		}
+		expect(missing()).toBe(0);
+	}, 15_000);
+
 	for (const what of ['folder', 'disk'] as const) {
 		it(`keeps whole data when a peer asks for them while their ${what} is away, and shares them once it is back`, async () => {
 			await place(4);
