@@ -315,6 +315,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		const byID = new Map(state.items.map(lish => [lish.id, lish]));
 		for (const lishID of only) take(lishID, state, byID.get(lishID));
 	} else takeAll(state);
+	/** Those that were only shared, or paused, when the run began, and have not been turned on since. */
+	const off = new Set(only ? [] : state.items.filter(lish => !following.has(lish.id) && !reports.has(lish.id)).map(lish => lish.id));
 	/** Those the last check found idle. Twice in a row means that no report about them is going to come. */
 	let idle = new Set<string>();
 	const checkState = async (): Promise<void> => {
@@ -393,13 +395,17 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		if (!following.has(lishID)) {
 			// A download that started while everything is followed belongs to everything.
 			if (only !== undefined) continue;
+			if (kind === 'enabled') off.delete(lishID);
 			if (ERROR_EVENTS.includes(report.event)) {
 				// So does one that failed before the run knew of it. Said once.
 				if (ended.get(lishID) === false) continue;
-				if (isUnproven({ errorCode: report.data['error'] as ILISHSummary['errorCode'] })) {
+				const failure = { errorCode: report.data['error'] as ILISHSummary['errorCode'] };
+				if (isUnproven(failure)) {
 					const now = await stateNow(connection, []);
 					const lish = now.items.find(item => item.id === lishID);
-					if (lish && !isUnplaced(lish) && !isTurnedOn(lishID, now)) continue;
+					// Something unsafe turns a download off, too: one that is off now may have run until then.
+					const ran = stoppedAtUnsafe(failure) && !off.has(lishID) && lish && !isComplete(lish);
+					if (lish && !ran && !isUnplaced(lish) && !isTurnedOn(lishID, now)) continue;
 				}
 				if (asJSON) printLine(json(report, undefined, redact));
 				else tell(lishID, kind, lineOf(report.event, report.data));
@@ -551,7 +557,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
 			let { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: name === 'resume' });
 			// The download of whole data stays on: it begins anew when they are deleted.
-			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !stoppedAtUnsafe(lish) && !isTurnedOn(lish.id, stateFrom(before, list));
+			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !isTurnedOn(lish.id, stateFrom(before, list));
 			// The disk is looked at only when it decides: that takes long for many files, and a verification of them longer still.
 			if (name === 'pause' && hasNothingToPause()) ({ lish, list } = await findLISH(api, lish.id, { checkDisk: true }));
 			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.
@@ -649,7 +655,7 @@ const listDownloads: Command = {
 		const running = new Map(transfers.filter(isRunningDownload).map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
 		const state = { running: new Set(running.keys()), items: list.items, sets };
-		const rows = list.items.filter(lish => !isComplete(lish) || isUnplaced(lish) || isUnproven(lish) || stoppedAtUnsafe(lish) || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
+		const rows = list.items.filter(lish => !isComplete(lish) || isUnplaced(lish) || isUnproven(lish) || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
 		invocation.show(rows, rows => {
 			if (rows.length === 0) return 'No unfinished downloads.';
 			return table(

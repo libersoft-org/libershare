@@ -53,10 +53,10 @@ export function isUnplaced(lish: ILISHSummary): boolean {
 
 /** Whether the last check of the data did not come to its end, so that what is stored about them may be wrong. */
 export function isUnproven({ errorCode }: Pick<ILISHSummary, 'errorCode'>): boolean {
-	return errorCode === 'LISH_VERIFY_FAILED' || errorCode === 'LISH_VERIFY_STOPPED';
+	return errorCode === 'LISH_VERIFY_FAILED' || errorCode === 'LISH_VERIFY_STOPPED' || stoppedAtUnsafe({ errorCode });
 }
 
-/** Whether the backend stopped at something that was no file or no folder in the place of one. What it had yet to check then is unknown, and it owes no other check. */
+/** Whether the backend stopped at something that was no file or no folder in the place of one. What it had yet to check then is unknown. Unlike after the other errors of a check, it has turned the download off and owes no other check. */
 export function stoppedAtUnsafe({ errorCode }: Pick<ILISHSummary, 'errorCode'>): boolean {
 	return errorCode === 'LISH_UNSAFE_PATH';
 }

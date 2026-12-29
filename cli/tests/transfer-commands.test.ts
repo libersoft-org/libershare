@@ -390,13 +390,14 @@ it('download watch does not call data good whose check was stopped before they a
 	expect(code).toBe(1);
 });
 
-it('download watch does not call data good whose check was stopped and that are only moved', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [{ ...FILM, errorCode: 'LISH_VERIFY_STOPPED' }], moving: [FILM.id] } });
-	emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
-	const { code, out } = await server.run('download', 'watch', FILM.id);
-	expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): moved to /data/Film', 'Film (aaaa1111): error LISH_VERIFY_STOPPED']);
-	expect(code).toBe(1);
-});
+for (const errorCode of ['LISH_VERIFY_STOPPED', 'LISH_UNSAFE_PATH'])
+	it(`download watch does not call data good that are only moved after ${errorCode}`, async () => {
+		server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [{ ...FILM, errorCode }], moving: [FILM.id] } });
+		emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+		const { code, out } = await server.run('download', 'watch', FILM.id);
+		expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): moved to /data/Film', `Film (aaaa1111): error ${errorCode}`]);
+		expect(code).toBe(1);
+	});
 
 it('download watch ends when the LISH it follows is deleted', async () => {
 	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
@@ -415,19 +416,33 @@ it('download watch without a LISH follows complete data that are being moved to 
 	expect(code).toBe(0);
 });
 
-for (const [what, waitingForNetwork, line, end] of [
-	['is only shared', [], '', 0],
-	['waits for a network', [ARCHIVE.id], 'Archive (bbbb2222): error LISH_VERIFY_STOPPED\n', 1],
+for (const [what, error, waitingForNetwork, line, end] of [
+	['is only shared', 'LISH_VERIFY_STOPPED', [], '', 0],
+	['is only shared', 'LISH_UNSAFE_PATH', [], '', 0],
+	['waits for a network', 'LISH_VERIFY_STOPPED', [ARCHIVE.id], 'Archive (bbbb2222): error LISH_VERIFY_STOPPED\n', 1],
 ] as const) {
-	it(`download watch without a LISH ends with ${end} when the check of a LISH that ${what} is stopped`, async () => {
+	it(`download watch without a LISH ends with ${end} when the check of a LISH that ${what} ends with ${error}`, async () => {
 		let asked = 0;
 		server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => ({ ...LIST, moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [], waitingForNetwork: [...waitingForNetwork] }) });
-		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error: 'LISH_VERIFY_STOPPED' }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+		emitAfterList(['transfer.download:error', { lishID: ARCHIVE.id, error }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 		const { code, out } = await server.run('download', 'watch');
 		expect(out).toBe(`${line}Film (aaaa1111): moved to /data/Film\n`);
 		expect(code).toBe(end);
 	}, 20_000);
 }
+
+it('download watch without a LISH tells of a download that met something unsafe before the run knew of it', async () => {
+	let asked = 0;
+	const [before, after] = [
+		{ ...LIST, moving: [FILM.id], downloadEnabled: [] },
+		{ ...LIST, downloadEnabled: [] },
+	];
+	server.answer({ 'events.subscribe': true, 'transfer.getActiveTransfers': [], 'lishs.list': () => (asked++ === 0 ? before : after) });
+	emitAfterList(['transfer.download:enabled', { lishID: ARCHIVE.id }], ['transfer.download:error', { lishID: ARCHIVE.id, error: 'LISH_UNSAFE_PATH' }], ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out).toBe('Archive (bbbb2222): error LISH_UNSAFE_PATH\nFilm (aaaa1111): moved to /data/Film\n');
+	expect(code).toBe(1);
+}, 20_000);
 
 it('download watch keeps the token out of what a report of the backend says', async () => {
 	const token = 'secret-token-5f3a91';
