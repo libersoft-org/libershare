@@ -661,7 +661,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				}
 				// A file whose copying did not end has nothing for anybody, unless the download of another item has completed it since.
 				const unfinished = new Set<string>();
-				for (const file of files) if (!finished.has(file.path) && !(isUsed?.(file.path) && (await isWhole(target, file, manifest)))) unfinished.add(file.path);
+				for (const file of files) if (rollbackIdentities.has(file.path) && !finished.has(file.path) && !(isUsed?.(file.path) && (await isWhole(target, file, manifest)))) unfinished.add(file.path);
 				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => !unfinished.has(path) && !!isUsed?.(path));
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);
