@@ -211,7 +211,7 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 	async function exists(p: { path: string }): Promise<IPathExistsResult> {
 		assert(p, ['path']);
 		try {
-			const s = await stat(p.path);
+			const s = await stat(Utils.expandHome(p.path));
 			return { exists: true, type: s.isDirectory() ? 'directory' : 'file' };
 		} catch {
 			return { exists: false };

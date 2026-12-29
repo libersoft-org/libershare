@@ -111,6 +111,53 @@ for (const linked of [false, true]) {
 	);
 }
 
+it('lets the runs of one network that do not share a temporary directory write over its file at once', async () => {
+	const { dir } = await makenet('--name', 'Lab', '--bootstrap', PEER);
+	for (let round = 0; round < 40; round++) {
+		const runs = await Promise.all(
+			Array.from({ length: 4 }, (_, run) => {
+				const place = join(fixture, `temp-over-${run}`);
+				mkdirSync(place, { recursive: true });
+				return makenetWith({ TMPDIR: place, TEMP: place, TMP: place }, '--name', 'Lab', '--bootstrap', PEER, '--description', 'x'.repeat(run * 1500), '--output', join(dir, '[NAME].lishnet'));
+			})
+		);
+		expect(runs.map(({ code }) => code)).toEqual([0, 0, 0, 0]);
+		expect(written(dir, 'Lab.lishnet')['name']).toBe('Lab');
+	}
+}, 120_000);
+
+it.skipIf(process.platform === 'win32')(
+	'does not wait for a run that cannot finish another file',
+	async () => {
+		const dir = mkdtempSync(join(fixture, 'stuck-'));
+		expect(Bun.spawnSync(['mkfifo', join(dir, 'Stuck.lishnet')]).exitCode).toBe(0);
+		// It holds the pipe open and reads nothing, and the network is more than fits into a pipe.
+		const reader = Bun.spawn(['sh', '-c', 'exec sleep 60 < Stuck.lishnet'], { cwd: dir });
+		const stuck = Bun.spawn([process.execPath, MAKENET, '--name', 'Stuck', '--bootstrap', PEER, '--description', 'x'.repeat(100_000)], { cwd: dir, stdout: Bun.file(join(dir, 'said')), stderr: 'ignore', stdin: 'ignore' });
+		try {
+			while (
+				stuck.exitCode === null &&
+				!(
+					await Bun.file(join(dir, 'said'))
+						.text()
+						.catch(() => '')
+				).includes('Output file:')
+			)
+				await Bun.sleep(10);
+			await Bun.sleep(200);
+			// One of them could share a lock with that run by chance.
+			const runs = await Promise.all(['Lab', 'Field'].map(name => makenet('--name', name, '--bootstrap', PEER)));
+			expect(runs.map(({ code }) => code)).toContain(0);
+			expect(stuck.exitCode).toBeNull();
+		} finally {
+			stuck.kill();
+			reader.kill();
+			await Promise.all([stuck.exited, reader.exited]);
+		}
+	},
+	40_000
+);
+
 for (const temp of ['of its own', 'that is not there'])
 	it(`lets only one of two networks with the same file name write it, and every run of one network, when each run has a temporary directory ${temp}`, async () => {
 		for (let round = 0; round < 25; round++) {
@@ -121,7 +168,8 @@ for (const temp of ['of its own', 'that is not there'])
 				names.map((name, index) => {
 					const place = join(fixture, `temp-${temp.length}-${index}`);
 					if (temp === 'of its own') mkdirSync(place, { recursive: true });
-					return makenetWith({ TMPDIR: place, TEMP: place, TMP: place }, '--name', name, '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'));
+					// Of a length of its own, so what is mixed of two of them cannot be read.
+					return makenetWith({ TMPDIR: place, TEMP: place, TMP: place }, '--name', name, '--bootstrap', PEER, '--description', 'x'.repeat(index * 1500), '--output', join(dir, '[NAME].lishnet'));
 				})
 			);
 			const created = names.filter((_, index) => runs[index]!.code === 0);
