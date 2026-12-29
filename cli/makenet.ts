@@ -1,4 +1,5 @@
-import { Database } from 'bun:sqlite';
+import { constants, Database } from 'bun:sqlite';
+import { realpathSync } from 'node:fs';
 import { mkdir, open, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -20,7 +21,9 @@ function takeTurn(place: string): Database | undefined {
 	try {
 		// Out of 4096, so that runs for other files seldom wait and the locks left behind stay few. "Lab" and "lab" can be one file.
 		const slot = BigInt(Bun.hash(place.toLowerCase())) % 4096n;
-		lock = new Database(join(tmpdir(), `libershare-makenet-${process.getuid?.() ?? 'user'}-${slot}.lock`));
+		const file = join(realpathSync(tmpdir()), `libershare-makenet-${process.getuid?.() ?? 'user'}-${slot}.lock`);
+		// Everybody can put a link of that name into a shared directory; following it would make a file wherever it leads.
+		lock = new Database(file, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE | constants.SQLITE_OPEN_NOFOLLOW);
 		lock.run('PRAGMA busy_timeout = 10000');
 		lock.run('BEGIN EXCLUSIVE');
 		return lock;

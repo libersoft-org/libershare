@@ -398,6 +398,16 @@ it.skipIf(process.platform === 'win32')('makes a directory after ".." where the 
 	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
 });
 
+it.skipIf(process.platform === 'win32')('does not follow a link in the place of its lock', async () => {
+	const dir = mkdtempSync(join(fixture, 'planted-'));
+	const lock = await lockOf(dir, 'net');
+	const temp = withTemp('planted');
+	symlinkSync(join(dir, 'made'), join(temp.TMPDIR, lock));
+	const { output, left } = await makenetIn(dir, temp, '--name', 'Lab', '--bootstrap', PEER, '--output', 'net');
+	expect(output).toContain(CREATED);
+	expect(left).toEqual(['net']);
+});
+
 it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says why the file already there cannot be read', async () => {
 	const dir = mkdtempSync(join(fixture, 'unread-'));
 	writeFileSync(join(dir, 'Lab.lishnet'), JSON.stringify({ name: 'Lab' }), { mode: 0o000 });
