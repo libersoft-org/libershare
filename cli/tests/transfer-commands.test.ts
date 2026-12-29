@@ -32,7 +32,7 @@ function moveAfterDownload(others: Record<string, object>, ...end: [string, obje
 		if (request.method !== 'lishs.list') return;
 		if (lists === 1) server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
 		// A move takes a while: the tool has the answer to its question long before.
-		else setTimeout(() => end.forEach(([event, data]) => server.emit(event, data)), 300);
+		else if (lists === 2) setTimeout(() => end.forEach(([event, data]) => server.emit(event, data)), 300);
 	});
 }
 
@@ -129,7 +129,7 @@ it('download start --watch waits for the move of kept data that were found whole
 		if (request.method !== 'lishs.list') return;
 		if (lists === 1) server.emit('transfer.download:enabled', { lishID: ARCHIVE.id });
 		// A move takes a while: the tool has the answer to its question long before.
-		else setTimeout(() => server.emit('lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }), 300);
+		else if (lists === 2) setTimeout(() => server.emit('lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }), 300);
 	});
 	const { code, out } = await server.run('download', 'start', 'archive.lish', '--overwrite', '--watch');
 	expect(out.trimEnd().split('\n').slice(-2)).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): moved to /data/finished/Archive']);
@@ -417,6 +417,19 @@ for (const errorCode of ['LISH_VERIFY_STOPPED', 'LISH_UNSAFE_PATH'])
 		emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 		const { code, out } = await server.run('download', 'watch', FILM.id);
 		expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): moved to /data/Film', `Film (aaaa1111): error ${errorCode}`]);
+		expect(code).toBe(1);
+	});
+
+for (const [end, data, lines] of [
+	['lishs:finalize', { directory: '/data/Film' }, ['Film (aaaa1111): moved to /data/Film']],
+	['lishs:move:status', { moving: false }, []],
+] as const)
+	it(`download watch does not call data good whose check was stopped while they were moved, told by ${end}`, async () => {
+		let asked = 0;
+		server.answer({ 'events.subscribe': true, 'lishs.list': () => ({ ...LIST, items: [asked++ === 0 ? FILM : { ...FILM, errorCode: 'LISH_VERIFY_STOPPED' }], moving: [FILM.id] }) });
+		emitAfterList(['transfer.download:error', { lishID: FILM.id, error: 'LISH_VERIFY_STOPPED' }], [end, { lishID: FILM.id, ...data }]);
+		const { code, out } = await server.run('download', 'watch', FILM.id);
+		expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): complete', ...lines, 'Film (aaaa1111): error LISH_VERIFY_STOPPED']);
 		expect(code).toBe(1);
 	});
 
