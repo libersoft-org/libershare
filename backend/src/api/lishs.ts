@@ -441,10 +441,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** `asked` is the item the delete was asked for: until the ID is owned, an import may store it again elsewhere. */
 	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, asked: PlacedItem | undefined): Promise<boolean> {
+		const deletion = { lishID: p.lishID };
+		if (p.deleteData) askedDeletions.add(deletion);
 		return withLISHOwnership(p.lishID, () => {
 			if (asked) refuseOtherItem(p.lishID, asked);
 			return deleteOwned(p);
-		});
+		}).finally(() => askedDeletions.delete(deletion));
 	}
 
 	/** What a request that has to wait is about, or nothing when no such item is stored. */
@@ -778,8 +780,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Refuse to replace an item while it is moved, or another one that has some of its files and is among `taken` or being moved or deleted now. */
 	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Pick<TakenFiles, 'id' | 'files'>>): Promise<void> {
 		refuseDuringMove(existing);
-		// Those that take no files yet, as they first have the work on them stopped.
-		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...dataDeletions.keys()])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
+		// Those that take no files yet, as they first have the work on them stopped or wait for their turn.
+		const deleting = new Set([...askedDeletions].map(({ lishID }) => lishID));
+		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...deleting])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
 		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
 		const own = new Map<string, string[]>();
@@ -794,7 +797,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const { id } = other;
 			for (const file of await other.files()) {
 				for (const mine of own.get(foldedPath(file)) ?? []) {
-					if (await isSameEntry(mine, file, known)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, dataDeletions.has(id) ? `Another dataset with some of the files is being deleted: ${id}` : `A dataset move is already running: ${id}`);
+					if (await isSameEntry(mine, file, known)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, deleting.has(id) ? `Another dataset with some of the files is being deleted: ${id}` : `A dataset move is already running: ${id}`);
 				}
 			}
 		}
@@ -1108,6 +1111,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined; unwanted?: boolean }>();
 	/** Deletions of data in progress per LISH; a final move waits for them, as only a deletion that fails leaves it something to move. */
 	const dataDeletions = new Map<string, Promise<void>>();
+	/** Deletions of data that no batch keeps waiting, also those that still wait for the ID. */
+	const askedDeletions = new Set<{ readonly lishID: string }>();
 	/** One object per stored item, new with every import of its ID: tells an item from the one that replaced it, whatever paths they name. */
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.

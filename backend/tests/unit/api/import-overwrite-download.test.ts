@@ -579,6 +579,38 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	for (const several of [true, false]) {
+		it(`is refused ${several ? 'with all others ' : ''}while a deletion of another item with some of the same files waits for an import of that item`, async () => {
+			const { a, b, source } = await sharing(`shared-queued-${several}`);
+			const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+			const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+			const prepare = SafeDataset.prototype.prepare;
+			const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+				if ((args[0] as { id?: string }).id === a.id) {
+					reach();
+					await gate;
+				}
+				return prepare.apply(this, args);
+			});
+			const importing = handlers.importManifest(a, source, { ...share, overwrite: true });
+			let deleting: Promise<unknown> | undefined;
+			const added = manifest('added-with-queued');
+			try {
+				await reached;
+				deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
+				const lishs = several ? [added, b] : b;
+				expect(await outcomeOf(handlers.importFromJSON({ json: JSON.stringify(lishs), downloadPath: source, overwrite: true, ...download }))).toBe(`LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}`);
+				expect(dataServer.get(added.id as never)).toBeNull();
+			} finally {
+				release();
+				await importing;
+				await deleting;
+				preparing.mockRestore();
+			}
+			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe('imported');
+		});
+	}
+
 	for (const again of [true, false]) {
 		it(`is not refused by the unfinished move of another item ${again ? 'that was deleted and added again' : 'whose data were deleted'} since`, async () => {
 			const { a, b, source, target } = await sharing(`shared-ended-${again}`);
