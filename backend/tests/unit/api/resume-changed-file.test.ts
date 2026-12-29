@@ -2227,9 +2227,9 @@ describe('a download that belongs to one of two joined networks', () => {
 	it('is started in any network once it was whole', async () => {
 		otherJoined = true;
 		await writeFile(join(own, 'film.bin'), content);
+		enabled = [];
 		await handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
-		await until(() => !isBusy(ID) && missing() === 0);
-		await Bun.sleep(100);
+		await until(() => !isBusy(ID) && missing() === 0 && enabled.length > 0);
 		leaveNetwork();
 		await rm(join(dir, 'to', 'film.bin'));
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
