@@ -1155,10 +1155,54 @@ describe('overwrite import that downloads', () => {
 		} finally {
 			store.mockRestore();
 		}
-		expect(await moving).toEqual({ success: false });
+		await moving;
 		await until(() => !isBusy(lish.id) && dataServer.get(lish.id as never)?.directory === join(base, lish.id));
 		expect(existsSync(join(base, lish.id, 'empty.bin'))).toBe(true);
 	});
+
+	for (const end of ['ends', 'is stopped', 'fails'] as const) {
+		it(`moves finished data to their place after a batch when their verification ${end} only after it`, async () => {
+			const lish = manifest(`late-verified-${end.length}`);
+			await mkdir(join(temp, lish.id));
+			await writeFile(join(temp, lish.id, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...lish, directory: join(temp, lish.id), finalDirectory: join(base, lish.id), chunks: lish.files![0]!.checksums });
+			const [begun, go] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const files = dataServer.getFilesForVerification.bind(dataServer);
+			const open = dataServer.openDataset.bind(dataServer);
+			// The verification holds here until the batch is over.
+			const opening = spyOn(dataServer, 'openDataset').mockImplementation(async id => {
+				if (id === lish.id) {
+					begun.resolve();
+					await go.promise;
+					if (end === 'fails') throw new Error('disk failed');
+				}
+				return open(id);
+			});
+			let moving: Promise<unknown> | undefined;
+			const original = dataServer.addDataset.bind(dataServer);
+			const store = spyOn(dataServer, 'addDataset').mockImplementationOnce((...args) => {
+				store.mockRestore();
+				moving = handlers.finalizeDownloadAdmitted(lish.id);
+				return original(...args);
+			});
+			try {
+				await handlers.verify({ lishID: lish.id });
+				await begun.promise;
+				expect(files(lish.id as never)).toHaveLength(1);
+				await handlers.importFromJSON({ json: JSON.stringify([manifest(`${lish.id}-1`), manifest(`${lish.id}-2`)]), downloadPath: base, overwrite: true, ...download });
+				await Promise.race([moving, Bun.sleep(100)]);
+				if (end === 'is stopped') await handlers.stopVerify({ lishID: lish.id });
+				go.resolve();
+				expect(await moving).toEqual({ success: true });
+			} finally {
+				go.resolve();
+				store.mockRestore();
+				opening.mockRestore();
+			}
+			expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
+			expect(existsSync(join(temp, lish.id))).toBe(false);
+		});
+	}
 
 	for (const [what, act, outcome] of [
 		['move', id => handlers.move({ lishID: id, newDirectory: join(base, 'chosen'), moveData: true }), 'imported'],

@@ -964,14 +964,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		});
 	}
 
-	/** Wait until no batch is being stored and every move and delete the user asked for the item has ended, well or not. */
+	/** Wait until no batch is being stored and every move, delete and verification of the item has ended, well or not. */
 	async function untilRequestsEnded(lishID: string): Promise<void> {
 		while (true) {
 			await untilBatchesStored();
 			const running = [...requests].filter(([, id]) => id === lishID).map(([run]) => run);
-			if (running.length === 0) return;
-			await Promise.allSettled(running);
+			if (running.length > 0) await Promise.allSettled(running);
+			// Looked at now and then: a shutdown waits for this and stops the verification only after that.
+			else if (isVerifying(lishID) && !mutationAdmission.isClosed) await Bun.sleep(50);
+			else return;
 		}
+	}
+
+	/** Whether the item is being verified or waits for its turn. */
+	function isVerifying(lishID: string): boolean {
+		return currentVerification?.lishID === lishID || verificationQueue.includes(lishID);
 	}
 
 	/** Go on to the next item of a batch. From its first one on, a move or a delete that begins waits for the last. */
@@ -1600,10 +1607,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (batches.size > 0) {
 			await untilRequestsEnded(lishID);
 			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
-			// So does one whose data were deleted or could not be moved. A verification that is only owed, as after one that failed, brings none.
+			// So does one whose data were deleted or could not be moved.
 			const now = dataServer.get(lishID);
-			const verifying = currentVerification?.lishID === lishID || verificationQueue.includes(lishID);
-			if (!now || verifying || !dataServer.isCompleteLISH(now)) return { success: false };
+			if (!now || isVerifying(lishID) || !dataServer.isCompleteLISH(now)) return { success: false };
 			return finalizeDownloadAdmitted(lishID);
 		}
 		const targetRoot = storedRoot(lish, true);
