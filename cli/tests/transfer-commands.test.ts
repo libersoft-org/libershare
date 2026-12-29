@@ -878,6 +878,29 @@ it('download resume tells of the move of data that only the verification found w
 	expect(code).toBe(0);
 });
 
+for (const found of ['before the resume', 'by the verification'] as const) {
+	it(`download resume without a network succeeds for data found whole ${found} whose move is over soon`, async () => {
+		let [listed, asked, moves] = [0, 0, 0];
+		const quiet = { ...LIST, uploadEnabled: [], downloadEnabled: [ARCHIVE.id] };
+		server.answer({
+			'lishs.get': () => ({ ...ARCHIVE, directory: moves < 2 ? '/data/temp/Archive' : '/data/finished/Archive', ...(moves < 2 ? { finalDirectory: '/data/finished/Archive' } : {}) }),
+			'lishs.list': () => {
+				listed++;
+				if (found === 'by the verification' && listed < 4) return { ...quiet, items: [ARCHIVE], verifying: ARCHIVE.id } as never;
+				if (asked === 0) return { ...quiet, items: [WHOLE] } as never;
+				return { ...quiet, items: [WHOLE], moving: moves++ < 2 ? [ARCHIVE.id] : [] } as never;
+			},
+			'transfer.getActiveTransfers': [],
+			'transfer.enableDownload': () => ({ success: ++asked === 1 || moves > 2 }),
+			'lishnets.infoAll': [],
+		});
+		const { code, out, err } = await server.run('download', 'resume', ARCHIVE.id);
+		expect(err.replace(`Verifying the data first: ${ARCHIVE.id}`, '').trim()).toBe('');
+		expect(out).toContain(ARCHIVE.id);
+		expect(code).toBe(0);
+	});
+}
+
 it('download watch and start --watch fail for a complete LISH that is deleted while they ask where its data is', async () => {
 	for (const args of [
 		['watch', FILM.id],

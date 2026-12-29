@@ -599,9 +599,9 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				if (reason && !running) throw new Error(`The backend did not resume the download of ${lish.id}${reason}`);
 				// Until the data are verified, nobody knows whether they are whole. A pause may have come meanwhile, which whole data do not show.
 				const unproven = isChecked(lish.id, sets);
-				// A resume refused during a verification that is over by now is asked for again too.
+				// A resume refused during a verification or a move that is over by now is asked for again too. Whole data need no network.
 				const refused = response?.success !== true;
-				if (!strands && !sets.moving.has(lish.id) && (refused || (!running && !sets.downloadEnabled.has(lish.id) && (overwrite || unproven || isUnproven(lish) || isChecked(lish.id, setsOf(list)))))) {
+				if ((!strands || (waits && whole)) && !sets.moving.has(lish.id) && (refused || (!running && !sets.downloadEnabled.has(lish.id) && (overwrite || unproven || isUnproven(lish) || isChecked(lish.id, setsOf(list)))))) {
 					const again = await askAgain();
 					// Of whole data that were taken over already, the second answer has nothing to add.
 					if (!whole || unproven || refused) response = again;
