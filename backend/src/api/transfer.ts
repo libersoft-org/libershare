@@ -992,13 +992,16 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		downloadEnabledLishs.add(p.lishID);
 		persistDownloadEnabled?.(p.lishID, true);
 		const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
-		const dl = activeDownloaders.get(p.lishID);
+		let dl = activeDownloaders.get(p.lishID);
+		const paused = dl?.isDisabled?.() === true && !dl.getError() ? dataServer.get(p.lishID) : null;
+		if (paused) {
+			await forgetChangedFiles(paused, p.byUser, withdrawn);
+			if (withdrawn()) return { success: false };
+			// The download goes on by itself once its data are moved or verified. A move has destroyed the downloader.
+			if (isBusy(p.lishID)) return { success: false };
+			dl = activeDownloaders.get(p.lishID);
+		}
 		if (dl) {
-			const paused = dl.isDisabled?.() === true && !dl.getError() ? dataServer.get(p.lishID) : null;
-			if (paused) {
-				await forgetChangedFiles(paused, p.byUser, withdrawn);
-				if (withdrawn()) return { success: false };
-			}
 			// Whole data are only moved to their place, which takes no lishnet.
 			const whole = paused !== null && isStoredComplete(p.lishID);
 			// A download suspended by leaving its last lishnet is retained (disabled) for

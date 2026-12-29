@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,17 @@ import { forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs
 import { encode } from '../../../src/protocol/codec.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
+
+/** Holds a look at one path of the disk; anything else passes. */
+let holdLookup: ((path: string) => Promise<void>) | undefined;
+const realDisk = { ...(await import('node:fs/promises')) };
+mock.module('node:fs/promises', () => ({
+	...realDisk,
+	lstat: async (path: string, ...options: []) => {
+		await holdLookup?.(path);
+		return realDisk.lstat(path, ...options);
+	},
+}));
 
 const CHUNK = 1024;
 const ID = 'half-downloaded';
@@ -670,6 +681,47 @@ for (const [when, held] of [
 		expect(missing()).toBe(2);
 		expect(await stat(join(from, 'film.bin')).catch(() => null)).toBeNull();
 		expect((await stat(join(to, 'film.bin'))).size).toBe(content.length);
+	});
+
+for (const moveData of [true, false])
+	it(`goes on in the new folder when a paused download is moved ${moveData ? 'with' : 'without'} its data while its files are looked at`, async () => {
+		const to = join(dir, 'to');
+		const stored = data.get(ID as never)!;
+		const own = join(dir, 'own');
+		await mkdir(own);
+		await writeFile(join(own, 'film.bin'), await readFile(film));
+		await removeDownloadState(ID);
+		data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
+		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+		if (!moveData) {
+			await mkdir(to);
+			await writeFile(join(to, 'film.bin'), await readFile(film));
+		}
+		const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(downloading);
+		transfer.disableDownload({ lishID: ID });
+		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		holdLookup = async path => {
+			if (path !== join(own, 'film.bin')) return;
+			holdLookup = undefined;
+			reached.resolve();
+			await gate.promise;
+		};
+		try {
+			const resuming = transfer.enableDownload({ lishID: ID });
+			await reached.promise;
+			await handlers.move({ lishID: ID, newDirectory: to, moveData, createSubdirectory: false });
+			await until(() => !isBusy(ID));
+			expect(missing()).toBe(2);
+			gate.resolve();
+			expect(await resuming).toEqual({ success: true });
+			await until(downloading);
+			expect(missing()).toBe(2);
+		} finally {
+			holdLookup = undefined;
+			gate.resolve();
+		}
 	});
 
 it('moves whole data that waited in the temporary directory to their place', async () => {
