@@ -393,7 +393,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (addToSharing || addToDownloading) {
 			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
-			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true }));
+			await withLISHOwnership(stored.id, () => storeBesideMoves(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true })));
 		}
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}
@@ -413,6 +413,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
 		// Before the first await, so the move cannot take the data to their new place any more.
 		const ownMove = movingLISHs.get(p.lishID);
+		// An earlier deletion may have turned the move away for good; what becomes of this one says nothing about that.
+		const turnsAway = ownMove !== undefined && !ownMove.unwanted;
 		if (!p.deleteData) return deleteStored(p, lish);
 		const { promise: ended, resolve: end } = Promise.withResolvers<void>();
 		dataDeletions.set(p.lishID, ended);
@@ -422,7 +424,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			for (const waiting of waitingMoves) if (waiting.lishID === p.lishID) waiting.unwanted = true;
 			return deleted;
 		} catch (error) {
-			if (ownMove) {
+			if (turnsAway) {
 				ownMove.unwanted = false;
 				ownMove.reportEnd?.();
 			}
@@ -539,13 +541,19 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
-		// The copy being removed may lie in the very directory this item is to have its data in.
+		return storeBesideMoves(lish.id, () => {
+			const existing = dataServer.get(lish.id);
+			if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+			if (existing) refuseDuringFinalMove(lish.id);
+			return storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading);
+		});
+	}
+
+	/** Store an item once no copy is being removed, which may lie in the very directory the item is to have its data in. */
+	async function storeBesideMoves<T>(lishID: string, store: () => Promise<T>): Promise<T> {
 		for (let leaving; (leaving = [...movingLISHs.values()].find(move => move.takingBack));) await leaving.ended;
-		const existing = dataServer.get(lish.id);
-		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
-		if (existing) refuseDuringFinalMove(lish.id);
-		// Registered before the first await, so a move that ends a download meanwhile waits for it.
-		return trackImport(lish.id, storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading));
+		// Registered before the first await, so a move that ends meanwhile waits for it.
+		return trackImport(lishID, store());
 	}
 
 	/** Refuse to replace an item whose finished data are being moved to their place: they would end up with no item. */
