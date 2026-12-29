@@ -991,10 +991,11 @@ describe('overwrite import that downloads', () => {
 
 	for (const [what, method, act] of [
 		['deleted', 'removeFile', id => handlers.delete({ lishID: id, deleteLISH: false, deleteData: true })],
+		['deleted with the item', 'removeFile', id => handlers.delete({ lishID: id, deleteLISH: true, deleteData: true })],
 		['verified', 'openFile', id => handlers.verify({ lishID: id })],
 	] as [string, 'openFile' | 'removeFile', (id: string) => Promise<unknown>][]) {
 		it(`does not report or move data that began to be ${what} while the disk was asked about them`, async () => {
-			const item: ILISH = { ...manifest(`busy-${what}`), directories: [{ path: 'folder' }] };
+			const item: ILISH = { ...manifest(`busy-${what.replaceAll(' ', '-')}`), directories: [{ path: 'folder' }] };
 			await mkdir(join(temp, item.id, 'folder'), { recursive: true });
 			await writeFile(join(temp, item.id, 'a.bin'), PAYLOAD);
 			dataServer.add({ ...item, directory: join(temp, item.id), finalDirectory: join(base, item.id), chunks: item.files![0]!.checksums });
@@ -1009,11 +1010,13 @@ describe('overwrite import that downloads', () => {
 				look.release();
 				await enabling;
 				expect(events.filter(event => event === 'transfer.download:complete' || event.startsWith('lishs:finalize'))).toEqual([]);
+				if (what === 'deleted with the item') expect(events).not.toContain('transfer.download:enabled');
 			} finally {
 				look.release();
 				work.release();
 				await acting;
 			}
+			if (what === 'deleted with the item') return expect(dataServer.get(item.id as never)).toBeNull();
 			// The end of the verification turns the download on: whole data go to their place, deleted ones are downloaded.
 			await until(() => events.includes('transfer.download:enabled') && !isBusy(item.id));
 			expect(events).not.toContain('lishs:finalize:error');

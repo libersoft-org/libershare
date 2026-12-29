@@ -881,6 +881,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
+						// The item may be on its way out with all its state, though its data are still being deleted.
+						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt) return { success: false };
 						// Deleted, moved or verified by now. The verification that a request for any of these ends with starts the download again.
 						if (isBusy(p.lishID)) return { success: false };
 						const send = broadcast ?? (() => {});
