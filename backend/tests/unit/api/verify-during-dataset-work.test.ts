@@ -96,6 +96,8 @@ for (const work of ['a deletion of its data that stay for another LISH', 'its mo
 
 for (const work of ['verification', 'download'] as const)
 	it(`goes on with a ${work} started while a move that then fails was waiting for another one`, async () => {
+		// Transfer handlers of an earlier test file resume every enabled download 3 s after they were made, also the one of this test.
+		if (work === 'download') await Bun.sleep(3000);
 		const [source, taken] = [join(base, 'source'), join(base, 'taken')];
 		await mkdir(source);
 		await mkdir(taken);
@@ -151,7 +153,7 @@ for (const work of ['verification', 'download'] as const)
 			preparing.mockRestore();
 			getDownloadEnabledLishs().delete('x');
 		}
-	});
+	}, 20_000);
 
 for (const when of ['queued', 'running'] as const)
 	it(`leaves the ${when} verification of an item added again while a move of the old one waited`, async () => {
