@@ -202,17 +202,17 @@ export class FileAllocator {
 			for (const fi of fileIndexes) totalBytes += lish.files?.[fi]?.size ?? 0;
 			await this.ensureSpaceFor(dataset, lish, fileIndexes);
 			const present = new Set<string>();
-			const toFill: number[] = [];
+			const toFill = new Set<number>();
 			for (const fi of fileIndexes) {
 				const file = lish.files?.[fi];
 				if (!file) continue;
 				const info = await dataset.statFile(file.path);
 				if (info) present.add(file.path);
-				if (info?.size !== file.size) toFill.push(fi);
+				if (info?.size !== file.size) toFill.add(fi);
 			}
 			await dataset.prepare(lish, signal ? { reserve: true, signal } : { reserve: true });
 			if (signal?.aborted) return { created, skipped };
-			if (toFill.length > 0) beforeFill?.(toFill);
+			if (toFill.size > 0) beforeFill?.([...toFill]);
 			let totalBytesWritten = 0;
 			let nextProgressAt = PROGRESS_EMIT_INTERVAL;
 			for (const fi of fileIndexes) {
@@ -230,6 +230,8 @@ export class FileAllocator {
 						continue;
 					}
 					if (signal?.aborted) return { created, skipped };
+					// It was whole when the others were looked at, and has lost its data while they were filled.
+					if (!toFill.has(fi)) beforeFill?.([fi]);
 					await fd.truncate(0);
 					let remaining = file.size;
 					let fileBytesWritten = 0;

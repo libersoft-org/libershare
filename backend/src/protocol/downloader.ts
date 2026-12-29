@@ -358,7 +358,7 @@ export class Downloader {
 		console.log(`[DL] ${this.lishID.slice(0, 8)}: retry scheduled in ${Math.round(delay / 1000)}s (attempt ${this.noPeersRetryCount})`);
 		this.retryTimer = setTimeout(() => {
 			this.retryTimer = undefined;
-			if (this.state === 'downloading' && !this.disabled)
+			if ((this.state === 'downloading' || this.state === 'preparing') && !this.disabled)
 				this.doWork().catch(e => {
 					if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
 				});
@@ -710,10 +710,21 @@ export class Downloader {
 	async doWork(): Promise<void> {
 		return this.trackLifecycle(
 			this.doWorkInternal().catch(error => {
-				if (!(error instanceof CodedError && (error.code === ErrorCodes.DISK_FULL || error.code === ErrorCodes.DISK_SPACE_UNAVAILABLE || error.code === ErrorCodes.LISH_UNSAFE_PATH || error.code === ErrorCodes.IO_NOT_FOUND))) throw error;
+				if (!(error instanceof CodedError && (error.code === ErrorCodes.DISK_FULL || error.code === ErrorCodes.DISK_SPACE_UNAVAILABLE || error.code === ErrorCodes.LISH_UNSAFE_PATH || error.code === ErrorCodes.IO_NOT_FOUND))) return this.endFailedRun(error);
 				if (!this.destroyed) this.setError(error.code, error.detail);
 			})
 		);
+	}
+
+	/** After a run that failed for a reason of its own: nothing else would start the work again while the peers stay connected. */
+	private endFailedRun(error: any): void {
+		// A resume looks at the disk again anyway.
+		if (this.isOver() || this.disabled) throw error;
+		if (error?.code === 'EACCES' || error?.code === 'EPERM') return this.setError(ErrorCodes.DIRECTORY_ACCESS_DENIED, this.downloadDir);
+		if (error?.code === 'ENOENT') return this.setError(ErrorCodes.IO_NOT_FOUND, this.downloadDir);
+		// The caller of a download that has not begun reports the failure.
+		if (this.downloadReject) this.scheduleRetry();
+		throw error;
 	}
 
 	private trackLifecycle<T>(operation: Promise<T>): Promise<T> {
