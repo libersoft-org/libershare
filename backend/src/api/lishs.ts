@@ -177,7 +177,7 @@ interface DatasetMove {
 	ended: Promise<void>;
 	/** Settles once the move holds nothing open where the data of the item are, which may be long before it ends. */
 	released: Promise<void>;
-	/** It failed and is removing the copy it made. */
+	/** It failed and is removing the copy it made, or the source of one that is used. */
 	takingBack?: boolean;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
@@ -818,7 +818,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
-	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isCopyUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind']): { isCurrent: () => boolean; isWanted: () => boolean; isUsed: (directory: string) => Promise<boolean>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -828,9 +828,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// Asked with every progress report, so without reading the manifest.
 			isCurrent: () => itemVersions.get(lishID) === version && dataServer.getDirectory(lishID) !== undefined,
 			isWanted: () => !move.unwanted,
-			// Asked by a move that failed. An item added meanwhile may have found its data in the copy;
-			// when none did, imports wait from here on until the copy is gone.
-			isCopyUsed: async directory => {
+			// Asked by a move that failed, of its copy. An item added meanwhile may have found its data there;
+			// when none did, imports wait from here on until the copy is gone. The same goes for the source
+			// of a copy that stays, when it is to be removed.
+			isUsed: async directory => {
 				// A disk may take names that differ only in case or Unicode form for one. When in doubt the copy stays.
 				const comparable = (path: string): string => path.normalize('NFC').toLowerCase();
 				const copy = comparable(await realPath(directory).catch(() => directory));
@@ -1108,7 +1109,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				committed = true;
 			};
 			if (p.moveData && lish.directory) {
-				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, () => currentMove.isCopyUsed(newDir), currentMove.isWanted, currentMove.release)));
+				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID, currentMove.isCurrent), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source', assertOwner, currentMove.isUsed, currentMove.isWanted, currentMove.release)));
 				if (currentMove.isCurrent()) reportMoveCleanup(p.lishID, newDir, result);
 			} else {
 				const target = await openDataset(root, true);
@@ -1194,7 +1195,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						() => {
 							if (!isDownloaded() || !currentMove.isWanted()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 						},
-						() => currentMove.isCopyUsed(finalDir),
+						currentMove.isUsed,
 						currentMove.isWanted,
 						currentMove.release
 					)
@@ -1215,7 +1216,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			};
 			if (isDownloaded() && currentMove.isWanted()) report();
 			else if (isDownloaded()) currentMove.endUnwanted(report);
-			else console.warn(`[Move] ${lishID.slice(0, 8)}: the item was replaced or deleted during its final move (${code}); its data stay in ${lish.directory}`);
+			else console.warn(`[Move] ${lishID.slice(0, 8)}: the item was replaced or deleted during its final move (${code})`);
 			return { success: false };
 		} finally {
 			currentMove.end();

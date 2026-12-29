@@ -178,16 +178,34 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
 	}
 }
 
+/** Remove from the source the files that were linked to the target and are still there. */
+async function removeOldNames(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, linked: ReadonlySet<string>, identities: ReadonlyMap<string, string>): Promise<void> {
+	const removed = new Map(identities);
+	const source = await openDataset(sourceRoot);
+	try {
+		const target = await openDataset(targetRoot);
+		try {
+			for (const { path } of manifest.files ?? []) if (!linked.has(path) || (await target.statFile(path))?.identity !== identities.get(path)) removed.delete(path);
+		} finally {
+			await target.close();
+		}
+		await removeContents(source, manifest, removed, sourceRoot.kind === 'derived');
+	} finally {
+		await source.close();
+	}
+}
+
 /**
  * New files are created exclusively, including inside an explicitly selected empty destination.
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
  * while a `commit` that fails leaves both copies, since its outcome is not known. A copy that
- * `isCopyUsed` finds in use by then stays as well. Once `isWanted` says no, the data are being deleted:
+ * `isUsed` finds in use by then stays as well; when it is made of links, the source goes if nobody uses
+ * that, as a file with two names cannot be written to. Once `isWanted` says no, the data are being deleted:
  * the move ends at the next block it reads or before the commit, whichever comes first, and the whole copy goes.
  * `released` is called once the move holds nothing open where the data are then: the source when it failed,
  * the copy when it was committed. Windows removes no file or directory that is open.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isCopyUsed?: () => Promise<boolean>, isWanted?: () => boolean, released?: () => void): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, isUsed?: (directory: string) => Promise<boolean>, isWanted?: () => boolean, released?: () => void): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const assertWanted = (): void => {
 		if (isWanted?.() !== false) return;
@@ -397,7 +415,11 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			target = undefined;
 			released?.();
 		}
-		if (copied && !(await isCopyUsed?.())) {
+		if (copied && (await isUsed?.(datasetRootPath(targetRoot)))) {
+			if (linkedPaths.size > 0 && !(await isUsed?.(datasetRootPath(sourceRoot)))) {
+				await removeOldNames(manifest, sourceRoot, targetRoot, linkedPaths, sourceIdentities).catch(cleanupError => console.warn('The old names of the files could not be removed:', cleanupError));
+			}
+		} else if (copied) {
 			try {
 				target = await openDataset(targetCreated && targetRoot.kind === 'explicit' ? conservativeDatasetRoot(targetRoot.path) : targetRoot);
 				await target.prepare({ files: [] }, { reserve: false, writable: false });

@@ -533,9 +533,28 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(dataServer.get('moving' as never)?.directory).toBe(finalDir);
 			expect(dataServer.getMissingChunks('moving' as never)).toEqual([]);
 			expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
-			expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			// A copy made of links takes over the files, one that was written leaves them where they were.
+			expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(process.platform === 'win32');
+			await handlers.move({ lishID: 'moving', newDirectory: join(base, 'elsewhere'), moveData: true });
+			expect(await readFile(join(dataServer.get('moving' as never)!.directory!, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		});
 	}
+
+	it('leaves the old files as well when another item has its data there', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const from = join(temp, 'moving');
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			await handlers.importManifest(manifest, base, share);
+			dataServer.add({ ...manifest, id: 'other', directory: from });
+			release();
+			expect(await moving).toEqual({ success: false });
+		} finally {
+			release();
+			await moving.catch(() => {});
+		}
+		for (const directory of [from, join(base, 'moving')]) expect(await readFile(join(directory, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+	});
 
 	for (const place of ['a folder', 'the folder above'] as const) {
 		it(`leaves the copy to an item added with its data in ${place} of it`, async () => {
