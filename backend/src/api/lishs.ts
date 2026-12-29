@@ -696,7 +696,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 *
 	 * @throws {CodedError} `LISH_ALREADY_EXISTS` while the data are being moved, wherever the manifest
 	 * is to go: they are neither here nor there, and would all be downloaded again. The same while
-	 * another item that has some of the files is moved.
+	 * another item that has some of the files is moved or deleted.
 	 */
 	async function keptRoot(existing: IStoredLISH, lish: ILISH, finalRoot: DatasetRoot): Promise<KeptRoot | undefined> {
 		if (!goesOnWith(existing, lish)) return undefined;
@@ -774,7 +774,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return root ? datasetRootPath(root) : directory!;
 	}
 
-	/** Refuse to replace an item while it is moved, or another one of `taken` or being moved now that has some of its files. */
+	/** Refuse to replace an item while it is moved, or another one of `taken` or being moved now that has some of its files; those of a deletion are among `taken`, too. */
 	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<TakenFiles>): Promise<void> {
 		refuseDuringMove(existing);
 		const starting = [...movingLISHs.keys()]
@@ -795,7 +795,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const { id } = other;
 			for (const file of await other.files()) {
 				for (const mine of own.get(foldedPath(file)) ?? []) {
-					if (await isSameEntry(mine, file, known)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${id}`);
+					if (await isSameEntry(mine, file, known)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, dataDeletions.has(id) ? `Another dataset with some of the files is being deleted: ${id}` : `A dataset move is already running: ${id}`);
 				}
 			}
 		}

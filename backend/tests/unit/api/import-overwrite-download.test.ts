@@ -544,6 +544,20 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	it('is refused while another item with some of the same files is deleted', async () => {
+		const { a, b, source } = await sharing('shared-deleted');
+		const removal = holdCall('removeFile');
+		const deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
+		try {
+			await removal.reached;
+			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(`LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}`);
+		} finally {
+			removal.release();
+			await deleting;
+		}
+		expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe('imported');
+	});
+
 	for (const moved of ['itself', 'another with a file of it'] as const) {
 		it(`has a move of ${moved} that begins right before the item is stored wait for that`, async () => {
 			const { a, b, source, target } = await sharing(`late-${moved === 'itself'}`);
