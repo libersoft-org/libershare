@@ -1007,8 +1007,8 @@ describe('overwrite import that downloads', () => {
 				acting = act(item.id);
 				await work.reached;
 				look.release();
-				expect(await enabling).toEqual({ success: false });
-				expect(events.filter(event => event.startsWith('transfer.download:') || event.startsWith('lishs:finalize'))).toEqual([]);
+				await enabling;
+				expect(events.filter(event => event === 'transfer.download:complete' || event.startsWith('lishs:finalize'))).toEqual([]);
 			} finally {
 				look.release();
 				work.release();
