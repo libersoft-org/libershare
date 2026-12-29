@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { filesBeingAllocated } from '../../../src/lish/files-being-allocated.ts';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
-import { findDiskFault } from '../../../src/lish/disk-check.ts';
+import { findDiskFault, withDiskChecked } from '../../../src/lish/disk-check.ts';
 
 const lish = {
 	files: [
@@ -60,6 +60,13 @@ it('looks where the data are, also when their directory was typed as relative an
 	} finally {
 		db.close();
 	}
+});
+
+it('tells of missing files only when no chunk is missing', async () => {
+	const data = { findDiskFault: async () => 'missing' } as unknown as DataServer;
+	const summary = (verifiedChunks: number) => ({ id: 'item', verifiedChunks, totalChunks: 2 }) as never;
+	expect(await withDiskChecked(data, summary(2))).toHaveProperty('diskFault', 'missing');
+	expect(await withDiskChecked(data, summary(1))).not.toHaveProperty('diskFault');
 });
 
 it('finds a file in the place of a folder changed, also when only a file in it is listed', async () => {
