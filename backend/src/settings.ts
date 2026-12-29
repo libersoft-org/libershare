@@ -237,7 +237,7 @@ const MAX_TIMER_MS = 2_147_483_647;
 const WHOLE_BYTES: ReadonlySet<string> = new Set(['maxChunkSize', 'maxMessageSize', 'chunkWindowBytes', 'chunkInflightBudgetBytes']);
 
 /** Whether a value of the settings is a group of others, not a list or a single value. */
-function isGroup(value: unknown): value is Record<string, unknown> {
+export function isGroup(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -515,6 +515,7 @@ export class Settings {
 		if (isGroup(usual)) return `network.${key} takes a group of settings`;
 		const kind = typeof usual;
 		if (kind === 'boolean' && typeof value !== 'boolean') return `network.${key} takes true or false`;
+		if (kind === 'string' && typeof value !== 'string') return `network.${key} takes a text`;
 		if (kind !== 'number' && typeof value !== 'number') return undefined;
 		if (WHOLE_BYTES.has(key) && !Number.isSafeInteger(value)) return `network.${key} takes a whole number of bytes`;
 		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;

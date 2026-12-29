@@ -1,4 +1,4 @@
-import { type Settings, type SettingsData } from '../settings.ts';
+import { type Settings, type SettingsData, isGroup } from '../settings.ts';
 import { persistAndApplyNetworkLimits } from '../protocol/network-limits.ts';
 import { Utils } from '../utils.ts';
 import { SettingsCommittedError } from './network-restart.ts';
@@ -26,11 +26,17 @@ export interface FlatSetting {
 	value: unknown;
 }
 
-function flattenSettings(obj: Record<string, unknown>, prefix: string = ''): FlatSetting[] {
+/**
+ * A group given for a network setting that is none, such as a port, stays whole: taken apart, it would
+ * give paths nobody wrote, or no path at all when it is empty, and nothing would name the setting.
+ */
+function flattenSettings(obj: Record<string, unknown>, usual: unknown, prefix: string = ''): FlatSetting[] {
 	const result: FlatSetting[] = [];
 	for (const [key, value] of Object.entries(obj)) {
 		const path = prefix ? `${prefix}.${key}` : key;
-		if (value !== null && typeof value === 'object' && !Array.isArray(value)) result.push(...flattenSettings(value as Record<string, unknown>, path));
+		const usually = isGroup(usual) && Object.prototype.hasOwnProperty.call(usual, key) ? usual[key] : undefined;
+		const takesNoGroup = path.startsWith('network.') && usually !== undefined && !isGroup(usually);
+		if (isGroup(value) && !takesNoGroup) result.push(...flattenSettings(value, usually, path));
 		else result.push({ path, value });
 	}
 	return result;
@@ -137,7 +143,7 @@ export function initSettingsHandlers(settings: Settings): SettingsHandlers {
 		// One write, not one per key: a reset arriving mid-loop used to split the stored
 		// settings between the import and the defaults, with both reporting success.
 		try {
-			const { applied, skipped } = await persistAndApplyNetworkLimits(settings, () => settings.setMany(flattenSettings(filtered)));
+			const { applied, skipped } = await persistAndApplyNetworkLimits(settings, () => settings.setMany(flattenSettings(filtered, settings.getDefaults())));
 			console.log(`✓ Settings restored: ${applied} applied, ${skipped.length} skipped`);
 			return { applied, skipped };
 		} catch (error) {
