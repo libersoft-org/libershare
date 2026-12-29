@@ -877,11 +877,11 @@ export class Downloader {
 						return;
 					}
 				}
-				for (let first = true; this.peerManager.size() !== 0; first = false) {
+				if (this.peerManager.size() !== 0) {
 					this.resetRetryBackoff();
 					this.downloadActive = true;
 					try {
-						await this.chunkDownloader!.run(first);
+						await this.transferChunks();
 					} finally {
 						this.downloadActive = false;
 						// Reset for next doWork iteration. Dead-code `lastServingPeerCount` never goes non-zero
@@ -889,13 +889,11 @@ export class Downloader {
 						this.lastServingPeerCount = 0;
 					}
 					if (this.destroyed) return;
-					let remaining = this.dataServer.getMissingChunks(this.lishID);
+					const remaining = this.dataServer.getMissingChunks(this.lishID);
 					if (remaining.length === 0) {
 						const missingFiles = await this.fileAllocator.findMissingFiles(this.lish);
 						if (this.destroyed) return;
 						if (missingFiles.length === 0) {
-							await this.peerManager.closeAllAwait('doWork complete');
-							if (this.destroyed) return;
 							console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
 							this.transitionTo('downloaded', 'doWork() complete after downloadChunks');
 							this.downloadResolve?.();
@@ -906,11 +904,7 @@ export class Downloader {
 							await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal, this.forgetChunks);
 							if (this.destroyed) return;
 						}
-						// The peers that gave the rest are asked at once, but only once: a file that keeps vanishing waits for the retry.
-						this.missingChunks = remaining = this.dataServer.getMissingChunks(this.lishID);
-						const total = this.dataServer.getAllChunkCount(this.lishID);
-						this.progressReporter.emit({ downloadedChunks: total - remaining.length, totalChunks: total, peers: this.peerManager.size(), bytesPerSecond: 0 });
-						if (first && remaining.length > 0 && this.peerManager.size() !== 0) continue;
+						// Fall through to retry with reset chunks
 					}
 					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
 					this.peerManager.closeAll('doWork retry');
@@ -920,6 +914,22 @@ export class Downloader {
 				}
 			}
 		});
+	}
+
+	/** Download the missing chunks. A file that turns out lost once all are here is asked of the same peers at once; one lost again waits for the retry. */
+	private async transferChunks(): Promise<void> {
+		await this.chunkDownloader!.run(true);
+		if (this.destroyed || this.dataServer.getMissingChunks(this.lishID).length > 0) return;
+		for (const index of await this.fileAllocator.findMissingFiles(this.lish)) {
+			if (this.destroyed) return;
+			await this.fileAllocator.allocateFile(this.lish, index, this.abortController.signal, this.forgetChunks);
+		}
+		if (this.destroyed) return;
+		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+		if (this.missingChunks.length === 0) return this.peerManager.closeAllAwait('transferChunks');
+		const total = this.dataServer.getAllChunkCount(this.lishID);
+		this.progressReporter.emit({ downloadedChunks: total - this.missingChunks.length, totalChunks: total, peers: this.peerManager.size(), bytesPerSecond: 0 });
+		await this.chunkDownloader!.run();
 	}
 
 	static setMaxDownloadSpeed(kbPerSec: number): void {
