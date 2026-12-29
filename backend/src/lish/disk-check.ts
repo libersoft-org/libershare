@@ -45,13 +45,13 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */
 async function faultOf(path: string, size: number | undefined): Promise<DiskFault | undefined> {
 	try {
-		// Asked before the size: the writing may end in between.
+		// Asked before the size and after it: the writing may end or begin in between.
 		const filling = filesBeingAllocated.has(resolve(path));
 		const info = await lstat(path);
 		if (size === undefined) return info.isDirectory() ? undefined : 'changed';
 		if (!info.isFile()) return 'changed';
 		if (info.size === size) return undefined;
-		return info.size === 0 || filling ? 'missing' : 'changed';
+		return info.size === 0 || filling || filesBeingAllocated.has(resolve(path)) ? 'missing' : 'changed';
 	} catch (error: any) {
 		if (error.code === 'ENOENT') return 'missing';
 		// A file has the name of a folder on the way.
