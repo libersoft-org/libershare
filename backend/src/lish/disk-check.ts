@@ -64,7 +64,8 @@ export async function forgetResizedFiles(dataServer: DataServer, lish: IStoredLI
 		);
 		for (const [offset, same] of kept.entries()) if (!same) resized.push(start + offset);
 	}
-	if (resized.length > 0 && !withdrawn()) dataServer.resetChunksOfFiles(lish.id, resized);
+	// Data that were moved meanwhile are looked at anew where they are now.
+	if (resized.length > 0 && !withdrawn() && dataServer.getDataPath(lish.id) === directory) dataServer.resetChunksOfFiles(lish.id, resized);
 }
 
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */
