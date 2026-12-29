@@ -100,7 +100,8 @@ async function endOfLinks(path: string): Promise<string> {
 	for (let links = 0; links < 40; links++) {
 		const target = await readlink(place).catch(() => undefined);
 		if (target === undefined) break;
-		place = isAbsolute(target) ? target : `${dirname(place)}/${target}`;
+		// A link leads on from where it really is. Windows drops a ".." together with the name before it, also when that is a link.
+		place = isAbsolute(target) ? target : `${await realpath(dirname(place))}/${target}`;
 	}
 	return place;
 }
@@ -113,6 +114,16 @@ async function placeOf(path: string): Promise<string> {
 	// The write says why when the directory cannot be made.
 	await mkdir(dir, { recursive: true }).catch(() => {});
 	return join(await realpath(dir).catch(() => resolve(dir)), basename(end));
+}
+
+/** Whether a file holds one network and not a part of one or what two runs mixed. */
+function isWhole(content: Buffer): boolean {
+	try {
+		JSON.parse(content.toString());
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -134,7 +145,12 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 				await rm(place, { force: true }).catch(() => {});
 				throw error;
 			}
-			return;
+			// A run that was given the whole path does not wait for this one and may have written at the same time.
+			const left = await readFile(place).catch((error: NodeJS.ErrnoException) => error);
+			if (left instanceof Error ? left.code !== 'ENOENT' : isWhole(left)) return;
+			if (!(left instanceof Error)) return writeOver(path, content);
+			// It could not finish, and took this file away as its own.
+			continue;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
