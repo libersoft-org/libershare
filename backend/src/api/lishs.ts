@@ -1168,10 +1168,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		run.then(untrack, untrack);
 		return run;
 	}
-	/** The stored items that move or wait to. The move of an item deleted since may still be on its way out; the one added in its place does not move. */
+	/** The stored items that move or wait to. The move of an item deleted since may still be on its way out; the one added in its place does not move, nor does one whose data are deleted. */
 	function movingNow(): string[] {
-		const moves = [...[...movingLISHs].map(([lishID, { version }]) => ({ lishID, version })), ...waitingMoves];
-		return [...new Set(moves.filter(({ lishID, version }) => version === itemVersions.get(lishID) && dataServer.getDirectory(lishID) !== undefined).map(({ lishID }) => lishID))];
+		const moves = [...[...movingLISHs].map(([lishID, { version, unwanted }]) => ({ lishID, version, unwanted })), ...waitingMoves];
+		return [...new Set(moves.filter(({ lishID, version, unwanted }) => !unwanted && version === itemVersions.get(lishID) && dataServer.getDirectory(lishID) !== undefined).map(({ lishID }) => lishID))];
 	}
 
 	/** Register a move of the item stored now; the function returned ends it. */
