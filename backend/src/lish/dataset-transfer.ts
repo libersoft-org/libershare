@@ -118,13 +118,17 @@ interface WrittenFile {
 	readonly checksums: readonly string[];
 	/** When {@link info} was read, by `performance.now()`. */
 	at: number;
-	/** When its content was last read and right. */
-	checkedAt: number;
+	/** How many chunks from the first one may have changed after they were last read without a change of {@link info}. */
+	unsure: number;
 }
 
-/** Whether a change made to a file since its content was checked shows in its times: a disk gives the changes of a few milliseconds, FAT those of two seconds, the same time. Windows knows no time of a change there at all. */
-function showsChanges({ info, at, checkedAt }: WrittenFile): boolean {
-	return checkedAt - at > (/^0$|00000$/.test(info.changed ?? '') ? 2500 : 50);
+/** Whether a change made to a file now shows in its times: a disk gives the changes of a few milliseconds, FAT those of two seconds, the same time. Windows knows no time of a change there at all. */
+function showsChanges({ info, at }: WrittenFile): boolean {
+	return performance.now() - at > (/^0$|00000$/.test(info.changed ?? '') ? 2500 : 50);
+}
+
+function hasSameTimes(one: DatasetEntryInfo, other: DatasetEntryInfo): boolean {
+	return one.modified === other.modified && one.changed === other.changed;
 }
 
 /** Copy a file and read the copy back. `written` is called once all of it is in the target. */
@@ -163,11 +167,11 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 		copiedChecksums.push(copiedChecksum === checksum ? checksum : copiedChecksum);
 	}
 	await target.truncate(info.size);
-	// From before the reading, so that a change during it shows as well.
-	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), checkedAt: 0 };
+	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: 0 };
 	// Read back the new file before committing its location.
 	let offset = 0;
 	for (const checksum of copiedChecksums) {
+		if (!showsChanges(copy)) copy.unsure++;
 		const end = Math.min(offset + manifest.chunkSize, info.size);
 		const hasher = new Bun.CryptoHasher(manifest.checksumAlgo as any);
 		while (offset < end) {
@@ -179,20 +183,22 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 		}
 		if (hasher.digest('hex') !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
 	}
-	copy.checkedAt = performance.now();
 	const current = await source.stat();
 	if (current.size !== info.size || current.modified !== info.modified || current.changed !== info.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	return { guard: { size: info.size, modified: info.modified, changed: info.changed, checksum: contentHash.digest('hex') }, copy };
 }
 
-/** Read a file and compare it with the manifest. A copy may have in each chunk what was written there instead. */
+/** Read a file and compare it with the manifest. A copy is read as far as it is not sure, and may have in each chunk what was written there instead. */
 async function verifyFile(handle: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, progress: (bytes: number) => void, copy?: WrittenFile): Promise<DatasetEntryInfo> {
 	const before = await handle.stat();
 	const size = copy?.info.size ?? file.size;
 	if (before.size !== size) throw new CodedError(ErrorCodes.IO_NOT_FOUND, 'Source file size changed');
+	if (copy && (before.identity !== copy.info.identity || !hasSameTimes(before, copy.info))) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const buffer = new Uint8Array(Math.min(256 * 1024, manifest.chunkSize));
 	let position = 0;
-	for (const [index, checksum] of (copy?.checksums ?? file.checksums).entries()) {
+	let unsure = 0;
+	for (const [index, checksum] of (copy?.checksums.slice(0, copy.unsure) ?? file.checksums).entries()) {
+		if (copy && !showsChanges(copy)) unsure++;
 		const end = Math.min(position + manifest.chunkSize, size);
 		const hasher = new Bun.CryptoHasher(manifest.checksumAlgo as any);
 		while (position < end) {
@@ -206,7 +212,8 @@ async function verifyFile(handle: DatasetFileHandle, file: NonNullable<ILISH['fi
 		if (found !== checksum && found !== file.checksums[index]) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST);
 	}
 	const after = await handle.stat();
-	if (after.size !== before.size || after.modified !== before.modified || after.changed !== before.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+	if (after.size !== before.size || !hasSameTimes(after, before)) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+	if (copy) copy.unsure = unsure;
 	return after;
 }
 
@@ -231,13 +238,12 @@ async function isWhole(dataset: SafeDataset, file: NonNullable<ILISH['files']>[n
 async function isAsWritten(dataset: SafeDataset, file: NonNullable<ILISH['files']>[number], manifest: ILISH, copy: WrittenFile, assertWanted: () => void): Promise<boolean> {
 	const current = await dataset.statFile(file.path);
 	if (!current || current.identity !== copy.info.identity || current.size !== copy.info.size) return false;
-	const sameTimes = current.modified === copy.info.modified && current.changed === copy.info.changed;
-	if (sameTimes && showsChanges(copy)) return true;
 	// New rights or another name change the times of a file too, so its content decides.
-	const at = sameTimes ? copy.at : performance.now();
+	if (!hasSameTimes(current, copy.info)) Object.assign(copy, { info: current, at: performance.now(), unsure: copy.checksums.length });
+	if (copy.unsure === 0) return true;
 	const handle = await dataset.openFile(file.path, 'read');
 	try {
-		Object.assign(copy, { info: await verifyFile(handle, file, manifest, assertWanted, copy), at, checkedAt: performance.now() });
+		await verifyFile(handle, file, manifest, assertWanted, copy);
 		return true;
 	} catch (error) {
 		if (error instanceof CodedError && error.code !== ErrorCodes.INTERNAL_ERROR) return false;
