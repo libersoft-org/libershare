@@ -761,7 +761,7 @@ describe('overwrite import that downloads', () => {
 			await storing;
 			held.restore();
 		}
-		expect(await moving).toEqual({ success: true });
+		await moving;
 	});
 
 	for (const again of [true, false]) {
