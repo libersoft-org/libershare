@@ -388,6 +388,30 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	});
 
+	it('stores no item created from the copy of the old move while that is being removed', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const removal = holdRemovalFrom(join(base, 'moving'));
+		let creating: Promise<unknown> | undefined;
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			release();
+			await removal.reached;
+			creating = handlers.create({ dataPath: join(base, 'moving'), addToSharing: true, chunkSize: 1024 }, null).then(
+				() => 'created',
+				error => error.code
+			);
+			await Promise.race([creating, Bun.sleep(300)]);
+			removal.release();
+			expect(await creating).not.toBe('created');
+			expect(dataServer.list()).toEqual([]);
+		} finally {
+			release();
+			removal.release();
+			await Promise.allSettled([moving, creating]);
+		}
+		expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(true);
+	});
+
 	it('leaves an item that a download stored without an import after the deletion alone', async () => {
 		const { moving, release } = await heldBeforeCommit();
 		const directory = join(temp, 'moving');

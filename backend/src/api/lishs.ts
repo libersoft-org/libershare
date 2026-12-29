@@ -432,6 +432,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteLISH || p.deleteData) moveRecoveryTokens.delete(p.lishID);
 		// Before the first await, so the move cannot take the data to their new place any more.
 		const ownMove = movingLISHs.get(p.lishID);
+		// An earlier deletion may have turned the move away for good; what becomes of this one says nothing about that.
+		const turnsAway = ownMove !== undefined && !ownMove.unwanted;
 		if (!p.deleteData) return deleteStored(p, lish);
 		const { promise: ended, resolve: end } = Promise.withResolvers<void>();
 		dataDeletions.set(p.lishID, ended);
@@ -444,7 +446,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			for (const waiting of waitingMoves) if (waiting.lishID === p.lishID) waiting.unwanted = true;
 			return deleted;
 		} catch (error) {
-			if (ownMove) {
+			if (turnsAway) {
 				ownMove.unwanted = false;
 				ownMove.reportEnd?.();
 			}
