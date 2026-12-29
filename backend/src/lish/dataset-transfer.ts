@@ -358,6 +358,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const sourceInfos = new Map<string, DatasetEntryInfo>();
 	/** The files copied to the end. */
 	const copies = new Map<string, WrittenFile>();
+	/** How the move left the others that it made: another program can write into one long before its turn comes. */
+	const reserved = new Map<string, DatasetEntryInfo>();
 	/** Told before the destination is let go: from then on it is opened for each look at it. */
 	let releaseVolume = (): void => {};
 	let releaseFiles = (): void => {};
@@ -518,6 +520,11 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		await target.prepare(manifest, { reserve: linkedMove ? 'directories' : true, writable: true, exclusive: true });
 		// Files to be linked are not there yet, and one that is belongs to another move.
 		targetIdentities = await snapshot(target, manifest, !linkedMove);
+		if (!linkedMove)
+			for (const { path } of files) {
+				const info = await target.statFile(path);
+				if (info) reserved.set(path, info);
+			}
 		for (const [path, size] of sizes) if (size === 0) finished.add(path);
 		const totalFiles = files.length;
 		const totalBytes = files.reduce((sum, file) => sum + sizes.get(file.path)!, 0);
@@ -597,6 +604,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					throw error;
 				} finally {
 					await output.close();
+					// Asked anew: Windows may set the time of the last write only now.
+					const info = copies.has(file.path) ? undefined : await target.statFile(file.path).catch(() => undefined);
+					if (info) reserved.set(file.path, info);
 				}
 			} finally {
 				await input.close();
@@ -676,6 +686,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				for (const file of files) {
 					const copy = copies.get(file.path);
 					if (copy && !(await isAsWritten(target, file, manifest, copy, () => {}).catch(() => false))) rollbackIdentities.delete(file.path);
+					const before = copy ? undefined : reserved.get(file.path);
+					const current = before && (await target.statFile(file.path));
+					if (current && (current.size !== before.size || current.modified !== before.modified)) rollbackIdentities.delete(file.path);
 				}
 				// A file whose copying did not end has nothing for anybody, unless the download of another item has completed it since.
 				const unfinished = new Set<string>();
