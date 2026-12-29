@@ -57,6 +57,10 @@ it('looks where the data are, also when their directory was typed as relative an
 		expect(await data.findDiskFault('typed' as never)).toBeUndefined();
 		await rm(join(directory, 'data', 'a.bin'));
 		expect(await data.findDiskFault('typed' as never)).toBe('missing');
+		// Moved while it looks: what is missing at the old place says nothing.
+		const looking = data.findDiskFault('typed' as never);
+		data.setDatasetRoot('typed' as never, { kind: 'explicit', path: join(directory, 'spare') });
+		expect(await looking).toBeUndefined();
 	} finally {
 		db.close();
 	}

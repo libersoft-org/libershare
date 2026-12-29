@@ -25,13 +25,15 @@ function parse(path: string, bytes: Uint8Array<ArrayBuffer>): any {
 }
 
 /**
- * Let one run at a time look at its file and write it, until the returned lock is closed. The system
+ * Let one run at a time look at the file `path` and write it, until the returned lock is closed. The system
  * gives the lock back also when the program is ended.
  */
-function takeTurn(): Database | undefined {
+function takeTurn(path: string): Database | undefined {
 	let lock: Database | undefined;
 	try {
-		lock = new Database(join(tmpdir(), `libershare-makenet-${process.getuid?.() ?? 'user'}.lock`));
+		// Out of 4096, so that runs for other files seldom wait and the locks left behind stay few. "Lab" and "lab" can be one file.
+		const slot = BigInt(Bun.hash(resolve(path).toLowerCase())) % 4096n;
+		lock = new Database(join(tmpdir(), `libershare-makenet-${process.getuid?.() ?? 'user'}-${slot}.lock`));
 		lock.run('PRAGMA busy_timeout = 10000');
 		lock.run('BEGIN EXCLUSIVE');
 		return lock;
@@ -84,6 +86,18 @@ async function write(path: string, content: string | Uint8Array): Promise<void> 
 	}
 }
 
+/**
+ * Write over a file until what is in it is what was written. Runs that do not share the lock can do so at once and
+ * mix their contents; the one that writes last also looks last.
+ */
+async function writeOver(path: string, content: string): Promise<void> {
+	for (let tries = 0; tries < 40; tries++) {
+		await write(path, content);
+		if ((await readFile(path)).equals(Buffer.from(content))) return;
+	}
+	throw new Error(`${path} is being written by other programs`);
+}
+
 /** Where a path leads to, also when there is no file yet at the end of its links. */
 async function endOfLinks(path: string): Promise<string> {
 	let place = path;
@@ -120,7 +134,8 @@ async function writeNamed(path: string, name: string, content: string | Uint8Arr
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
-		if (there && (!there.isFile() || (await refuseOther(path, name)))) return write(path, content);
+		if (there && !there.isFile()) return write(path, content);
+		if (there && (await refuseOther(path, name))) return writeOver(path, content);
 		// Not there any more: the run that made it could not fill it.
 	}
 	// A link in a circle says so here.
@@ -256,7 +271,7 @@ export async function runMakenet(argv: string[], program = './makenet.sh'): Prom
 		process.exit(1);
 	}
 	try {
-		const turn = takeTurn();
+		const turn = takeTurn(outputFile);
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
