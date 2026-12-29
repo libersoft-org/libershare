@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs } from '../../../src/api/transfer.ts';
+import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs, restartDownloadIfEnabled } from '../../../src/api/transfer.ts';
+import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { type DataServer } from '../../../src/lish/data-server.ts';
 import { type Settings } from '../../../src/settings.ts';
@@ -89,5 +90,41 @@ describe('enableDownload — concurrent attempts', () => {
 		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
 		expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
 		expect(getNetworkSuspendedLishs()).toEqual([]);
+	});
+
+	it('goes on after a verification during which its network was joined', async () => {
+		let joined = false;
+		let onJoined = (_networkID: string): void => {};
+		const networks = {
+			getRunningNetwork: (): any => ({}),
+			getEnabled: (): any[] => [{ networkID: 'net-a' }],
+			isJoined: (): boolean => joined,
+			set onNetworkLeft(_cb: unknown) {},
+			set onNetworkJoined(cb: typeof onJoined) {
+				onJoined = cb;
+			},
+		} as unknown as Networks;
+		const looked: string[] = [];
+		const dataServer = Object.assign(makeDataServer(), {
+			getMissingChunks: (lishID: string): string[] => {
+				looked.push(lishID);
+				return ['chunk-0'];
+			},
+		});
+		const handlers = initTransferHandlers(networks, dataServer, tmpdir(), () => {}, undefined, settings);
+		await handlers.enableDownload({ lishID: LISH_ID });
+		setBusy(LISH_ID, 'verifying');
+		try {
+			joined = true;
+			onJoined('net-a');
+			await Bun.sleep(0);
+			expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
+		} finally {
+			clearBusy(LISH_ID);
+		}
+		looked.length = 0;
+		restartDownloadIfEnabled(LISH_ID);
+		await Bun.sleep(0);
+		expect(looked).toContain(LISH_ID);
 	});
 });
