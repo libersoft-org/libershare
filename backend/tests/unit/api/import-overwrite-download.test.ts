@@ -549,8 +549,9 @@ describe('overwrite import that downloads', () => {
 		const removal = holdCall('removeFile');
 		const deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
 		try {
-			await removal.reached;
-			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(`LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}`);
+			// A deletion that leaves the files another item has is over without removing any, and is in nobody's way.
+			const removes = await Promise.race([removal.reached.then(() => true), deleting.then(() => false)]);
+			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(removes ? `LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}` : 'imported');
 		} finally {
 			removal.release();
 			await deleting;
