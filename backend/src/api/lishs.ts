@@ -579,10 +579,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-		if (overwrite && opts.enableDownloading) {
-			if (opts.batch) await storeNext(opts.batch);
-			else if ([...askedDeletions].some(({ waits }) => waits)) await refuseMovedData([lish]);
-		}
+		if (overwrite && opts.enableDownloading && opts.batch) await storeNext(opts.batch);
+		// Nothing waits for a single import yet, so the deletions that wait for others will come after it.
+		const refuseBeforeDeletion = async (): Promise<void> => {
+			if (overwrite && opts.enableDownloading && !opts.batch && [...askedDeletions].some(({ waits }) => waits)) await refuseMovedData([lish]);
+		};
+		await refuseBeforeDeletion();
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -598,7 +600,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		};
 		// Owning the ID from there on: the stored state is re-read and a conflicting publisher refused
 		// before any existing work is stopped or any directory prepared.
-		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading)), refuseStored);
+		const add = async (checks: LISHChecks): Promise<ImportLISHResponse> => {
+			// Again, as the user may have taken a while to answer.
+			await refuseBeforeDeletion();
+			return withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading));
+		};
+		return admission.admit(lish, opts.acceptUnverified === true, add, refuseStored);
 	}
 
 	/**
@@ -1245,6 +1252,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					}
 					currentVerification = null;
 				}
+				// One asked for during a deletion or a move ends before that. A move of what is not whole leaves the download to go on.
+				if (isOwner && (dataDeletions.has(lishID) || (isMoving(lishID) && dataServer.getMissingChunks(lishID as LISHid).length === 0))) markTaken(lishID);
 				// Resume download if enabled — no-op if download not enabled or LISH deleted.
 				if (isOwner && !unsafe && !failed && !ac.signal.aborted && !mutationAdmission.isClosed) restartDownloadIfEnabled(lishID);
 				if (!mutationAdmission.isClosed) processVerificationQueue();
@@ -1388,7 +1397,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function markTaken(lishID: string): void {
 		if (getBusyReason(lishID)) return;
 		if (dataDeletions.has(lishID)) setBusy(lishID, 'deleting');
-		else if (isMoving(lishID)) setBusy(lishID, 'moving');
+		else if (isMoving(lishID) && !movingLISHs.get(lishID)!.unwanted) setBusy(lishID, 'moving');
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {

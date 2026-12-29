@@ -402,7 +402,7 @@ describe('overwrite import that downloads', () => {
 		return { reached: reached.promise, release };
 	};
 	/** Stop the next call of a method of the dataset before it does anything. */
-	const holdCall = (method: 'openFile' | 'statFile' | 'removeFile'): { reached: Promise<void>; release: () => void } => {
+	const holdCall = (method: 'openFile' | 'prepare' | 'statFile' | 'removeFile'): { reached: Promise<void>; release: () => void } => {
 		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 		const original = SafeDataset.prototype[method] as (...args: unknown[]) => Promise<unknown>;
 		const spy = spyOn(SafeDataset.prototype, method as 'removeFile').mockImplementationOnce(async function (this: SafeDataset, ...args: unknown[]) {
@@ -717,24 +717,53 @@ describe('overwrite import that downloads', () => {
 		return Object.assign(Object.fromEntries(items), { restore: () => spy.mockRestore() });
 	};
 
-	it('is refused while a deletion of another item with some of the same files waits for a batch', async () => {
-		const { a, b, source } = await sharing('shared-batch-waits');
-		const batch = [manifest('shared-batch-1'), manifest('shared-batch-2')];
-		const last = batch[1]!.id;
-		const held = holdPrepare(last);
-		const storing = handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
-		let deleting: Promise<unknown> | undefined;
-		try {
-			await held[last]!.reached;
-			deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
-			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(`LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}`);
-		} finally {
-			held[last]!.go();
-			await storing;
-			held.restore();
-		}
-		expect(await deleting).toBe(true);
-	});
+	for (const answered of [false, true]) {
+		it(`is refused ${answered ? 'when the user accepts it ' : ''}while a deletion of another item with some of the same files waits for a batch`, async () => {
+			const { a, b, source } = await sharing(`shared-batch-waits-${answered}`);
+			const batch = [manifest(`shared-batch-1-${answered}`), manifest(`shared-batch-2-${answered}`)];
+			const again = { ...download, overwrite: true };
+			const question = answered ? await handlers.importManifest(b, source, { ...again, acceptUnverified: false }).catch(error => error) : undefined;
+			const last = batch[1]!.id;
+			const held = holdPrepare(last);
+			const storing = handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+			let deleting: Promise<unknown> | undefined;
+			try {
+				await held[last]!.reached;
+				deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
+				expect(await outcomeOf(question ? handlers.answerUnverified({ token: JSON.parse(question.detail).token, accept: true }) : handlers.importManifest(b, source, again))).toBe(`LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}`);
+			} finally {
+				held[last]!.go();
+				await storing;
+				held.restore();
+			}
+			expect(await deleting).toBe(true);
+		});
+	}
+
+	for (const what of ['deleted with its data', 'losing its data', 'moved'] as const) {
+		it(`says nothing of whole data as complete when an item being ${what} is verified meanwhile`, async () => {
+			const lish = manifest(`verified-while-${what.replaceAll(' ', '-')}`);
+			const place = join(temp, lish.id);
+			await mkdir(place);
+			await writeFile(join(place, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...lish, directory: place, finalDirectory: join(base, lish.id), chunks: lish.files!.flatMap(({ checksums }) => checksums) } as never);
+			const held = holdCall(what === 'moved' ? 'prepare' : 'removeFile');
+			const ending = outcomeOf(what === 'moved' ? handlers.move({ lishID: lish.id, newDirectory: join(base, 'x'), moveData: true }) : handlers.delete({ lishID: lish.id, deleteLISH: what === 'deleted with its data', deleteData: true }));
+			try {
+				await held.reached;
+				events.length = 0;
+				await handlers.verify({ lishID: lish.id });
+				await until(() => !dataServer.isVerifyPending(lish.id as never));
+				await Bun.sleep(20);
+				await transfer.enableDownload({ lishID: lish.id });
+				expect(events).not.toContain('transfer.download:complete');
+			} finally {
+				held.release();
+				await ending;
+			}
+			await until(() => !isBusy(lish.id));
+		});
+	}
 
 	it('no longer shows a final move as running when it goes on waiting for a batch', async () => {
 		const lish = manifest('waits-on');
