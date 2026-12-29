@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -141,6 +141,33 @@ it('ends with the next announcement of a peer when the files could not be looked
 	}
 	expect(missingFiles()).toEqual([]);
 }, 10000);
+
+for (const damage of ['deleted', 'made longer'] as const)
+	it(`asks for each chunk once when a file is ${damage} and the download paused and resumed while it waits for peers`, async () => {
+		await writeFile(join(dir, '1.bin'), parts[1]!);
+		await writeFile(join(dir, '2.bin'), Buffer.alloc(CHUNK));
+		const dl = await downloaderIn('downloading');
+		const asked: string[] = [];
+		const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => (asked.push(chunk), new Uint8Array(parts[checksums.indexOf(chunk)]!));
+		try {
+			const running = dl.doWork();
+			await Bun.sleep(300);
+			if (damage === 'deleted') await rm(join(dir, '1.bin'));
+			else await appendFile(join(dir, '1.bin'), 'more');
+			dl.disable();
+			data.resetFileChunks(ID, 1);
+			dl.recheckFiles();
+			await dl.enable();
+			dl.peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort: () => {} }, 'DIRECT');
+			await running;
+			for (const limit = Date.now() + 5000; dl.state !== 'downloaded' && Date.now() < limit;) await Bun.sleep(5);
+			expect(dl.state).toBe('downloaded');
+		} finally {
+			await dl.destroy();
+		}
+		expect(asked.sort()).toEqual(checksums.slice(1).sort());
+		for (const [index, part] of parts.entries()) expect(await readFile(join(dir, `${index}.bin`))).toEqual(part);
+	}, 15000);
 
 it('makes the folder of a running download again when it has no data yet', async () => {
 	data.resetVerification(ID);

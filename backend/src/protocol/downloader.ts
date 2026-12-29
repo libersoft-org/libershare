@@ -933,8 +933,11 @@ export class Downloader {
 
 	/** Download the missing chunks. A file that turns out lost once all are here is asked of the same peers at once; one lost again waits for the retry. */
 	private async transferChunks(): Promise<void> {
-		await this.chunkDownloader!.run(true);
 		try {
+			// A pause and a resume while this run waited for peers: what they left is not written into a damaged file.
+			if (this.filesInDoubt) await this.allocateLostFiles();
+			if (this.destroyed) return;
+			await this.chunkDownloader!.run(true);
 			await this.transferLostFiles();
 		} catch (error) {
 			// Only a peer that is not connected starts the work again.
@@ -946,12 +949,8 @@ export class Downloader {
 	/** The part of {@link transferChunks} after the first pass, whose peers are still connected. */
 	private async transferLostFiles(): Promise<void> {
 		if (this.destroyed || this.dataServer.getMissingChunks(this.lishID).length > 0) return;
-		for (const index of await this.fileAllocator.findMissingFiles(this.lish)) {
-			if (this.destroyed) return;
-			await this.fileAllocator.allocateFile(this.lish, index, this.abortController.signal, this.forgetChunks);
-		}
+		await this.allocateLostFiles();
 		if (this.destroyed) return;
-		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 		if (this.missingChunks.length === 0) {
 			await this.peerManager.closeAllAwait('transferChunks');
 			// A verification may have found a chunk bad meanwhile.
@@ -961,6 +960,15 @@ export class Downloader {
 		const total = this.dataServer.getAllChunkCount(this.lishID);
 		this.progressReporter.emit({ downloadedChunks: total - this.missingChunks.length, totalChunks: total, peers: this.peerManager.size(), bytesPerSecond: 0 });
 		await this.chunkDownloader!.run();
+	}
+
+	/** Make the files again that are gone or have another size than listed; their chunks count as missing then. */
+	private async allocateLostFiles(): Promise<void> {
+		for (const index of await this.fileAllocator.findMissingFiles(this.lish)) {
+			if (this.destroyed) return;
+			await this.fileAllocator.allocateFile(this.lish, index, this.abortController.signal, this.forgetChunks);
+		}
+		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 	}
 
 	static setMaxDownloadSpeed(kbPerSec: number): void {
