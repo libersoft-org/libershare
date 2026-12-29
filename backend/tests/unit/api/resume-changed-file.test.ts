@@ -1597,9 +1597,9 @@ describe('a download that belongs to one of two joined networks', () => {
 			current = this;
 			return download.call(this);
 		});
-		own = join(dir, 'own');
+		own = join(dir, 'disk', 'own');
 		const stored = data.get(ID as never)!;
-		await mkdir(own);
+		await mkdir(own, { recursive: true });
 		await writeFile(join(own, 'film.bin'), await readFile(film));
 		await removeDownloadState(ID);
 		data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
@@ -1628,10 +1628,15 @@ describe('a download that belongs to one of two joined networks', () => {
 
 	it('stays in its network when its data are moved', async () => {
 		otherJoined = true;
-		const moving = handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
-		await until(() => getBusyReason(ID) === 'moving');
-		expect(getNetworkSuspendedLishs()).toEqual([]);
-		await moving;
+		let waiting: string[] | undefined;
+		const hold = data.holdChunkFiles.bind(data);
+		const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(lishID => {
+			waiting = getNetworkSuspendedLishs();
+			return hold(lishID);
+		});
+		await handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
+		holding.mockRestore();
+		expect(waiting).toEqual([]);
 		await until(() => !isBusy(ID) && running());
 		leaveNetwork();
 		expect(running()).toBe(false);
@@ -1721,6 +1726,80 @@ describe('a download that belongs to one of two joined networks', () => {
 		await until(running);
 	});
 
+	/** Have a peer ask for a chunk of the folder that is away until the sharing goes off. */
+	async function loseSharing(): Promise<void> {
+		const frame = lpEncode.single(encode({ type: 'getChunk', lishID: ID, chunkID: data.get(ID as never)!.files![0]!.checksums[0] } as never)).subarray();
+		await handleLISHProtocol(
+			{
+				status: 'open',
+				send: () => true,
+				close: async () => {},
+				abort() {},
+				async *[Symbol.asyncIterator]() {
+					for (let asked = 0; asked < 3; asked++) yield frame;
+				},
+			} as never,
+			data,
+			'peer-a'
+		);
+		expect(getEnabledUploads().has(ID)).toBe(false);
+	}
+
+	it('has its sharing back with its folder while it waits for its own network', async () => {
+		otherJoined = true;
+		enableUpload(ID);
+		const slow = hurry();
+		try {
+			await fail('IO_NOT_FOUND', () => rename(own, join(dir, 'away')));
+			await loseSharing();
+			leaveNetwork();
+			await rename(join(dir, 'away'), own);
+			await until(() => getEnabledUploads().has(ID));
+		} finally {
+			slow();
+		}
+		expect(running()).toBe(false);
+		expect(getNetworkSuspendedLishs()).toEqual([ID]);
+		joinNetwork();
+		await until(running);
+	});
+
+	it('is recovered in its own network after a restart of the network when its resume after a pause failed', async () => {
+		otherJoined = true;
+		transfer.disableDownload({ lishID: ID });
+		leaveNetwork();
+		joinNetwork();
+		const slow = hurry();
+		try {
+			// With its disk, so that no new folder can be made.
+			await rename(join(dir, 'disk'), join(dir, 'away'));
+			await transfer.enableDownload({ lishID: ID });
+			await until(() => errorCode() === 'IO_NOT_FOUND');
+			const snapshot = await transfer.clearAll({ preserveRecovery: true });
+			await transfer.restoreAll(data.getDownloadEnabledLishs(), snapshot);
+			await rename(join(dir, 'away'), join(dir, 'disk'));
+			transfer.resumeAll();
+			await until(running);
+		} finally {
+			slow();
+		}
+		leaveNetwork();
+		expect(running()).toBe(false);
+	});
+
+	it('stays on over a restart of the network without its own when its data were found whole', async () => {
+		otherJoined = true;
+		await writeFile(join(own, 'film.bin'), content);
+		await handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
+		await until(() => !isBusy(ID) && missing() === 0);
+		leaveNetwork();
+		const snapshot = await transfer.clearAll({ preserveRecovery: true });
+		await transfer.restoreAll(data.getDownloadEnabledLishs(), snapshot);
+		transfer.resumeAll();
+		expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+		expect(getNetworkSuspendedLishs()).toEqual([]);
+	});
+
 	for (const stopped of [false, true])
 		it(`${stopped ? 'leaves its sharing off that the user turned off during a deletion that failed' : 'has its sharing back that waited for its folder when a deletion failed'}`, async () => {
 			enableUpload(ID);
@@ -1731,21 +1810,7 @@ describe('a download that belongs to one of two joined networks', () => {
 				throw new Error('permission denied');
 			});
 			try {
-				const frame = lpEncode.single(encode({ type: 'getChunk', lishID: ID, chunkID: data.get(ID as never)!.files![0]!.checksums[0] } as never)).subarray();
-				await handleLISHProtocol(
-					{
-						status: 'open',
-						send: () => true,
-						close: async () => {},
-						abort() {},
-						async *[Symbol.asyncIterator]() {
-							for (let asked = 0; asked < 3; asked++) yield frame;
-						},
-					} as never,
-					data,
-					'peer-a'
-				);
-				expect(getEnabledUploads().has(ID)).toBe(false);
+				await loseSharing();
 				await expect(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true })).rejects.toThrow('permission denied');
 				await rename(join(dir, 'away'), own);
 				if (stopped) await Bun.sleep(1500);
