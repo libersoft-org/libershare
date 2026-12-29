@@ -793,17 +793,20 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
 		let claim: Set<string> | undefined;
+		let pause: { readonly bound: ReadonlySet<string> | undefined; readonly epoch: number } | undefined;
 		if (manual) {
 			lastManualIntent.set(p.lishID, true);
 			const bound = pausedByUser.get(p.lishID);
+			if (pausedByUser.has(p.lishID)) pause = { bound, epoch: requestEpoch.get(p.lishID) ?? 0 };
 			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, (claim = new Set(bound)));
 			pausedByUser.delete(p.lishID);
 		}
 		// Refused, as during a move: the download stays paused, and the join of its lishnet must not start it later.
 		const takeBack = (): boolean => {
-			if (!claim || networkSuspended.get(p.lishID) !== claim || dataServer.getDownloadEnabledLishs().has(p.lishID)) return false;
+			if (!pause || pause.epoch !== (requestEpoch.get(p.lishID) ?? 0) || networkSuspended.get(p.lishID) !== claim || _isStoredOn(p.lishID)) return false;
 			networkSuspended.delete(p.lishID);
-			pausedByUser.set(p.lishID, claim);
+			pausedByUser.set(p.lishID, pause.bound);
+			pause = undefined;
 			return true;
 		};
 		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
@@ -835,6 +838,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (!started.success && takeBack()) return { success: false };
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
 			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, errorCleared: true });
+			// Another resume at the same time may have been refused and have put the pause back.
+			if (downloadEnabledLishs.has(p.lishID)) pausedByUser.delete(p.lishID);
 			if (started.success) return started;
 			const refusal = refused();
 			return !refusal.paused && networkSuspended.has(p.lishID) && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
