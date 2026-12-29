@@ -405,7 +405,9 @@ it.skipIf(process.platform === 'win32')('makes a directory after ".." where the 
 	const dir = mkdtempSync(join(fixture, 'up-'));
 	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
 	symlinkSync('else/deep', join(dir, 'link'));
+	symlinkSync('real/net', join(dir, 'else', 'Lab.lishnet'));
 	for (const [output, made] of [
+		['link/../[NAME].lishnet', 'else/real/net'],
 		['link/../named/[NAME].lishnet', 'else/named/Lab.lishnet'],
 		['link/../whole/net', 'else/whole/net'],
 	] as const) {
