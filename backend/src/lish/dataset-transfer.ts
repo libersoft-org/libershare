@@ -357,7 +357,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const linkedVersions = new Map<string, DatasetEntryInfo>();
 	/** The files copied to the end. */
 	const copies = new Map<string, WrittenFile>();
-	/** The directory the destination is in. Held open to the end, as Windows would otherwise start a worker for each look at the destination. */
+	/** The directory the destination is in. Held open as long as that, as Windows would otherwise start a worker for each look at the destination. */
 	let base: SafeDataset | undefined;
 	let releaseFiles = (): void => {};
 	let removal: DatasetRemoval | undefined;
@@ -647,8 +647,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		try {
 			await source.assertPathBinding();
 			// The old copy is read once more before it goes; a deletion of the moved data can start before that.
-			await target.close().catch(error => result.cleanupWarnings.push(cleanupWarning('target-close', error)));
-			target = undefined;
+			for (const dataset of [target, base]) await dataset.close().catch(error => result.cleanupWarnings.push(cleanupWarning('target-close', error)));
+			target = base = undefined;
 			released?.();
 			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards, removal?.isUsed, assertMoved)) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
 		} catch (error) {

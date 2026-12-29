@@ -2650,6 +2650,23 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	});
 
+	it('lets the item whose directory the destination is in be deleted while the old copy is removed', async () => {
+		dataServer.add({ ...manifest, id: 'around', directory: base });
+		await writeFile(join(base, 'payload.bin'), PAYLOAD);
+		const { release: commit, moving } = await heldBeforeCommit();
+		const { reached, release } = holdRemovalFrom(join(temp, 'moving'));
+		try {
+			commit();
+			await reached;
+			for (const lishID of ['moving', 'around']) expect(await handlers.delete({ lishID, deleteLISH: true, deleteData: true })).toBe(true);
+			expect(existsSync(base)).toBe(false);
+		} finally {
+			commit();
+			release();
+			await moving.catch(() => {});
+		}
+	});
+
 	for (const outcome of ['succeeds', 'fails', 'fails after the old move ended'] as const) {
 		const fails = outcome !== 'succeeds';
 		it(`${fails ? 'moves' : 'does not move'} an item added again whose data deletion ${outcome} while its final move waits for the old one`, async () => {
