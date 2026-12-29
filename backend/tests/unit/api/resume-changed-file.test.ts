@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CodedError, ErrorCodes } from '@shared';
 import { encode as lpEncode } from 'it-length-prefixed';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
@@ -11,7 +12,7 @@ import { Settings } from '../../../src/settings.ts';
 import { getBusyReason, isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
-import { forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
+import { disableReplacedDownload, forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { encode } from '../../../src/protocol/codec.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
@@ -879,7 +880,7 @@ it('does not say that a download waits for a network that is joined when its dis
 });
 
 it('takes for a pause only what the user turned off, and that no longer once the LISH is replaced', async () => {
-	await forceDisableDownload(ID);
+	await disableReplacedDownload(ID);
 	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: true });
 	transfer.disableDownload({ lishID: ID });
 	expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
@@ -1735,6 +1736,41 @@ describe('a download that belongs to one of two joined networks', () => {
 			await Bun.sleep(100);
 			expect(running()).toBe(false);
 			expect(errorCode()).toBe('IO_NOT_FOUND');
+		});
+
+	it('says that it waits for its network when a recovery ends so', async () => {
+		const restore = hurry();
+		try {
+			await rename(join(dir, 'disk'), join(dir, 'away'));
+			(current as any).setError('IO_NOT_FOUND', own);
+			await until(() => errorCode() === 'IO_NOT_FOUND');
+			otherJoined = true;
+			leaveNetwork();
+			waiting = [];
+			await rename(join(dir, 'away'), join(dir, 'disk'));
+			await until(() => getNetworkSuspendedLishs().includes(ID));
+			await until(() => waiting.length > 0);
+			expect(waiting).toEqual([true]);
+			expect(errorCode()).toBeUndefined();
+		} finally {
+			restore();
+		}
+	});
+
+	for (const paused of [false, true])
+		it(`keeps its network ${paused ? 'and its pause ' : ''}when a verification finds an unsafe path`, async () => {
+			if (paused) transfer.disableDownload({ lishID: ID });
+			otherJoined = true;
+			const checking = spyOn(SafeDataset.prototype, 'openFile').mockRejectedValue(new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'film.bin'));
+			try {
+				await verify(ID);
+				await until(() => errorCode() === 'LISH_UNSAFE_PATH' && !isBusy(ID));
+			} finally {
+				checking.mockRestore();
+			}
+			leaveNetwork();
+			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(paused ? { success: false, paused: true } : { success: false, waitsForNetwork: true });
+			expect(running()).toBe(false);
 		});
 
 	it('is started in any network once it was whole', async () => {

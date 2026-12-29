@@ -180,14 +180,23 @@ export function setPausedByUserRef(ref: Map<string, ReadonlySet<string> | undefi
 function revokeScheduledStarts(lishID: string): void {
 	_requestEpoch?.set(lishID, (_requestEpoch.get(lishID) ?? 0) + 1);
 }
+/** Turn the download of a LISH off that another one replaced: nothing of the old one counts for the new. */
+export function disableReplacedDownload(lishID: string): Promise<void> {
+	_networkSuspended?.delete(lishID);
+	_pausedByUser?.delete(lishID);
+	_keptNetworks?.delete(lishID);
+	return forceDisableDownload(lishID);
+}
+
+/** Turn a download off after an error. A later start still finds its lishnets and a pause by the user. */
 export async function forceDisableDownload(lishID: string): Promise<void> {
 	downloadEnabledLishs.delete(lishID);
+	const claimed = _networkSuspended?.get(lishID);
+	if (claimed?.size) _keptNetworks?.set(lishID, claimed);
 	_networkSuspended?.delete(lishID);
 	// The download is off now; an enable still waiting on an in-flight attempt must read
 	// that and not restart it.
 	_lastManualIntent?.set(lishID, false);
-	_pausedByUser?.delete(lishID);
-	_keptNetworks?.delete(lishID);
 	revokeScheduledStarts(lishID);
 	persistDownloadEnabled?.(lishID, false);
 	await destroyActiveDownloader(lishID);
@@ -815,7 +824,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			}
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
-			if (manual && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
+			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true });
 			if (started.success) return started;
 			const refusal = refused();
 			return !refusal.paused && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
