@@ -393,7 +393,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (addToSharing || addToDownloading) {
 			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
-			await withLISHOwnership(stored.id, () => storeBesideMoves(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true })));
+			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: resolve(stored.directory!) }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true }));
 		}
 		return { lishID: lish.id, lishFile: resultLISHFile, ...(lish.publisher ? { publisher: lish.publisher } : {}) };
 	}
@@ -485,6 +485,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function addLISH(lish: IStoredLISH, opts: { root: DatasetRoot; finalRoot?: DatasetRoot; enableSharing?: boolean | undefined; enableDownloading?: boolean | undefined; requireNew?: boolean; checks?: LISHChecks }): Promise<void> {
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
+		using _storing = await holdCopies(lish.id);
 		const dataset = await openDataset(opts.root);
 		try {
 			await dataset.prepare(lish, { reserve: false, writable: !!opts.enableDownloading });
@@ -541,19 +542,25 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
-		return storeBesideMoves(lish.id, () => {
-			const existing = dataServer.get(lish.id);
-			if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
-			if (existing) refuseDuringFinalMove(lish.id);
-			return storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading);
-		});
+		await untilCopiesRemoved();
+		const existing = dataServer.get(lish.id);
+		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+		if (existing) refuseDuringFinalMove(lish.id);
+		// Registered before the first await, so a move that ends a download meanwhile waits for it.
+		return trackImport(lish.id, storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading));
 	}
 
-	/** Store an item once no copy is being removed, which may lie in the very directory the item is to have its data in. */
-	async function storeBesideMoves<T>(lishID: string, store: () => Promise<T>): Promise<T> {
+	/** Wait for every copy a move is removing: it may lie in the very directory an item is to have its data in. */
+	async function untilCopiesRemoved(): Promise<void> {
 		for (let leaving; (leaving = [...movingLISHs.values()].find(move => move.takingBack));) await leaving.ended;
-		// Registered before the first await, so a move that ends meanwhile waits for it.
-		return trackImport(lishID, store());
+	}
+
+	/** Have the moves that end wait until the item is stored, as they do for an import. */
+	async function holdCopies(lishID: string): Promise<Disposable> {
+		await untilCopiesRemoved();
+		const { promise, resolve } = Promise.withResolvers<void>();
+		void trackImport(lishID, promise);
+		return { [Symbol.dispose]: resolve };
 	}
 
 	/** Refuse to replace an item whose finished data are being moved to their place: they would end up with no item. */
