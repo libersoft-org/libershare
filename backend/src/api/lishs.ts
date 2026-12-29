@@ -542,7 +542,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function importOwned(lish: ILISH, checks: LISHChecks, downloadPath: string, overwrite: boolean, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
-		await untilCopiesRemoved();
+		for (let leaving; (leaving = copyBeingRemoved());) await leaving.ended;
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
 		if (existing) refuseDuringFinalMove(lish.id);
@@ -550,14 +550,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return trackImport(lish.id, storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading));
 	}
 
-	/** Wait for every copy a move is removing: it may lie in the very directory an item is to have its data in. */
-	async function untilCopiesRemoved(): Promise<void> {
-		for (let leaving; (leaving = [...movingLISHs.values()].find(move => move.takingBack));) await leaving.ended;
+	/**
+	 * A move that is removing its copy, which may lie in the very directory an item is to have its data in.
+	 * Whoever waits for it registers the item right after the last look, with no await between.
+	 */
+	function copyBeingRemoved(): { ended: Promise<void> } | undefined {
+		return [...movingLISHs.values()].find(move => move.takingBack);
 	}
 
 	/** Have the moves that end wait until the item is stored, as they do for an import. */
 	async function holdCopies(lishID: string): Promise<Disposable> {
-		await untilCopiesRemoved();
+		for (let leaving; (leaving = copyBeingRemoved());) await leaving.ended;
 		const { promise, resolve } = Promise.withResolvers<void>();
 		void trackImport(lishID, promise);
 		return { [Symbol.dispose]: resolve };
