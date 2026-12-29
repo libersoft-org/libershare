@@ -710,7 +710,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * lists the same content for the same destination. A second copy could never be moved over a
 	 * destination that exists. Undefined means a new temporary directory, also for a destination that
 	 * lacks only some of the files with data, and for either directory with a file of another size: the
-	 * download would write such a file anew, over the part of it that is right. Moves and deletes that
+	 * download would write such a file anew, over the part of it that is right. The same with a file
+	 * another item lists with other content: that item would lose its data. Moves and deletes that
 	 * begin later wait until what is returned is disposed of: the item is to be stored with what was
 	 * found here.
 	 *
@@ -872,6 +873,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				}
 				// With none of them there, as before the first allocation, the whole download goes there.
 				if (inPlace && present && missing) return undefined;
+				if (present && (await isListedOtherwise(existing, lish))) return undefined;
 				// Made here where it can be: the start of the download makes it too, but takes a network for that.
 				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
 			} finally {
@@ -881,6 +883,30 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			return undefined;
 		}
 		return root;
+	}
+
+	/** Whether another item lists other content for a file the data of `existing` have: the download would write over what that item has. */
+	async function isListedOtherwise(existing: IStoredLISH, lish: ILISH): Promise<boolean> {
+		const contentIn = ({ chunkSize, checksumAlgo }: ILISH, { size, checksums }: NonNullable<ILISH['files']>[number]): string => JSON.stringify([chunkSize, checksumAlgo, size, checksums]);
+		const place = await placeOf(pathOf(existing));
+		const own = new Map<string, { path: string; content: string }[]>();
+		for (const file of lish.files ?? []) {
+			const path = join(place, file.path);
+			const key = foldedPath(path);
+			own.set(key, [...(own.get(key) ?? []), { path, content: contentIn(lish, file) }]);
+		}
+		const known = new Map<string, boolean>();
+		for (const other of dataServer.getDatasets()) {
+			if (other.id === lish.id) continue;
+			const directory = await placeOf(pathOf(other));
+			for (const file of other.files ?? []) {
+				const path = join(directory, file.path);
+				for (const mine of own.get(foldedPath(path)) ?? []) {
+					if (mine.content !== contentIn(other, file) && (await isSameEntry(mine.path, path, known))) return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** Whether two roots are one place on the disk, whatever case or links their paths are written with. */

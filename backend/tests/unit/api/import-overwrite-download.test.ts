@@ -124,6 +124,26 @@ describe('overwrite import that downloads', () => {
 		await until(() => !isBusy('order'));
 	});
 
+	for (const [what, other, kept] of [
+		['other content for one of its files', { checksums: [sha256(Buffer.alloc(1024, 8))] }, false],
+		['a file of its own', { path: 'b.bin', checksums: [sha256(Buffer.alloc(1024, 8))] }, true],
+		['the same content', {}, true],
+	] as const) {
+		it(`${kept ? 'goes on in place' : 'downloads into a new directory'} when another item in the destination lists ${what}`, async () => {
+			const directory = join(base, 'shared');
+			await mkdir(directory);
+			const theirs = { ...manifest('theirs'), name: 'shared' };
+			theirs.files = [{ ...theirs.files![0]!, ...other, checksums: [...(other.checksums ?? theirs.files![0]!.checksums)] }];
+			await writeFile(join(directory, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...theirs, directory, chunks: theirs.files[0]!.checksums });
+			const mine = { ...manifest('mine'), name: 'shared' };
+			await handlers.importManifest(mine, base, share);
+			const again = await handlers.importManifest(mine, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(join(kept ? base : temp, 'shared'));
+			await until(() => !isBusy('mine'));
+		});
+	}
+
 	it('leaves data stored under a relative path alone when the backend runs in another folder', async () => {
 		const [first, second] = [join(base, 'first'), join(base, 'second')];
 		for (const folder of [first, second]) await mkdir(folder);
