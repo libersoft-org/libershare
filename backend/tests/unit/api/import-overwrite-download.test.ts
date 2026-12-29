@@ -457,10 +457,10 @@ describe('overwrite import that downloads', () => {
 			const look = spyOn(SafeDataset.prototype, 'statFile').mockImplementationOnce(async function (this: SafeDataset, path) {
 				look.mockRestore();
 				moving = handlers.move({ lishID: id, newDirectory: target, moveData: true });
-				await reached;
+				// Where a move waits for the imports that have begun, it does not get there, and is still under way after the release.
+				await Promise.race([reached, Bun.sleep(500)]);
 				if (ends) {
 					release();
-					// Where a move waits for the imports that have begun, it is still under way after that.
 					await Promise.race([moving, Bun.sleep(500)]);
 				}
 				return original.call(this, path);
