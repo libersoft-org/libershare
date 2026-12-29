@@ -1474,6 +1474,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const targetRoot = storedRoot(lish, true);
 		const finalDir = datasetRootPath(targetRoot);
 		const currentMove = startMove(lishID, 'final', finalDir);
+		const recoveryToken = {};
 		let verifyMovedData = false;
 		setBusy(lishID, 'moving');
 		broadcast('lishs:move:status', { lishID, moving: true });
@@ -1488,7 +1489,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 							dataServer.relocateDataset(lishID, targetRoot, true);
 							currentMove.committed();
 							// One asked for during the move reads where the data were.
-							verifyMovedData = dataServer.isVerifyPending(lishID);
+							if (dataServer.isVerifyPending(lishID)) moveRecoveryTokens.set(lishID, recoveryToken);
 						},
 						progress,
 						'manifest',
@@ -1524,8 +1525,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// An item added meanwhile may be busy with work of its own.
 			if (getBusyReason(lishID) === 'moving') clearBusy(lishID);
 			if (currentMove.isCurrent()) broadcast('lishs:move:status', { lishID, moving: false });
+			if (moveRecoveryTokens.get(lishID) === recoveryToken) {
+				verifyMovedData = !mutationAdmission.isClosed;
+				moveRecoveryTokens.delete(lishID);
+			}
 		}
-		if (verifyMovedData && !mutationAdmission.isClosed) await verifyAdmitted({ lishID });
+		if (verifyMovedData) await verifyAdmitted({ lishID });
 		return { success: true };
 	}
 
