@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { mkdir, open, readFile, readlink, realpath, rm, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, zstdDecompressSync } from 'node:zlib';
 import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
 import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from './path-utils.ts';
@@ -14,10 +14,11 @@ import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from './path-utils.ts';
  */
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
+/** The way the backend reads them: the functions of Bun leave out what follows the end of the compressed data. */
 const DECOMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => Uint8Array> = {
-	gzip: data => Bun.gunzipSync(data),
+	gzip: data => gunzipSync(data),
 	brotli: data => brotliDecompressSync(data),
-	zstd: data => Bun.zstdDecompressSync(data),
+	zstd: data => zstdDecompressSync(data),
 };
 
 /** Read a network file. A byte order mark, which some editors put before the text, is left out. */

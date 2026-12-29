@@ -1,8 +1,9 @@
 import { afterAll, expect, it } from 'bun:test';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { brotliDecompressSync } from 'node:zlib';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 /** makenet as a real process: it talks to no backend and leaves one file behind. */
 
@@ -170,15 +171,21 @@ for (const output of ['[NAME].lishnet', 'Lab.lishnet'])
 		}
 	}, 120_000);
 
-it('leaves a whole file when a run that names it after the network and one given its path, which do not share a temporary directory, make it at once', async () => {
-	for (let round = 0; round < 40; round++) {
-		const dir = mkdtempSync(join(fixture, 'both-'));
-		// Of different length, so what is mixed of them cannot be read.
-		const runs = await Promise.all([makenetIn(dir, withTemp('temp-named'), '--name', 'Lab', '--bootstrap', PEER, '--output', '[NAME].lishnet'), makenetIn(dir, withTemp('temp-given'), '--name', 'Lab', '--bootstrap', PEER, '--description', 'x'.repeat(3000), '--output', 'Lab.lishnet')]);
-		expect(runs.map(({ code }) => code)).toEqual([0, 0]);
-		expect(written(dir, 'Lab.lishnet')['name']).toBe('Lab');
-	}
-}, 120_000);
+for (const [ending, read] of [
+	['', (file: string) => readFileSync(file, 'utf8')],
+	// As an import reads it, which refuses what follows the end of the compressed data.
+	['.gz', (file: string) => gunzipSync(readFileSync(file)).toString()],
+] as const)
+	it(`leaves a whole file${ending && ` ${ending}`} when a run that names it after the network and one given its path, which do not share a temporary directory, make it at once`, async () => {
+		// Of different length, also when it is compressed, so what is mixed of them cannot be read.
+		const long = randomBytes(1500).toString('hex');
+		for (let round = 0; round < 40; round++) {
+			const dir = mkdtempSync(join(fixture, 'both-'));
+			const runs = await Promise.all([makenetIn(dir, withTemp('temp-named'), '--name', 'Lab', '--bootstrap', PEER, '--output', `[NAME].lishnet${ending}`), makenetIn(dir, withTemp('temp-given'), '--name', 'Lab', '--bootstrap', PEER, '--description', long, '--output', `Lab.lishnet${ending}`)]);
+			expect(runs.map(({ code }) => code)).toEqual([0, 0]);
+			expect(JSON.parse(read(join(dir, `Lab.lishnet${ending}`))).name).toBe('Lab');
+		}
+	}, 120_000);
 
 it.skipIf(process.platform === 'win32')(
 	'does not wait for a run that cannot finish another file',
