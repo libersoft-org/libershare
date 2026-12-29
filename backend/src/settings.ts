@@ -237,7 +237,7 @@ const MAX_TIMER_MS = 2_147_483_647;
 const WHOLE_BYTES: ReadonlySet<string> = new Set(['maxChunkSize', 'maxMessageSize', 'chunkWindowBytes', 'chunkInflightBudgetBytes']);
 
 /** Whether a value of the settings is a group of others, not a list or a single value. */
-function isGroup(value: unknown): value is Record<string, unknown> {
+export function isGroup(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -515,6 +515,7 @@ export class Settings {
 		if (isGroup(usual)) return `network.${key} takes a group of settings`;
 		const kind = typeof usual;
 		if (kind === 'boolean' && typeof value !== 'boolean') return `network.${key} takes true or false`;
+		if (kind === 'string' && typeof value !== 'string') return `network.${key} takes a text`;
 		if (kind !== 'number' && typeof value !== 'number') return undefined;
 		if (WHOLE_BYTES.has(key) && !Number.isSafeInteger(value)) return `network.${key} takes a whole number of bytes`;
 		const least = key === 'mdnsInterval' ? 1000 : key === 'chunkWindowBytes' || key === 'chunkInflightBudgetBytes' ? 1 : 0;
@@ -525,13 +526,15 @@ export class Settings {
 
 	/** The network values a write changes to one that cannot be saved. A value that was there before is left alone. */
 	private static refusedChanges(before: SettingsData, draft: SettingsData): { path: string; reason: string; putBack: () => void }[] {
+		// "toString" and its like are no settings, although every group answers to them.
+		const own = (group: Record<string, unknown>, name: string): unknown => (Object.prototype.hasOwnProperty.call(group, name) ? group[name] : undefined);
 		const changesIn = (before: Record<string, unknown>, after: Record<string, unknown>, usual: Record<string, unknown>, group: string): ReturnType<typeof Settings.refusedChanges> =>
 			Object.keys(after).flatMap(name => {
-				if (JSON.stringify(after[name]) === JSON.stringify(before[name])) return [];
-				const [value, usually, key] = [after[name], usual[name], group + name];
-				if (isGroup(value) && isGroup(usually)) return changesIn(isGroup(before[name]) ? before[name] : {}, value, usually, `${key}.`);
+				const [was, value, usually, key] = [own(before, name), after[name], own(usual, name), group + name];
+				if (JSON.stringify(value) === JSON.stringify(was)) return [];
+				if (isGroup(value) && isGroup(usually)) return changesIn(isGroup(was) ? was : {}, value, usually, `${key}.`);
 				const reason = Settings.refusalOf(key, value, usually);
-				return reason === undefined ? [] : [{ path: `network.${key}`, reason, putBack: () => void (after[name] = structuredClone(before[name])) }];
+				return reason === undefined ? [] : [{ path: `network.${key}`, reason, putBack: () => void (after[name] = structuredClone(was)) }];
 			});
 		if (!isGroup(draft.network)) return [{ path: 'network', reason: 'network takes a group of settings', putBack: () => void (draft.network = structuredClone(before.network)) }];
 		return changesIn({ ...before.network }, draft.network as unknown as Record<string, unknown>, { ...DEFAULT_SETTINGS.network }, '');

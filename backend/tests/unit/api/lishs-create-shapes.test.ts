@@ -11,7 +11,11 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
+import { initIdentityHandlers } from '../../../src/api/identity.ts';
+import { initLISHnetsHandlers } from '../../../src/api/lishnets.ts';
 import { initLISHsHandlers, type ManifestSigner } from '../../../src/api/lishs.ts';
+import { initSettingsHandlers } from '../../../src/api/settings.ts';
+import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { ManifestAdmission } from '../../../src/lish/manifest-admission.ts';
 import { Utils } from '../../../src/utils.ts';
 import { VERIFIED } from '../helpers/signing.ts';
@@ -172,6 +176,58 @@ it('leaves the file to another creation that waited to write it', async () => {
 	}
 	expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
 });
+
+for (const what of ['a network', 'all networks', 'the settings', 'the identity'] as const) {
+	it(`leaves the file to an export of ${what} that came while it was written`, async () => {
+		const source = await tempDir('lish-stopped-export-');
+		await writeFile(join(source, 'a.bin'), 'data');
+		const lishFile = join(await tempDir('lish-stopped-export-out-'), 'out.lish');
+		const client = {};
+		const handler = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		handlers.push(handler);
+		const networks = {
+			get: () => ({ networkID: 'net-a', name: 'A', enabled: true }),
+			list: () => [{ networkID: 'net-a', name: 'A', enabled: true }],
+			getNetwork: () => ({ exportIdentity: () => ({ peerID: 'peer-a', privateKeyBytes: new Uint8Array([1]) }) }),
+		} as unknown as Networks;
+		const lishnets = initLISHnetsHandlers(
+			networks,
+			dataServer,
+			() => {},
+			settings,
+			async () => ({}) as never,
+			run => run(),
+			new AbortController().signal
+		);
+		const exports = {
+			'a network': () => lishnets.exportToFile({ networkID: 'net-a', filePath: lishFile }),
+			'all networks': () => lishnets.exportAllToFile({ filePath: lishFile }),
+			'the settings': () => initSettingsHandlers(settings).exportToFile({ filePath: lishFile }),
+			'the identity': () => initIdentityHandlers(networks).exportToFile({ filePath: lishFile }),
+		};
+		let exported: Promise<unknown> | undefined;
+		const write = Utils.writeJSONToFile.bind(Utils);
+		const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async (...args) => {
+			await write(...args);
+			// It has to wait for the creation; without that its file is taken for the one just written.
+			exported = exports[what]();
+			await Promise.race([exported, Bun.sleep(300)]);
+			void handler.stopCreate(undefined, client);
+		});
+		try {
+			await expect(handler.create({ dataPath: source, chunkSize: 1024, lishFile }, client)).rejects.toMatchObject({ code: ErrorCodes.LISH_CREATE_CANCELLED });
+			expect(await exported).toEqual({ success: true });
+		} finally {
+			writing.mockRestore();
+		}
+		expect(existsSync(lishFile)).toBe(true);
+	});
+}
 
 for (const when of ['while the folder of its file is made', 'while its file is written'] as const) {
 	it(`keeps nothing of a creation for its file alone that is stopped ${when}`, async () => {

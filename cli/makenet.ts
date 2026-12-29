@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdir, open, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
 
@@ -12,13 +12,15 @@ import { refuseUnknown, valueOf } from './arguments';
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 
 /**
- * Let one run at a time look at its file and write it, until the returned lock is closed. The system
+ * Let one run at a time look at the file at `place` and write it, until the returned lock is closed. The system
  * gives the lock back also when the program is ended.
  */
-function takeTurn(): Database | undefined {
+function takeTurn(place: string): Database | undefined {
 	let lock: Database | undefined;
 	try {
-		lock = new Database(join(tmpdir(), `libershare-makenet-${process.getuid?.() ?? 'user'}.lock`));
+		// Out of 4096, so that runs for other files seldom wait and the locks left behind stay few. "Lab" and "lab" can be one file.
+		const slot = BigInt(Bun.hash(place.toLowerCase())) % 4096n;
+		lock = new Database(join(tmpdir(), `libershare-makenet-${process.getuid?.() ?? 'user'}-${slot}.lock`));
 		lock.run('PRAGMA busy_timeout = 10000');
 		lock.run('BEGIN EXCLUSIVE');
 		return lock;
@@ -71,6 +73,24 @@ async function write(path: string, content: string): Promise<void> {
 	}
 }
 
+/**
+ * Write over a file until what is in it is what was written. Runs that do not share the lock can do so at once and
+ * mix their contents; the one that writes last also looks last.
+ */
+async function writeOver(path: string, content: string): Promise<void> {
+	for (let tries = 0; tries < 40; tries++) {
+		await write(path, content);
+		try {
+			// A device or a pipe does not give back what it got.
+			if (!(await stat(path)).isFile() || (await readFile(path)).equals(Buffer.from(content))) return;
+		} catch (error: any) {
+			// A run that failed took it for its own and removed it. What may be written but not read is left at that.
+			if (error.code !== 'ENOENT') return;
+		}
+	}
+	throw new Error(`${path} is being written by other programs`);
+}
+
 /** Where a path leads to, also when there is no file yet at the end of its links. */
 async function endOfLinks(path: string): Promise<string> {
 	let place = path;
@@ -82,13 +102,19 @@ async function endOfLinks(path: string): Promise<string> {
 	return place;
 }
 
+/** The file a path leads to, as every other path to it gives it. Makes its directory. */
+async function placeOf(path: string): Promise<string> {
+	const end = resolve(await endOfLinks(path));
+	// The write says why when the directory cannot be made.
+	await mkdir(dirname(end), { recursive: true }).catch(() => {});
+	return join(await realpath(dirname(end)).catch(() => dirname(end)), basename(end));
+}
+
 /**
  * Write a file named after its network. Only the run that makes the file fills it, so of two networks with one
  * file name the later one finds the file of the other, also when the runs do not share the lock.
  */
 async function writeNamed(path: string, name: string, content: string): Promise<void> {
-	// The write says why when the directory cannot be made.
-	await mkdir(dirname(resolve(path)), { recursive: true }).catch(() => {});
 	for (let tries = 0; tries < 40; tries++) {
 		const place = await endOfLinks(path);
 		const file = await open(place, 'wx').catch((error: NodeJS.ErrnoException) => {
@@ -107,7 +133,8 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
-		if (there && (!there.isFile() || (await refuseOther(path, name)))) return write(path, content);
+		if (there && !there.isFile()) return write(path, content);
+		if (there && (await refuseOther(path, name))) return writeOver(path, content);
 		// Not there any more: the run that made it could not fill it.
 	}
 	// A link in a circle says so here.
@@ -225,7 +252,7 @@ async function main(): Promise<void> {
 		process.exit(1);
 	}
 	try {
-		const turn = takeTurn();
+		const turn = takeTurn(await placeOf(outputFile));
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
@@ -248,7 +275,7 @@ async function main(): Promise<void> {
 		console.log('');
 		const content = JSON.stringify(network, null, '\t');
 		if (outputTemplate.includes('[NAME]')) await writeNamed(outputFile, name, content);
-		else await write(outputFile, content);
+		else await writeOver(outputFile, content);
 		turn?.close();
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;

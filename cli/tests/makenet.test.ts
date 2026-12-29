@@ -11,6 +11,15 @@ const OTHER_PEER = '/dns4/bootstrap.example.com/tcp/7070/p2p/QmU3vQnXwYp7zRfKjLm
 const CREATED = 'Network definition created successfully!';
 const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'libershare-makenet-')));
 afterAll(() => rmSync(fixture, { recursive: true }));
+/** With the locks of the runs in the fixture as well. */
+const env = { ...process.env, ...withTemp('locks') };
+
+/** The environment of a run whose temporary directory is the one named. */
+function withTemp(name: string): Record<'TMPDIR' | 'TEMP' | 'TMP', string> {
+	const place = join(fixture, name);
+	mkdirSync(place, { recursive: true });
+	return { TMPDIR: place, TEMP: place, TMP: place };
+}
 
 let runs = 0;
 /** Run makenet in an empty directory of its own and list what it left there. */
@@ -19,10 +28,10 @@ async function makenet(...args: string[]): Promise<{ code: number; output: strin
 }
 
 /** The same with more in its environment. */
-async function makenetWith(env: Record<string, string>, ...args: string[]): Promise<{ code: number; output: string; dir: string; left: string[] }> {
+async function makenetWith(more: Record<string, string>, ...args: string[]): Promise<{ code: number; output: string; dir: string; left: string[] }> {
 	const dir = join(fixture, `run-${++runs}`);
 	mkdirSync(dir);
-	const proc = Bun.spawn([process.execPath, MAKENET, ...args], { cwd: dir, env: { ...process.env, ...env }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+	const proc = Bun.spawn([process.execPath, MAKENET, ...args], { cwd: dir, env: { ...env, ...more }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 	return { code, output: out + err, dir, left: readdirSync(dir) };
 }
@@ -111,6 +120,48 @@ for (const linked of [false, true]) {
 	);
 }
 
+for (const output of ['[NAME].lishnet', 'Lab.lishnet'])
+	it(`lets the runs of one network that do not share a temporary directory write over its file ${output} at once`, async () => {
+		const { dir } = await makenet('--name', 'Lab', '--bootstrap', PEER);
+		for (let round = 0; round < 40; round++) {
+			const runs = await Promise.all(Array.from({ length: 4 }, (_, run) => makenetWith(withTemp(`temp-over-${run}`), '--name', 'Lab', '--bootstrap', PEER, '--description', 'x'.repeat(run * 1500), '--output', join(dir, output))));
+			expect(runs.map(({ code }) => code)).toEqual([0, 0, 0, 0]);
+			expect(written(dir, 'Lab.lishnet')['name']).toBe('Lab');
+		}
+	}, 120_000);
+
+it.skipIf(process.platform === 'win32')(
+	'does not wait for a run that cannot finish another file',
+	async () => {
+		const dir = mkdtempSync(join(fixture, 'stuck-'));
+		expect(Bun.spawnSync(['mkfifo', join(dir, 'Stuck.lishnet')]).exitCode).toBe(0);
+		// It holds the pipe open and reads nothing, and the network is more than fits into a pipe.
+		const reader = Bun.spawn(['sh', '-c', 'exec sleep 60 < Stuck.lishnet'], { cwd: dir });
+		const stuck = Bun.spawn([process.execPath, MAKENET, '--name', 'Stuck', '--bootstrap', PEER, '--description', 'x'.repeat(100_000)], { cwd: dir, env, stdout: Bun.file(join(dir, 'said')), stderr: 'ignore', stdin: 'ignore' });
+		try {
+			while (
+				stuck.exitCode === null &&
+				!(
+					await Bun.file(join(dir, 'said'))
+						.text()
+						.catch(() => '')
+				).includes('Output file:')
+			)
+				await Bun.sleep(10);
+			await Bun.sleep(200);
+			// One of them could share a lock with that run by chance.
+			const runs = await Promise.all(['Lab', 'Field'].map(name => makenet('--name', name, '--bootstrap', PEER)));
+			expect(runs.map(({ code }) => code)).toContain(0);
+			expect(stuck.exitCode).toBeNull();
+		} finally {
+			stuck.kill();
+			reader.kill();
+			await Promise.all([stuck.exited, reader.exited]);
+		}
+	},
+	40_000
+);
+
 for (const temp of ['of its own', 'that is not there'])
 	it(`lets only one of two networks with the same file name write it, and every run of one network, when each run has a temporary directory ${temp}`, async () => {
 		for (let round = 0; round < 25; round++) {
@@ -121,7 +172,8 @@ for (const temp of ['of its own', 'that is not there'])
 				names.map((name, index) => {
 					const place = join(fixture, `temp-${temp.length}-${index}`);
 					if (temp === 'of its own') mkdirSync(place, { recursive: true });
-					return makenetWith({ TMPDIR: place, TEMP: place, TMP: place }, '--name', name, '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'));
+					// Of a length of its own, so what is mixed of two of them cannot be read.
+					return makenetWith({ TMPDIR: place, TEMP: place, TMP: place }, '--name', name, '--bootstrap', PEER, '--description', 'x'.repeat(index * 1500), '--output', join(dir, '[NAME].lishnet'));
 				})
 			);
 			const created = names.filter((_, index) => runs[index]!.code === 0);
@@ -158,7 +210,7 @@ it('lets every run for the same network write its file when they run at once', a
 		for (const step of ['new', 'there']) {
 			const done = await Promise.all(
 				Array.from({ length: 4 }, async (_, run) => {
-					const proc = Bun.spawn([process.execPath, MAKENET, '--name', 'A:B', '--bootstrap', PEER, '--description', 'x'.repeat(run * 1500)], { cwd: dir, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+					const proc = Bun.spawn([process.execPath, MAKENET, '--name', 'A:B', '--bootstrap', PEER, '--description', 'x'.repeat(run * 1500)], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 					const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 					return { code, output: out + err };
 				})
@@ -226,10 +278,10 @@ it('says in one line that the file could not be written', async () => {
 it.skipIf(process.platform === 'win32')('leaves no file when it cannot be written whole, so the next run is not refused', async () => {
 	const dir = mkdtempSync(join(fixture, 'full-'));
 	// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
-	const full = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+	const full = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
 	expect(full.exitCode).toBe(1);
 	expect(readdirSync(dir)).toEqual([]);
-	const again = Bun.spawnSync([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+	const again = Bun.spawnSync([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
 	expect(again.stdout.toString()).toContain(CREATED);
 });
 
@@ -243,7 +295,7 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 		if (output === 'link.lishnet') symlinkSync('net', join(dir, output));
 		if (output === 'there.lishnet') writeFileSync(join(dir, output), 'old');
 		// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
-		const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+		const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
 		expect(run.exitCode).toBe(1);
 		expect(readdirSync(dir).sort()).toEqual([...left]);
 	}
@@ -252,7 +304,7 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 it('keeps the file of the network when it cannot be written over', async () => {
 	const dir = mkdtempSync(join(fixture, 'closed-'));
 	const before = JSON.stringify({ name: 'Lab', networkID: 'old' });
-	const write = async (...before: string[]): Promise<number> => await Bun.spawn([...before, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exited;
+	const write = async (...before: string[]): Promise<number> => await Bun.spawn([...before, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited;
 	writeFileSync(join(dir, 'Lab.lishnet'), before, { mode: 0o444 });
 	// The administrator writes also over a file that is only for reading.
 	if (process.getuid?.() !== 0) expect(await write()).toBe(1);
@@ -269,7 +321,7 @@ it.skipIf(process.platform === 'win32')(
 		writeFileSync(join(dir, 'Lab.lishnet'), before);
 		for (let round = 0; round < 25; round++) {
 			// No file may grow past one block, which holds what was there but not the new network.
-			const runs = Array.from({ length: 4 }, () => Bun.spawn(['bash', '-c', `trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exited);
+			const runs = Array.from({ length: 4 }, () => Bun.spawn(['bash', '-c', `trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited);
 			expect(await Promise.all(runs)).toEqual([1, 1, 1, 1]);
 			expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(before);
 		}
@@ -277,21 +329,27 @@ it.skipIf(process.platform === 'win32')(
 	60_000
 );
 
-for (const [output, there] of [
-	['Lab.lishnet', false],
-	['[NAME].lishnet', false],
-	['[NAME].lishnet', true],
+for (const [output, others, there] of [
+	['Lab.lishnet', 'Lab.lishnet', false],
+	['[NAME].lishnet', '[NAME].lishnet', false],
+	['[NAME].lishnet', '[NAME].lishnet', true],
+	// Links to the directory and to the file.
+	['Lab.lishnet', 'here/Lab.lishnet', true],
+	['Lab.lishnet', 'link', true],
+	['[NAME].lishnet', 'here/[NAME].lishnet', true],
 ] as const) {
 	it.skipIf(process.platform === 'win32')(
-		`leaves the file one run wrote to ${output} when others at once cannot write ${there ? 'over the old one' : 'theirs'}`,
+		`leaves the file one run wrote to ${output} when others at once cannot write ${there ? 'over the old one' : 'theirs'} to ${others}`,
 		async () => {
 			const dir = mkdtempSync(join(fixture, 'mixed-'));
+			symlinkSync('.', join(dir, 'here'));
+			symlinkSync('Lab.lishnet', join(dir, 'link'));
 			for (let round = 0; round < 25; round++) {
 				rmSync(join(dir, 'Lab.lishnet'), { force: true });
 				if (there) writeFileSync(join(dir, 'Lab.lishnet'), JSON.stringify({ name: 'Lab', networkID: 'old' }));
 				// No file of the others may grow past one block, which is too little for their network.
-				const failing = Array.from({ length: 3 }, () => Bun.spawn(['bash', '-c', `trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exited);
-				const good = Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, stdout: 'pipe', stderr: 'ignore' });
+				const failing = Array.from({ length: 3 }, () => Bun.spawn(['bash', '-c', `trap '' XFSZ; ulimit -f 1; exec "$0" "$@" --description ${'x'.repeat(2000)}`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', others], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited);
+				const good = Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, env, stdout: 'pipe', stderr: 'ignore' });
 				const printed = await new Response(good.stdout).text();
 				expect(await good.exited).toBe(0);
 				expect(await Promise.all(failing)).toEqual([1, 1, 1]);
@@ -313,7 +371,7 @@ it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('says why th
 it.skipIf(process.platform === 'win32')('makes the file a link of its name leads to', async () => {
 	const dir = mkdtempSync(join(fixture, 'dangling-'));
 	symlinkSync('net', join(dir, 'Lab.lishnet'));
-	const full = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, stdout: 'pipe', stderr: 'pipe' });
+	const full = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
 	expect(full.exitCode).toBe(1);
 	expect(readdirSync(dir)).toEqual(['Lab.lishnet']);
 	expect((await makenet('--name', 'Lab', '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'))).code).toBe(0);
