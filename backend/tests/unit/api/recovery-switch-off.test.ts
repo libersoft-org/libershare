@@ -61,6 +61,7 @@ describe('error recovery and a switch-off during the attempt', () => {
 		getRunningNetwork: (): any => new MockNetwork(),
 		getEnabled: (): any[] => [{ networkID: 'net-a' }],
 		isJoined: (): boolean => true,
+		isJoinAnnounced: (): boolean => true,
 		set onNetworkLeft(_cb: unknown) {},
 		set onNetworkJoined(_cb: unknown) {},
 	} as unknown as Networks;
