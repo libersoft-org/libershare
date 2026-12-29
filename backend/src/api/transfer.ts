@@ -265,7 +265,7 @@ export async function removeDownloadState(lishID: string): Promise<void> {
  */
 export function rememberDownloadState(lishID: string): () => void {
 	const on = downloadEnabledLishs.has(lishID);
-	const paused = _pausedByUser?.has(lishID);
+	const paused = _pausedByUser?.has(lishID) || (!on && resumedPauses.has(lishID));
 	const waits = _networkSuspended?.has(lishID);
 	const kept = _keptNetworks?.get(lishID);
 	const networkIDs = _networkSuspended?.get(lishID) ?? _pausedByUser?.get(lishID) ?? kept ?? _activeDownloaders?.get(lishID)?.getOriginalNetworkIDs?.();
@@ -280,6 +280,9 @@ export function rememberDownloadState(lishID: string): () => void {
 		if (on) markDownloadEnabled(lishID);
 	};
 }
+
+/** Paused downloads whose resume is under way. One that a deletion overtakes starts nothing, so they stay paused. */
+const resumedPauses = new Set<string>();
 
 /** LISHs that are being deleted with their data. */
 const heldStarts = new Set<string>();
@@ -825,7 +828,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (manual) {
 			lastManualIntent.set(p.lishID, true);
 			const bound = pausedByUser.get(p.lishID);
-			if (pausedByUser.has(p.lishID)) pause = { bound, epoch: requestEpoch.get(p.lishID) ?? 0, begun: startsBegun.get(p.lishID) };
+			if (pausedByUser.has(p.lishID)) {
+				pause = { bound, epoch: requestEpoch.get(p.lishID) ?? 0, begun: startsBegun.get(p.lishID) };
+				resumedPauses.add(p.lishID);
+			}
 			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, (claim = new Set(bound)));
 			pausedByUser.delete(p.lishID);
 		}
@@ -843,7 +849,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// A verification leaves a folder that is gone alone, so what the user gives up with it is forgotten before.
 			if (byUser && p.unlessPaused !== true && (p.verify === true || owed)) {
 				const asked = requestEpoch.get(p.lishID) ?? 0;
-				const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== asked;
+				const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== asked || heldStarts.has(p.lishID);
 				await forgetGoneFolder(p.lishID, withdrawn);
 				if (withdrawn()) return refused();
 			}
@@ -873,6 +879,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			return !refusal.paused && networkSuspended.has(p.lishID) && waitsForNetwork(p.lishID) ? { ...refusal, waitsForNetwork: true } : refusal;
 		} finally {
 			takeBack();
+			resumedPauses.delete(p.lishID);
 			leave();
 		}
 	}

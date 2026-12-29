@@ -1536,6 +1536,25 @@ describe('a verification that cannot read a file', () => {
 			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(answer);
 		});
 
+	it('stays paused when its deletion fails right after a resume with a verification that it overtook', async () => {
+		unreadable = false;
+		const failing = spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(new Error('permission denied'));
+		try {
+			const resumed = transfer.enableDownload({ lishID: ID, verify: true });
+			await expect(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true })).rejects.toThrow('permission denied');
+			expect(await resumed).toMatchObject({ success: false });
+		} finally {
+			failing.mockRestore();
+		}
+		await until(() => !isBusy(ID) && !data.isVerifyPending(ID as never));
+		leaveNetwork();
+		joinNetwork();
+		await Bun.sleep(100);
+		expect(running()).toBe(false);
+		expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	});
+
 	for (const what of ['deletion', 'replacement'] as const)
 		for (const again of [false, true])
 			it(`resumes a paused download only in its own network after a ${what} that failed${again ? ', also when it is paused once more' : ''}`, async () => {

@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
+import { truncateSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ErrorCodes, type CodedError } from '@shared';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
@@ -141,6 +143,103 @@ it('ends with the next announcement of a peer when the files could not be looked
 	}
 	expect(missingFiles()).toEqual([]);
 }, 10000);
+
+describe('a download that runs and is resumed', () => {
+	const retry = Downloader as unknown as { BASE_NO_PEERS_RETRY_MS: number };
+	const wait = retry.BASE_NO_PEERS_RETRY_MS;
+	let dl: any;
+	let ended: Promise<string>;
+
+	/** The last chunk is missing and its only peer has nothing yet. */
+	beforeEach(async () => {
+		await writeFile(join(dir, '1.bin'), parts[1]!);
+		await writeFile(join(dir, '2.bin'), Buffer.alloc(CHUNK));
+		dl = await downloaderIn('initialized');
+		dl.callForPeers = async () => {};
+		ended = dl.download().then(
+			() => 'downloaded',
+			(error: CodedError) => error.code
+		);
+		for (const limit = Date.now() + 5000; !dl.downloadReject && Date.now() < limit;) await Bun.sleep(5);
+		retry.BASE_NO_PEERS_RETRY_MS = 20;
+	}, 10000);
+
+	afterEach(async () => {
+		retry.BASE_NO_PEERS_RETRY_MS = wait;
+		await dl.destroy();
+	});
+
+	/** Pause and resume with a connected peer that has everything, while a look at the files fails `times` with `code`. */
+	async function resume(code: string, times: number): Promise<void> {
+		dl.disable();
+		dl.recheckFiles();
+		const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => new Uint8Array(parts[checksums.indexOf(chunk)]!);
+		const { findMissingFiles } = dl.fileAllocator;
+		dl.fileAllocator.findMissingFiles = async (...args: unknown[]) => {
+			if (times-- > 0) throw Object.assign(new Error('look failed'), { code });
+			return findMissingFiles.apply(dl.fileAllocator, args);
+		};
+		await dl.enable();
+		dl.peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort: () => {} }, 'DIRECT');
+	}
+
+	it('goes on by itself when the look at its files failed twice', async () => {
+		await resume('EIO', 2);
+		expect(await Promise.race([ended, Bun.sleep(5000)])).toBe('downloaded');
+		for (const [index, part] of parts.entries()) expect(await readFile(join(dir, `${index}.bin`))).toEqual(part);
+	});
+
+	for (const [code, told] of [
+		['EACCES', ErrorCodes.DIRECTORY_ACCESS_DENIED],
+		['EPERM', ErrorCodes.DIRECTORY_ACCESS_DENIED],
+		['ENOENT', ErrorCodes.IO_NOT_FOUND],
+	] as const)
+		it(`ends with ${told} when the look at its files fails with ${code}`, async () => {
+			await resume(code, Infinity);
+			expect(await Promise.race([ended, Bun.sleep(5000)])).toBe(told);
+			expect(dl.getError()).toEqual({ code: told, detail: dir });
+		});
+
+	it('reports nothing of a look that fails once the download is paused again', async () => {
+		const gate = Promise.withResolvers<void>();
+		dl.disable();
+		dl.recheckFiles();
+		const looking = spyOn(dl.fileAllocator, 'findMissingFiles').mockImplementationOnce(async () => {
+			await gate.promise;
+			throw Object.assign(new Error('look failed'), { code: 'EACCES' });
+		});
+		await dl.enable();
+		for (const limit = Date.now() + 5000; looking.mock.calls.length === 0 && Date.now() < limit;) await Bun.sleep(5);
+		dl.disable();
+		gate.resolve();
+		await dl.workMutex.waitForUnlock();
+		await Bun.sleep(50);
+		expect(dl.getError()).toBeNull();
+	});
+});
+
+it('downloads a file again that is emptied while another one is filled', async () => {
+	data.markChunkDownloaded(ID, checksums[2] as never);
+	await rm(join(dir, '0.bin'));
+	for (const index of [1, 2]) await writeFile(join(dir, `${index}.bin`), parts[index]!);
+	const dl = await downloaderIn('preparing');
+	const forget = data.resetChunksOfFiles.bind(data);
+	const forgetting = spyOn(data, 'resetChunksOfFiles').mockImplementationOnce((...args: Parameters<typeof forget>) => {
+		forget(...args);
+		truncateSync(join(dir, '2.bin'), 0);
+	});
+	const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => new Uint8Array(parts[checksums.indexOf(chunk)]!);
+	dl.peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort: () => {} }, 'DIRECT');
+	try {
+		await dl.doWork();
+		expect(dl.state).toBe('downloaded');
+		expect(forgetting.mock.calls.map(([, indexes]) => indexes)).toEqual([[0], [2]]);
+	} finally {
+		forgetting.mockRestore();
+		await dl.destroy();
+	}
+	for (const [index, part] of parts.entries()) expect(await readFile(join(dir, `${index}.bin`))).toEqual(part);
+});
 
 for (const damage of ['deleted', 'made longer'] as const)
 	it(`asks for each chunk once when a file is ${damage} and the download paused and resumed while it waits for peers`, async () => {
