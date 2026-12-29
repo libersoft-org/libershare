@@ -68,6 +68,7 @@ test('creating and verifying a many-chunk file sends a few progress messages, en
 	expect(verifyChunks.length).toBeGreaterThan(0);
 	expect(verifyChunks[verifyChunks.length - 1].verifiedChunks).toBe(CHUNKS);
 	expect(verifyEvents[verifyEvents.length - 1]).toMatchObject({ done: true });
+	expect(verifyEvents[verifyEvents.length - 1].stopped).toBeUndefined();
 }, 60_000);
 
 test('a verification stopped while values are held back sends no progress after its "done"', async () => {
@@ -103,6 +104,7 @@ test('a verification stopped while values are held back sends no progress after 
 		const events = verified.flat();
 		const done = events.findIndex(event => event.done);
 		expect(done).toBeGreaterThan(0);
+		expect(events[done].stopped).toBe(true);
 		// The run was cut short, so values were still to come when it stopped.
 		const values = events.filter(event => event.filePath === 'big.bin');
 		expect(values[values.length - 1].verifiedChunks).toBeLessThan(CHUNKS);
@@ -137,4 +139,5 @@ test('creating and verifying a folder of small files sends far fewer messages th
 	expect([...lastValue.keys()].sort()).toEqual(names);
 	expect([...lastValue.values()].every(chunks => chunks === 1)).toBe(true);
 	expect(verifyEvents[verifyEvents.length - 1]).toMatchObject({ done: true });
+	expect(verifyEvents[verifyEvents.length - 1].stopped).toBeUndefined();
 }, 60_000);

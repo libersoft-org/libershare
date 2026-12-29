@@ -325,7 +325,7 @@ export async function initDownloads(): Promise<void> {
 		// lishs:verify — verification progress (broadcast from backend)
 		api.on(
 			'lishs:verify',
-			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
+			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; stopped?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
 				// console.log('[downloads] lishs:verify received:', data.filePath, 'verified:', data.verifiedChunks, 'done:', data.done);
 				if (data.reset) return;
 				if (data.queued) {
@@ -348,7 +348,7 @@ export async function initDownloads(): Promise<void> {
 				}
 				if (data.done) {
 					const lish = get(downloads).find(d => d.id === data.lishID);
-					if (lish && lish.status !== 'error' && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
+					if (lish && !data.stopped && lish.status !== 'error' && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
 					// Refresh from backend to restore correct per-file progress after verify.
 					// Always apply fresh per-file state — a new downloader may have already started
 					// (restartDownloadIfEnabled runs after verify done) and set status=downloading,
