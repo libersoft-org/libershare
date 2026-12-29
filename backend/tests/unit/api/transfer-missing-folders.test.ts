@@ -28,7 +28,7 @@ async function fixture(files: { path: string; size: number; checksums: string[] 
 	initDownloadState(new Set(), (key, enabled) => setDownloadEnabled(db, key, enabled));
 	initUploadState(new Set(), (key, enabled) => setUploadEnabled(db, key, enabled));
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [{ networkID: 'network-a' }], isJoined: () => true };
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [{ networkID: 'network-a' }], isJoined: () => true, isJoinAnnounced: () => true };
 	const handlers = initTransferHandlers(
 		networks as never,
 		data,

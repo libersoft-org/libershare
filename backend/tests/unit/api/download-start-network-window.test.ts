@@ -51,6 +51,7 @@ function makeNetworks(enabled: string[], joined: string[] = enabled): NetworksSt
 		}),
 		getEnabled: (): any[] => enabled.map(networkID => ({ networkID })),
 		isJoined: (id: string): boolean => joinedSet.has(id),
+		isJoinAnnounced: (id: string): boolean => joinedSet.has(id),
 		set onNetworkLeft(cb: unknown) {
 			leftHandler = cb as (id: string) => void;
 		},

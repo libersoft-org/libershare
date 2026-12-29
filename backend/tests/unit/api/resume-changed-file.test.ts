@@ -60,7 +60,8 @@ beforeEach(async () => {
 	);
 	downloaders = 0;
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [...(joined ? [{ networkID: 'network-a' }] : []), ...(otherJoined ? [{ networkID: 'network-b' }] : [])], isJoined: (networkID: string) => (networkID === 'network-b' ? otherJoined : joined) } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
+	const isJoined = (networkID: string): boolean => (networkID === 'network-b' ? otherJoined : joined);
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [...(joined ? [{ networkID: 'network-a' }] : []), ...(otherJoined ? [{ networkID: 'network-b' }] : [])], isJoined, isJoinAnnounced: isJoined } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
 	joined = true;
 	otherJoined = false;
 	events = [];
@@ -506,7 +507,14 @@ describe('a folder that is away while something reads it', () => {
 			const told = outcome === 'stopped' ? 'LISH_VERIFY_STOPPED' : 'LISH_VERIFY_FAILED';
 			expect(error()).toBe(told);
 
-			await rename(own, away);
+			// Windows moves no folder in which a file is still being closed.
+			let moved = false;
+			for (let tries = 0; !moved && tries < 200; tries++)
+				moved = await rename(own, away).then(
+					() => true,
+					() => Bun.sleep(5).then(() => false)
+				);
+			expect(moved).toBe(true);
 			// The waits between the attempts, 7 s and more, take a fiftieth of their time.
 			const wait = globalThis.setTimeout;
 			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
