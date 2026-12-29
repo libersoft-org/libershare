@@ -292,11 +292,11 @@ windows('Windows anchored dataset files', () => {
 	);
 
 	// A fresh process, so no worker another test left open on the same volume skews the count.
-	test('ends the volume worker once every handle is closed, and after a failed open', async () => {
+	test('ends the volume worker once every handle is closed and nobody keeps it, and after a failed open', async () => {
 		const path = await mkdtemp(join(tmpdir(), 'lish-worker-life-'));
 		const source = `
 			import { join } from 'node:path';
-			import { openWindowsDatasetDirectory, windowsDatasetWorkerCount } from './src/lish/safe-dataset-files-windows.ts';
+			import { keepWindowsDatasetWorker, openWindowsDatasetDirectory, windowsDatasetWorkerCount } from './src/lish/safe-dataset-files-windows.ts';
 			const path = ${JSON.stringify(path)};
 			const counts = [];
 			const root = await openWindowsDatasetDirectory(path);
@@ -309,6 +309,11 @@ windows('Windows anchored dataset files', () => {
 				counts.push(windowsDatasetWorkerCount());
 				await openWindowsDatasetDirectory(join(path, 'missing')).then(() => counts.push('opened'), error => counts.push(error.code));
 				counts.push(windowsDatasetWorkerCount());
+				const release = await keepWindowsDatasetWorker(path);
+				await (await openWindowsDatasetDirectory(path)).close();
+				counts.push(windowsDatasetWorkerCount());
+				release();
+				counts.push(windowsDatasetWorkerCount());
 			} finally {
 				await file?.close();
 				await root.close();
@@ -320,7 +325,7 @@ windows('Windows anchored dataset files', () => {
 		try {
 			const [code, output, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
 			if (code !== 0) throw new Error(error);
-			expect(JSON.parse(output.trim())).toEqual([1, 0, 'ENOENT', 0]);
+			expect(JSON.parse(output.trim())).toEqual([1, 0, 'ENOENT', 0, 1, 0]);
 		} finally {
 			clearTimeout(timer);
 			if (child.exitCode === null) {

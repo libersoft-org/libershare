@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { CodedError, ErrorCodes, validateLISHStructure, type ILISH } from '@shared';
-import { createDataset, openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
+import { createDataset, keepVolumeReady, openDataset, type DatasetRoot, type SafeDataset } from './safe-dataset-files.ts';
 import { datasetRootPath, conservativeDatasetRoot } from './dataset-root.ts';
 import type { DatasetFileHandle, DatasetContentGuard, DatasetEntryInfo } from './safe-dataset-types.ts';
 import { checkDatasetCopySpace } from './dataset-space.ts';
@@ -357,8 +357,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const linkedVersions = new Map<string, DatasetEntryInfo>();
 	/** The files copied to the end. */
 	const copies = new Map<string, WrittenFile>();
-	/** The directory the destination is in. Held open as long as that, as Windows would otherwise start a worker for each look at the destination. */
-	let base: SafeDataset | undefined;
+	/** Told before the destination is let go: from then on it is opened for each look at it. */
+	let releaseVolume = (): void => {};
 	let releaseFiles = (): void => {};
 	let removal: DatasetRemoval | undefined;
 	/** Whether a linked file still has its name in the source, so that the new one can go without the content going too. */
@@ -470,7 +470,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		const destination = targetRoot.kind === 'derived' ? targetRoot : conservativeDatasetRoot(datasetRootPath(targetRoot));
 		if (destination.kind !== 'derived') throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Copy destination needs a parent directory');
 		const destinationTaken = await beforeWrite?.();
-		base = await openDataset({ kind: 'explicit', path: destination.base }, true);
+		const base = await openDataset({ kind: 'explicit', path: destination.base }, true);
+		await base.close();
 		if (targetRoot.kind === 'explicit') {
 			try {
 				target = await openDataset(targetRoot);
@@ -647,8 +648,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		try {
 			await source.assertPathBinding();
 			// The old copy is read once more before it goes; a deletion of the moved data can start before that.
-			for (const dataset of [target, base]) await dataset.close().catch(error => result.cleanupWarnings.push(cleanupWarning('target-close', error)));
-			target = base = undefined;
+			releaseVolume = await keepVolumeReady(datasetRootPath(targetRoot));
+			await target.close().catch(error => result.cleanupWarnings.push(cleanupWarning('target-close', error)));
+			target = undefined;
 			released?.();
 			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards, removal?.isUsed, assertMoved)) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
 		} catch (error) {
@@ -682,7 +684,6 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	} finally {
 		for (const [dataset, stage] of [
 			[target, 'target-close'],
-			[base, 'target-close'],
 			[source, 'source-close'],
 		] as const) {
 			if (!dataset) continue;
@@ -701,3 +702,4 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	if (failed) throw failure;
 	return result;
 }
+		releaseVolume();

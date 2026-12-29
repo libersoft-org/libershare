@@ -81,6 +81,11 @@ async function nativeRoot(path: string): Promise<DatasetDirectoryHandle> {
 	return process.platform === 'win32' ? (await import('./safe-dataset-files-windows.ts')).openWindowsDatasetDirectory(path) : (await import('./safe-dataset-files-posix.ts')).openPosixDatasetDirectory(path);
 }
 
+/** Make opening a directory on the volume of `path` again and again cheap, until the returned function is called. Nothing is held open there. */
+export async function keepVolumeReady(path: string): Promise<() => void> {
+	return process.platform === 'win32' ? (await import('./safe-dataset-files-windows.ts')).keepWindowsDatasetWorker(path) : (): void => {};
+}
+
 /** Each traversal is relative to held handles; recorded identities must still match on reopening. */
 export class SafeDataset {
 	private readonly root: DatasetDirectoryHandle;
