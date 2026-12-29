@@ -7,7 +7,7 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { disableReplacedDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, readlink, realpath, rm, stat, access, writeFile } from 'fs/promises';
 import { basename, join, dirname, isAbsolute, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -561,7 +561,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		dataServer.setUploadEnabled(lish.id, false);
 		dataServer.setDownloadEnabled(lish.id, false);
 		removeUploadState(lish.id);
-		await forceDisableDownload(lish.id);
+		await disableReplacedDownload(lish.id);
 		console.log(`✓ LISH added: ${lish.id}${lish.finalDirectory ? ` (temp: ${lish.directory} → final: ${lish.finalDirectory})` : ''}`);
 		broadcast('lishs:add', dataServer.getDetail(lish.id));
 		// Set enabled flags BEFORE verification — verify sets busy which blocks triggerEnableDownload.

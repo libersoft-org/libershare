@@ -585,8 +585,10 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
-					return { ...d, status, downloadEnabled: data.waitsForNetwork === true, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
+					// One that waits has no error any more: the backend cleared it at the start.
+					const over = data.waitsForNetwork === true && d.status === 'error';
+					const status = isStatusLocked(d.status) && !over ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
+					return { ...d, status, ...(over ? { errorCode: undefined, errorMessage: undefined, recoveryRetryCount: undefined, recoveryNextAt: undefined } : {}), downloadEnabled: data.waitsForNetwork === true, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
 				})
 			);
 		});
