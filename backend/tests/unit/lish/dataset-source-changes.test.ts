@@ -4,7 +4,8 @@ import { appendFileSync, existsSync, readFileSync, rmSync, truncateSync, utimesS
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
-import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
+import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
+import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { CodedError, ErrorCodes, type ILISH } from '@shared';
 
 test.each(['append', 'same-size'])('preserves bytes changed after commit, before cleanup: %s', async change => {
@@ -173,6 +174,42 @@ for (const [what, { change, left }] of Object.entries(CHANGES))
 		expect(existsSync(dataset.target)).toBe(left !== undefined);
 		expect(existsSync(join(dataset.target, 'b.bin'))).toBe(false);
 	});
+
+test('keeps the source when a file is written over in the destination on a disk that keeps no time of a change', async () => {
+	await using dataset = await twoFiles();
+	// FAT on Windows: the time of a change is always 0, that of a write goes in steps of two seconds.
+	const onFAT = <T extends object | null | undefined>(info: T): T => (info ? { ...info, modified: '1', changed: '0' } : info);
+	const isTarget = (set: SafeDataset): boolean => datasetRootPath((set as unknown as { selection: DatasetRoot }).selection) === dataset.target;
+	const { statFile, openFile } = SafeDataset.prototype;
+	const looking = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+		const info = await statFile.call(this, path);
+		return isTarget(this) ? onFAT(info) : info;
+	});
+	const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args) {
+		const handle = await openFile.apply(this, args);
+		if (!isTarget(this)) return handle;
+		return {
+			stat: async () => onFAT(await handle.stat()),
+			read: async (buffer, position) => {
+				// Longer than another disk needs to give a change its own time.
+				await Bun.sleep(40);
+				return handle.read(buffer, position);
+			},
+			write: (buffer, position) => handle.write(buffer, position),
+			truncate: size => handle.truncate(size),
+			close: () => handle.close(),
+		} as Awaited<ReturnType<typeof openFile>>;
+	});
+	let committed = false;
+	try {
+		await expect(dataset.move({ onFile: path => void (path === 'a.bin' && writeFileSync(join(dataset.target, path), 'WXYZ')), commit: () => void (committed = true) })).rejects.toMatchObject({ code: 'FS_FILE_CHANGED' });
+	} finally {
+		looking.mockRestore();
+		opening.mockRestore();
+	}
+	expect(committed).toBe(false);
+	for (const name of dataset.names) expect(contentOf(join(dataset.source, name))).toBe('abcd');
+});
 
 test('keeps the source when a file is removed from the destination after it was linked there', async () => {
 	await using dataset = await twoFiles(process.platform !== 'win32');

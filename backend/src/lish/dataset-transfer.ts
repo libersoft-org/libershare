@@ -124,7 +124,7 @@ interface WrittenFile {
 
 /** Whether a change made to a file since its content was checked shows in its times: a disk gives the changes of a few milliseconds, FAT those of two seconds, the same time. */
 function showsChanges({ info, at, checkedAt }: WrittenFile): boolean {
-	return checkedAt - at > (info.changed?.endsWith('00000') ? 2500 : 50);
+	return checkedAt - at > (/^0$|00000$/.test(info.changed ?? '') ? 2500 : 50);
 }
 
 /** Copy a file and read the copy back. `written` is called once all of it is in the target. */
