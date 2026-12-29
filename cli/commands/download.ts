@@ -648,7 +648,8 @@ const listDownloads: Command = {
 		const running = new Map(transfers.filter(isRunningDownload).map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
 		const state = { running: new Set(running.keys()), items: list.items, sets };
-		const rows = list.items.filter(lish => !isComplete(lish) || isUnplaced(lish) || isUnproven(lish) || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
+		// A check that met something unsafe in the place of a file stopped there, too; its data are whole only by what was stored before.
+		const rows = list.items.filter(lish => !isComplete(lish) || isUnplaced(lish) || isUnproven(lish) || lish.errorCode === 'LISH_UNSAFE_PATH' || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
 		invocation.show(rows, rows => {
 			if (rows.length === 0) return 'No unfinished downloads.';
 			return table(

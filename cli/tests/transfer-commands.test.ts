@@ -1558,6 +1558,11 @@ for (const network of [true, false]) {
 	}
 }
 
+it('download list tells of data in which a verification met something unsafe', async () => {
+	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, errorCode: 'LISH_UNSAFE_PATH' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
+	expect((await server.run('download', 'list')).out).toContain('error LISH_UNSAFE_PATH, paused');
+});
+
 for (const errorCode of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED']) {
 	for (const on of [true, false]) {
 		it(`keeps a download that is ${on ? 'on' : 'off'} among the unfinished ones after ${errorCode}, whatever is stored about its data`, async () => {
