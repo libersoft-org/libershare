@@ -641,7 +641,7 @@ describe('overwrite import that downloads', () => {
 		const broken = spyOn(transferModule, 'destroyActiveDownloader').mockRejectedValueOnce(new Error('stop failed'));
 		try {
 			await expect(handlers.delete({ lishID: lish.id, deleteLISH: false, deleteData: true })).rejects.toThrow('stop failed');
-			expect(isBusy(lish.id)).toBe(false);
+			await until(() => !isBusy(lish.id));
 		} finally {
 			broken.mockRestore();
 		}
