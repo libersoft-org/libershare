@@ -489,8 +489,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			dataDeletions.delete(p.lishID);
-			// Still so only when the work on the item could not be stopped.
-			if (getBusyReason(p.lishID) === 'deleting') clearBusy(p.lishID);
 			end();
 		}
 	}
@@ -1374,18 +1372,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {
-		// The verification to stop may be a while, and may be one the user stopped, which no longer counts as busy.
-		const markBusy = (): void => {
+		const runs = [...activeVerificationRuns].filter(run => run.lishID === lishID);
+		// A verification the user stopped no longer counts as busy, though it may be a while yet. Its end clears this.
+		if (runs.length > 0 && !getBusyReason(lishID)) {
 			if (dataDeletions.has(lishID)) setBusy(lishID, 'deleting');
 			else if (isMoving(lishID)) setBusy(lishID, 'moving');
-		};
-		markBusy();
-		const runs = [...activeVerificationRuns].filter(run => run.lishID === lishID);
+		}
 		for (const run of runs) run.ac.abort();
 		const index = verificationQueue.indexOf(lishID);
 		if (index >= 0) verificationQueue.splice(index, 1);
-		// Again after each, as a verification that ends takes the mark away.
-		await Promise.all(runs.map(run => run.promise.then(markBusy)));
+		await Promise.all(runs.map(run => run.promise));
 		await destroyActiveDownloader(lishID);
 	}
 

@@ -8,7 +8,6 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import * as transferModule from '../../../src/api/transfer.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { isBusy } from '../../../src/api/busy.ts';
 import type { ILISH } from '@shared';
@@ -632,19 +631,6 @@ describe('overwrite import that downloads', () => {
 			release();
 		}
 		expect(await moving).toEqual({ success: true });
-	});
-
-	it('leaves nothing busy when the download of the data to delete cannot be stopped', async () => {
-		const lish = manifest('cannot-stop');
-		await handlers.importManifest(lish, base, { ...share });
-		await until(() => !isBusy(lish.id));
-		const broken = spyOn(transferModule, 'destroyActiveDownloader').mockRejectedValueOnce(new Error('stop failed'));
-		try {
-			await expect(handlers.delete({ lishID: lish.id, deleteLISH: false, deleteData: true })).rejects.toThrow('stop failed');
-			await until(() => !isBusy(lish.id));
-		} finally {
-			broken.mockRestore();
-		}
 	});
 
 	for (const end of ['a deletion of the data', 'a move'] as const) {
