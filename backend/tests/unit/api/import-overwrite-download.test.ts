@@ -1192,9 +1192,16 @@ describe('overwrite import that downloads', () => {
 		expect(existsSync(join(base, lish.id, 'empty.bin'))).toBe(true);
 	});
 
-	for (const end of ['ends', 'is stopped', 'fails'] as const) {
-		it(`moves finished data to their place after a batch when their verification ${end} only after it`, async () => {
-			const lish = manifest(`late-verified-${end.length}`);
+	for (const [end, batch] of [
+		['ends', true],
+		['is stopped', true],
+		['fails', true],
+		['ends', false],
+		['is stopped', false],
+		['fails', false],
+	] as const) {
+		it(`moves finished data to their place ${batch ? `after a batch when their verification ${end} only after it` : `only when their verification ${end}`}`, async () => {
+			const lish = manifest(`late-verified-${batch}-${end.length}`);
 			await mkdir(join(temp, lish.id));
 			await writeFile(join(temp, lish.id, 'a.bin'), PAYLOAD);
 			dataServer.add({ ...lish, directory: join(temp, lish.id), finalDirectory: join(base, lish.id), chunks: lish.files![0]!.checksums });
@@ -1221,8 +1228,10 @@ describe('overwrite import that downloads', () => {
 				await handlers.verify({ lishID: lish.id });
 				await begun.promise;
 				expect(files(lish.id as never)).toHaveLength(1);
-				await handlers.importFromJSON({ json: JSON.stringify([manifest(`${lish.id}-1`), manifest(`${lish.id}-2`)]), downloadPath: base, overwrite: true, ...download });
+				if (batch) await handlers.importFromJSON({ json: JSON.stringify([manifest(`${lish.id}-1`), manifest(`${lish.id}-2`)]), downloadPath: base, overwrite: true, ...download });
+				else moving = handlers.finalizeDownloadAdmitted(lish.id);
 				await Promise.race([moving, Bun.sleep(100)]);
+				expect(dataServer.get(lish.id as never)?.directory).toBe(join(temp, lish.id));
 				if (end === 'is stopped') await handlers.stopVerify({ lishID: lish.id });
 				go.resolve();
 				expect(await moving).toEqual({ success: true });
@@ -1231,6 +1240,7 @@ describe('overwrite import that downloads', () => {
 				store.mockRestore();
 				opening.mockRestore();
 			}
+			if (end === 'ends') expect(dataServer.getMissingChunks(lish.id as never)).toEqual([]);
 			expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
 			expect(existsSync(join(temp, lish.id))).toBe(false);
 		});

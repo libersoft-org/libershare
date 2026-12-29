@@ -1647,13 +1647,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 		const lish = dataServer.get(lishID);
 		const isWanted = isDownloaded() && !waiting.unwanted;
-		// A list read meanwhile showed the item as moving; it does not when it was replaced or deleted, has nowhere to move to, or waits for a batch.
-		if (waitingMoves.delete(waiting) && !(isWanted && lish?.finalDirectory && batches.size === 0) && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
+		const waitsAgain = batches.size > 0 || isVerifying(lishID);
+		// A list read meanwhile showed the item as moving; it does not when it was replaced or deleted, has nowhere to move to, or waits for a batch or its verification.
+		if (waitingMoves.delete(waiting) && !(isWanted && lish?.finalDirectory && !waitsAgain) && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!isWanted) return { success: false };
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
 		if (movingLISHs.has(lishID)) return { success: false };
-		if (batches.size > 0) {
+		// A verification would take the files that were moved from under it for missing.
+		if (waitsAgain) {
 			await untilRequestsEnded(lishID);
 			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
 			// So does one whose data were deleted or could not be moved.
