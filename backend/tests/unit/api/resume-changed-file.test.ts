@@ -423,6 +423,27 @@ describe('a folder that is away while something reads it', () => {
 		await handleLISHProtocol(stream as never, data, 'peer-a');
 	}
 
+	it('shares whole data again once their folder is back, also when a verification failed on it', async () => {
+		await place(4);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		enableUpload(ID);
+		await rename(own, away);
+		await verify(ID);
+		await until(() => !isBusy(ID));
+		expect(data.isVerifyPending(ID as never)).toBe(true);
+		const wait = globalThis.setTimeout;
+		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
+		try {
+			await peerAsks(3);
+			expect(getEnabledUploads().has(ID)).toBe(false);
+			await rename(away, own);
+			await until(() => getEnabledUploads().has(ID));
+		} finally {
+			sooner.mockRestore();
+		}
+		expect(missing()).toBe(0);
+	}, 15_000);
+
 	for (const what of ['folder', 'disk'] as const) {
 		it(`keeps whole data when a peer asks for them while their ${what} is away, and shares them once it is back`, async () => {
 			await place(4);
@@ -723,6 +744,53 @@ for (const moveData of [true, false])
 			gate.resolve();
 		}
 	});
+
+it('leaves no downloader behind that was started while a move stopped the one before', async () => {
+	const to = join(dir, 'to');
+	const stored = data.get(ID as never)!;
+	const own = join(dir, 'own');
+	await mkdir(own);
+	await writeFile(join(own, 'film.bin'), await readFile(film));
+	await removeDownloadState(ID);
+	data.addDataset({ ...stored, directory: own }, { kind: 'explicit', path: own });
+	for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+	const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+	const working = new Set<Downloader>();
+	const { download, destroy } = Downloader.prototype;
+	const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+		working.add(this);
+		return download.call(this);
+	});
+	const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	let first = true;
+	const destroying = spyOn(Downloader.prototype, 'destroy').mockImplementation(async function (this: Downloader) {
+		const holds = first;
+		first = false;
+		await destroy.call(this);
+		working.delete(this);
+		if (!holds) return;
+		reached.resolve();
+		await gate.promise;
+	});
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(downloading);
+		const [old] = working;
+		const moving = handlers.move({ lishID: ID, newDirectory: to, moveData: true, createSubdirectory: false });
+		await reached.promise;
+		// As a start does that finds the old one in an error.
+		spyOn(old!, 'getError').mockReturnValue({ code: 'IO_NOT_FOUND' } as never);
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		gate.resolve();
+		await moving;
+		await until(() => !isBusy(ID) && downloading());
+		expect([...working].map(one => one.getDownloadDirectory())).toEqual([to]);
+	} finally {
+		gate.resolve();
+		starting.mockRestore();
+		destroying.mockRestore();
+	}
+});
 
 it('moves whole data that waited in the temporary directory to their place', async () => {
 	const stored = data.get(ID as never)!;
@@ -1281,6 +1349,7 @@ describe('a verification that cannot read a file', () => {
 			try {
 				const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: what === 'deletion', deleteData: true });
 				await expect(failed).rejects.toThrow('permission denied');
+				otherJoined = true;
 			} finally {
 				failing.mockRestore();
 				release();
@@ -1289,6 +1358,8 @@ describe('a verification that cannot read a file', () => {
 			expect(data.isVerifyPending(ID as never)).toBe(false);
 			expect(missing()).toBe(2);
 			if (what !== 'replacement') expect(getEnabledUploads().has(ID)).toBe(true);
+			leaveNetwork();
+			expect(running()).toBe(false);
 		});
 	}
 
@@ -1315,6 +1386,33 @@ describe('a verification that cannot read a file', () => {
 			expect(transfer.getActiveTransfers()).toEqual([]);
 			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(answer);
 		});
+
+	for (const what of ['deletion', 'replacement'] as const)
+		for (const again of [false, true])
+			it(`resumes a paused download only in its own network after a ${what} that failed${again ? ', also when it is paused once more' : ''}`, async () => {
+				unreadable = false;
+				otherJoined = true;
+				joined = false;
+				const { directory: _directory, ...manifest } = data.get(ID as never)!;
+				const failure = new Error('permission denied');
+				const failing = what === 'replacement' ? spyOn(SafeDataset.prototype, 'prepare').mockRejectedValueOnce(failure) : spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(failure);
+				try {
+					const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true });
+					await expect(failed).rejects.toThrow('permission denied');
+				} finally {
+					failing.mockRestore();
+				}
+				await until(() => !isBusy(ID) && !data.isVerifyPending(ID as never));
+				if (again) transfer.disableDownload({ lishID: ID });
+				expect(getNetworkSuspendedLishs()).toEqual([]);
+				joinNetwork();
+				await Bun.sleep(50);
+				expect(running()).toBe(false);
+				joined = false;
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false, waitsForNetwork: true });
+				joinNetwork();
+				await until(running);
+			});
 
 	it('says that a download waits each time its network is left during its verification', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
