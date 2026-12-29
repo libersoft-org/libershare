@@ -1097,8 +1097,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			}
 			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) enqueueVerification(p.lishID);
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
-			// A lishnet the download waits for may have been joined during the move.
-			if (!committed && !recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) restartDownloadIfEnabled(p.lishID);
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
 		}
 		if (verifyMovedData) enqueueVerification(p.lishID);
