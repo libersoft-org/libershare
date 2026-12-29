@@ -503,7 +503,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// ONLY once the resume actually succeeds — a transient failure (busy verifying,
 		// still no joined lishnet) must be retried on the next join.
 		for (const [lishID, bound] of [...networkSuspended]) {
-			if (bound.size > 0 && !bound.has(networkID)) continue;
+			if (bound.size > 0 && !bound.has(networkID) && !areDeleted(bound)) continue;
 			try {
 				enableDownload({ lishID }, undefined, false)
 					.then(r => {
@@ -569,6 +569,19 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 	function keepNetworks(lishID: string, networkIDs: string[] | undefined): void {
 		if (networkIDs?.length) keptNetworks.set(lishID, new Set(networkIDs));
+	}
+
+	/** Whether a download was started in lishnets of which none exists any more. */
+	function areDeleted(bound: Iterable<string> | undefined): boolean {
+		const networkIDs = [...(bound ?? [])];
+		return networkIDs.length > 0 && networkIDs.every(id => networks.exists?.(id) === false && !networks.isJoined(id));
+	}
+
+	/** Let a download whose lishnets were all deleted go on in any other. */
+	function forgetDeletedNetworks(lishID: string): void {
+		if (areDeleted(networkSuspended.get(lishID))) networkSuspended.set(lishID, new Set());
+		if (areDeleted(pausedByUser.get(lishID))) pausedByUser.set(lishID, new Set());
+		if (areDeleted(keptNetworks.get(lishID))) keptNetworks.delete(lishID);
 	}
 
 	/** How many starts of a download came past the check whether its LISH is busy. A resume during which none did was refused. */
@@ -793,6 +806,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (owed && (!byUser || p.unlessPaused === true)) return { success: false };
 		const leave = transferAdmission.tryEnter();
 		if (!leave) return { success: false };
+		forgetDeletedNetworks(p.lishID);
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
 		let claim: Set<string> | undefined;
@@ -1078,6 +1092,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		persistDownloadEnabled?.(p.lishID, true);
 		const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
 		let dl = activeDownloaders.get(p.lishID);
+		// A new one takes the lishnets that are joined. Whole data are only moved to their place, which takes none.
+		if (dl && areDeleted(dl.getOriginalNetworkIDs?.()) && !isStoredComplete(p.lishID)) {
+			await dl.destroy();
+			if (activeDownloaders.get(p.lishID) === dl) activeDownloaders.delete(p.lishID);
+			dl = activeDownloaders.get(p.lishID);
+		}
 		const paused = dl?.isDisabled?.() === true && !dl.getError() ? dataServer.get(p.lishID) : null;
 		if (paused) {
 			await forgetChangedFiles(paused, p.byUser, withdrawn);

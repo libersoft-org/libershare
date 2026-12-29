@@ -43,6 +43,8 @@ let verify: (lishID: string) => Promise<unknown>;
 let joined: boolean;
 /** Whether a second network, to which the download does not belong, is joined. */
 let otherJoined: boolean;
+/** Whether the network of the download was deleted. */
+let deleted: boolean;
 let events: string[];
 /** Whether each download the backend said does not run waits for a network. */
 let waiting: (true | undefined)[];
@@ -52,6 +54,7 @@ let cleared: string[];
 let enabled: string[];
 let leaveNetwork: () => void;
 let joinNetwork: () => void;
+let joinOther: () => void;
 /** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
 let downloaders: number;
 
@@ -76,9 +79,10 @@ beforeEach(async () => {
 	downloaders = 0;
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
 	const isJoined = (networkID: string): boolean => (networkID === 'network-b' ? otherJoined : joined);
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [...(joined ? [{ networkID: 'network-a' }] : []), ...(otherJoined ? [{ networkID: 'network-b' }] : [])], isJoined, isJoinAnnounced: isJoined } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [...(joined ? [{ networkID: 'network-a' }] : []), ...(otherJoined ? [{ networkID: 'network-b' }] : [])], isJoined, isJoinAnnounced: isJoined, exists: (networkID: string) => networkID !== 'network-a' || !deleted } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
 	joined = true;
 	otherJoined = false;
+	deleted = false;
 	events = [];
 	enabled = [];
 	waiting = [];
@@ -90,6 +94,10 @@ beforeEach(async () => {
 	joinNetwork = (): void => {
 		joined = true;
 		networks.onNetworkJoined!('network-a');
+	};
+	joinOther = (): void => {
+		otherJoined = true;
+		networks.onNetworkJoined!('network-b');
 	};
 	initDownloadState(new Set(), (lishID, enabled) => data.setDownloadEnabled(lishID as never, enabled));
 	initUploadState(new Set(), () => {});
@@ -1707,6 +1715,30 @@ describe('a download that belongs to one of two joined networks', () => {
 		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms > 5000 ? 200 : ms, ...args)) as never);
 		return () => sooner.mockRestore();
 	}
+
+	for (const state of ['paused', 'failed', 'running'] as const)
+		it(`goes on in another network when its own was deleted while it was ${state}`, async () => {
+			if (state === 'paused') transfer.disableDownload({ lishID: ID });
+			if (state === 'failed') await fail('DISK_FULL');
+			leaveNetwork();
+			await Bun.sleep(50);
+			deleted = true;
+			otherJoined = true;
+			if (state === 'running') transfer.disableDownload({ lishID: ID });
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			await until(running);
+			expect(current.getOriginalNetworkIDs()).toEqual(['network-b']);
+		});
+
+	it('goes on by itself at the join of any network when its own was deleted', async () => {
+		leaveNetwork();
+		await Bun.sleep(50);
+		deleted = true;
+		expect(running()).toBe(false);
+		joinOther();
+		await until(running);
+		expect(current.getOriginalNetworkIDs()).toEqual(['network-b']);
+	});
 
 	it('waits for its network when it was paused before that was left', async () => {
 		transfer.disableDownload({ lishID: ID });
