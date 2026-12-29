@@ -325,6 +325,27 @@ describe('overwrite import of a download that is being moved to its place', () =
 	});
 
 	for (const deleteLISH of [true, false]) {
+		for (const several of [true, false]) {
+			it(`an import of ${several ? 'several' : 'one'} waits for a deletion of ${deleteLISH ? 'the item' : 'its data'} that ends the final move`, async () => {
+				const { moving, release } = await heldBeforeCommit();
+				const deleting = handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true });
+				await Bun.sleep(50);
+				const lishs = several ? [manifest, { ...manifest, id: 'other', name: 'other' }] : manifest;
+				const importing = handlers.importFromJSON({ json: JSON.stringify(lishs), downloadPath: join(base, 'new'), overwrite: true, enableSharing: false, enableDownloading: true, acceptUnverified: true }).then(
+					() => 'imported',
+					(error: Error) => error.message
+				);
+				await Bun.sleep(50);
+				release();
+				expect(await importing).toBe('imported');
+				await deleting;
+				expect(await moving).toEqual({ success: false });
+				expect(dataServer.get('moving' as never)?.finalDirectory).toBe(join(base, 'new', 'moving'));
+			});
+		}
+	}
+
+	for (const deleteLISH of [true, false]) {
 		for (const endsFirst of [true, false]) {
 			it(`a deletion of ${deleteLISH ? 'an item' : 'its data'} that fails ${endsFirst ? 'after it turned the final move away' : 'before the final move comes to it'} ${endsFirst ? 'leaves an error with the item' : 'lets the move finish'}`, async () => {
 				const { moving, release } = await heldBeforeCommit();
