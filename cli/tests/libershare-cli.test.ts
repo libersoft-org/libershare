@@ -17,6 +17,8 @@ const NOWHERE = 'ws://127.0.0.1:1';
 const PEER = '/ip4/192.0.2.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
 const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'libershare-cli-tool-')));
 afterAll(() => rmSync(fixture, { recursive: true }));
+/** For a run that writes a network file: the file and the lock it takes for that go into the fixture. */
+const inFixture = { cwd: fixture, env: { TMPDIR: fixture, TEMP: fixture, TMP: fixture } };
 
 /** Every command line that names a command: `lish list`, `console`, ... */
 const COMMAND_LINES = ENTRIES.flatMap(entry => ('commands' in entry ? entry.commands.map(command => [entry.name, command.name]) : [[entry.name]]));
@@ -255,7 +257,7 @@ it('takes the options of the tool on either side of the command', async () => {
 });
 
 it('network create writes the network file without a backend', async () => {
-	const { code, out } = await server.bare(['network', 'create', '--name', 'Lab', '--bootstrap', PEER], { cwd: fixture });
+	const { code, out } = await server.bare(['network', 'create', '--name', 'Lab', '--bootstrap', PEER], inFixture);
 	expect(out).toContain('Network definition created successfully!');
 	expect(code).toBe(0);
 	expect(JSON.parse(readFileSync(join(fixture, 'Lab.lishnet'), 'utf8')).name).toBe('Lab');
@@ -263,7 +265,7 @@ it('network create writes the network file without a backend', async () => {
 });
 
 it('network create is not handed the address of a backend it does not use', async () => {
-	const { code } = await server.runWith({ cwd: fixture }, '--timeout-ms', '500', 'network', 'create', '--name', 'Addressed', '--bootstrap', PEER);
+	const { code } = await server.runWith(inFixture, '--timeout-ms', '500', 'network', 'create', '--name', 'Addressed', '--bootstrap', PEER);
 	expect(code).toBe(0);
 	expect(existsSync(join(fixture, 'Addressed.lishnet'))).toBe(true);
 });
