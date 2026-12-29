@@ -13,8 +13,8 @@ import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
-import { basename } from 'path';
-import { lstat } from 'node:fs/promises';
+import { basename as nameOf } from 'path';
+import { lstat, realpath as followLinks } from 'node:fs/promises';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
@@ -761,7 +761,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const key = `${a}\0${b}`;
 		let same = known.get(key);
 		if (same === undefined) {
-			same = (await isSameEntry(dirname(a), dirname(b), known)) && (basename(a) === basename(b) || !(await areTwoEntries(a, b)));
+			same = (await isSameEntry(dirname(a), dirname(b), known)) && (nameOf(a) === nameOf(b) || !(await areTwoEntries(a, b)));
 			known.set(key, same);
 		}
 		return same;
@@ -770,7 +770,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Whether the disk surely has two entries for two names in one directory that differ in case or Unicode form. */
 	async function areTwoEntries(a: string, b: string): Promise<boolean> {
 		const names = new Set(await readdir(dirname(a)).catch(() => []));
-		const [hasA, hasB] = [names.has(basename(a)), names.has(basename(b))];
+		const [hasA, hasB] = [names.has(nameOf(a)), names.has(nameOf(b))];
 		if (hasA && hasB) return true;
 		if (!hasA && !hasB) return false;
 		const [there, other] = hasA ? [a, b] : [b, a];
@@ -779,12 +779,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			error => error.code === 'ENOENT'
 		);
 		// One that was moved away meanwhile is gone by either name.
-		return isGone && (await readdir(dirname(there)).catch(() => [] as string[])).includes(basename(there));
+		return isGone && (await readdir(dirname(there)).catch(() => [] as string[])).includes(nameOf(there));
 	}
 
 	/** Where the data of an item really are, or its path when there is nothing. */
 	async function placeOf(directory: string): Promise<string> {
-		return realpath(directory).catch(() => directory);
+		return followLinks(directory).catch(() => directory);
 	}
 
 	/** The path of the data of an item. Its `directory` may be relative to where the backend ran when the item was added. */
@@ -885,7 +885,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Some network disks number no entry.
 		if (one && other) return one.ino !== 0n && one.dev === other.dev && one.ino === other.ino;
 		// A destination nothing was moved to yet is known by the directory it will be made in.
-		if (one || other || basename(paths[0]) !== basename(paths[1]) || paths.some(path => dirname(path) === path)) return false;
+		if (one || other || nameOf(paths[0]) !== nameOf(paths[1]) || paths.some(path => dirname(path) === path)) return false;
 		return isSamePlace({ kind: 'explicit', path: dirname(paths[0]) }, { kind: 'explicit', path: dirname(paths[1]) });
 	}
 
