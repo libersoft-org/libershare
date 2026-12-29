@@ -15,9 +15,14 @@ afterAll(() => rmSync(fixture, { recursive: true }));
 let runs = 0;
 /** Run makenet in an empty directory of its own and list what it left there. */
 async function makenet(...args: string[]): Promise<{ code: number; output: string; dir: string; left: string[] }> {
+	return makenetWith({}, ...args);
+}
+
+/** The same with more in its environment. */
+async function makenetWith(env: Record<string, string>, ...args: string[]): Promise<{ code: number; output: string; dir: string; left: string[] }> {
 	const dir = join(fixture, `run-${++runs}`);
 	mkdirSync(dir);
-	const proc = Bun.spawn([process.execPath, MAKENET, ...args], { cwd: dir, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+	const proc = Bun.spawn([process.execPath, MAKENET, ...args], { cwd: dir, env: { ...process.env, ...env }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 	return { code, output: out + err, dir, left: readdirSync(dir) };
 }
@@ -105,6 +110,24 @@ for (const linked of [false, true]) {
 		60_000
 	);
 }
+
+for (const temp of ['of its own', 'that is not there'])
+	it(`lets only one of two networks with the same file name write it when each run has a temporary directory ${temp}`, async () => {
+		for (let round = 0; round < 25; round++) {
+			const dir = join(fixture, `apart-${temp.length}-${round}`);
+			const names = ['A:B', 'A_B', 'A?B', 'A*B'];
+			const runs = await Promise.all(
+				names.map((name, index) => {
+					const place = join(fixture, `temp-${temp.length}-${index}`);
+					if (temp === 'of its own') mkdirSync(place, { recursive: true });
+					return makenetWith({ TMPDIR: place, TEMP: place, TMP: place }, '--name', name, '--bootstrap', PEER, '--output', join(dir, '[NAME].lishnet'));
+				})
+			);
+			const created = names.filter((_, index) => runs[index]!.code === 0);
+			expect(created).toHaveLength(1);
+			expect(written(dir, 'A_B.lishnet')['name']).toBe(created[0]);
+		}
+	}, 120_000);
 
 it('lets every run for the same network write its file when they run at once', async () => {
 	for (let round = 0; round < 20; round++) {
