@@ -8,7 +8,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { Settings } from '../../../src/settings.ts';
-import { isBusy } from '../../../src/api/busy.ts';
+import { getBusyReason, isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
 import { forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
@@ -1123,13 +1123,13 @@ describe('a verification that cannot read a file', () => {
 	}
 
 	let release: () => void;
-	/** Have verifications read nothing until the returned release. */
+	/** Have verifications read nothing until the returned release. A move may copy the data, which reads them too. */
 	const holdReads = (): (() => void) => {
 		unreadable = false;
 		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
 		const original = open.getMockImplementation()!;
 		open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
-			await gate;
+			if (getBusyReason(ID) !== 'moving') await gate;
 			return original.apply(this, args);
 		});
 		return release;
@@ -1586,8 +1586,17 @@ it('moves whole data to their place when the last network was left', async () =>
 describe('a download that belongs to one of two joined networks', () => {
 	const running = (): boolean => transfer.getActiveTransfers().some(({ lishID, type }) => lishID === ID && (type === 'downloading' || type === 'allocating'));
 	let own: string;
+	let current: Downloader;
+	let watching: { mockRestore: () => void };
+
+	afterEach(() => watching.mockRestore());
 
 	beforeEach(async () => {
+		const { download } = Downloader.prototype;
+		watching = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+			current = this;
+			return download.call(this);
+		});
 		own = join(dir, 'own');
 		const stored = data.get(ID as never)!;
 		await mkdir(own);
@@ -1619,7 +1628,10 @@ describe('a download that belongs to one of two joined networks', () => {
 
 	it('stays in its network when its data are moved', async () => {
 		otherJoined = true;
-		await handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
+		const moving = handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false });
+		await until(() => getBusyReason(ID) === 'moving');
+		expect(getNetworkSuspendedLishs()).toEqual([]);
+		await moving;
 		await until(() => !isBusy(ID) && running());
 		leaveNetwork();
 		expect(running()).toBe(false);
@@ -1641,6 +1653,72 @@ describe('a download that belongs to one of two joined networks', () => {
 		}
 		leaveNetwork();
 		expect(running()).toBe(false);
+	});
+
+	const errorCode = (): string | undefined => data.listSummaries().find(({ id }) => id === ID)!.errorCode;
+
+	/** End the running download with an error. */
+	async function fail(code: string, before = async (): Promise<void> => {}): Promise<void> {
+		const downloader = current as unknown as { setError(code: string, detail: string): void; downloadReject?: unknown };
+		// Before that its start would go over the error.
+		await until(() => !!downloader.downloadReject);
+		await before();
+		downloader.setError(code, own);
+		await until(() => errorCode() === code && !running() && !getDownloadEnabledLishs().has(ID));
+	}
+
+	for (const recovers of [false, true])
+		it(`${recovers ? 'is recovered from an error' : 'is resumed by the user after an error'} in its own network`, async () => {
+			otherJoined = true;
+			const slow = hurry();
+			try {
+				await fail(recovers ? 'IO_NOT_FOUND' : 'DOWNLOAD_ERROR');
+				if (!recovers) expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				await until(running);
+			} finally {
+				slow();
+			}
+			leaveNetwork();
+			expect(running()).toBe(false);
+		});
+
+	it('is recovered from an error in its own network also after a restart of the network', async () => {
+		otherJoined = true;
+		const slow = hurry();
+		try {
+			await fail('IO_NOT_FOUND', () => rename(own, join(dir, 'away')));
+			const snapshot = await transfer.clearAll({ preserveRecovery: true });
+			await transfer.restoreAll(data.getDownloadEnabledLishs(), snapshot);
+			expect(running()).toBe(false);
+			await rename(join(dir, 'away'), own);
+			transfer.resumeAll();
+			await until(running);
+		} finally {
+			slow();
+		}
+		leaveNetwork();
+		expect(running()).toBe(false);
+	});
+
+	it('stays off after an error when its network is joined again', async () => {
+		await fail('DISK_FULL');
+		leaveNetwork();
+		expect(getNetworkSuspendedLishs()).toEqual([]);
+		joinNetwork();
+		await Bun.sleep(100);
+		expect(running()).toBe(false);
+		expect(errorCode()).toBe('DISK_FULL');
+		expect(data.getDownloadEnabledLishs().has(ID as never)).toBe(false);
+	});
+
+	it('waits for its network when the user resumes it after an error', async () => {
+		otherJoined = true;
+		await fail('DISK_FULL');
+		leaveNetwork();
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false, waitsForNetwork: true });
+		expect(getNetworkSuspendedLishs()).toEqual([ID]);
+		joinNetwork();
+		await until(running);
 	});
 
 	for (const stopped of [false, true])

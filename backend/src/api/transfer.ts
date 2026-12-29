@@ -146,6 +146,11 @@ let _lastManualIntent: Map<string, boolean> | null = null;
 let _requestEpoch: Map<string, number> | null = null;
 /** Same indirection for the pauses of the user: an item that is deleted or replaced takes them along. Each keeps the lishnets of a download that has no downloader to know them. */
 let _pausedByUser: Map<string, ReadonlySet<string> | undefined> | null = null;
+/** Same indirection for the lishnets of the downloads that ended with an error or whose data are moved. */
+let _keptNetworks: Map<string, ReadonlySet<string>> | null = null;
+export function setKeptNetworksRef(ref: Map<string, ReadonlySet<string>>): void {
+	_keptNetworks = ref;
+}
 export function setActiveDownloadersRef(ref: Map<string, any>): void {
 	_activeDownloaders = ref;
 }
@@ -182,6 +187,7 @@ export async function forceDisableDownload(lishID: string): Promise<void> {
 	// that and not restart it.
 	_lastManualIntent?.set(lishID, false);
 	_pausedByUser?.delete(lishID);
+	_keptNetworks?.delete(lishID);
 	revokeScheduledStarts(lishID);
 	persistDownloadEnabled?.(lishID, false);
 	await destroyActiveDownloader(lishID);
@@ -192,7 +198,7 @@ export async function destroyActiveDownloader(lishID: string): Promise<void> {
 	// A start may put a new one in its place while it ends, which must not go on with nobody knowing of it.
 	for (let dl; (dl = _activeDownloaders?.get(lishID));) {
 		const bound: string[] = dl.getOriginalNetworkIDs?.() ?? [];
-		if (bound.length > 0 && downloadEnabledLishs.has(lishID) && !_networkSuspended?.has(lishID)) _networkSuspended?.set(lishID, new Set(bound));
+		if (bound.length > 0 && downloadEnabledLishs.has(lishID)) _keptNetworks?.set(lishID, new Set(bound));
 		await dl.destroy();
 		if (_activeDownloaders!.get(lishID) === dl) _activeDownloaders!.delete(lishID);
 	}
@@ -239,6 +245,7 @@ export async function removeDownloadState(lishID: string): Promise<void> {
 	// on", and start a fresh download into a directory that is being deleted.
 	_lastManualIntent?.delete(lishID);
 	_pausedByUser?.delete(lishID);
+	_keptNetworks?.delete(lishID);
 	revokeScheduledStarts(lishID);
 	await destroyActiveDownloader(lishID);
 }
@@ -252,7 +259,8 @@ export function rememberDownloadState(lishID: string): () => void {
 	const on = downloadEnabledLishs.has(lishID);
 	const paused = _pausedByUser?.has(lishID);
 	const waits = _networkSuspended?.has(lishID);
-	const networkIDs = _networkSuspended?.get(lishID) ?? _pausedByUser?.get(lishID) ?? _activeDownloaders?.get(lishID)?.getOriginalNetworkIDs?.();
+	const kept = _keptNetworks?.get(lishID);
+	const networkIDs = _networkSuspended?.get(lishID) ?? _pausedByUser?.get(lishID) ?? kept ?? _activeDownloaders?.get(lishID)?.getOriginalNetworkIDs?.();
 	const bound = networkIDs && new Set<string>(networkIDs);
 	return () => {
 		if (paused || _pausedByUser?.has(lishID)) {
@@ -260,6 +268,7 @@ export function rememberDownloadState(lishID: string): () => void {
 			return;
 		}
 		if (bound && (on || waits)) _networkSuspended?.set(lishID, bound);
+		else if (kept) _keptNetworks?.set(lishID, kept);
 		if (on) markDownloadEnabled(lishID);
 	};
 }
@@ -542,10 +551,17 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		recovery.start(lishID, errorCode, prev);
 	}
 
-	/** Have the recovery of a failed download start it in the lishnets it belongs to, whatever others are joined by then. */
-	function keepNetworksForRecovery(lishID: string, downloader: Downloader, code: string): void {
+	/**
+	 * The lishnets of downloads that ended with an error or whose data are moved, in which they are
+	 * started again, whatever others are joined by then. Not a claim: the join of one starts nothing.
+	 */
+	const keptNetworks = new Map<string, ReadonlySet<string>>();
+	setKeptNetworksRef(keptNetworks);
+
+	/** Called while the downloader is still the one of its LISH: a deleted or replaced one leaves nothing. */
+	function keepNetworks(lishID: string, downloader: Downloader): void {
 		const bound = downloader.getOriginalNetworkIDs?.() ?? [];
-		if (bound.length > 0 && ErrorRecovery.isRecoverable(code) && !networkSuspended.has(lishID)) networkSuspended.set(lishID, new Set(bound));
+		if (bound.length > 0 && activeDownloaders.get(lishID) === downloader) keptNetworks.set(lishID, new Set(bound));
 	}
 
 	async function download(p: { networkID: string; lishPath: string; acceptUnverified?: boolean }, client: any): Promise<DownloadResponse> {
@@ -586,7 +602,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (transferAdmission.isClosed) return { success: false };
 		// Kept apart from its downloader, which does not outlive the leave of its last lishnet.
 		const bound = activeDownloaders.get(p.lishID)?.getOriginalNetworkIDs?.();
-		pausedByUser.set(p.lishID, networkSuspended.get(p.lishID) ?? pausedByUser.get(p.lishID) ?? (bound?.length ? new Set(bound) : undefined));
+		pausedByUser.set(p.lishID, networkSuspended.get(p.lishID) ?? pausedByUser.get(p.lishID) ?? (bound?.length ? new Set(bound) : keptNetworks.get(p.lishID)));
+		keptNetworks.delete(p.lishID);
 		return turnOffDownload(p);
 	}
 
@@ -732,10 +749,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				}
 			})
 			.catch(err => {
+				const cancelled = err instanceof CodedError && err.code === ErrorCodes.DOWNLOAD_CANCELLED;
+				if (!cancelled) keepNetworks(lishID, downloader);
 				if (activeDownloaders.get(lishID) === downloader) activeDownloaders.delete(lishID);
-				if (err instanceof CodedError && err.code === ErrorCodes.DOWNLOAD_CANCELLED) return;
+				if (cancelled) return;
 				const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
-				keepNetworksForRecovery(lishID, downloader, code);
 				const detail = err instanceof CodedError ? err.detail : err.message;
 				dataServer.setError(lishID, code, detail);
 				downloadEnabledLishs.delete(lishID);
@@ -802,7 +820,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 	/** Whether a download goes on only in lishnets of which none is joined now, whatever others are. */
 	function waitsForNetwork(lishID: string): boolean {
-		const bound = [...(networkSuspended.get(lishID) ?? activeDownloaders.get(lishID)?.getOriginalNetworkIDs?.() ?? [])];
+		const bound = [...(networkSuspended.get(lishID) ?? activeDownloaders.get(lishID)?.getOriginalNetworkIDs?.() ?? keptNetworks.get(lishID) ?? [])];
 		return bound.length > 0 && !bound.some(id => networks.isJoined(id));
 	}
 
@@ -1034,6 +1052,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// If downloader is in error state, destroy it and create a fresh one
 			if (dl.getError()) {
 				console.debug(`[Transfer] ${p.lishID.slice(0, 8)}: destroying error-state downloader, will create fresh`);
+				keepNetworks(p.lishID, dl);
 				await dl.destroy();
 				if (activeDownloaders.get(p.lishID) === dl) activeDownloaders.delete(p.lishID);
 				// Fall through to create new downloader below
@@ -1043,7 +1062,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (dl.getError()) {
 					const err = dl.getError()!;
 					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
-					keepNetworksForRecovery(p.lishID, dl, err.code);
+					keepNetworks(p.lishID, dl);
 					dataServer.setError(p.lishID, err.code, err.detail);
 					downloadEnabledLishs.delete(p.lishID);
 					persistDownloadEnabled?.(p.lishID, false);
@@ -1067,6 +1086,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				}
 				const send = broadcast ?? (() => {});
 				networkSuspended.delete(p.lishID);
+				keptNetworks.delete(p.lishID);
 				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
 				send('transfer.download:enabled', { lishID: p.lishID });
 				return { success: true };
@@ -1108,6 +1128,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);
+						keptNetworks.delete(p.lishID);
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
 						if (lish.finalDirectory && finalizeDownloadAdmitted) {
 							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
@@ -1132,7 +1153,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			}
 			let joinedNetworks = getJoinedEnabledNetworkIDs(networks);
 			let originalNetworkIDs = joinedNetworks;
-			const suspendedNetworkIDs = networkSuspended.get(p.lishID);
+			const suspendedNetworkIDs = networkSuspended.get(p.lishID) ?? keptNetworks.get(p.lishID);
 			if (suspendedNetworkIDs && suspendedNetworkIDs.size > 0) {
 				originalNetworkIDs = [...suspendedNetworkIDs];
 				const restorePlan = planDownloadRestore(
@@ -1146,6 +1167,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				);
 				if (restorePlan.kind === 'suspend') {
 					downloadEnabledLishs.delete(p.lishID);
+					if (!networkSuspended.has(p.lishID)) claimSuspension(p.lishID, originalNetworkIDs, scheduledAt);
 					return { success: false };
 				}
 				joinedNetworks = restorePlan.networkIDs;
@@ -1193,6 +1215,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: false };
 			}
 			networkSuspended.delete(p.lishID);
+			keptNetworks.delete(p.lishID);
 			if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
 			const send = broadcast ?? (() => {});
 			send('transfer.download:enabled', { lishID: p.lishID });
@@ -1399,13 +1422,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				suspended: networkSuspended.has(lishID),
 			});
 		}
-		for (const [lishID, networkIDs] of networkSuspended) {
+		for (const [lishID, networkIDs] of [...networkSuspended, ...keptNetworks]) {
 			if (downloaderState.has(lishID)) continue;
 			downloaderState.set(lishID, {
 				networkIDs: [],
 				originalNetworkIDs: [...networkIDs],
 				disabled: true,
-				suspended: true,
+				suspended: networkSuspended.has(lishID),
 			});
 		}
 		try {
@@ -1418,7 +1441,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			downloadEnabledLishs.clear();
 			networkSuspended.clear();
 			Downloader.resetDownloadSpeedLimiter();
-			if (!options.preserveRecovery) await recovery.stopAllAndDrain();
+			// Those of a download that is off are in no batch to restore, but its recovery goes on.
+			if (!options.preserveRecovery) {
+				keptNetworks.clear();
+				await recovery.stopAllAndDrain();
+			}
 		} catch (error) {
 			throw new TransferTeardownError([error], error instanceof Error ? error.message : 'Transfer teardown failed', (error as { runtimeRestored?: boolean })?.runtimeRestored === true, downloaderState);
 		}
@@ -1496,6 +1523,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					const refusal = storedStartRefusal(lishID, prepared, false);
 					if (refusal) await abandonStoredDownload(lishID, prepared, refusal);
 					networkSuspended.delete(lishID);
+					keptNetworks.delete(lishID);
 					downloadEnabledLishs.add(lishID);
 					recovery.completeDirection(lishID, 'download');
 					await launchPreparedDownloader(lishID, prepared, false);
