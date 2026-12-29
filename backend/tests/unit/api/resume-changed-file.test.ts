@@ -1793,26 +1793,42 @@ describe('a download that belongs to one of two joined networks', () => {
 		expect(errorCode()).toBe('LISH_VERIFY_FAILED');
 	});
 
-	it('stays paused when a resume was refused during a move', async () => {
-		transfer.disableDownload({ lishID: ID });
-		let answer: unknown;
-		const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
-			answer = await transfer.enableDownload({ lishID: ID });
-			throw new Error('permission denied');
+	for (const left of [false, true])
+		it(`stays paused when a resume was refused during a move${left ? ' while its network was left' : ''}`, async () => {
+			transfer.disableDownload({ lishID: ID });
+			if (left) leaveNetwork();
+			let answer: unknown;
+			const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
+				answer = await transfer.enableDownload({ lishID: ID });
+				throw new Error('permission denied');
+			});
+			try {
+				await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+			} finally {
+				holding.mockRestore();
+			}
+			expect(answer).toEqual({ success: false });
+			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+			if (!left) leaveNetwork();
+			expect(getNetworkSuspendedLishs()).toEqual([]);
+			joinNetwork();
+			await Bun.sleep(100);
+			expect(running()).toBe(false);
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		});
-		try {
-			await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
-		} finally {
-			holding.mockRestore();
-		}
-		expect(answer).toEqual({ success: false });
-		expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+
+	it('keeps its progress when its folder goes away while its files are looked at', async () => {
 		leaveNetwork();
-		expect(getNetworkSuspendedLishs()).toEqual([]);
+		await until(() => !running());
+		holdLookup = async path => {
+			if (!path.startsWith(own)) return;
+			holdLookup = undefined;
+			await rename(join(dir, 'disk'), join(dir, 'away'));
+		};
 		joinNetwork();
-		await Bun.sleep(100);
-		expect(running()).toBe(false);
-		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await until(() => errorCode() === 'IO_NOT_FOUND');
+		expect(holdLookup).toBeUndefined();
+		expect(missing()).toBe(2);
 	});
 
 	it('is started in any network once it was whole', async () => {

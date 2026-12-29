@@ -115,7 +115,12 @@ it('forgets the chunks of 10 000 lost files in one go', async () => {
 			reset(...args);
 			took = performance.now() - started;
 		};
-		await forgetResizedFiles(data, data.get('many' as never)!, () => false);
+		await forgetResizedFiles(
+			data,
+			data.get('many' as never)!,
+			async () => true,
+			() => false
+		);
 		// Below 100 ms; with the list of files read again for each of them it is seconds.
 		expect(took).toBeLessThan(2000);
 		expect(data.getMissingChunks('many' as never).length).toBe(files.length);
