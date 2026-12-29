@@ -27,7 +27,8 @@ interface RecoveryDeps {
 	attemptRecover: (lishID: string, downloadWasEnabled: boolean, uploadWasEnabled: boolean, isCurrentAttempt: () => boolean) => Promise<boolean | 'deferred'>;
 	broadcast: (event: string, data: any) => void;
 	getLISH: (lishID: string) => RecoveryLISHRef | null;
-	checkAccess: (path: string) => Promise<void>;
+	/** Fails while the directory, or with `downloadID` a file or folder of that download in it, cannot be opened. */
+	checkAccess: (path: string, downloadID?: string) => Promise<void>;
 }
 
 /** Only these error codes trigger auto-recovery (IO-related, may self-resolve). */
@@ -226,7 +227,7 @@ export class ErrorRecovery {
 
 		let accessFailed = false;
 		try {
-			await this.deps.checkAccess(lish.directory);
+			await this.deps.checkAccess(lish.directory, entry.downloadWasEnabled ? lishID : undefined);
 		} catch {
 			accessFailed = true;
 		}

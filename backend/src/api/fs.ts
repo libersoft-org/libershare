@@ -6,6 +6,7 @@ import { homedir, platform } from 'os';
 import { Utils } from '../utils.ts';
 import { CodedError, ErrorCodes, type ErrorCode, type FsInfo, type FsEntry, type FsListResult, type IPathExistsResult, type SuccessResponse, type CompressionAlgorithm } from '@shared';
 import { isContainer } from '../container.ts';
+import { withExportedFile } from './exported-file.ts';
 const assert = Utils.assertParams;
 const isWindows = platform() === 'win32';
 const nativeOpenWorker = new NativeWorkerChannel('read');
@@ -221,7 +222,7 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 	async function writeText(p: { path: string; content: string }): Promise<SuccessResponse> {
 		assert(p, ['path', 'content']);
 		return fsCall(p.path, async () => {
-			await Bun.write(p.path, p.content);
+			await withExportedFile(p.path, async () => void (await Bun.write(p.path, p.content)));
 			return { success: true };
 		});
 	}
@@ -230,7 +231,7 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 		assert(p, ['path', 'content']);
 		return fsCall(p.path, async () => {
 			const compressed = Utils.compress(Buffer.from(p.content, 'utf-8'), p.algorithm);
-			await Bun.write(p.path, compressed);
+			await withExportedFile(p.path, async () => void (await Bun.write(p.path, compressed)));
 			return { success: true };
 		});
 	}

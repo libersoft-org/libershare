@@ -1,4 +1,4 @@
-import type { IStoredLISH } from '@shared';
+import { CodedError, type IStoredLISH } from '@shared';
 import type { DataServer } from './data-server.ts';
 import { openDataset, type SafeDataset } from './safe-dataset-files.ts';
 import { conservativeDatasetRoot } from './dataset-root.ts';
@@ -17,6 +17,13 @@ async function checkStoredDataset(dataServer: DataServer, lish: IStoredLISH, pre
 	} finally {
 		await dataset?.close();
 	}
+}
+
+/** Fails when a file or folder that is there cannot be opened. What is wrong with one that can is for the download to say. */
+export async function assertStoredDatasetOpens(dataServer: DataServer, lish: IStoredLISH): Promise<void> {
+	await checkStoredDataset(dataServer, lish, async () => true).catch(error => {
+		if (!(error instanceof CodedError)) throw error;
+	});
 }
 
 /** Completion in the DB does not authorize following links on disk. */

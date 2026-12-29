@@ -5,7 +5,7 @@ import { type DataServer } from '../lish/data-server.ts';
 import { type DownloadResponse, type IStoredLISH, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { Downloader } from '../protocol/downloader.ts';
 import { conservativeDatasetRoot } from '../lish/dataset-root.ts';
-import { storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
+import { assertStoredDatasetOpens, storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
 import { getActiveUploads, disableUpload, enableUpload, getEnabledUploads, setUploadRecoveryHooks, clearAllUploads } from '../protocol/lish-protocol.ts';
 import { join, dirname } from 'path';
 import { access, constants } from 'fs/promises';
@@ -570,8 +570,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			const directory = dataServer.getDataPath(lishID);
 			return { id: lishID, hasData: dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length, ...(directory ? { directory } : {}) };
 		},
-		checkAccess: async (path): Promise<void> => {
+		checkAccess: async (path, downloadID): Promise<void> => {
 			await access(path, constants.R_OK | constants.W_OK);
+			// The download would fail at once on one it cannot look at, and be recovered again without end.
+			const lish = downloadID !== undefined && dataServer.get(downloadID);
+			if (lish) await assertStoredDatasetOpens(dataServer, lish);
 		},
 	});
 

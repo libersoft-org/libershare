@@ -52,6 +52,8 @@ let waiting: (true | undefined)[];
 let cleared: string[];
 /** Downloads the backend said are on. */
 let enabled: string[];
+/** What the backend said of the automatic recovery. */
+let recoveries: string[];
 let leaveNetwork: () => void;
 let joinNetwork: () => void;
 let joinOther: () => void;
@@ -85,6 +87,7 @@ beforeEach(async () => {
 	deleted = false;
 	events = [];
 	enabled = [];
+	recoveries = [];
 	waiting = [];
 	cleared = [];
 	leaveNetwork = (): void => {
@@ -108,6 +111,7 @@ beforeEach(async () => {
 		() => {},
 		(event, report) => {
 			if (event === 'transfer.download:enabled') enabled.push(report.lishID);
+			if (event.startsWith('transfer.recovery:')) recoveries.push(event.slice('transfer.recovery:'.length));
 			if (event === 'transfer.download:disabled') waiting.push(report.waitsForNetwork);
 			if (event === 'transfer.download:disabled' && report.errorCleared) cleared.push(report.lishID);
 		},
@@ -532,6 +536,38 @@ for (const whole of [false, true]) {
 			attempts.mockRestore();
 		}
 		expect(missing()).toBe(left);
+	}, 15_000);
+}
+
+for (const back of [true, false]) {
+	it(`${back ? 'recovers once a file can be opened again' : 'gives up the recovery of a download that has a file it cannot open'}`, async () => {
+		let denied = true;
+		const { prepare } = SafeDataset.prototype;
+		const opening = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args) {
+			if (denied) throw Object.assign(new Error('permission denied'), { code: 'EACCES', path: 'film.bin' });
+			return prepare.apply(this, args);
+		});
+		// The waits between the attempts take a minute and more.
+		const wait = globalThis.setTimeout;
+		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 60_000 ? ms / 2000 : ms, ...args)) as never);
+		try {
+			await transfer.enableDownload({ lishID: ID });
+			await until(() => recoveries.includes('scheduled'));
+			expect(data.listSummaries()[0]).toMatchObject({ errorCode: ErrorCodes.DIRECTORY_ACCESS_DENIED, errorDetail: film });
+			if (back) denied = false;
+			await until(() => recoveries.includes(back ? 'recovered' : 'exhausted'));
+			expect(recoveries.includes('recovered')).toBe(back);
+			if (!back) {
+				denied = false;
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			}
+			await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+			expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
+			expect(missing()).toBe(2);
+		} finally {
+			sooner.mockRestore();
+			opening.mockRestore();
+		}
 	}, 15_000);
 }
 
