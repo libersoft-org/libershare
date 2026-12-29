@@ -582,6 +582,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					await Bun.sleep(VERIFIED_POLL_MS);
 					now = await api.lishs.list(undefined, undefined, [lish.id]);
 				}
+				if (!now.items.some(item => item.id === lish.id)) throw new Error(`${lish.id} was deleted before its download went on`);
 				const sets = setsOf(now);
 				if (waits && sets.moving.has(lish.id)) return invocation.show({ success: true, lishID: lish.id }, () => `The data are being moved to their place; "${TOOL_NAME} download watch ${lish.id}" shows how it ends`);
 				const whole = isWhole();

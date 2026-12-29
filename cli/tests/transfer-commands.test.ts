@@ -901,6 +901,29 @@ for (const found of ['before the resume', 'by the verification'] as const) {
 	});
 }
 
+for (const during of ['move', 'verification'] as const) {
+	it(`download resume says that the LISH was deleted during the ${during} of its data`, async () => {
+		let [listed, asked] = [0, 0];
+		const quiet = { ...LIST, uploadEnabled: [], downloadEnabled: [ARCHIVE.id] };
+		server.answer({
+			'lishs.get': { ...ARCHIVE, directory: '/data/temp/Archive', finalDirectory: '/data/finished/Archive' },
+			'lishs.list': () => {
+				listed++;
+				if (asked > 0 && listed > 5) return { ...quiet, items: [], downloadEnabled: [] } as never;
+				if (during === 'verification') return { ...quiet, items: [ARCHIVE], verifying: ARCHIVE.id } as never;
+				return { ...quiet, items: [WHOLE], moving: asked > 0 ? [ARCHIVE.id] : [] } as never;
+			},
+			'transfer.getActiveTransfers': [],
+			'transfer.enableDownload': () => ({ success: ++asked === 1 }),
+			'lishnets.infoAll': during === 'verification' ? [] : [{ networkID: 'n1', name: 'Home', enabled: true, joined: true }],
+		});
+		const { code, out, err } = await server.run('download', 'resume', ARCHIVE.id);
+		expect(err.trimEnd().split('\n').at(-1)).toBe(`Error: ${ARCHIVE.id} was deleted before its download went on`);
+		expect(out).toBe('');
+		expect(code).toBe(1);
+	});
+}
+
 it('download watch and start --watch fail for a complete LISH that is deleted while they ask where its data is', async () => {
 	for (const args of [
 		['watch', FILM.id],
