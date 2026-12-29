@@ -1115,6 +1115,26 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		const s = await setup();
 		dl = s.dl;
 
+	it('offers the places of the peers a run closed as it ended to one that waits', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		const seen: string[][] = [];
+		(dl as any).chunkDownloader.run = async (): Promise<void> => {
+			const manager = priv(dl!)['peerManager'] as { snapshot(): [string, unknown][]; closeAllAwait(reason: string): Promise<void> };
+			seen.push(manager.snapshot().map(([peerID]) => peerID));
+			await manager.closeAllAwait('end of run');
+		};
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		joined(dl, 'peer-first');
+		(priv(dl)['turnedAway'] as Set<string>).add('peer-waiting');
+		await dl.doWork();
+		await settle(50);
+		expect(seen).toEqual([['peer-first'], ['peer-waiting']]);
+	});
+
 		lost(dl, 'peer-refused');
 		// Before the timer fires the peer came back on its own, refused to serve and was dropped.
 		(priv(dl)['peerManager'] as { remove(id: string, kind: string): void }).remove('peer-refused', 'drop');

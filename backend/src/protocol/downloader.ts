@@ -968,6 +968,8 @@ export class Downloader {
 					if (pausedSinceStart()) return;
 					// The run closed its peers as it ended, so these were connected since then and nobody has asked them yet.
 					if (this.peerManager.size() > 0) {
+					// The run closed its peers all at once, which offers their places to nobody. A peer that connects before the lock is free would start no run.
+					void this.workMutex.waitForUnlock().then(() => this.offerFreePlaces());
 						void this.workMutex
 							.waitForUnlock()
 							.then(() => this.doWork())
