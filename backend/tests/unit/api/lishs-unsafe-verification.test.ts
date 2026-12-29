@@ -47,7 +47,12 @@ test('unsafe verification records the error and never restarts an enabled downlo
 		expect(getEnabledUploads().has(id)).toBe(false);
 		expect(getDownloadEnabledLishs().has(id)).toBe(false);
 		expect(resumed).toBe(0);
-		expect(events.some(entry => entry.event === 'transfer.download:error' && entry.payload.error === 'LISH_UNSAFE_PATH')).toBe(true);
+		const reports = () => events.filter(entry => entry.event === 'transfer.download:error').map(entry => [entry.payload.error, entry.payload.downloadWasOff]);
+		expect(reports()).toEqual([['LISH_UNSAFE_PATH', undefined]]);
+		// The first check turned the download off, so the second finds a LISH that is only stored.
+		await handlers.verify({ lishID: id });
+		while (reports().length < 2 && Date.now() < limit) await Bun.sleep(5);
+		expect(reports()[1]).toEqual(['LISH_UNSAFE_PATH', true]);
 		expect(await readFile(join(outside, 'sentinel'), 'utf8')).toBe('safe');
 	} finally {
 		await handlers.stopVerifyAll();

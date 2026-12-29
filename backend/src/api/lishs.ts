@@ -898,12 +898,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_FAILED, errorDetail: detail });
 				} else {
 					unsafe = true;
+					// Whoever follows downloads has nothing to do with a LISH that is only shared.
+					const downloadWasOff = !getDownloadEnabledLishs().has(lishID) && !isDownloadRunning(lishID) && !getNetworkSuspendedLishs().includes(lishID);
 					dataServer.setError(lishID, error.code, error.detail);
 					stopRecoveryForLISH(lishID);
 					disableUpload(lishID);
 					dataServer.setUploadEnabled(lishID, false);
 					dataServer.setDownloadEnabled(lishID, false);
-					broadcast('transfer.download:error', { lishID, error: error.code, errorDetail: error.detail });
+					broadcast('transfer.download:error', { lishID, error: error.code, errorDetail: error.detail, ...(downloadWasOff ? { downloadWasOff } : {}) });
 					await forceDisableDownload(lishID);
 				}
 			})
