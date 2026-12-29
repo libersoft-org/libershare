@@ -8,6 +8,7 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
+import * as transferModule from '../../../src/api/transfer.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { isBusy } from '../../../src/api/busy.ts';
 import type { ILISH } from '@shared';
@@ -402,7 +403,7 @@ describe('overwrite import that downloads', () => {
 		return { reached: reached.promise, release };
 	};
 	/** Stop the next call of a method of the dataset before it does anything. */
-	const holdCall = (method: 'openFile' | 'removeFile'): { reached: Promise<void>; release: () => void } => {
+	const holdCall = (method: 'openFile' | 'statFile' | 'removeFile'): { reached: Promise<void>; release: () => void } => {
 		const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 		const original = SafeDataset.prototype[method] as (...args: unknown[]) => Promise<unknown>;
 		const spy = spyOn(SafeDataset.prototype, method as 'removeFile').mockImplementationOnce(async function (this: SafeDataset, ...args: unknown[]) {
@@ -632,6 +633,44 @@ describe('overwrite import that downloads', () => {
 		}
 		expect(await moving).toEqual({ success: true });
 	});
+
+	it('leaves nothing busy when the download of the data to delete cannot be stopped', async () => {
+		const lish = manifest('cannot-stop');
+		await handlers.importManifest(lish, base, { ...share });
+		await until(() => !isBusy(lish.id));
+		const broken = spyOn(transferModule, 'destroyActiveDownloader').mockRejectedValueOnce(new Error('stop failed'));
+		try {
+			await expect(handlers.delete({ lishID: lish.id, deleteLISH: false, deleteData: true })).rejects.toThrow('stop failed');
+			expect(isBusy(lish.id)).toBe(false);
+		} finally {
+			broken.mockRestore();
+		}
+	});
+
+	for (const end of ['a deletion of the data', 'a move'] as const) {
+		it(`says nothing of whole data as complete once ${end} has begun behind a verification the user stopped`, async () => {
+			const lish = manifest(`behind-stopped-${end.length}`);
+			const place = join(temp, lish.id);
+			await mkdir(place);
+			await writeFile(join(place, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...lish, directory: place, finalDirectory: join(base, lish.id), chunks: lish.files!.flatMap(({ checksums }) => checksums) } as never);
+			const verification = holdCall('openFile');
+			await handlers.verify({ lishID: lish.id });
+			await verification.reached;
+			await handlers.stopVerify({ lishID: lish.id });
+			const look = holdCall('statFile');
+			const enabling = transfer.enableDownload({ lishID: lish.id });
+			await look.reached;
+			events.length = 0;
+			const ending = outcomeOf(end === 'a move' ? handlers.move({ lishID: lish.id, newDirectory: join(base, 'x'), moveData: true }) : handlers.delete({ lishID: lish.id, deleteLISH: false, deleteData: true }));
+			await Bun.sleep(50);
+			look.release();
+			await enabling;
+			expect(events).not.toContain('transfer.download:complete');
+			verification.release();
+			await ending;
+		});
+	}
 
 	for (const again of [true, false]) {
 		it(`is not refused by the unfinished move of another item ${again ? 'that was deleted and added again' : 'whose data were deleted'} since`, async () => {

@@ -489,6 +489,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			dataDeletions.delete(p.lishID);
+			// Still so only when the work on the item could not be stopped.
+			if (getBusyReason(p.lishID) === 'deleting') clearBusy(p.lishID);
 			end();
 		}
 	}
@@ -1229,7 +1231,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					// finished by the next start.
 					if (!ac.signal.aborted && !failed && !verificationQueue.includes(lishID)) dataServer.setVerifyPending(lishID, false);
 					if (!verificationQueue.includes(lishID)) {
-						clearBusy(lishID);
+						if (getBusyReason(lishID) === 'verifying') clearBusy(lishID);
 						if (ac.signal.aborted) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true });
 					}
 					currentVerification = null;
@@ -1372,6 +1374,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {
+		// The verification to stop may be a while, and may be one the user stopped, which no longer counts as busy.
+		if (dataDeletions.has(lishID)) setBusy(lishID, 'deleting');
+		else if (isMoving(lishID)) setBusy(lishID, 'moving');
 		const runs = [...activeVerificationRuns].filter(run => run.lishID === lishID);
 		for (const run of runs) run.ac.abort();
 		const index = verificationQueue.indexOf(lishID);
