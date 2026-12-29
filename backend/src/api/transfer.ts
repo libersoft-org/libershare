@@ -280,6 +280,15 @@ export function rememberDownloadState(lishID: string): () => void {
 	};
 }
 
+/** LISHs that are being deleted with their data. */
+const heldStarts = new Set<string>();
+
+/** Refuse every start of a download until the returned function is called: a deletion that fails puts back what it was before. */
+export function holdDownloadStarts(lishID: string): () => void {
+	heldStarts.add(lishID);
+	return () => void heldStarts.delete(lishID);
+}
+
 /** Return only configured lishnets that are also joined by this running node. */
 export function getJoinedEnabledNetworkIDs(networks: Pick<Networks, 'getEnabled' | 'isJoined'>): string[] {
 	return networks
@@ -801,6 +810,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 */
 	async function enableDownload(p: { lishID: string; verify?: boolean; unlessPaused?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean, byUser = manual): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> {
 		if (p.unlessPaused === true && pausedByUser.has(p.lishID)) return { success: false, paused: true };
+		if (heldStarts.has(p.lishID)) return { success: false };
 		// A verification that failed before its end stays owed; only the user may have it run again.
 		const owed = dataServer.isVerifyPending(p.lishID);
 		if (owed && (!byUser || p.unlessPaused === true)) return { success: false };
@@ -851,7 +861,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				turnOnUntilVerified(p.lishID);
 				return { success: true, ...(waitsForNetwork(p.lishID) ? { waitsForNetwork: true } : {}) };
 			}
-			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser }, client, recoveryAttempt);
+			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser, unlessPaused: p.unlessPaused === true }, client, recoveryAttempt);
 			if (!started.success && takeBack()) return { success: false };
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
 			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, errorCleared: true });
@@ -892,7 +902,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		broadcast?.('transfer.download:enabled', { lishID });
 	}
 
-	async function enableDownloadAdmitted(p: { lishID: string; byUser: boolean }, client?: any, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
+	async function enableDownloadAdmitted(p: { lishID: string; byUser: boolean; unlessPaused: boolean }, client?: any, recoveryAttempt?: () => boolean): Promise<{ success: boolean }> {
 		assert(p, ['lishID']);
 		const inFlight = pendingDownloads.get(p.lishID);
 		if (inFlight) {
@@ -938,7 +948,14 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (withdrawn()) return { success: false };
 			const begun = startsBegun.get(p.lishID);
 			const result = await startEnableDownload(p, client, scheduledAt, recoveryAttempt);
-			if (result.success || !p.byUser || startsBegun.get(p.lishID) === begun || withdrawn() || getBusyReason(p.lishID) !== 'verifying' || !downloadEnabledLishs.has(p.lishID)) return result;
+			if (result.success || !p.byUser || withdrawn() || getBusyReason(p.lishID) !== 'verifying') return result;
+			if (startsBegun.get(p.lishID) === begun) {
+				// Overtaken while it waited for an earlier start, so nothing has turned the download on.
+				if (p.unlessPaused) return result;
+				turnOnUntilVerified(p.lishID);
+				return { success: true };
+			}
+			if (!downloadEnabledLishs.has(p.lishID)) return result;
 			// The download is on, and the verification that overtook this start begins it.
 			broadcast?.('transfer.download:enabled', { lishID: p.lishID });
 			return { success: true };
