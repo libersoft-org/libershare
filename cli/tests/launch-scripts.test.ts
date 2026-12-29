@@ -61,7 +61,8 @@ it.if(windows && existsSync(gitShell))(
 		try {
 			const id = 'QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
 			const peers = [`/ip4/203.0.113.5/tcp/9090/p2p/${id}`, `/ip6/2001:db8::5/tcp/9090/p2p/${id}`, `/dns4/bootstrap.example.com/tcp/9090/p2p/${id}`];
-			const env = environment();
+			// The lock of the run goes with the directory.
+			const env: Record<string, string> = { ...environment(), TEMP: dir, TMP: dir };
 			delete env['MSYS_NO_PATHCONV'];
 			delete env['MSYS2_ARG_CONV_EXCL'];
 			const script = join(BACKEND, 'makenet.sh').replaceAll('\\', '/');
