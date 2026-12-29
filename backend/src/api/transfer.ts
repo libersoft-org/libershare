@@ -866,25 +866,32 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				// DB says complete — but verify files and folders actually exist on disk
 				if (lish.directory) {
 					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
-					// A final move that waited for an import may have taken the data to their place during the look.
-					if (dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
+					const foldersOk = diskOk && (await storedDatasetFoldersPresent(dataServer, lish));
+					// The disk was asked about an item that may have been moved, or added again to another place, since. A final
+					// move that waited for an import leaves on what the user turned on again meanwhile, and nothing else would say so.
+					const stillOn = (): { success: boolean } => {
+						const success = lastManualIntent.get(p.lishID) === true && downloadEnabledLishs.has(p.lishID);
+						if (success) broadcast?.('transfer.download:enabled', { lishID: p.lishID });
+						return { success };
+					};
+					const now = dataServer.get(p.lishID);
+					if (now?.directory !== lish.directory) return now && now.directory === lish.finalDirectory ? stillOn() : { success: false };
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, resetting for re-download`);
 						dataServer.resetVerification(p.lishID);
 						// Fall through to start download — verify in ENOENT recovery will set accurate per-file state
-					} else if (!(await storedDatasetFoldersPresent(dataServer, lish))) {
+					} else if (!foldersOk) {
 						// Only a folder is gone: fall through, the download creates it again and the files keep their state.
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but a folder is missing on disk, creating it again`);
 					} else {
-						// The disk was asked about an item that may have been added again since, to a place with nothing there yet.
-						if (!isStoredComplete(p.lishID) || dataServer.get(p.lishID)?.directory !== lish.directory) return { success: false };
+						if (!isStoredComplete(p.lishID)) return { success: false };
 						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
 						if (lastManualIntent.get(p.lishID) === false) return { success: false };
 						// The item may be on its way out with all its state, though its data are still being deleted. A download turned off and on again goes on.
 						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt && lastManualIntent.get(p.lishID) !== true) return { success: false };
 						// Deleted, moved or verified by now. The verification that a request for any of these ends with starts the download again.
-						if (isBusy(p.lishID)) return { success: false };
+						if (isBusy(p.lishID)) return getBusyReason(p.lishID) === 'moving' ? stillOn() : { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);

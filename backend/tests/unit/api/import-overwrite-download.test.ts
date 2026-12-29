@@ -964,6 +964,50 @@ describe('overwrite import that downloads', () => {
 		}
 	});
 
+	for (const moment of ['has ended', 'still runs'] as const) {
+		it(`reports a download as on that was turned off and on before its final move, which ${moment} when the disk has answered`, async () => {
+			const item: ILISH = { ...manifest(`toggled-${moment.replaceAll(' ', '-')}`), directories: [{ path: 'folder' }] };
+			const { id } = item;
+			const [from, to] = [join(temp, id), join(base, id)];
+			await mkdir(join(from, 'folder'), { recursive: true });
+			await writeFile(join(from, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...item, directory: from, finalDirectory: to, chunks: item.files![0]!.checksums });
+			const batch = [manifest(`${id}-1`), manifest(`${id}-2`)];
+			const prepare = SafeDataset.prototype.prepare;
+			let look: ReturnType<typeof holdLook> | undefined;
+			let again: Promise<{ success: boolean }> | undefined;
+			const slow = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+				if ((args[0] as { id?: string }).id === batch[1]!.id && !look) {
+					// The final move this one begins waits for the batch.
+					expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+					transfer.disableDownload({ lishID: id });
+					events.length = 0;
+					look = holdLook();
+					again = transfer.enableDownload({ lishID: id });
+					await look.reached;
+				}
+				return prepare.apply(this, args);
+			});
+			const move = moment === 'still runs' ? holdMove() : undefined;
+			try {
+				await handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+				if (move) await move.reached;
+				else await until(() => dataServer.get(id as never)?.directory === to && !isBusy(id));
+				const before = events.length;
+				look!.release();
+				expect(await again).toEqual({ success: true });
+				expect(events.slice(before)).toContain('transfer.download:enabled');
+			} finally {
+				look?.release();
+				move?.release();
+				slow.mockRestore();
+			}
+			await until(() => dataServer.get(id as never)?.directory === to && !isBusy(id));
+			expect(await readFile(join(to, 'a.bin'))).toEqual(PAYLOAD);
+			expect(events).not.toContain('lishs:finalize:error');
+		});
+	}
+
 	it('does not report or move data that were added again to another place while the disk was asked about them', async () => {
 		const item: ILISH = { ...manifest('replaced'), directories: [{ path: 'folder' }] };
 		await mkdir(join(temp, item.id, 'folder'), { recursive: true });
