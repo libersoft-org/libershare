@@ -97,6 +97,19 @@ for (const [path, value] of [
 	});
 }
 
+for (const path of ['network.toString', 'network.peerExchange.toString']) {
+	it(`an import leaves out ${path}, a name every object answers to, and saves the rest`, async () => {
+		const speed = settings.get('network.maxDownloadSpeed') + 1;
+		expect(
+			await settings.setMany([
+				{ path, value: -5 },
+				{ path: 'network.maxDownloadSpeed', value: speed },
+			])
+		).toEqual({ applied: 1, skipped: [path] });
+		expect(settings.get('network.maxDownloadSpeed')).toBe(speed);
+	});
+}
+
 for (const value of [null, 'text', 5, []]) {
 	it(`an import with network = ${JSON.stringify(value)} keeps every network value and saves the rest`, async () => {
 		const before = structuredClone(settings.get('network'));
