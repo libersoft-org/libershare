@@ -908,7 +908,9 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			// flag: the suspending branch drops the flag on purpose and leaves the claim as
 			// the record that the user wants this download as soon as a bound lishnet is back.
 			if (shared.success) return settleManualIntent(p.lishID, shared);
-			if (pendingDownloads.has(p.lishID)) return shared;
+			// Another that waited here has asked again by now, and its answer is about the state after that.
+			const newer = pendingDownloads.get(p.lishID);
+			if (newer) return settleManualIntent(p.lishID, await newer);
 			const bound = networkSuspended.get(p.lishID);
 			// A manual "off" is the last word and ends it here, whatever else still says on.
 			if (lastManualIntent.get(p.lishID) === false) return shared;

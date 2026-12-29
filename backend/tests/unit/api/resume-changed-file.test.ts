@@ -1740,6 +1740,23 @@ describe('a download that belongs to one of two joined networks', () => {
 		expect(current.getOriginalNetworkIDs()).toEqual(['network-b']);
 	});
 
+	it('says that it runs to the last of several resumes with pauses between them', async () => {
+		transfer.disableDownload({ lishID: ID });
+		holdLookup = path => (path.endsWith('film.bin') ? Bun.sleep(300) : Promise.resolve());
+		try {
+			const answers: Promise<unknown>[] = [];
+			for (let i = 0; i < 3; i++) {
+				if (i > 0) transfer.disableDownload({ lishID: ID });
+				answers.push(transfer.enableDownload({ lishID: ID }));
+				await Bun.sleep(50);
+			}
+			expect((await Promise.all(answers))[2]).toEqual({ success: true });
+			expect(running()).toBe(true);
+		} finally {
+			holdLookup = undefined;
+		}
+	});
+
 	it('waits for its network when it was paused before that was left', async () => {
 		transfer.disableDownload({ lishID: ID });
 		otherJoined = true;
