@@ -901,7 +901,8 @@ export class Downloader {
 						this.lastServingPeerCount = 0;
 					}
 					if (this.destroyed) return;
-					if (this.dataServer.getMissingChunks(this.lishID).length === 0) {
+					const remaining = this.dataServer.getMissingChunks(this.lishID);
+					if (remaining.length === 0) {
 						const missingFiles = await this.fileAllocator.findMissingFiles(this.lish);
 						if (this.destroyed) return;
 						// A verification may have found a chunk bad during the look.
@@ -916,11 +917,11 @@ export class Downloader {
 							await this.fileAllocator.allocateFile(this.lish, fi, this.abortController.signal, this.forgetChunks);
 							if (this.destroyed) return;
 						}
+						// The retry would take an empty list for the end of the download.
+						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						// Fall through to retry with reset chunks
 					}
-					// The retry would take an empty list for the end of the download.
-					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
-					console.log(`[DL] ${this.missingChunks.length} chunks missing, retrying in 10s`);
+					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
 					this.peerManager.closeAll('doWork retry');
 					this.lastExhaustedTime = Date.now();
 					this.scheduleRetry();
@@ -940,7 +941,12 @@ export class Downloader {
 		}
 		if (this.destroyed) return;
 		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
-		if (this.missingChunks.length === 0) return this.peerManager.closeAllAwait('transferChunks');
+		if (this.missingChunks.length === 0) {
+			await this.peerManager.closeAllAwait('transferChunks');
+			// A verification may have found a chunk bad meanwhile.
+			this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+			return;
+		}
 		const total = this.dataServer.getAllChunkCount(this.lishID);
 		this.progressReporter.emit({ downloadedChunks: total - this.missingChunks.length, totalChunks: total, peers: this.peerManager.size(), bytesPerSecond: 0 });
 		await this.chunkDownloader!.run();
