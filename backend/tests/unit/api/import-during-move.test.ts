@@ -187,7 +187,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 	/** Everywhere as on Windows: nothing is removed from a dataset that something else holds open. */
 	function refuseRemovalWhileOpen(): () => void {
 		const open = new Set<SafeDataset>();
-		const { prepare, close, removeFile, removeDirectory } = SafeDataset.prototype;
+		const { prepare, statFile, close, removeFile, removeDirectory } = SafeDataset.prototype;
 		const check = (dataset: SafeDataset): void => {
 			if ([...open].some(other => other !== dataset && placeOf(other) === placeOf(dataset))) throw Object.assign(new Error('The file is open'), { code: 'EACCES' });
 		};
@@ -195,6 +195,10 @@ describe('overwrite import of a download that is being moved to its place', () =
 			spyOn(SafeDataset.prototype, 'prepare').mockImplementation(function (this: SafeDataset, ...args) {
 				open.add(this);
 				return prepare.apply(this, args);
+			}),
+			spyOn(SafeDataset.prototype, 'statFile').mockImplementation(function (this: SafeDataset, path) {
+				open.add(this);
+				return statFile.call(this, path);
 			}),
 			spyOn(SafeDataset.prototype, 'close').mockImplementation(async function (this: SafeDataset) {
 				await close.call(this);
@@ -232,6 +236,31 @@ describe('overwrite import of a download that is being moved to its place', () =
 			release: () => {
 				gate.resolve();
 				SafeDataset.prototype.removeFile = removeFile;
+			},
+		};
+	}
+
+	/** Keep the next look at a file in the directory waiting, once the item is stored there. */
+	function holdLookAt(directory: string): { reached: Promise<void>; release: () => void } {
+		const reached = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const statFile = SafeDataset.prototype.statFile;
+		let holds = true;
+		// Not a spy, as above.
+		SafeDataset.prototype.statFile = async function (this: SafeDataset, path) {
+			const info = await statFile.call(this, path);
+			if (holds && placeOf(this) === directory && dataServer.getDirectory('moving' as never) === directory) {
+				holds = false;
+				reached.resolve();
+				await gate.promise;
+			}
+			return info;
+		};
+		return {
+			reached: reached.promise,
+			release: () => {
+				gate.resolve();
+				SafeDataset.prototype.statFile = statFile;
 			},
 		};
 	}
@@ -283,6 +312,28 @@ describe('overwrite import of a download that is being moved to its place', () =
 					expect(await handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true }).catch(error => error.code)).toBe(true);
 				} finally {
 					removal.release();
+					await moving.catch(() => {});
+					allowRemoval();
+					link.mockRestore();
+				}
+				expect(existsSync(join(base, 'moving'))).toBe(false);
+				expect(existsSync(join(temp, 'moving'))).toBe(false);
+			});
+
+			it(`${deleteLISH ? 'an item' : 'the data of an item'} deleted while a ${kind} move looks at the new copy leave nothing anywhere`, async () => {
+				const allowRemoval = refuseRemovalWhileOpen();
+				const link = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+				const look = holdLookAt(join(base, 'moving'));
+				const { moving, release } = await heldBeforeCommit(requested);
+				release();
+				try {
+					await look.reached;
+					const deleting = handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true }).catch(error => error.code);
+					await Bun.sleep(50);
+					look.release();
+					expect(await deleting).toBe(true);
+				} finally {
+					look.release();
 					await moving.catch(() => {});
 					allowRemoval();
 					link.mockRestore();

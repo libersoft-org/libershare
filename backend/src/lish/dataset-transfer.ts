@@ -122,7 +122,7 @@ interface WrittenFile {
 	checkedAt: number;
 }
 
-/** Whether a change made to a file since its content was checked shows in its times: a disk gives the changes of a few milliseconds, FAT those of two seconds, the same time. */
+/** Whether a change made to a file since its content was checked shows in its times: a disk gives the changes of a few milliseconds, FAT those of two seconds, the same time. Windows knows no time of a change there at all. */
 function showsChanges({ info, at, checkedAt }: WrittenFile): boolean {
 	return checkedAt - at > (/^0$|00000$/.test(info.changed ?? '') ? 2500 : 50);
 }
@@ -320,10 +320,11 @@ export async function holdDatasetFiles(manifest: ILISH, root: DatasetRoot): Prom
  * says no, the move ends at the next block it reads or before the commit, whichever comes first, with the
  * copy taken back. `beforeWrite` runs before anything is made in the destination, what it returns once the
  * directory there belongs to the move, before the first file, and `released` once a committed move holds
- * nothing open there: Windows removes no file or directory that is open. `look` tells what other items use in a
+ * nothing open there, and then with the end of each time it looks there again: Windows removes no file or
+ * directory that is open. `look` tells what other items use in a
  * directory right now and waits for none of them.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetRemoval>, isWanted?: () => boolean, beforeWrite?: () => Promise<() => void>, released?: () => void, look?: (directory: string) => Promise<DatasetUse>): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetRemoval>, isWanted?: () => boolean, beforeWrite?: () => Promise<() => void>, released?: (looked?: Promise<unknown>) => void, look?: (directory: string) => Promise<DatasetUse>): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const assertWanted = (): void => {
 		if (isWanted?.() === false) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
@@ -407,6 +408,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	};
 	/** Keep the old copy of a file unless the destination has it at this moment. Nothing stays open there, so that the moved data can be deleted. */
 	const assertMoved = async (file: (typeof files)[number]): Promise<void> => {
+		// Data that are being deleted go from both places.
+		if (isWanted?.() === false) return;
 		const isThere = async (): Promise<boolean> => {
 			const moved = await openDataset(targetRoot);
 			try {
@@ -416,13 +419,14 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				await moved.close();
 			}
 		};
+		const looking = isThere();
+		released?.(looking.catch(() => {}));
 		let there = false;
 		try {
-			there = await isThere();
+			there = await looking;
 		} catch (error) {
 			if (isWanted?.() !== false) throw error;
 		}
-		// Data that are being deleted go from both places.
 		if (!there && isWanted?.() !== false) throw new CodedError(ErrorCodes.FS_FILE_CHANGED, 'The moved file was changed or removed');
 	};
 	try {

@@ -184,8 +184,8 @@ interface DatasetMove extends Arrival {
 	readonly places: readonly string[];
 	/** Settles once the move no longer touches the disk. */
 	readonly ended: Promise<void>;
-	/** Settles once the move holds nothing open where the data of the item are, which may be long before it ends. */
-	readonly released: Promise<void>;
+	/** Settles once the move holds nothing open where the data of the item are, which may be long before it ends. While it removes the old copy, it opens them again for a look, but not once they are `unwanted`. */
+	released: Promise<unknown>;
 	/** Items added or pointed anywhere since it began: those in its destination were verified before all files were there. */
 	readonly arrived: Set<string>;
 	/** The dataset whose files it puts in its destination, from the moment that is its own until its commit. From then on the stored item tells what it uses, for as long as it is stored. */
@@ -442,7 +442,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			ownMove.stopWaiting();
 		}
 		try {
-			const deleted = await deleteStored(p, lish, ownMove?.released);
+			const deleted = await deleteStored(p, lish, ownMove);
 			for (const waiting of waitingMoves) if (waiting.lishID === p.lishID) waiting.unwanted = true;
 			return deleted;
 		} catch (error) {
@@ -457,11 +457,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	async function deleteStored(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, lish: IStoredLISH, released?: Promise<void>): Promise<boolean> {
+	async function deleteStored(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, lish: IStoredLISH, ownMove?: DatasetMove): Promise<boolean> {
 		const deleteData = (forget: () => void): Promise<void> =>
 			withChunkFilesClosed(p.lishID, async () => {
 				// Windows removes no file or directory that the move still has open.
-				await released;
+				await ownMove?.released;
 				await removeData(p.lishID, forget);
 			});
 		if (p.deleteLISH) {
@@ -1097,7 +1097,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { waitFor: (other: Promise<void>) => Promise<void>; isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; look: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: () => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { waitFor: (other: Promise<void>) => Promise<void>; isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; look: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: (looked?: Promise<unknown>) => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
@@ -1141,7 +1141,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			},
 			look: (lish, directory) => lookAtUse(lishID, version, lish, directory),
 			endUnwanted: report => void (move.reportEnd = report),
-			release,
+			release: looked => {
+				release();
+				if (looked) move.released = looked;
+			},
 			end: () => {
 				movingLISHs.delete(lishID);
 				endClaim();
