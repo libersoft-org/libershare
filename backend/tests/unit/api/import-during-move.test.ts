@@ -319,6 +319,31 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	}
 
+	it('data of an item added again in the copy are deleted while another import keeps the old move from ending', async () => {
+		const allowRemoval = refuseRemovalWhileOpen();
+		const { moving, release } = await heldBeforeCommit();
+		const stopping = Promise.withResolvers<void>();
+		let importing: Promise<unknown> | undefined;
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			await handlers.importManifest(manifest, base, share);
+			dataServer.add({ ...manifest, id: 'other', name: 'other', directory: join(temp, 'other') });
+			setActiveDownloadersRef(new Map([['other', { destroy: () => stopping.promise }]]) as never);
+			importing = handlers.importManifest({ ...manifest, id: 'other', name: 'other' }, base, { ...share, overwrite: true });
+			const deleting = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true }).catch(error => error.code);
+			await Bun.sleep(20);
+			release();
+			expect(await Promise.race([deleting, Bun.sleep(3_000)])).toBe(true);
+		} finally {
+			release();
+			stopping.resolve();
+			await Promise.allSettled([moving, importing]);
+			setActiveDownloadersRef(new Map());
+			allowRemoval();
+		}
+		expect(existsSync(join(base, 'moving'))).toBe(false);
+	});
+
 	it('an import of several that waits for the deletion does not keep the move and the deletion waiting', async () => {
 		const { moving, release } = await heldBeforeCommit(true);
 		const moved = moving.catch(error => error.code);
