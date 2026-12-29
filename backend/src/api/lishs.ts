@@ -881,7 +881,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				await dataset.close();
 			}
 		} catch (error) {
-			if (mutationAdmission.isClosed) throw error;
+			if (closing) throw error;
 			return undefined;
 		}
 		return root;
@@ -928,7 +928,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		try {
 			for (const [index, checksum] of checksums.entries()) {
 				// A big file takes long, and a factory reset waits for this import.
-				if (mutationAdmission.isClosed) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'LISH changes are paused during factory reset');
+				if (closing) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'LISH changes are paused during factory reset');
 				const bytes = await readDatasetRange(file, index * chunkSize, Math.min(chunkSize, size - index * chunkSize));
 				if (new Bun.CryptoHasher(checksumAlgo as any).update(bytes).digest('hex') !== checksum) return false;
 			}
@@ -1725,7 +1725,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return importCommon(lish, downloadPath, opts);
 	}
 
+	/** Whether what the changes store is about to be wiped, or the backend is to end. A network restart lets them finish instead. */
+	let closing = false;
+
 	async function pauseMutations(): Promise<void> {
+		closing = true;
 		await mutationAdmission.closeAndDrain();
 		// A question left open is about a state that maintenance is about to change or wipe. Cleared
 		// only now: an import already past the gate may still raise one while it drains.
@@ -1747,6 +1751,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	function resumeMutations(): void {
+		closing = false;
 		mutationAdmission.open();
 		processVerificationQueue();
 	}

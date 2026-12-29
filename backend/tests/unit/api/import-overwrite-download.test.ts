@@ -176,6 +176,33 @@ describe('overwrite import that downloads', () => {
 		expect(readdirSync(temp)).toEqual([]);
 	});
 
+	it('goes on in place when a network restart waits for it while it looks at a file of two items', async () => {
+		const directory = join(base, 'shared');
+		await mkdir(directory);
+		await writeFile(join(directory, 'a.bin'), PAYLOAD);
+		const theirs = { ...manifest('theirs'), name: 'shared' };
+		dataServer.add({ ...theirs, files: [{ ...theirs.files![0]!, checksums: [sha256(OTHER)] }], directory });
+		const mine = { ...manifest('mine'), name: 'shared' };
+		await handlers.importManifest(mine, base, share);
+		await until(() => !isBusy('mine'));
+		const openFile = SafeDataset.prototype.openFile;
+		let paused: Promise<void> | undefined;
+		const looking = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			paused = handlers.pauseForNetworkRestart();
+			return openFile.apply(this, args);
+		});
+		try {
+			const again = await handlers.importManifest(mine, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(directory);
+			await paused;
+		} finally {
+			looking.mockRestore();
+			handlers.resumeMutations();
+		}
+		await until(() => !isBusy('mine'));
+		expect(readdirSync(temp)).toEqual([]);
+	});
+
 	it('leaves data stored under a relative path alone when the backend runs in another folder', async () => {
 		const [first, second] = [join(base, 'first'), join(base, 'second')];
 		for (const folder of [first, second]) await mkdir(folder);
