@@ -1954,18 +1954,26 @@ describe('overwrite import of a download that is being moved to its place', () =
 				expect(files!.map(({ size, checksums }) => ({ size, checksums }))).toEqual([{ size: PAYLOAD.length, checksums: manifest.files![0]!.checksums }]);
 			});
 
-		it('leaves no half of a file to an item imported meanwhile when the move ends in the middle', async () => {
+		// A file with a second name has all files made empty before the first one is copied.
+		it('leaves no half of a file and no file not begun to an item imported meanwhile when the move ends in the middle', async () => {
+			const [file] = manifest.files!;
+			const several = { ...manifest, files: [file!, { ...file!, path: 'second.bin' }, { path: 'none.bin', size: 0, checksums: [] }] };
+			await writeFile(join(source, 'second.bin'), PAYLOAD);
+			await writeFile(join(source, 'none.bin'), '');
+			await link(join(source, 'payload.bin'), join(temp, 'another-name'));
+			dataServer.delete('moving' as never);
+			dataServer.addDataset({ ...several, directory: source, chunks: file!.checksums }, { kind: 'derived', base, component: 'moving' });
 			const moving = move();
 			await half.promise;
-			await handlers.importManifest({ ...manifest, id: 'other' }, join(base, 'asked'), share);
+			await handlers.importManifest({ ...several, id: 'other' }, join(base, 'asked'), share);
 			const deleting = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true });
 			await Bun.sleep(50);
 			gate.resolve();
 			expect(await moving).toBeInstanceOf(Error);
 			expect(await deleting).toBe(true);
-			expect(existsSync(join(target, 'payload.bin'))).toBe(false);
+			expect(await readdir(target)).toEqual(['none.bin']);
 			for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
-			expect(dataServer.getMissingChunks('other' as never)).toHaveLength(1);
+			expect(dataServer.getMissingChunks('other' as never)).not.toEqual([]);
 		});
 
 		it('ends at once when it is stopped while it waits, and the move goes on', async () => {

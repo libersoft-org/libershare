@@ -278,8 +278,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let commitStarted = false;
 	let linkedMove = false;
 	const linkedPaths = new Set<string>();
-	/** The file that is being copied. */
-	let unfinished: string | undefined;
+	/** The files that are whole in the destination. */
+	const finished = new Set<string>();
 	let committed = false;
 	let failure: unknown;
 	let failed = false;
@@ -422,6 +422,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		const createTargetsIndividually = linkedMove;
 		await target.prepare(manifest, { reserve: linkedMove ? 'directories' : true, writable: true, exclusive: true });
 		targetIdentities = await snapshot(target, manifest);
+		for (const [path, size] of sizes) if (size === 0) finished.add(path);
 		const totalFiles = files.length;
 		const totalBytes = files.reduce((sum, file) => sum + sizes.get(file.path)!, 0);
 		let completedFiles = 0;
@@ -453,6 +454,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				}
 				if (linkedMove) {
 					linkedPaths.add(file.path);
+					finished.add(file.path);
 					targetIdentities.set(file.path, sourceIdentities.get(file.path)!);
 					if (verification === 'manifest') {
 						const fileHandle = await target.openFile(file.path, 'read');
@@ -474,13 +476,12 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
-				unfinished = file.path;
 				targetIdentities.set(file.path, (await output.stat()).identity);
 				try {
 					const guard = await copyFile(input, output, file, manifest, verification, fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }), assertWanted);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
-					unfinished = undefined;
+					finished.add(file.path);
 				} finally {
 					await output.close();
 				}
@@ -550,7 +551,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				// The only name a file is left with is never removed.
 				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);
 				// A file whose copying did not end has nothing for anybody.
-				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => path !== unfinished && !!isUsed?.(path));
+				const unfinished = new Set(files.map(({ path }) => path).filter(path => !finished.has(path)));
+				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => !unfinished.has(path) && !!isUsed?.(path));
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);
 			}
