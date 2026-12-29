@@ -2729,6 +2729,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 	it('lets the item whose directory the destination is in be deleted while the old copy is removed', async () => {
 		dataServer.add({ ...manifest, id: 'around', directory: base });
 		await writeFile(join(base, 'payload.bin'), PAYLOAD);
+		// A move that links its files holds them to its end.
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
 		const { release: commit, moving } = await heldBeforeCommit();
 		const { reached, release } = holdRemovalFrom(join(temp, 'moving'));
 		try {
@@ -2740,6 +2742,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 			commit();
 			release();
 			await moving.catch(() => {});
+			linking.mockRestore();
 		}
 	});
 
