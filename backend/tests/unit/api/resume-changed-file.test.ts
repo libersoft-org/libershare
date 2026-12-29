@@ -1281,6 +1281,7 @@ describe('a verification that cannot read a file', () => {
 			try {
 				const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: what === 'deletion', deleteData: true });
 				await expect(failed).rejects.toThrow('permission denied');
+				otherJoined = true;
 			} finally {
 				failing.mockRestore();
 				release();
@@ -1289,6 +1290,8 @@ describe('a verification that cannot read a file', () => {
 			expect(data.isVerifyPending(ID as never)).toBe(false);
 			expect(missing()).toBe(2);
 			if (what !== 'replacement') expect(getEnabledUploads().has(ID)).toBe(true);
+			leaveNetwork();
+			expect(running()).toBe(false);
 		});
 	}
 
@@ -1315,6 +1318,33 @@ describe('a verification that cannot read a file', () => {
 			expect(transfer.getActiveTransfers()).toEqual([]);
 			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(answer);
 		});
+
+	for (const what of ['deletion', 'replacement'] as const)
+		for (const again of [false, true])
+			it(`resumes a paused download only in its own network after a ${what} that failed${again ? ', also when it is paused once more' : ''}`, async () => {
+				unreadable = false;
+				otherJoined = true;
+				joined = false;
+				const { directory: _directory, ...manifest } = data.get(ID as never)!;
+				const failure = new Error('permission denied');
+				const failing = what === 'replacement' ? spyOn(SafeDataset.prototype, 'prepare').mockRejectedValueOnce(failure) : spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(failure);
+				try {
+					const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true });
+					await expect(failed).rejects.toThrow('permission denied');
+				} finally {
+					failing.mockRestore();
+				}
+				await until(() => !isBusy(ID) && !data.isVerifyPending(ID as never));
+				if (again) transfer.disableDownload({ lishID: ID });
+				expect(getNetworkSuspendedLishs()).toEqual([]);
+				joinNetwork();
+				await Bun.sleep(50);
+				expect(running()).toBe(false);
+				joined = false;
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false, waitsForNetwork: true });
+				joinNetwork();
+				await until(running);
+			});
 
 	it('says that a download waits each time its network is left during its verification', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });

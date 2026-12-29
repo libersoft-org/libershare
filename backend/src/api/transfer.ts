@@ -144,8 +144,8 @@ let _lastManualIntent: Map<string, boolean> | null = null;
  * start would read it as "nobody objects" and re-enable the download it was told to forget.
  */
 let _requestEpoch: Map<string, number> | null = null;
-/** Same indirection for the pauses of the user: an item that is deleted or replaced takes them along. */
-let _pausedByUser: Set<string> | null = null;
+/** Same indirection for the pauses of the user: an item that is deleted or replaced takes them along. Each keeps the lishnets of a download that has no downloader to know them. */
+let _pausedByUser: Map<string, ReadonlySet<string> | undefined> | null = null;
 export function setActiveDownloadersRef(ref: Map<string, any>): void {
 	_activeDownloaders = ref;
 }
@@ -168,7 +168,7 @@ export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 export function setRequestEpochRef(ref: Map<string, number>): void {
 	_requestEpoch = ref;
 }
-export function setPausedByUserRef(ref: Set<string>): void {
+export function setPausedByUserRef(ref: Map<string, ReadonlySet<string> | undefined>): void {
 	_pausedByUser = ref;
 }
 /** Void every start for this LISH that has already been scheduled but has not run yet. */
@@ -242,18 +242,22 @@ export async function removeDownloadState(lishID: string): Promise<void> {
 }
 
 /**
- * Remember what {@link removeDownloadState} forgets, for a deletion that may fail.
+ * Remember what {@link removeDownloadState} forgets, for a deletion or a replacement that may fail.
  *
  * @returns puts it back, unless the user has paused the download since: whether it was on, the lishnets it belongs to and an earlier pause.
  */
 export function rememberDownloadState(lishID: string): () => void {
 	const on = downloadEnabledLishs.has(lishID);
 	const paused = _pausedByUser?.has(lishID);
-	const bound = _networkSuspended?.get(lishID) ?? _activeDownloaders?.get(lishID)?.getOriginalNetworkIDs?.();
+	const waits = _networkSuspended?.has(lishID);
+	const networkIDs = _networkSuspended?.get(lishID) ?? _pausedByUser?.get(lishID) ?? _activeDownloaders?.get(lishID)?.getOriginalNetworkIDs?.();
+	const bound = networkIDs && new Set<string>(networkIDs);
 	return () => {
-		if (_pausedByUser?.has(lishID)) return;
-		if (paused) _pausedByUser?.add(lishID);
-		else if (bound) _networkSuspended?.set(lishID, new Set(bound));
+		if (paused || _pausedByUser?.has(lishID)) {
+			_pausedByUser?.set(lishID, bound);
+			return;
+		}
+		if (bound && (on || waits)) _networkSuspended?.set(lishID, bound);
 		if (on) markDownloadEnabled(lishID);
 	};
 }
@@ -572,7 +576,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	function disableDownload(p: { lishID: string }): { success: boolean } {
 		assert(p, ['lishID']);
 		if (transferAdmission.isClosed) return { success: false };
-		pausedByUser.add(p.lishID);
+		pausedByUser.set(p.lishID, networkSuspended.get(p.lishID) ?? pausedByUser.get(p.lishID));
 		return turnOffDownload(p);
 	}
 
@@ -611,7 +615,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	const lastManualIntent = new Map<string, boolean>();
 	setLastManualIntentRef(lastManualIntent);
 	/** Downloads the user turned off since they last asked for them, which is what a start that comes to nothing then says. */
-	const pausedByUser = new Set<string>();
+	const pausedByUser = new Map<string, ReadonlySet<string> | undefined>();
 	setPausedByUserRef(pausedByUser);
 	const requestEpoch = new Map<string, number>();
 	setRequestEpochRef(requestEpoch);
@@ -746,6 +750,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// which is exactly the window where the request would otherwise leave no trace.
 		if (manual) {
 			lastManualIntent.set(p.lishID, true);
+			const bound = pausedByUser.get(p.lishID);
+			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, new Set(bound));
 			pausedByUser.delete(p.lishID);
 		}
 		// A pause that came meanwhile is the reason, whatever else would keep the download from running.
