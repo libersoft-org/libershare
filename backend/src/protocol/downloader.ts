@@ -934,6 +934,17 @@ export class Downloader {
 	/** Download the missing chunks. A file that turns out lost once all are here is asked of the same peers at once; one lost again waits for the retry. */
 	private async transferChunks(): Promise<void> {
 		await this.chunkDownloader!.run(true);
+		try {
+			await this.transferLostFiles();
+		} catch (error) {
+			// Only a peer that is not connected starts the work again.
+			await this.peerManager.closeAllAwait('transferChunks failed');
+			throw error;
+		}
+	}
+
+	/** The part of {@link transferChunks} after the first pass, whose peers are still connected. */
+	private async transferLostFiles(): Promise<void> {
 		if (this.destroyed || this.dataServer.getMissingChunks(this.lishID).length > 0) return;
 		for (const index of await this.fileAllocator.findMissingFiles(this.lish)) {
 			if (this.destroyed) return;

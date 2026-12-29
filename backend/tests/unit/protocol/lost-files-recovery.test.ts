@@ -122,6 +122,26 @@ it('asks the peers it has for a file that turns out lost once all chunks are her
 	for (const [index, part] of parts.entries()) expect(await readFile(join(dir, `${index}.bin`))).toEqual(part);
 });
 
+it('ends with the next announcement of a peer when the files could not be looked at once all chunks were here', async () => {
+	await writeFile(join(dir, '1.bin'), parts[1]!);
+	await writeFile(join(dir, '2.bin'), Buffer.alloc(CHUNK));
+	const dl = await downloaderIn('downloading');
+	const requestChunk = async (_lish: string, chunk: string): Promise<Uint8Array> => new Uint8Array(parts[checksums.indexOf(chunk)]!);
+	dl.connectToPeer = async (peerID: string) => void dl.peerManager.tryAdd(peerID, { requestChunk, close: async () => {}, abort: () => {} }, 'DIRECT');
+	await dl.connectToPeer('peer');
+	const look = spyOn(dl.fileAllocator, 'findMissingFiles').mockRejectedValueOnce(Object.assign(new Error('input/output error'), { code: 'EIO' }));
+	try {
+		await expect(dl.doWork()).rejects.toThrow('input/output error');
+		await dl.onHaveAnnouncementInternal({ lishID: ID, peerID: 'peer', multiaddrs: [], chunks: 'all' });
+		for (const limit = Date.now() + 3000; dl.state !== 'downloaded' && Date.now() < limit;) await Bun.sleep(5);
+		expect(dl.state).toBe('downloaded');
+	} finally {
+		look.mockRestore();
+		await dl.destroy();
+	}
+	expect(missingFiles()).toEqual([]);
+}, 10000);
+
 it('makes the folder of a running download again when it has no data yet', async () => {
 	data.resetVerification(ID);
 	const dl = await downloaderIn('initialized');
