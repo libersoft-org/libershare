@@ -125,18 +125,21 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 	const tool: ToolOptions = { json: false, help: false, version: false };
 	try {
 		const known = new Set([...TOOL_OPTIONS.map(option => option.name), '-h']);
-		let at = 0;
-		while (at < argv.length && argv[at]!.startsWith('-')) {
-			const taken = takeToolOption(argv, at, known, tool, '');
-			if (taken === 0) throw new Refusal(unknownOption(argv[at]!));
-			at += taken;
+		/** The words from `at` on that follow the options of the tool there. */
+		const afterOptions = (words: readonly string[], at: number, path = ''): string[] => {
+			while (at < words.length && words[at]!.startsWith('-')) {
+				const taken = takeToolOption(words, at, known, tool, path);
+				if (taken === 0) throw new Refusal(unknownOption(words[at]!), path);
+				at += taken;
+			}
+			return words.slice(at);
+		};
+		let words = afterOptions(argv, 0);
+		if (!tool.version && words[0] === 'help') {
+			tool.help = true;
+			words = afterOptions(words, 1);
 		}
 		if (tool.version) return showVersion();
-		let words = argv.slice(at);
-		if (words[0] === 'help') {
-			words = words.slice(1);
-			tool.help = true;
-		}
 		const name = words[0];
 		if (name === undefined) {
 			console.log(toolHelp(ENTRIES, productVersion));
@@ -146,14 +149,8 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		if (!entry) throw new Refusal(`Unknown command "${name}"`);
 		if (!isGroup(entry)) return await (isProgram(entry) ? startProgram(entry, name, words.slice(1), tool) : runCommand(entry, name, words.slice(1), tool));
 		// The options of the tool may stand between the group and its command, too.
-		let next = 1;
-		while (next < words.length && words[next]!.startsWith('-')) {
-			const taken = takeToolOption(words, next, known, tool, name);
-			if (taken === 0) throw new Refusal(unknownOption(words[next]!), name);
-			next += taken;
-		}
+		const [sub, ...rest] = afterOptions(words, 1, name);
 		if (tool.version) return showVersion();
-		const sub = words[next];
 		if (sub === undefined) {
 			console.log(groupHelp(entry));
 			return tool.help ? 0 : 1;
@@ -161,7 +158,7 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		const command = entry.commands.find(command => command.name === sub);
 		if (!command) throw new Refusal(`Unknown command "${name} ${sub}"`, name);
 		const path = `${name} ${sub}`;
-		return await (isProgram(command) ? startProgram(command, path, words.slice(next + 1), tool) : runCommand(command, path, words.slice(next + 1), tool));
+		return await (isProgram(command) ? startProgram(command, path, rest, tool) : runCommand(command, path, rest, tool));
 	} catch (error) {
 		if (error instanceof Refusal) {
 			console.error(redact(clean(`Error: ${error.message}`), tool));

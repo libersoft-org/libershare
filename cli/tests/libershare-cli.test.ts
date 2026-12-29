@@ -34,7 +34,7 @@ it('shows every command in the top-level help', async () => {
 it('shows the same help for -h and for the help command', async () => {
 	const long = await server.bare(['--help']);
 	expect((await server.bare(['-h'])).out).toBe(long.out);
-	expect((await server.bare(['help'])).out).toBe(long.out);
+	for (const more of [[], ['--help'], ['-h'], ['--url', 'ws://localhost:1']]) expect((await server.bare(['help', ...more])).out).toBe(long.out);
 });
 
 it('shows the help and fails when no command is given', async () => {
