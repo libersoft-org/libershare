@@ -360,7 +360,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			else tell(lish.id, 'progress', lineOf(report.event, report.data));
 		}
 	};
-	let checkedAt = Date.now();
+	let checkedAt = performance.now();
 	for (;;) {
 		if (following.size === 0) {
 			if (only) break;
@@ -369,14 +369,18 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			if (!newsWait()) takeAll(await stateNow(connection, []));
 			if (following.size === 0 && !newsWait()) break;
 		}
-		if (Date.now() - checkedAt >= STATE_CHECK_MS) {
+		if (performance.now() - checkedAt >= STATE_CHECK_MS) {
 			await checkState();
 			await tellWaiting();
-			checkedAt = Date.now();
+			checkedAt = performance.now();
 			continue;
 		}
 		const report = await reports.next(STATE_CHECK_MS);
-		if (report === undefined) continue;
+		if (report === undefined) {
+			// The timer may end a moment before the clock says so.
+			checkedAt = -Infinity;
+			continue;
+		}
 		if (report instanceof Error) throw report;
 		const lishID = report.data['lishID'];
 		if (typeof lishID !== 'string') continue;

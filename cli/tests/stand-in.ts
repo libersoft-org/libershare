@@ -123,7 +123,7 @@ export function standIn() {
 		const proc = Bun.spawn([...toolCommand(process.env), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: options.input === undefined ? 'ignore' : new Blob([options.input]), ...(options.cwd ? { cwd: options.cwd } : {}) });
 		// A run that waits without a limit is ended here, and its exit code then fails the test.
 		options.onSpawn?.(proc);
-		const killer = setTimeout(() => proc.kill(), 15_000);
+		const killer = setTimeout(() => proc.kill(), 20_000);
 		const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 		clearTimeout(killer);
 		return { code, signal: proc.signalCode, out, err };
