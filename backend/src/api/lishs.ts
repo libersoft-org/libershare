@@ -859,7 +859,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// hold something else by the time the answer comes.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		for (const lish of lishs) validateLISHStructure(lish, maxChunkSize);
-		return admission.admitAll(lishs, opts.acceptUnverified === true, () => endingBatch(lishs, importAll({ ...opts, acceptUnverified: true })));
+		return admission.admitAll(lishs, opts.acceptUnverified === true, () => importAll({ ...opts, acceptUnverified: true }));
 	}
 
 	async function importFromFile(p: ImportFromFileParams): Promise<ImportLISHResponse> {
@@ -900,7 +900,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function answerUnverified(p: { token: string; accept: boolean }): Promise<ImportLISHResponse | null> {
 		assert(p, ['token']);
 		if (typeof p.token !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'token must be a string');
-		return admission.answer(p.token, p.accept === true, runMutation);
+		return admission.answer(p.token, p.accept === true, (resume, held) => runMutation(() => (Array.isArray(held) ? endingBatch(held, resume()) : resume())));
 	}
 
 	/**
