@@ -604,6 +604,13 @@ it('download watch fails when the finished data could not be moved to its place'
 	expect(code).toBe(1);
 });
 
+it('download watch says what to do when something is in the place of the data', async () => {
+	moveAfterDownload({}, ['lishs:finalize:error', { lishID: ARCHIVE.id, error: 'LISH_ALREADY_EXISTS', errorDetail: 'EEXIST' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out.trimEnd().split('\n').at(-1)).toBe(`Archive (bbbb2222): not moved to its place: LISH_ALREADY_EXISTS: EEXIST; move away what is in its place, then run "libershare-cli download resume ${ARCHIVE.id}"`);
+	expect(code).toBe(1);
+});
+
 it('download watch tells of a move that ended before the tool could ask about it', async () => {
 	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
 	const progress = { lishID: ARCHIVE.id, downloadedChunks: 20, totalChunks: 20, peers: 1, bytesPerSecond: 0 };

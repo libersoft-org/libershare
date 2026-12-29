@@ -243,6 +243,12 @@ Stay and report the download as
 .Ic download watch
 does.
 .El
+.Pp
+Whole data are not moved over a directory that is already in their place: they
+stay in the temporary directory, and the LISH shows the error
+.Dv LISH_ALREADY_EXISTS .
+Move away what is there, then run
+.Ic download resume .
 .It Ic download pause Ar lish
 Pause the download of a LISH.
 .It Ic download resume Ar lish Op Fl -overwrite

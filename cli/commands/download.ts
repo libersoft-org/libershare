@@ -207,6 +207,11 @@ function failureOf(data: Record<string, unknown>): string {
 	return [data['error'], data['errorDetail']].filter(part => typeof part === 'string' && part !== '').join(': ');
 }
 
+/** What to do about whole data that could not be moved because something is in their place. */
+function placeAdvice(lishID: string, errorCode: unknown): string {
+	return errorCode === 'LISH_ALREADY_EXISTS' ? `; move away what is in its place, then run "${TOOL_NAME} download resume ${lishID}"` : '';
+}
+
 /** How the line of a download that no peer sends data for ends. */
 const WAITS_FOR_PEERS = 'waiting for peers';
 
@@ -239,7 +244,7 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 		case 'finalize':
 			return `moved to ${String(data['directory'])}`;
 		case 'finalize:error':
-			return `not moved to its place: ${failureOf(data)}`;
+			return `not moved to its place: ${failureOf(data)}${placeAdvice(String(data['lishID']), data['error'])}`;
 		case 'remove':
 			return 'deleted';
 		default:
@@ -595,7 +600,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
 				}
 				const { errorCode, errorDetail } = now.items.find(item => item.id === lish.id) ?? {};
-				const reason = errorCode ? `: ${client.redact(clean(`error ${failureOf({ error: errorCode, errorDetail })}`))}` : '';
+				const reason = errorCode ? `: ${client.redact(clean(`error ${failureOf({ error: errorCode, errorDetail })}${placeAdvice(lish.id, errorCode)}`))}` : '';
 				if (response?.success !== true) {
 					const busy = busyWith(lish.id, sets);
 					if (busy) throw new Error(busy);
