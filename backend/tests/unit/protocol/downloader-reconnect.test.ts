@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, setSystemTime } from 'bun:test';
+import { describe, it, expect, afterEach, beforeEach, setSystemTime } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -227,6 +227,46 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 					expect(peerManager(dl!).has('peer-101')).toBe(true);
 					expect(ports.filter(port => port > 1)).toEqual([101]);
 				});
+
+			describe('or whose dials take long', () => {
+				const holding = Downloader as unknown as { PLACE_HOLD_MS: number };
+				const usual = holding.PLACE_HOLD_MS;
+				beforeEach(() => void (holding.PLACE_HOLD_MS = 100));
+				afterEach(() => void (holding.PLACE_HOLD_MS = usual));
+
+				it('dials the next one as well after a while', async () => {
+					const ports = await resumed(1, 0, 400);
+					const slow = haveAt(dl!, 1);
+					await haveAt(dl!, 101);
+					await settle(40);
+					expect(ports).toEqual([1]);
+					await settle(120);
+					expect(ports).toEqual([1, 101]);
+					expect(peerManager(dl!).has('peer-101')).toBe(true);
+					await slow;
+				});
+
+				it('gives one of them the only place when both connect in the end, and the other waits', async () => {
+					useNetworkSettings(() => network(1));
+					const s = await setup(resumeDirectory());
+					dl = s.dl;
+					(dl as any).transitionTo('downloading', 'test', true);
+					const gate = Promise.withResolvers<void>();
+					s.net.gate = gate.promise;
+					const slow = have(dl, 'peer-slow');
+					await have(dl, 'peer-next');
+					await settle(150);
+					expect(s.net.dials).toHaveLength(2);
+					gate.resolve();
+					await slow;
+					await settle(20);
+					expect(['peer-slow', 'peer-next'].map(peerID => peerManager(dl!).has(peerID))).toEqual([true, false]);
+					expect(s.net.aborted).toBe(1);
+					remove(dl, 'peer-slow');
+					await settle(20);
+					expect(peerManager(dl).has('peer-next')).toBe(true);
+				});
+			});
 
 			it('dials first the seeders that announced themselves during the pause', async () => {
 				useNetworkSettings(() => network(2));
@@ -1075,6 +1115,26 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		expect(seen).toEqual([['peer-first'], ['peer-late']]);
 	});
 
+	it('offers the places of the peers a run closed as it ended to one that waits', async () => {
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
+		await dl.initFromManifest(makeLISH());
+		const seen: string[][] = [];
+		(dl as any).chunkDownloader.run = async (): Promise<void> => {
+			const manager = priv(dl!)['peerManager'] as { snapshot(): [string, unknown][]; closeAllAwait(reason: string): Promise<void> };
+			seen.push(manager.snapshot().map(([peerID]) => peerID));
+			await manager.closeAllAwait('end of run');
+		};
+		(dl as any).missingChunks = ds.getMissingChunks('');
+		(dl as any).transitionTo('downloading', 'test', true);
+		joined(dl, 'peer-first');
+		(priv(dl)['turnedAway'] as Set<string>).add('peer-waiting');
+		await dl.doWork();
+		await settle(50);
+		expect(seen).toEqual([['peer-first'], ['peer-waiting']]);
+	});
+
 	it('does not redial a seeder of a lishnet we left while the download goes on through another', async () => {
 		const s = await setup();
 		dl = s.dl;
@@ -1114,26 +1174,6 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 	it('does not let an older reconnect bring back a seeder dropped since', async () => {
 		const s = await setup();
 		dl = s.dl;
-
-	it('offers the places of the peers a run closed as it ended to one that waits', async () => {
-		const ds = new MockDataServer();
-		ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
-		dl = new Downloader('/tmp/dl', new DialingNetwork() as never, ds as never, 'net-001');
-		await dl.initFromManifest(makeLISH());
-		const seen: string[][] = [];
-		(dl as any).chunkDownloader.run = async (): Promise<void> => {
-			const manager = priv(dl!)['peerManager'] as { snapshot(): [string, unknown][]; closeAllAwait(reason: string): Promise<void> };
-			seen.push(manager.snapshot().map(([peerID]) => peerID));
-			await manager.closeAllAwait('end of run');
-		};
-		(dl as any).missingChunks = ds.getMissingChunks('');
-		(dl as any).transitionTo('downloading', 'test', true);
-		joined(dl, 'peer-first');
-		(priv(dl)['turnedAway'] as Set<string>).add('peer-waiting');
-		await dl.doWork();
-		await settle(50);
-		expect(seen).toEqual([['peer-first'], ['peer-waiting']]);
-	});
 
 		lost(dl, 'peer-refused');
 		// Before the timer fires the peer came back on its own, refused to serve and was dropped.

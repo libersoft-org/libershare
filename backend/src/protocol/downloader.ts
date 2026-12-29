@@ -155,13 +155,15 @@ export class Downloader {
 	private readonly turnedAway = new Set<NodeID>();
 	/**
 	 * Peers that may be gone, with their failed dials in a row: 0 for one not heard of since before a pause.
-	 * A dial to one that is gone holds its place for 10 s, so the others are offered a free place first.
+	 * A dial to one that is gone holds its place for a while, so the others are offered a free place first.
 	 */
 	private readonly doubtful = new Map<NodeID, number>();
 	/** Downloads that take peers, for {@link offerPlacesOfAll}. */
 	private static readonly takingPeers = new Set<Downloader>();
-	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends, also when a pause comes meanwhile. */
-	private readonly offered = new Set<NodeID>();
+	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends or has taken too long, also when a pause comes meanwhile. */
+	private readonly offered = new Map<NodeID, { holds: boolean; readonly timer: ReturnType<typeof setTimeout> }>();
+	/** A dial tries the addresses of a peer one after another, for up to 6 s each. The later ones, such as a relay, may be the only ones that work, so the dial goes on, but after this time another peer is dialed as well. */
+	private static readonly PLACE_HOLD_MS = 10_000;
 	/** Peers found by a discovery round were passed over, because dials under way held every place. Another round looks at them once a place is free. */
 	private probeOwed = false;
 	private probesRunning = 0;
@@ -399,7 +401,7 @@ export class Downloader {
 	disable(): void {
 		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
 		for (const [peerID] of this.peerManager.snapshot()) this.pausedPeers.add(peerID);
-		for (const peerID of [...this.reconnectTimers.values(), ...this.offered, ...this.turnedAway]) this.pausedPeers.add(peerID);
+		for (const peerID of [...this.reconnectTimers.values(), ...this.offered.keys(), ...this.turnedAway]) this.pausedPeers.add(peerID);
 		this.turnedAway.clear();
 		for (const peerID of this.seederHave.keys()) if (!this.pausedPeers.has(peerID) && !this.doubtful.has(peerID)) this.doubtful.set(peerID, 0);
 		this.pauses++;
@@ -966,10 +968,10 @@ export class Downloader {
 					}
 					// A pause closed the peers under the run; they did not run out, and the resume dials them again.
 					if (pausedSinceStart()) return;
-					// The run closed its peers as it ended, so these were connected since then and nobody has asked them yet.
-					if (this.peerManager.size() > 0) {
 					// The run closed its peers all at once, which offers their places to nobody. A peer that connects before the lock is free would start no run.
 					void this.workMutex.waitForUnlock().then(() => this.offerFreePlaces());
+					// The run closed its peers as it ended, so these were connected since then and nobody has asked them yet.
+					if (this.peerManager.size() > 0) {
 						void this.workMutex
 							.waitForUnlock()
 							.then(() => this.doWork())
@@ -1079,7 +1081,7 @@ export class Downloader {
 				this.probeOwed = true;
 				break;
 			}
-			this.offered.add(peerID);
+			this.holdPlace(peerID);
 			const have = this.seederHave.get(peerID);
 			try {
 				trace(`[DL] probing ${peerID.slice(0, 12)}`);
@@ -1143,8 +1145,7 @@ export class Downloader {
 			} catch (err: any) {
 				console.debug(`[DL] probe ${peerID.slice(0, 12)} unreachable: ${err.message?.slice(0, 80)}`);
 			} finally {
-				this.offered.delete(peerID);
-				this.offerFreePlaces();
+				this.releasePlace(peerID);
 			}
 		}
 		if (foundNew && !this.downloadActive && !this.destroyed) {
@@ -1252,7 +1253,30 @@ export class Downloader {
 
 	/** Whether one more peer can be dialed for this download now. */
 	private hasFreePlace(): boolean {
-		return !this.resuming && this.offered.size < this.peerManager.freePlaces();
+		return !this.resuming && this.placesHeld() < this.peerManager.freePlaces();
+	}
+
+	private placesHeld(): number {
+		return [...this.offered.values()].filter(({ holds }) => holds).length;
+	}
+
+	/** Hold a place for the peer while it is dialed. */
+	private holdPlace(peerID: NodeID): void {
+		const dial = {
+			holds: true,
+			timer: setTimeout(() => {
+				dial.holds = false;
+				this.offerFreePlaces();
+			}, Downloader.PLACE_HOLD_MS),
+		};
+		this.offered.set(peerID, dial);
+	}
+
+	/** The dial of the peer is over: the place is taken by it or goes to the next one. */
+	private releasePlace(peerID: NodeID): void {
+		clearTimeout(this.offered.get(peerID)?.timer);
+		this.offered.delete(peerID);
+		this.offerFreePlaces();
 	}
 
 	/**
@@ -1266,12 +1290,12 @@ export class Downloader {
 		for (const peerID of [...waiting.filter(peerID => !this.doubtful.has(peerID)), ...waiting.filter(peerID => this.doubtful.has(peerID))]) {
 			if (!this.hasFreePlace()) return;
 			// One place stays free for a peer that announces itself meanwhile, unless it is the only one.
-			if (this.doubtful.has(peerID) && this.offered.size > 0 && this.offered.size + 1 >= this.peerManager.freePlaces()) break;
+			if (this.doubtful.has(peerID) && this.placesHeld() > 0 && this.placesHeld() + 1 >= this.peerManager.freePlaces()) break;
 			// It announced itself again while it is dialed, and stays on the list in case that dial fails.
 			if (this.offered.has(peerID)) continue;
 			this.turnedAway.delete(peerID);
 			if (this.peerManager.has(peerID) || this.isPeerRuledOut(peerID)) continue;
-			this.offered.add(peerID);
+			this.holdPlace(peerID);
 			this.reconnectPeer(peerID).catch(e => trace(`[DL] free place for ${peerID.slice(0, 12)} error: ${e?.message ?? e}`));
 		}
 		// One round at a time: the one that runs goes on to its next peer by itself.
@@ -1284,8 +1308,7 @@ export class Downloader {
 		// attempt, and so it does for the next one that waits for the place.
 		return this.trackManifestDiscovery(() =>
 			this.reconnectPeerInternal(peerID).finally(() => {
-				this.offered.delete(peerID);
-				this.offerFreePlaces();
+				this.releasePlace(peerID);
 			})
 		);
 	}
@@ -1427,15 +1450,14 @@ export class Downloader {
 			this.turnedAway.add(ann.peerID);
 			return;
 		}
-		this.offered.add(ann.peerID);
+		this.holdPlace(ann.peerID);
 		try {
 			await this.connectToPeer(ann.peerID, ann.multiaddrs);
 		} catch (err: any) {
 			console.debug(`[DL] connectToPeer failed: ${peerIDShort}: ${err.message?.slice(0, 80)}`);
 			return;
 		} finally {
-			this.offered.delete(ann.peerID);
-			this.offerFreePlaces();
+			this.releasePlace(ann.peerID);
 		}
 		if (this.destroyed) return;
 		this.lastExhaustedTime = 0;
