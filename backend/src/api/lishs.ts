@@ -7,7 +7,7 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { disableReplacedDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { disableReplacedDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, holdDownloadStarts, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, readlink, realpath, rm, stat, access, writeFile } from 'fs/promises';
 import { basename, join, dirname, isAbsolute, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -511,9 +511,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function deleteOwned(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		const restoreDownload = rememberDownloadState(p.lishID);
 		const resumeRecovery = p.deleteLISH ? stopRecoveryForLISH(p.lishID) : undefined;
+		const allowStarts = holdDownloadStarts(p.lishID);
 		try {
 			return await deleteStopped(p);
 		} catch (error) {
+			allowStarts();
 			if (p.deleteData && dataServer.get(p.lishID)) {
 				restoreDownload();
 				if (dataServer.getUploadEnabledLishs().has(p.lishID)) enableUpload(p.lishID);
@@ -522,6 +524,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				enqueueVerification(p.lishID);
 			}
 			throw error;
+		} finally {
+			allowStarts();
 		}
 	}
 

@@ -280,6 +280,15 @@ export function rememberDownloadState(lishID: string): () => void {
 	};
 }
 
+/** LISHs that are being deleted with their data. */
+const heldStarts = new Set<string>();
+
+/** Refuse every start of a download until the returned function is called: a deletion that fails puts back what it was before. */
+export function holdDownloadStarts(lishID: string): () => void {
+	heldStarts.add(lishID);
+	return () => void heldStarts.delete(lishID);
+}
+
 /** Return only configured lishnets that are also joined by this running node. */
 export function getJoinedEnabledNetworkIDs(networks: Pick<Networks, 'getEnabled' | 'isJoined'>): string[] {
 	return networks
@@ -801,6 +810,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 */
 	async function enableDownload(p: { lishID: string; verify?: boolean; unlessPaused?: boolean }, client?: any, manual = true, recoveryAttempt?: () => boolean, byUser = manual): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> {
 		if (p.unlessPaused === true && pausedByUser.has(p.lishID)) return { success: false, paused: true };
+		if (heldStarts.has(p.lishID)) return { success: false };
 		// A verification that failed before its end stays owed; only the user may have it run again.
 		const owed = dataServer.isVerifyPending(p.lishID);
 		if (owed && (!byUser || p.unlessPaused === true)) return { success: false };
