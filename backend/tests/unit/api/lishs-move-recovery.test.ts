@@ -6,7 +6,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { initDownloadState, getDownloadEnabledLishs, setActiveDownloadersRef, setEnableDownloadFn, forceDisableDownload } from '../../../src/api/transfer.ts';
+import { initDownloadState, getDownloadEnabledLishs, setActiveDownloadersRef, setEnableDownloadFn, setNetworkSuspendedRef, forceDisableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState, getEnabledUploads, resetUploadState } from '../../../src/protocol/lish-protocol.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { getBusyReason } from '../../../src/api/busy.ts';
@@ -170,6 +170,22 @@ test('a destination collision restores enabled work on the original dataset and 
 		expect(await readFile(join(f.source, 'folder/data.bin'), 'utf8')).toBe('abcd');
 		expect(await readFile(join(f.target, 'sentinel'), 'utf8')).toBe('keep');
 	} finally {
+		await f.close();
+	}
+});
+
+test('a download that waits for its network is asked to go on after a move that failed', async () => {
+	const f = await fixture();
+	getDownloadEnabledLishs().delete(f.id);
+	setNetworkSuspendedRef(new Map([[f.id, new Set(['network'])]]));
+	try {
+		const moved = f.start();
+		await f.stopping.promise;
+		f.stopped.release();
+		expect(await moved).toMatchObject({ code: 'FS_ALREADY_EXISTS' });
+		expect(f.resumes()).toBe(1);
+	} finally {
+		setNetworkSuspendedRef(new Map());
 		await f.close();
 	}
 });
