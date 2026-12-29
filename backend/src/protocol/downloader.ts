@@ -121,6 +121,8 @@ export class Downloader {
 	// A seeder that is no gossip neighbour answers a WANT with a HAVE and has to dial in first; dials are cut off at 10 s.
 	private static readonly HAVE_GRACE_MS = 10_000;
 	private lastExhaustedTime = 0;
+	/** Whether the next run looks at the files on the disk first, see {@link recheckFiles}. */
+	private filesInDoubt = false;
 	private downloadActive = false; // true while downloadChunks is running inside workMutex
 	/** Async work that must settle before this downloader no longer owns runtime state. */
 	private readonly activeLifecyclePromises = new Set<Promise<unknown>>();
@@ -424,16 +426,11 @@ export class Downloader {
 	/** Called before {@link enable}: have the download look at the files on the disk and at the stored chunks again, as both may have changed during the pause. The known peers are kept. */
 	recheckFiles(): void {
 		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
-		const prepareAgain = (): void => {
-			if (this.state === 'downloading') this.transitionTo('preparing', 'recheckFiles()');
-		};
-		if (!this.workMutex.isLocked()) return prepareAgain();
+		this.filesInDoubt = true;
+		if (!this.workMutex.isLocked()) return;
 		// The run the pause interrupted has not ended yet: the resume cannot start one, and the retry it leaves behind comes 10 s later.
 		// Until then it may still find a peer and download, so the state stays.
 		void this.workMutex.waitForUnlock().then(() => {
-			// The end of another pause looks again anyway.
-			if (this.destroyed || this.disabled) return;
-			prepareAgain();
 			this.lastExhaustedTime = 0;
 			return this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
@@ -797,6 +794,10 @@ export class Downloader {
 					this.reportManifestRefusal();
 					return;
 				}
+			}
+			if (this.filesInDoubt) {
+				this.filesInDoubt = false;
+				if (this.state === 'downloading') this.transitionTo('preparing', 'recheckFiles()');
 			}
 			// Phase 2: create directory structure (skip if already has downloaded chunks — files already allocated)
 			if (this.state === 'preparing') {
