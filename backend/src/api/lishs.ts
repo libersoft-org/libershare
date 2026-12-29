@@ -7,7 +7,7 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, readlink, realpath, rm, stat, access, writeFile } from 'fs/promises';
 import { basename, join, dirname, isAbsolute, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -468,7 +468,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
 		assert(p, ['lishID']);
-		return withLISHOwnership(p.lishID, () => deleteOwned(p));
+		return withLISHOwnership(p.lishID, async () => {
+			const restoreDownload = rememberDownloadState(p.lishID);
+			try {
+				return await deleteOwned(p);
+			} catch (error) {
+				if (p.deleteData && dataServer.get(p.lishID)) {
+					restoreDownload();
+					keepUndeleted(p.lishID);
+				}
+				throw error;
+			}
+		});
 	}
 
 	async function deleteOwned(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }): Promise<boolean> {
@@ -478,19 +489,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteLISH) {
 			// Full deletion — stop transfers, stop verification, stop recovery, clean up, delete DB row
 			stopRecoveryForLISH(p.lishID);
-			const [shared, downloads] = [getEnabledUploads().has(p.lishID), dataServer.getDownloadEnabledLishs().has(p.lishID)];
 			removeUploadState(p.lishID);
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
 			clearBusy(p.lishID);
-			try {
-				if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
-			} catch (error) {
-				if (shared) enableUpload(p.lishID);
-				if (downloads) markDownloadEnabled(p.lishID);
-				verifyAfterFailedDeletion(p.lishID);
-				throw error;
-			}
+			if (p.deleteData && lish.directory) await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			const deleted = dataServer.delete(p.lishID);
 			if (deleted) {
 				console.log(`✓ LISH deleted: ${p.lishID}`);
@@ -502,12 +505,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (p.deleteData && lish.directory) {
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'deleting');
-			try {
-				await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
-			} catch (error) {
-				verifyAfterFailedDeletion(p.lishID);
-				throw error;
-			}
+			await withChunkFilesClosed(p.lishID, () => deleteDatasetData(lish, storedRoot(lish)));
 			dataServer.resetVerification(p.lishID);
 			// Transition directly from 'deleting' to 'verifying' — no busy gap
 			setBusy(p.lishID, 'verifying');
@@ -516,8 +514,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return true;
 	}
 
-	/** Have a LISH verified that stays because its deletion failed: some of the data may be gone. */
-	function verifyAfterFailedDeletion(lishID: string): void {
+	/** Have a LISH that stays because its deletion failed verified, as some of the data may be gone, and share it again. */
+	function keepUndeleted(lishID: string): void {
+		if (dataServer.getUploadEnabledLishs().has(lishID)) enableUpload(lishID);
 		dataServer.setVerifyUnsettled(lishID);
 		enqueueVerification(lishID);
 	}

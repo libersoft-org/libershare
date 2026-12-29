@@ -238,6 +238,23 @@ export async function removeDownloadState(lishID: string): Promise<void> {
 	await destroyActiveDownloader(lishID);
 }
 
+/**
+ * Remember what {@link removeDownloadState} forgets, for a deletion that may fail.
+ *
+ * @returns puts it back, unless the user has paused the download since: whether it was on, the lishnets it belongs to and an earlier pause.
+ */
+export function rememberDownloadState(lishID: string): () => void {
+	const on = downloadEnabledLishs.has(lishID);
+	const paused = _pausedByUser?.has(lishID);
+	const bound = _networkSuspended?.get(lishID) ?? _activeDownloaders?.get(lishID)?.getOriginalNetworkIDs?.();
+	return () => {
+		if (_pausedByUser?.has(lishID)) return;
+		if (paused) _pausedByUser?.add(lishID);
+		else if (bound) _networkSuspended?.set(lishID, new Set(bound));
+		if (on) markDownloadEnabled(lishID);
+	};
+}
+
 /** Return only configured lishnets that are also joined by this running node. */
 export function getJoinedEnabledNetworkIDs(networks: Pick<Networks, 'getEnabled' | 'isJoined'>): string[] {
 	return networks

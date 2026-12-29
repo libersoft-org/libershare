@@ -28,6 +28,8 @@ let stop: () => Promise<unknown>;
 let handlers: ReturnType<typeof initLISHsHandlers>;
 let verify: (lishID: string) => Promise<unknown>;
 let joined: boolean;
+/** Whether a second network, to which the download does not belong, is joined. */
+let otherJoined: boolean;
 let events: string[];
 /** Whether each download the backend said does not run waits for a network. */
 let waiting: (true | undefined)[];
@@ -58,8 +60,9 @@ beforeEach(async () => {
 	);
 	downloaders = 0;
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => (downloaders++, () => {}), broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => (joined ? [{ networkID: 'network-a' }] : []), isJoined: () => joined } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [...(joined ? [{ networkID: 'network-a' }] : []), ...(otherJoined ? [{ networkID: 'network-b' }] : [])], isJoined: (networkID: string) => (networkID === 'network-b' ? otherJoined : joined) } as { onNetworkLeft?: (networkID: string) => void; onNetworkJoined?: (networkID: string) => void };
 	joined = true;
+	otherJoined = false;
 	events = [];
 	enabled = [];
 	waiting = [];
@@ -1149,6 +1152,7 @@ describe('a verification that cannot read a file', () => {
 			unreadable = false;
 			const release = holdReads();
 			enableUpload(ID);
+			data.setUploadEnabled(ID as never, true);
 			await verify(pair);
 			await verify(ID);
 			const { directory: _directory, ...manifest } = data.get(ID as never)!;
@@ -1173,6 +1177,30 @@ describe('a verification that cannot read a file', () => {
 			if (what !== 'replacement') expect(getEnabledUploads().has(ID)).toBe(true);
 		});
 	}
+
+	for (const [what, answer] of [
+		['waits for its own network', { success: false, waitsForNetwork: true }],
+		['was paused by the user', { success: false, paused: true }],
+	] as const)
+		it(`keeps to itself that a download ${what} when its deletion fails`, async () => {
+			unreadable = false;
+			if (what === 'waits for its own network') {
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				otherJoined = true;
+				leaveNetwork();
+			}
+			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(answer);
+			const failing = spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(new Error('permission denied'));
+			try {
+				await expect(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true })).rejects.toThrow('permission denied');
+			} finally {
+				failing.mockRestore();
+			}
+			await until(() => !isBusy(ID) && !data.isVerifyPending(ID as never));
+			await Bun.sleep(50);
+			expect(transfer.getActiveTransfers()).toEqual([]);
+			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(answer);
+		});
 
 	it('says that a download waits each time its network is left during its verification', async () => {
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
