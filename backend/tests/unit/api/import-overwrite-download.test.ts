@@ -611,6 +611,28 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	it('is refused at once, so that the move it is refused for goes on to its end', async () => {
+		const { b, target } = await sharing('refused-at-once');
+		const { reached, release } = holdMove();
+		const moving = handlers.move({ lishID: b.id, newDirectory: target, moveData: true });
+		await reached;
+		const close = SafeDataset.prototype.close;
+		// The first directory an import closes is the one it was given.
+		const closing = spyOn(SafeDataset.prototype, 'close').mockImplementationOnce(async function (this: SafeDataset) {
+			release();
+			await Bun.sleep(300);
+			return close.call(this);
+		});
+		try {
+			expect(await outcomeOf(handlers.importManifest(b, target, { ...download, overwrite: true }))).toBe(refused(b.id));
+			expect(closing).not.toHaveBeenCalled();
+		} finally {
+			closing.mockRestore();
+			release();
+		}
+		expect(await moving).toEqual({ success: true });
+	});
+
 	for (const again of [true, false]) {
 		it(`is not refused by the unfinished move of another item ${again ? 'that was deleted and added again' : 'whose data were deleted'} since`, async () => {
 			const { a, b, source, target } = await sharing(`shared-ended-${again}`);

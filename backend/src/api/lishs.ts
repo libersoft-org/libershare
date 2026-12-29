@@ -606,6 +606,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (let leaving; (leaving = copyBeingRemoved());) await leaving.ended;
 		const existing = dataServer.get(lish.id);
 		if (existing && !overwrite) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, lish.id);
+		// At once, so that a move never ends because of an import that is then refused for that move.
+		if (existing && enableDownloading && goesOnWith(existing, lish)) refuseDuringMove(existing);
 		if (existing) refuseDuringFinalMove(lish.id);
 		// Registered before the first await, so a move that ends a download meanwhile waits for it.
 		return trackImport(lish.id, storeImported(lish, checks, downloadPath, existing, enableSharing, enableDownloading));
