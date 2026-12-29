@@ -278,8 +278,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let commitStarted = false;
 	let linkedMove = false;
 	const linkedPaths = new Set<string>();
-	/** What was read of the files that were copied to their end. */
-	const sourceGuards = new Map<string, DatasetContentGuard>();
+	/** The file that is being copied. */
+	let unfinished: string | undefined;
 	let committed = false;
 	let failure: unknown;
 	let failed = false;
@@ -349,6 +349,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		// The item may have been deleted or replaced during the wait.
 		assertCurrent?.();
 		const sizes = new Map<string, number>();
+		const sourceGuards = new Map<string, DatasetContentGuard>();
 		const sourceDevices = new Set<string>();
 		let uniqueSources = true;
 		const sourceInfos = new Map<string, DatasetEntryInfo>();
@@ -473,11 +474,13 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
+				unfinished = file.path;
 				targetIdentities.set(file.path, (await output.stat()).identity);
 				try {
 					const guard = await copyFile(input, output, file, manifest, verification, fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }), assertWanted);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
+					unfinished = undefined;
 				} finally {
 					await output.close();
 				}
@@ -547,8 +550,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				// The only name a file is left with is never removed.
 				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);
 				// A file whose copying did not end has nothing for anybody.
-				const unfinished = new Set(files.map(({ path }) => path).filter(path => !linkedPaths.has(path) && !sourceGuards.has(path)));
-				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => !unfinished.has(path) && !!isUsed?.(path));
+				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => path !== unfinished && !!isUsed?.(path));
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);
 			}
