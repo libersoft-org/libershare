@@ -94,14 +94,23 @@ async function writeOver(path: string, content: string): Promise<void> {
 	throw new Error(`${path} is being written by other programs`);
 }
 
+/** Where a directory really is. Name by name: Bun before 1.4.5 drops a ".." together with the name before it, also when that is a link. */
+async function realDirectory(path: string): Promise<string> {
+	// That is what Windows itself does.
+	if (process.platform === 'win32') return realpath(path);
+	let place = isAbsolute(path) ? '/' : await realpath('.');
+	for (const name of path.split('/')) place = await realpath(join(place, name));
+	return place;
+}
+
 /** Where a path leads to, also when there is no file yet at the end of its links. */
 async function endOfLinks(path: string): Promise<string> {
 	let place = path;
 	for (let links = 0; links < 40; links++) {
 		const target = await readlink(place).catch(() => undefined);
 		if (target === undefined) break;
-		// A link leads on from where it really is. Windows drops a ".." together with the name before it, also when that is a link.
-		place = isAbsolute(target) ? target : `${await realpath(dirname(place))}/${target}`;
+		// A link leads on from where it really is.
+		place = isAbsolute(target) ? target : `${await realDirectory(dirname(place))}/${target}`;
 	}
 	return place;
 }
@@ -111,9 +120,9 @@ async function placeOf(path: string): Promise<string> {
 	const end = await endOfLinks(path);
 	// Left as it is typed: the system goes up with ".." from where a link leads, not from where the link is.
 	const dir = dirname(end);
-	// The write says why when the directory cannot be made.
+	// Without the directory the write fails.
 	await mkdir(dir, { recursive: true }).catch(() => {});
-	return join(await realpath(dir).catch(() => resolve(dir)), basename(end));
+	return join(await realDirectory(dir).catch(() => resolve(dir)), basename(end));
 }
 
 /** Whether a file holds one network and not a part of one or what two runs mixed. */
