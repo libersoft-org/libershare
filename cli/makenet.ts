@@ -46,7 +46,8 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 		});
 		if (!content) return false;
 		try {
-			taken = JSON.parse(content.toString())?.name;
+			// Some editors put a byte order mark before the text, which the decoder leaves out.
+			taken = JSON.parse(new TextDecoder().decode(content))?.name;
 			break;
 		} catch {
 			// A run that does not share the lock may be just writing it.

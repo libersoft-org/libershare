@@ -492,6 +492,12 @@ it.skipIf(process.platform !== 'win32' || !canLink)('makes the file where Window
 	expect(readdirSync(join(dir, 'else', 'shared'))).toEqual([]);
 });
 
+it('takes the file of its network for its own also with a byte order mark', async () => {
+	const dir = mkdtempSync(join(fixture, 'mark-'));
+	writeFileSync(join(dir, 'Lab.lishnet'), `\uFEFF${JSON.stringify({ name: 'Lab' })}`);
+	expect((await makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER)).output).toContain(CREATED);
+});
+
 it.skipIf(process.platform === 'win32')('does not follow a link in the place of its lock', async () => {
 	const dir = mkdtempSync(join(fixture, 'planted-'));
 	const lock = await lockOf(dir, 'net');
