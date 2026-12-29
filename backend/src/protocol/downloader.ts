@@ -860,7 +860,7 @@ export class Downloader {
 				if (this.missingChunks.length === 0) {
 					const missingFileIndexes = await this.fileAllocator.findMissingFiles(this.lish);
 					if (this.destroyed) return;
-					if (missingFileIndexes.length === 0) {
+					if (missingFileIndexes.length === 0 && this.dataServer.getMissingChunks(this.lishID).length === 0) {
 						console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
 						this.transitionTo('downloaded', 'doWork() all chunks present');
 						this.downloadResolve?.();
@@ -901,11 +901,11 @@ export class Downloader {
 						this.lastServingPeerCount = 0;
 					}
 					if (this.destroyed) return;
-					const remaining = this.dataServer.getMissingChunks(this.lishID);
-					if (remaining.length === 0) {
+					if (this.dataServer.getMissingChunks(this.lishID).length === 0) {
 						const missingFiles = await this.fileAllocator.findMissingFiles(this.lish);
 						if (this.destroyed) return;
-						if (missingFiles.length === 0) {
+						// A verification may have found a chunk bad during the look.
+						if (missingFiles.length === 0 && this.dataServer.getMissingChunks(this.lishID).length === 0) {
 							console.log(`[DL] Complete: ${this.lishID.slice(0, 8)}`);
 							this.transitionTo('downloaded', 'doWork() complete after downloadChunks');
 							this.downloadResolve?.();
@@ -918,7 +918,9 @@ export class Downloader {
 						}
 						// Fall through to retry with reset chunks
 					}
-					console.log(`[DL] ${remaining.length} chunks missing, retrying in 10s`);
+					// The retry would take an empty list for the end of the download.
+					this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
+					console.log(`[DL] ${this.missingChunks.length} chunks missing, retrying in 10s`);
 					this.peerManager.closeAll('doWork retry');
 					this.lastExhaustedTime = Date.now();
 					this.scheduleRetry();

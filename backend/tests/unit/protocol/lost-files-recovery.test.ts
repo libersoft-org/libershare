@@ -191,3 +191,39 @@ for (const phase of ['before', 'after'] as const) {
 		}
 	});
 }
+
+for (const [what, moment] of [
+	['a file that is lost while the peers are let go', 'close'],
+	['a chunk that is found bad while the peers are let go', 'close'],
+	['a chunk that is found bad during the last look at the files', 'look'],
+] as const) {
+	it(`does not end without ${what}`, async () => {
+		await writeFile(join(dir, '1.bin'), parts[1]!);
+		const dl = await downloaderIn('downloading');
+		let harmed = false;
+		const harm = async (): Promise<void> => {
+			if (harmed) return;
+			harmed = true;
+			if (what.startsWith('a file')) await rm(join(dir, '1.bin'));
+			else data.resetFileChunks(ID, 1);
+		};
+		dl.peerManager.tryAdd('peer', { requestChunk: async () => new Uint8Array(parts[2]!), close: async () => (moment === 'close' ? harm() : undefined), abort: () => {} }, 'DIRECT');
+		const { findMissingFiles } = dl.fileAllocator;
+		dl.fileAllocator.findMissingFiles = async (...args: unknown[]) => {
+			const missing = await findMissingFiles.apply(dl.fileAllocator, args);
+			if (moment === 'look' && dl.peerManager.size() === 0) await harm();
+			return missing;
+		};
+		try {
+			await dl.doWork();
+			expect(harmed).toBe(true);
+			expect(missingFiles()).toEqual([1]);
+			// The retry, without the wait for it.
+			dl.lastExhaustedTime = 0;
+			await dl.doWork();
+			expect(dl.state).toBe('downloading');
+		} finally {
+			await dl.destroy();
+		}
+	}, 10000);
+}
