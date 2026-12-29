@@ -22,14 +22,14 @@ function withTemp(name: string): Record<'TMPDIR' | 'TEMP' | 'TMP', string> {
 }
 
 /** Windows lets only some users make links. */
-function canLink(): boolean {
+const canLink = ((): boolean => {
 	try {
 		symlinkSync('nowhere', join(fixture, 'tried'), 'file');
 		return true;
 	} catch {
 		return false;
 	}
-}
+})();
 
 let runs = 0;
 /** Run makenet in an empty directory of its own and list what it left there. */
@@ -460,11 +460,13 @@ it.skipIf(process.platform === 'win32')('makes a directory after ".." where the 
 	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
 });
 
-it.skipIf(!canLink())('finds the file of a link that is in a linked directory', async () => {
+it.skipIf(!canLink)('finds the file of a link that is in a linked directory', async () => {
 	const dir = mkdtempSync(join(fixture, 'far-'));
 	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
 	symlinkSync(join('else', 'deep'), join(dir, 'link'), 'dir');
 	symlinkSync(join('..', 'shared', 'net'), join(dir, 'else', 'deep', 'Lab.lishnet'), 'file');
+	// Windows says of a link only that what it leads to is missing, not where that would be.
+	if (process.platform === 'win32') mkdirSync(join(dir, 'else', 'shared'));
 	const make = () => makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER, '--output', 'link/[NAME].lishnet');
 	expect((await make()).output).toContain(CREATED);
 	expect(written(join(dir, 'else', 'shared'), 'net')['name']).toBe('Lab');
@@ -473,6 +475,21 @@ it.skipIf(!canLink())('finds the file of a link that is in a linked directory', 
 	expect((await make()).output).toContain('is not of the network "Lab"');
 	expect(readFileSync(join(dir, 'else', 'shared', 'net'), 'utf8')).toBe(other);
 	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
+});
+
+it.skipIf(process.platform !== 'win32' || !canLink)('makes the file where Windows leads with a link in a junction', async () => {
+	const dir = mkdtempSync(join(fixture, 'junction-'));
+	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
+	mkdirSync(join(dir, 'else', 'shared'));
+	mkdirSync(join(dir, 'shared'));
+	symlinkSync(join(dir, 'else', 'deep'), join(dir, 'junction'), 'junction');
+	symlinkSync(join('..', 'shared', 'net'), join(dir, 'else', 'deep', 'Lab.lishnet'), 'file');
+	for (const output of ['junction/[NAME].lishnet', 'junction/Lab.lishnet']) {
+		expect((await makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER, '--output', output)).output).toContain(CREATED);
+		expect(written(join(dir, 'shared'), 'net')['name']).toBe('Lab');
+		rmSync(join(dir, 'shared', 'net'));
+	}
+	expect(readdirSync(join(dir, 'else', 'shared'))).toEqual([]);
 });
 
 it.skipIf(process.platform === 'win32')('does not follow a link in the place of its lock', async () => {
