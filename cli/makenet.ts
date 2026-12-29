@@ -100,7 +100,8 @@ async function endOfLinks(path: string): Promise<string> {
 	for (let links = 0; links < 40; links++) {
 		const target = await readlink(place).catch(() => undefined);
 		if (target === undefined) break;
-		place = isAbsolute(target) ? target : `${dirname(place)}/${target}`;
+		// A link leads on from where it really is. Windows drops a ".." together with the name before it, also when that is a link.
+		place = isAbsolute(target) ? target : `${await realpath(dirname(place))}/${target}`;
 	}
 	return place;
 }
@@ -115,7 +116,6 @@ async function placeOf(path: string): Promise<string> {
 	return join(await realpath(dir).catch(() => resolve(dir)), basename(end));
 }
 
-/**
 /** Whether a file holds one network and not a part of one or what two runs mixed. */
 function isWhole(content: Buffer): boolean {
 	try {
@@ -126,6 +126,7 @@ function isWhole(content: Buffer): boolean {
 	}
 }
 
+/**
  * Write a file named after its network. Only the run that makes the file fills it, so of two networks with one
  * file name the later one finds the file of the other, also when the runs do not share the lock.
  */
