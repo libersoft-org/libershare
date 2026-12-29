@@ -618,14 +618,14 @@ describe('overwrite import of a download that is being moved to its place', () =
 					await added.promise;
 					return prepare.apply(this, args);
 				});
-				const importing = handlers.importManifest({ ...manifest, id: 'other', name: 'other' }, base, share);
+				const importing = handlers.importManifest({ ...manifest, id: 'other' }, base, share).catch(error => error.message);
 				await adding.promise;
 				release();
 				await Bun.sleep(100);
 				if (how === 'replaces') await rm(file);
 				await writeFile(file, 'edited by a user');
-				added.resolve();
-				await importing;
+				added.reject(new Error('not added after all'));
+				expect(await importing).toBe('not added after all');
 				expect(await moving).toEqual({ success: false });
 			} finally {
 				added.resolve();
