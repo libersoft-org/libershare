@@ -58,7 +58,7 @@ interface TransferHandlers {
 	/** Clear upload runtime after inbound protocol handlers and the node are stopped. */
 	clearUploads: () => void;
 	/** Restore persisted downloads while public transfer admission remains closed. */
-	restoreAll: (lishIDs: Set<string>, snapshot?: TransferRestoreSnapshot) => Promise<void>;
+	restoreAll: (lishIDs: Set<string>, snapshot?: TransferRestoreSnapshot, isKnown?: (networkID: string) => boolean) => Promise<void>;
 	/** Re-open transfer admission after factory-reset orchestration finishes. */
 	resumeAll: () => void;
 }
@@ -1508,13 +1508,19 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		return getBusyReason(lishID) === 'verifying' || dataServer.isVerifyPending(lishID);
 	}
 
-	/** Restore a batch without rewriting saved intent; retain bindings from its snapshot. */
-	async function restoreAllTransfers(lishIDs: Set<string>, snapshot: TransferRestoreSnapshot = new Map()): Promise<void> {
+	/**
+	 * Restore a batch without rewriting saved intent; retain bindings from its snapshot.
+	 *
+	 * @param isKnown whether a lishnet still exists. A download, also a paused one, whose lishnets are all gone may go on in any other.
+	 */
+	async function restoreAllTransfers(lishIDs: Set<string>, snapshot: TransferRestoreSnapshot = new Map(), isKnown: (networkID: string) => boolean = () => true): Promise<void> {
+		for (const [lishID, bound] of pausedByUser) if (bound) pausedByUser.set(lishID, new Set([...bound].filter(isKnown)));
 		const isJoined = (networkID: string): boolean => networks.isJoined(networkID);
 		await restoreTransferBatch<PreparedStoredDownloader>([...lishIDs], {
 			activeCount: () => activeDownloaders.size,
 			plan: async lishID => {
-				const state = snapshot.get(lishID);
+				const saved = snapshot.get(lishID);
+				const state = saved && { ...saved, networkIDs: saved.networkIDs.filter(isKnown), originalNetworkIDs: saved.originalNetworkIDs.filter(isKnown) };
 				if (verificationOwed(lishID)) return { kind: 'suspend', networkIDs: state ? (state.originalNetworkIDs.length > 0 ? state.originalNetworkIDs : state.networkIDs) : getJoinedEnabledNetworkIDs(networks) };
 				if (state) {
 					const restore = planDownloadRestore(state, isJoined);

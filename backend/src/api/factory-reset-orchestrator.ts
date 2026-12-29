@@ -42,7 +42,7 @@ export interface FactoryResetOrchestratorDeps {
 	/** Clear upload runtime after inbound handlers and the node are fully stopped. */
 	readonly clearUploadRuntime: () => void;
 	/** Restore persisted downloads while public transfer admission is still closed. */
-	readonly restoreAllTransfers: (lishIDs: Set<string>, snapshot?: TransferRestoreSnapshot) => Promise<void>;
+	readonly restoreAllTransfers: (lishIDs: Set<string>, snapshot?: TransferRestoreSnapshot, isKnown?: (networkID: string) => boolean) => Promise<void>;
 	/** Re-opens transfer admission after the reset barrier is no longer active. */
 	readonly resumeAllTransfers: () => void;
 	readonly restartManager: NetworkRestartManager;
@@ -127,7 +127,7 @@ export function buildFactoryResetHandler(deps: FactoryResetOrchestratorDeps): (p
 				initUploadState(dataServer.getUploadEnabledLishs(), (id, en) => dataServer.setUploadEnabled(id, en));
 				await networks.startEnabledNetworks();
 				try {
-					await restoreAllTransfers(enabledDownloads, transferRestoreSnapshot);
+					await restoreAllTransfers(enabledDownloads, transferRestoreSnapshot, networkID => networks.exists(networkID));
 					deps.restartManager.clearPendingRestore();
 					transferRuntimeSafe = true;
 				} catch (error) {

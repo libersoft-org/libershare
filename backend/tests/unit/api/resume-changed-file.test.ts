@@ -349,6 +349,19 @@ for (const kept of [true, false]) {
 	});
 }
 
+for (const paused of [true, false])
+	for (const wiped of [true, false])
+		it(`${wiped ? 'goes on in another network' : 'waits for its network'} after a factory reset that ${wiped ? 'wiped' : 'kept'} the networks, ${paused ? 'paused before' : 'running until'} it`, async () => {
+			if (!paused) expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			const snapshot = await transfer.clearAll();
+			joined = false;
+			await transfer.restoreAll(new Set(paused ? [] : [ID]), snapshot, () => !wiped);
+			transfer.resumeAll();
+			otherJoined = true;
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual(wiped ? { success: true } : { success: false, waitsForNetwork: true });
+			expect(transfer.getActiveTransfers().length).toBe(wiped ? 1 : 0);
+		});
+
 it('wants only the file that is gone when the transfers are restored', async () => {
 	const directory = join(dir, 'pair');
 	const { id, lost } = await addPair(directory);
