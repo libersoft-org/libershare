@@ -571,6 +571,53 @@ for (const back of [true, false]) {
 	}, 15_000);
 }
 
+for (const what of ['file', 'folder'] as const) {
+	it(`gives up the recovery of a download that may read its data and not create a missing ${what}`, async () => {
+		const stored = data.get(ID as never)!;
+		await removeDownloadState(ID);
+		data.add({ ...stored, ...(what === 'folder' ? { directories: [{ path: 'folder' }] } : {}) });
+		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+		if (what === 'file') await rm(film);
+		const refuse = (): never => {
+			throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+		};
+		const internals = SafeDataset.prototype as unknown as { file(path: string, use: string, readOnly: boolean): Promise<unknown>; ensureDirectory(path: string): Promise<unknown> };
+		const { file } = internals;
+		const creating = [
+			spyOn(internals, 'file').mockImplementation(async function (this: typeof internals, path, use, readOnly) {
+				return use === 'create' ? refuse() : file.call(this, path, use, readOnly);
+			}),
+			spyOn(internals, 'ensureDirectory').mockImplementation(async () => refuse()),
+		];
+		// The waits between the attempts take a minute and more.
+		const wait = globalThis.setTimeout;
+		const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 60_000 ? ms / 2000 : ms, ...args)) as never);
+		try {
+			await transfer.enableDownload({ lishID: ID });
+			await until(() => recoveries.includes('exhausted'));
+			expect(recoveries.filter(event => event === 'attempting')).toHaveLength(4);
+			expect(data.listSummaries()[0]).toMatchObject({ errorCode: ErrorCodes.DIRECTORY_ACCESS_DENIED, errorDetail: what === 'file' ? film : join(dir, 'folder') });
+		} finally {
+			sooner.mockRestore();
+			for (const spy of creating) spy.mockRestore();
+		}
+	}, 15_000);
+}
+
+it('names the file in the error of a download that was whole and cannot open it', async () => {
+	const stored = data.get(ID as never)!;
+	await writeFile(film, content);
+	await removeDownloadState(ID);
+	for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+	const opening = spyOn(SafeDataset.prototype as unknown as { file(): Promise<unknown> }, 'file').mockRejectedValue(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toMatchObject({ success: false });
+	} finally {
+		opening.mockRestore();
+	}
+	expect(data.listSummaries()[0]).toMatchObject({ errorCode: ErrorCodes.DOWNLOAD_ERROR, errorDetail: 'film.bin: permission denied' });
+});
+
 describe('a folder that is away while something reads it', () => {
 	let disk: string;
 	let own: string;
@@ -1810,6 +1857,8 @@ describe('a download that belongs to one of two joined networks', () => {
 		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		await until(running);
+		// Windows renames no folder that a look at the files has open.
+		await until(() => (current as any).state === 'downloading');
 	});
 
 	/** Have the recovery try soon. */

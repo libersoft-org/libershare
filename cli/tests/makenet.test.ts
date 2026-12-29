@@ -1,6 +1,6 @@
 import { afterAll, expect, it } from 'bun:test';
 import { join } from 'node:path';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { brotliDecompressSync } from 'node:zlib';
 
@@ -350,6 +350,50 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 		expect(readdirSync(dir).sort()).toEqual([...left]);
 	}
 });
+
+it.skipIf(process.platform === 'win32')('removes what it could not write whole behind a "..", and not a file of that name elsewhere', async () => {
+	const dir = mkdtempSync(join(fixture, 'full-up-'));
+	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
+	symlinkSync(join('else', 'deep'), join(dir, 'link'));
+	writeFileSync(join(dir, 'net.lishnet'), 'unrelated');
+	// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
+	const run = Bun.spawnSync(['sh', '-c', `trap '' XFSZ; ulimit -f 0; exec "$0" "$@"`, process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', 'link/../net.lishnet'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
+	expect(run.exitCode).toBe(1);
+	expect(readFileSync(join(dir, 'net.lishnet'), 'utf8')).toBe('unrelated');
+	expect(readdirSync(join(dir, 'else'))).toEqual(['deep']);
+});
+
+it.skipIf(process.platform === 'win32')('leaves a link that leads in a circle', async () => {
+	const dir = mkdtempSync(join(fixture, 'circle-'));
+	symlinkSync('Lab.lishnet', join(dir, 'Lab.lishnet'));
+	for (const output of ['Lab.lishnet', '[NAME].lishnet']) expect(await Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited).toBe(1);
+	expect(readlinkSync(join(dir, 'Lab.lishnet'))).toBe('Lab.lishnet');
+});
+
+for (const output of ['[NAME].lishnet', 'Lab.lishnet', '[NAME].lishnet.gz']) {
+	it(`writes ${output} once also when another program takes it away at once`, async () => {
+		const dir = mkdtempSync(join(fixture, 'taken-away-'));
+		const file = join(dir, output.replace('[NAME]', 'Lab'));
+		const taken: string[] = [];
+		for (let run = 0; run < 5; run++) {
+			let ended = false;
+			const code = Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited.finally(() => (ended = true));
+			while (!ended) {
+				try {
+					taken.push(JSON.parse(output.endsWith('.gz') ? Buffer.from(Bun.gunzipSync(readFileSync(file))).toString() : readFileSync(file, 'utf8')).networkID);
+					rmSync(file);
+				} catch {
+					// Not there, or not whole yet.
+				}
+				await new Promise(resolve => setImmediate(resolve));
+			}
+			expect(await code).toBe(0);
+			rmSync(file, { force: true });
+			expect(taken.length).toBeLessThanOrEqual(run + 1);
+		}
+		expect(taken.length).toBeGreaterThan(0);
+	});
+}
 
 it('keeps the file of the network when it cannot be written over', async () => {
 	const dir = mkdtempSync(join(fixture, 'closed-'));

@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { tmpdir } from 'node:os';
 import { ErrorCodes } from '@shared';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
@@ -16,6 +16,7 @@ function fixture() {
 	let access = Promise.withResolvers<void>();
 	let attempts = 0;
 	const events: string[] = [];
+	const data = { missing: 4 };
 	const recovery = new ErrorRecovery({
 		attemptRecover: async () => {
 			attempts++;
@@ -24,7 +25,7 @@ function fixture() {
 		broadcast: event => {
 			events.push(event);
 		},
-		getLISH: id => ({ id, directory: tmpdir() }),
+		getLISH: id => ({ id, directory: tmpdir(), missing: data.missing }),
 		checkAccess: async () => {
 			entered.resolve();
 			await access.promise;
@@ -36,6 +37,7 @@ function fixture() {
 		recovery,
 		id,
 		events,
+		data,
 		attempts: () => attempts,
 		async begin() {
 			await recovery.pauseAllAndDrain();
@@ -159,3 +161,28 @@ test('a new failure re-arms a completed direction while the other still waits', 
 		await f.close();
 	}
 });
+
+for (const between of ['nothing', 'a chunk', 'ten minutes', 'a resume by the user', 'a start by the backend'] as const) {
+	const again = between === 'nothing' || between === 'a start by the backend';
+	test(`an error that comes back after a recovery and ${between} ${again ? 'uses up the attempts' : 'has all attempts again'}`, async () => {
+		const f = fixture();
+		const now = performance.now.bind(performance);
+		let later = 0;
+		const clock = spyOn(performance, 'now').mockImplementation(() => now() + later);
+		try {
+			for (let round = 1; round <= 3; round++) {
+				await f.begin();
+				f.finish();
+				await until(() => f.events.filter(event => event === 'transfer.recovery:recovered').length === round);
+				if (between === 'a chunk') f.data.missing--;
+				if (between === 'ten minutes') later += 600_000;
+				if (between === 'a resume by the user' || between === 'a start by the backend') f.recovery.completeDirection(f.id, 'download', between === 'a resume by the user');
+				f.recovery.start(f.id, ErrorCodes.DISK_FULL, { downloadEnabled: true, uploadEnabled: true });
+				expect(f.recovery.getState(f.id)?.retryCount).toBe(again ? round : 0);
+			}
+		} finally {
+			clock.mockRestore();
+			await f.close();
+		}
+	});
+}

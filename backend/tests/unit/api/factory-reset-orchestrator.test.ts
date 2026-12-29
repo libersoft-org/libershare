@@ -851,6 +851,7 @@ describe('buildFactoryResetHandler — failed restore through the real transfer 
 			getRunningNetwork: (): any => ({ onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true }),
 			getEnabled: (): any[] => [{ networkID: 'net-a' }],
 			isJoined: (id: string): boolean => id === 'net-a',
+			isJoinAnnounced: (id: string): boolean => id === 'net-a',
 			set onNetworkLeft(_cb: unknown) {},
 			set onNetworkJoined(_cb: unknown) {},
 		} as unknown as Networks;

@@ -1,6 +1,6 @@
 import { constants, Database } from 'bun:sqlite';
 import { realpathSync } from 'node:fs';
-import { mkdir, open, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, readlink, realpath, rm, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { brotliCompressSync, brotliDecompressSync } from 'node:zlib';
@@ -70,9 +70,28 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 	return true;
 }
 
-/** Write the file. When it cannot be written whole, what was there is put back, and a file that was not there goes. */
-async function write(path: string, content: string | Uint8Array): Promise<void> {
+/** Fill a file this run has just made. When it cannot be written whole, it goes, unless another run has put its own in its place. */
+async function fill(file: FileHandle, place: string, content: Uint8Array): Promise<void> {
+	try {
+		await file.writeFile(content);
+		await file.close();
+	} catch (error) {
+		await file.close().catch(() => {});
+		const left = await readFile(place).catch(() => undefined);
+		if (left?.equals(content.subarray(0, left.length))) await rm(place, { force: true }).catch(() => {});
+		throw error;
+	}
+}
+
+/** Write the file. When it cannot be written whole, what was there is put back, and a file that this run made goes. */
+async function write(path: string, content: Uint8Array): Promise<void> {
 	const there = await stat(path).catch(() => undefined);
+	if (!there) {
+		// Where a link leads to no file yet, only the file is made and may go.
+		const place = await endOfLinks(path);
+		const file = await open(place, 'wx').catch(() => undefined);
+		if (file) return fill(file, place, content);
+	}
 	// A device or a pipe is only written to.
 	const before = there?.isFile() ? await readFile(path).catch(() => undefined) : undefined;
 	try {
@@ -80,11 +99,6 @@ async function write(path: string, content: string | Uint8Array): Promise<void> 
 	} catch (error) {
 		// A full disk has room for what was there.
 		if (before) await Bun.write(path, before).catch(() => {});
-		// Where a link led to no file yet, the file goes and the link stays.
-		else if (!there)
-			await realpath(path)
-				.then(made => rm(made))
-				.catch(() => {});
 		throw error;
 	}
 }
@@ -93,16 +107,15 @@ async function write(path: string, content: string | Uint8Array): Promise<void> 
  * Write over a file until what is in it is what was written. Runs that do not share the lock can do so at once and
  * mix their contents; the one that writes last also looks last.
  */
-async function writeOver(path: string, content: string | Uint8Array): Promise<void> {
-	const bytes = typeof content === 'string' ? Buffer.from(content) : content;
+async function writeOver(path: string, content: Uint8Array): Promise<void> {
 	for (let tries = 0; tries < 40; tries++) {
 		await write(path, content);
 		try {
 			// A device or a pipe does not give back what it got.
-			if (!(await stat(path)).isFile() || (await readFile(path)).equals(bytes)) return;
-		} catch (error: any) {
-			// A run that failed took it for its own and removed it. What may be written but not read is left at that.
-			if (error.code !== 'ENOENT') return;
+			if (!(await stat(path)).isFile() || (await readFile(path)).equals(content)) return;
+		} catch {
+			// What was written is not for this user to read, or another program has taken it away already.
+			return;
 		}
 	}
 	throw new Error(`${path} is being written by other programs`);
@@ -139,10 +152,10 @@ async function placeOf(path: string): Promise<string> {
 	return join(await realDirectory(dir).catch(() => resolve(dir)), basename(end));
 }
 
-/** Whether a file holds one network and not a part of one or what two runs mixed. */
-function isWhole(content: Buffer): boolean {
+/** Whether what is in the file at `path` is one network and not a part of one or what two runs mixed. */
+function isWhole(path: string, content: Uint8Array<ArrayBuffer>): boolean {
 	try {
-		JSON.parse(content.toString());
+		parse(path, content);
 		return true;
 	} catch {
 		return false;
@@ -153,27 +166,17 @@ function isWhole(content: Buffer): boolean {
  * Write a file named after its network. Only the run that makes the file fills it, so of two networks with one
  * file name the later one finds the file of the other, also when the runs do not share the lock.
  */
-async function writeNamed(path: string, name: string, content: string | Uint8Array): Promise<void> {
+async function writeNamed(path: string, name: string, content: Uint8Array): Promise<void> {
 	for (let tries = 0; tries < 40; tries++) {
 		const place = await endOfLinks(path);
 		const file = await open(place, 'wx').catch((error: NodeJS.ErrnoException) => {
 			if (error.code !== 'EEXIST') throw error;
 		});
 		if (file) {
-			try {
-				await file.writeFile(content);
-				await file.close();
-			} catch (error) {
-				await file.close().catch(() => {});
-				await rm(place, { force: true }).catch(() => {});
-				throw error;
-			}
+			await fill(file, place, content);
 			// A run that was given the whole path does not wait for this one and may have written at the same time.
-			const left = await readFile(place).catch((error: NodeJS.ErrnoException) => error);
-			if (left instanceof Error ? left.code !== 'ENOENT' : isWhole(left)) return;
-			if (!(left instanceof Error)) return writeOver(path, content);
-			// It could not finish, and took this file away as its own.
-			continue;
+			const left = await readFile(place).catch(() => undefined);
+			return left && !isWhole(path, left) ? writeOver(path, content) : undefined;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
@@ -200,10 +203,10 @@ const COMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => 
 };
 
 /** The content of a network file. An import tells a compressed file by the ending of its name only, so a name with such an ending gets one. */
-function contentFor(file: string, network: ILISHNetwork): string | Uint8Array {
-	const text = JSON.stringify(network, null, '\t');
+function contentFor(file: string, network: ILISHNetwork): Uint8Array {
+	const text = new TextEncoder().encode(JSON.stringify(network, null, '\t'));
 	const algorithm = detectCompression(file);
-	return algorithm ? COMPRESS[algorithm](new TextEncoder().encode(text)) : text;
+	return algorithm ? COMPRESS[algorithm](text) : text;
 }
 
 function showHelp(program: string): void {
