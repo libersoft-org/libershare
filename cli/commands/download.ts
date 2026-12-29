@@ -17,6 +17,9 @@ const MOVE_EVENTS = ['lishs:finalize', 'lishs:finalize:error', 'lishs:move:statu
 /** The event that says a LISH was deleted, and with it whatever its download was doing. */
 const REMOVE_EVENT = 'lishs:remove';
 
+/** The event that says a LISH was added, also in the place of another one with its ID. */
+const ADD_EVENT = 'lishs:add';
+
 /** The events the backend reports a download with, to its end and to its place. */
 const DOWNLOAD_EVENTS = [...['progress', 'complete', 'error', 'disabled', 'enabled', 'retrying', 'resumed'].map(name => `transfer.download:${name}`), ...MOVE_EVENTS, REMOVE_EVENT];
 
@@ -65,18 +68,25 @@ interface Reports {
  *
  * From here on Ctrl+C ends the run with {@link INTERRUPTED}, whatever the tool waits for: a
  * report, or the backend still adding the LISH.
+ *
+ * @param adds whether the run adds LISHs itself: what was reported of one before that is about the one it replaces, and is forgotten.
  */
-async function listen({ api, client }: Connection): Promise<Reports> {
+async function listen({ api, client }: Connection, adds = false): Promise<Reports> {
 	const queue: ({ event: string; data: Record<string, unknown> } | Error)[] = [];
+	const about = (item: (typeof queue)[number]): unknown => (item instanceof Error ? undefined : item.data['lishID']);
 	let wake: (() => void) | undefined;
 	const push = (item: (typeof queue)[number]): void => {
 		queue.push(item);
 		wake?.();
 	};
 	for (const event of DOWNLOAD_EVENTS) api.on(event, (data: unknown) => push({ event, data: (data ?? {}) as Record<string, unknown> }));
+	if (adds)
+		api.on(ADD_EVENT, ({ id }: { id: string }) => {
+			queue.splice(0, queue.length, ...queue.filter(item => about(item) !== id));
+		});
 	process.once('SIGINT', () => process.exit(INTERRUPTED));
 	client.onLost(push);
-	await api.subscribe(...DOWNLOAD_EVENTS);
+	await api.subscribe(...DOWNLOAD_EVENTS, ...(adds ? [ADD_EVENT] : []));
 	return {
 		next: async waitMs => {
 			if (queue.length === 0) {
@@ -91,7 +101,7 @@ async function listen({ api, client }: Connection): Promise<Reports> {
 			return queue.shift();
 		},
 		has: (lishID, events) => queue.some(item => !(item instanceof Error) && item.data['lishID'] === lishID && (events === undefined || events.includes(item.event))),
-		about: () => queue.map(item => (item instanceof Error ? undefined : item.data['lishID'])),
+		about: () => queue.map(about),
 	};
 }
 
@@ -502,7 +512,7 @@ const start: Command = {
 	run: async invocation => {
 		const watch = invocation.has('--watch');
 		const connection = await invocation.connect();
-		const reports = watch ? await listen(connection) : undefined;
+		const reports = watch ? await listen(connection, true) : undefined;
 		const added = await addLISH(invocation, true, 'download start');
 		// With --watch the lines of the download follow, so JSON goes out as lines too.
 		if (watch && invocation.json) printLine(json({ event: 'started', data: added }, undefined, connection.redact));

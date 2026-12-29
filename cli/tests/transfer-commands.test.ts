@@ -475,6 +475,24 @@ for (const [when, first] of [
 		expect(code).toBe(1);
 	}, 20_000);
 
+it('download start --watch does not take the end of the download it replaces for its own', async () => {
+	server.answer({ 'events.subscribe': true, 'settings.list': SETTINGS, 'transfer.getActiveTransfers': [], 'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' }, 'lishs.list': LIST });
+	server.afterRequest(request => {
+		if (request.method === 'settings.list') {
+			// The download goes on while the backend reads the file, and ends right before it is replaced.
+			server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+			server.emit('lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' });
+			server.emit('lishs:add', { id: ARCHIVE.id });
+			server.emit('transfer.download:enabled', { lishID: ARCHIVE.id });
+		} else if (request.method === 'lishs.importFromFile') setTimeout(() => server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'DISK_FULL' }), 300);
+	});
+	const { code, out } = await server.run('download', 'start', 'archive.lish', '--overwrite', '--watch');
+	expect(out).not.toContain('complete');
+	expect(out).not.toContain('moved to');
+	expect(out.trimEnd().split('\n').at(-1)).toBe('Archive (bbbb2222): error DISK_FULL');
+	expect(code).toBe(1);
+}, 20_000);
+
 it('download watch without a LISH tells of a download that met something unsafe before the run knew of it', async () => {
 	let asked = 0;
 	const [before, after] = [
