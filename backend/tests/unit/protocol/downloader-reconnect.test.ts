@@ -668,6 +668,77 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		});
 	}
 
+	for (const by of ['a search asks', 'is connected'] as const) {
+		it(`dials a seeder that announced itself while it was asked for the manifest once another peer that ${by} has given it`, async () => {
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			// The slow one goes on until its client is closed; the other one answers at once.
+			(dl as any).requestPeerManifest = (client: { abort(error: Error): void }): Promise<unknown> => (asked++ === 0 ? new Promise((_, reject) => (client.abort = reject)) : Promise.resolve(makeLISH()));
+			let asked = 0;
+			(dl as any).transitionTo('awaiting-manifest', 'test', true);
+			(dl as any).needsManifest = true;
+			s.net.getTopicPeers = (): string[] => ['peer-slow'];
+			dl.triggerPeerDiscovery();
+			await settle(20);
+			await (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: 'peer-slow', multiaddrs: [RELAYED], chunks: 'all' });
+			await settle(20);
+			expect(peerManager(dl).has('peer-slow')).toBe(false);
+			if (by === 'is connected') {
+				joined(dl, 'peer-other');
+				// Only as far as the manifest: the seeder is dialed before the files are made.
+				(dl as any).onManifestImported = (): void => void ((dl as any).fileAllocator = undefined);
+				await (Downloader.prototype as any).doWork.call(dl).catch(() => {});
+			} else {
+				s.net.getTopicPeers = (): string[] => ['peer-slow', 'peer-other'];
+				dl.triggerPeerDiscovery();
+			}
+			await settle(50);
+			expect(asked).toBe(2);
+			expect(peerManager(dl).has('peer-slow')).toBe(true);
+		});
+	}
+
+	for (const known of ['announced itself long before', 'announces itself during the pause'] as const) {
+		it(`dials on resume a seeder that ${known} without waiting for a question it was asked before the pause`, async () => {
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			const have = (): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-a', multiaddrs: [RELAYED], chunks: 'all' });
+			(dl as any).requestPeerManifest = (client: { abort(error: Error): void }): Promise<never> => new Promise((_, reject) => (client.abort = reject));
+			(dl as any).transitionTo('downloading', 'test', true);
+			if (known === 'announced itself long before') {
+				await have();
+				(priv(dl)['peerManager'] as { remove(id: string, reason: string): void }).remove('peer-a', 'disconnect');
+			}
+			s.net.getTopicPeers = (): string[] => ['peer-a'];
+			dl.triggerPeerDiscovery();
+			await settle(20);
+			dl.disable();
+			if (known === 'announces itself during the pause') await have();
+			await dl.enable();
+			await settle(50);
+			expect(peerManager(dl).has('peer-a')).toBe(true);
+		});
+	}
+
+	it('dials on resume a seeder that announced itself during the pause without waiting for its dial at addresses that lead nowhere', async () => {
+		const s = await setup(resumeDirectory());
+		dl = s.dl;
+		const have = (): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-moved', multiaddrs: [RELAYED], chunks: 'all' });
+		const connect = s.net.dialProtocol.bind(s.net);
+		s.net.dialProtocol = ((_target: unknown, _protocol: string, signal: AbortSignal): Promise<never> => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))) as never;
+		(dl as any).transitionTo('downloading', 'test', true);
+		const first = have();
+		await settle(20);
+		dl.disable();
+		s.net.dialProtocol = connect;
+		await have();
+		await first;
+		await dl.enable();
+		await settle(50);
+		expect(peerManager(dl).has('peer-moved')).toBe(true);
+		expect(s.net.dials).toHaveLength(1);
+	});
+
 	it('dials a known seeder again without waiting for a question that a search asked it meanwhile', async () => {
 		const s = await setup(resumeDirectory());
 		dl = s.dl;

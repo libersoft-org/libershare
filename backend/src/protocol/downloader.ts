@@ -470,6 +470,7 @@ export class Downloader {
 			this.pausedPeers.clear();
 			this.turnedAway.clear();
 			for (const peerID of waiting) this.turnedAway.add(peerID);
+			this.endQuestions();
 			this.offerFreePlaces();
 			// The interrupted run ended without a retry, and every start made while it held the mutex was skipped.
 			this.doWork().catch(e => {
@@ -832,6 +833,7 @@ export class Downloader {
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
+						this.endQuestions();
 						this.manifestRefusal = null;
 						console.log(`[DL] Got manifest: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
 						this.transitionTo('preparing', 'doWork() got manifest');
@@ -1114,6 +1116,7 @@ export class Downloader {
 					continue;
 				}
 
+				place.asks = false;
 				if (this.needsManifest) {
 					// Protect manifest import with workMutex to prevent race with doWork()
 					await this.workMutex.runExclusive(async () => {
@@ -1122,6 +1125,7 @@ export class Downloader {
 						this.onManifestImported?.(this.lishID);
 						this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 						this.needsManifest = false;
+						this.endQuestions();
 						this.manifestRefusal = null;
 						this.transitionTo('preparing', 'probeTopicPeers() got manifest');
 						console.log(`[DL] Got manifest from ${peerID.slice(0, 12)}: ${manifest.files?.length ?? 0} files, ${this.missingChunks.length} chunks`);
@@ -1129,7 +1133,6 @@ export class Downloader {
 				}
 				if (this.destroyed) return;
 
-				place.asks = false;
 				const { stream: dlStream, connectionType } = await this.network.dialProtocolByPeerId(peerID, LISH_PROTOCOL, place.signal);
 				// Re-checked after the dial: the download may have been stopped or finished while it ran.
 				if (this.wantsNoPeers()) {
@@ -1291,6 +1294,18 @@ export class Downloader {
 		if (place?.asks && !this.needsManifest && this.seederHave.has(peerID)) place.attempt.abort();
 	}
 
+	/** The same for all that wait, once the manifest is here or a resume has them dialed. */
+	private endQuestions(): void {
+		for (const peerID of this.turnedAway) this.endQuestion(peerID);
+	}
+
+	/** The peer has connected to announce the LISH, while its dial may go on through addresses it has left, one after another. */
+	private endDial(peerID: NodeID): void {
+		this.endQuestion(peerID);
+		const place = this.offered.get(peerID);
+		if (place && !place.asks) place.attempt.abort();
+	}
+
 	/** The dial of the peer is over: the place is taken by it or goes to the next one. */
 	private releasePlace(peerID: NodeID): void {
 		clearTimeout(this.offered.get(peerID)?.timer);
@@ -1444,6 +1459,7 @@ export class Downloader {
 		if (this.disabled) {
 			// Kept for the resume; the seeder does not answer again for a minute.
 			this.seederHave.set(ann.peerID, { multiaddrs: ann.multiaddrs, chunks: ann.chunks });
+			this.endDial(ann.peerID);
 			return;
 		}
 		const peerIDShort = ann.peerID.slice(0, 12);
@@ -1467,10 +1483,7 @@ export class Downloader {
 		if (this.offered.has(ann.peerID) || !this.hasFreePlace()) {
 			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
 			this.turnedAway.add(ann.peerID);
-			this.endQuestion(ann.peerID);
-			// It has connected to say this, while the dial may go on through addresses it has left, one after another.
-			const place = this.offered.get(ann.peerID);
-			if (place && !place.asks) place.attempt.abort();
+			this.endDial(ann.peerID);
 			return;
 		}
 		const { signal } = this.holdPlace(ann.peerID);
