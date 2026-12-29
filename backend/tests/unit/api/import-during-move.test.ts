@@ -1310,6 +1310,73 @@ describe('overwrite import of a download that is being moved to its place', () =
 		expect(await readFile(join(place, 'a.bin'), 'utf8')).toBe('of another item');
 	});
 
+	it.skipIf(process.platform === 'win32')('a move that finds a linked file of another item in the place of its second copy says that it exists', async () => {
+		const source = join(temp, 'moving');
+		const place = join(base, 'asked');
+		await mkdir(source);
+		for (const path of ['a.bin', 'b.bin']) await writeFile(join(source, path), PAYLOAD);
+		const files = ['a.bin', 'b.bin'].map(path => ({ ...manifest.files![0]!, path }));
+		dataServer.add({ ...manifest, files, directory: source, chunks: manifest.files![0]!.checksums });
+		dataServer.add({ ...manifest, id: 'other', name: 'other', files, directory: source });
+		const openFile = SafeDataset.prototype.openFile;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			const file = await openFile.apply(this, args);
+			if (args[1] === 'create') {
+				await writeFile(join(temp, 'elsewhere'), 'of another item');
+				await link(join(temp, 'elsewhere'), join(place, 'b.bin'));
+			}
+			return file;
+		});
+		try {
+			await expect(handlers.move({ lishID: 'moving', newDirectory: place, moveData: true, createSubdirectory: false })).rejects.toMatchObject({ code: 'FS_ALREADY_EXISTS' });
+		} finally {
+			opening.mockRestore();
+		}
+		expect(dataServer.get('moving' as never)?.directory).toBe(source);
+		expect(await readdir(place)).toEqual(['b.bin']);
+		expect(await readFile(join(place, 'b.bin'), 'utf8')).toBe('of another item');
+	});
+
+	it('a move that fails leaves the file another one put in the same directory before it', async () => {
+		const [place, source, elsewhere] = [join(base, 'asked'), join(temp, 'moving'), join(temp, 'other')];
+		for (const directory of [place, source, elsewhere]) await mkdir(directory);
+		for (const path of ['a.bin', 'b.bin']) await writeFile(join(source, path), PAYLOAD);
+		await writeFile(join(elsewhere, 'a.bin'), PAYLOAD);
+		const [first, second] = ['a.bin', 'b.bin'].map(path => ({ ...manifest.files![0]!, path }));
+		dataServer.add({ ...manifest, files: [first!, second!], directory: source, chunks: first!.checksums });
+		dataServer.add({ ...manifest, id: 'other', name: 'other', files: [first!], directory: elsewhere, chunks: first!.checksums });
+		const move = (lishID: string): Promise<unknown> => handlers.move({ lishID, newDirectory: place, moveData: true, createSubdirectory: false }).catch(error => error);
+		const [looked, checked] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		let other: Promise<unknown> | undefined;
+		const prepare = SafeDataset.prototype.prepare;
+		// Both see the directory empty. The other one ends right after this one has found none of its files there.
+		const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+			const id = args[1]?.exclusive && 'id' in args[0] ? args[0].id : undefined;
+			if (id === 'other') {
+				looked.resolve();
+				await checked.promise;
+			}
+			if (id === 'moving') await Promise.race([looked.promise, Bun.sleep(1000)]);
+			await prepare.apply(this, args);
+			if (id !== 'moving') return;
+			checked.resolve();
+			await Promise.race([other, Bun.sleep(1000)]);
+		});
+		try {
+			const moving = move('moving');
+			other = move('other');
+			const ends = await Promise.all([moving, other]);
+			expect(ends.filter(end => (end as { success?: boolean }).success)).toHaveLength(1);
+		} finally {
+			checked.resolve();
+			preparing.mockRestore();
+		}
+		for (const { id, files } of dataServer.list()) {
+			const directory = dataServer.getDirectory(id)!;
+			for (const { path } of files!) expect(await readFile(join(directory, path), 'utf8')).toBe(PAYLOAD);
+		}
+	});
+
 	for (const then of ['its own move fails', 'an old move of its ID ends', 'it is deleted'] as const)
 		it(`an item imported to the destination of a running move is settled when ${then}`, async () => {
 			const file = manifest.files![0]!;

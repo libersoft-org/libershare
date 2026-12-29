@@ -48,9 +48,9 @@ export function datasetCopyBytes(manifest: ILISH): bigint {
 	return (manifest.files ?? []).reduce((bytes, file) => bytes + BigInt(file.size), 0n);
 }
 
-async function snapshot(dataset: SafeDataset, manifest: ILISH): Promise<Map<string, string>> {
+async function snapshot(dataset: SafeDataset, manifest: ILISH, withFiles = true): Promise<Map<string, string>> {
 	const identities = new Map<string, string>();
-	for (const file of manifest.files ?? []) {
+	for (const file of withFiles ? (manifest.files ?? []) : []) {
 		const info = await dataset.statFile(file.path);
 		if (info) identities.set(file.path, info.identity);
 	}
@@ -421,7 +421,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		await checkDatasetCopySpace(datasetRootPath(destination), copyBytes([...shared]));
 		const createTargetsIndividually = linkedMove;
 		await target.prepare(manifest, { reserve: linkedMove ? 'directories' : true, writable: true, exclusive: true });
-		targetIdentities = await snapshot(target, manifest);
+		// Files to be linked are not there yet, and one that is belongs to another move.
+		targetIdentities = await snapshot(target, manifest, !linkedMove);
 		for (const [path, size] of sizes) if (size === 0) finished.add(path);
 		const totalFiles = files.length;
 		const totalBytes = files.reduce((sum, file) => sum + sizes.get(file.path)!, 0);
@@ -432,9 +433,14 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		// The files to link come first, as the first of them shows whether the disk has links at all.
 		for (const file of [...files.filter(file => !shared.has(file)), ...shared]) {
 			if (linkedMove && shared.has(file)) {
-				// Another move may have linked its own file there, which is no unsafe path of this item.
-				if (await target.statFile(file.path)) throw Object.assign(new Error('Destination file exists'), { code: 'EEXIST' });
-				await target.prepare({ files: [file] }, { reserve: false, writable: true });
+				try {
+					await target.prepare({ files: [file] }, { reserve: false, writable: true });
+				} catch (error) {
+					// Another move may have linked its own file there, which is no unsafe path of this item.
+					await target.prepare({ files: [] }, { reserve: false, writable: false });
+					if (await target.statFile(file.path)) throw Object.assign(new Error('Destination file exists'), { code: 'EEXIST' });
+					throw error;
+				}
 			} else if (linkedMove) {
 				if (!linkPhase) {
 					await target.prepare(manifest, { reserve: false, writable: false });
