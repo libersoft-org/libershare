@@ -7,7 +7,6 @@ const DELETE = 0x10000;
 const OPEN_REPARSE_POINT = 0x200000;
 const SYNCHRONOUS_IO_NONALERT = 0x20;
 const SHARE_READ_WRITE = 3;
-const SHARE_DELETE = 4;
 const INVALID_HANDLE = 0xffffffffffffffffn;
 function nativeLibraries() {
 	return {
@@ -168,7 +167,7 @@ class WindowsFile extends WindowsHandle {
 		info.writeBigInt64LE(BigInt(size));
 		if (!native().kernel.symbols.SetFileInformationByHandle(this.value(), 6, ptr(info), info.length)) windowsError('Truncate file');
 	}
-	/** Remove the entry once its handles are closed. The handle has to be open for that. */
+	/** Remove the entry once its handle is closed. The handle has to be one from hold(). */
 	discard() {
 		const disposition = new Uint8Array([1]);
 		if (!native().kernel.symbols.SetFileInformationByHandle(this.value(), 4, ptr(disposition), disposition.length)) windowsError('Delete dataset child');
@@ -211,10 +210,11 @@ class WindowsDirectory extends WindowsHandle {
 		await child.requireKind('file');
 		return child;
 	}
-	/** Open an entry that is to be removed with `access`, once it is sure that it is the right one. */
-	async hold(name, kind, expectedIdentity, guard, access, share = 0) {
-		// A guarded delete refuses existing writers and new write opens through any hardlink.
-		const child = new WindowsFile(this.openChild(name, access | (guard ? 1 : 0), false, kind === 'directory', share | (guard ? 1 : SHARE_READ_WRITE)), this);
+	/** Open an entry that is to be removed, once it is sure that it is the right one. */
+	async hold(name, kind, expectedIdentity, guard) {
+		// A guarded delete refuses existing writers and new write opens through any hardlink. Whether an open for
+		// deletion is shared counts for each name apart, so others can read and remove the file under its other names.
+		const child = new WindowsFile(this.openChild(name, DELETE | (guard ? 1 : 0), false, kind === 'directory', guard ? 1 : SHARE_READ_WRITE), this);
 		try {
 			const info = await child.stat();
 			if (info.kind !== kind || info.identity !== expectedIdentity) fail('LISH_UNSAFE_PATH', 'Dataset object was replaced before removal');
@@ -239,7 +239,7 @@ class WindowsDirectory extends WindowsHandle {
 		}
 	}
 	async remove(name, kind, expectedIdentity, guard) {
-		const child = await this.hold(name, kind, expectedIdentity, guard, DELETE);
+		const child = await this.hold(name, kind, expectedIdentity, guard);
 		try {
 			child.discard();
 		} finally {
@@ -303,8 +303,9 @@ async function dispatch(request) {
 		case 'removeDirectory':
 			return handle.removeDirectory(request.name, request.identity);
 		case 'holdFile':
-			// Others may open the file under its other names meanwhile, also to remove those: open for that, it would refuse them.
-			return remember(await handle.hold(request.name, 'file', request.identity, request.guard, 1, SHARE_DELETE));
+			return remember(await handle.hold(request.name, 'file', request.identity, request.guard));
+		case 'discard':
+			return handle.discard();
 		case 'close':
 			try {
 				await handle.close();
