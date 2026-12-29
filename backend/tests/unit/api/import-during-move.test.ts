@@ -1994,6 +1994,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 		let half: ReturnType<typeof Promise.withResolvers<void>>;
 		let gate: ReturnType<typeof Promise.withResolvers<void>>;
 		let restore: () => void;
+		/** Called when a file of the move is written, before it is read back. */
+		let beforeReading: (() => Promise<void>) | undefined;
 
 		/** Store an item in `source`, whose move is to copy its file and waits for `gate` when half of it is written. */
 		beforeEach(async () => {
@@ -2015,9 +2017,15 @@ describe('overwrite import of a download that is being moved to its place', () =
 					await gate.promise;
 					return count;
 				};
+				const truncate = file.truncate.bind(file);
+				file.truncate = async size => {
+					await truncate(size);
+					await beforeReading?.();
+				};
 				return file;
 			});
 			restore = () => {
+				beforeReading = undefined;
 				gate.resolve();
 				opening.mockRestore();
 				linking.mockRestore();
@@ -2047,13 +2055,14 @@ describe('overwrite import of a download that is being moved to its place', () =
 
 		// A file with a second name has all files made empty before the first one is copied.
 		it('leaves no half of a file and no file not begun to an item imported meanwhile when the move ends in the middle', async () => {
-			const [file] = manifest.files!;
-			const several = { ...manifest, files: [file!, { ...file!, path: 'second.bin' }, { path: 'none.bin', size: 0, checksums: [] }] };
+			const parts = [PAYLOAD.slice(0, 8), PAYLOAD.slice(8)].map(part => new Bun.CryptoHasher('sha256').update(part).digest('hex'));
+			const file = { ...manifest.files![0]!, checksums: parts };
+			const several = { ...manifest, chunkSize: 8, files: [file, { ...file, path: 'second.bin' }, { path: 'none.bin', size: 0, checksums: [] }] };
 			await writeFile(join(source, 'second.bin'), PAYLOAD);
 			await writeFile(join(source, 'none.bin'), '');
 			await link(join(source, 'payload.bin'), join(temp, 'another-name'));
 			dataServer.delete('moving' as never);
-			dataServer.addDataset({ ...several, directory: source, chunks: file!.checksums }, { kind: 'derived', base, component: 'moving' });
+			dataServer.addDataset({ ...several, directory: source, chunks: parts }, { kind: 'derived', base, component: 'moving' });
 			const moving = move();
 			await half.promise;
 			await handlers.importManifest({ ...several, id: 'other' }, join(base, 'asked'), share);
@@ -2065,6 +2074,32 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(await readdir(target)).toEqual(['none.bin']);
 			for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
 			expect(dataServer.getMissingChunks('other' as never)).not.toEqual([]);
+		});
+
+		it('leaves a file to an item that found it whole when the move ends while it reads the file back', async () => {
+			const [reading, read] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			beforeReading = async () => {
+				reading.resolve();
+				await read.promise;
+			};
+			const moving = move();
+			let deleting: Promise<unknown> | undefined;
+			try {
+				gate.resolve();
+				await reading.promise;
+				await handlers.importManifest({ ...manifest, id: 'other' }, join(base, 'asked'), share);
+				for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
+				expect(dataServer.getMissingChunks('other' as never)).toEqual([]);
+				deleting = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true });
+				await Bun.sleep(50);
+				read.resolve();
+				expect(await moving).toBeInstanceOf(Error);
+				expect(await deleting).toBe(true);
+			} finally {
+				read.resolve();
+				await Promise.allSettled([moving, deleting]);
+			}
+			expect(await readFile(join(target, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		});
 
 		it('ends at once when it is stopped while it waits, and the move goes on', async () => {

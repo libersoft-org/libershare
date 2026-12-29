@@ -112,7 +112,8 @@ export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot, isUs
 	}
 }
 
-async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void): Promise<DatasetContentGuard> {
+/** Copy a file and read the copy back. `written` is called once all of it is in the target. */
+async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, written?: () => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
 	if (info.modified === undefined || info.changed === undefined) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const contentHash = new Bun.CryptoHasher('sha256');
@@ -131,13 +132,14 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 			const bytes = requested.subarray(0, received);
 			hasher.update(bytes);
 			contentHash.update(bytes);
-			let written = 0;
-			while (written < received) {
-				const count = await target.write(bytes.subarray(written), position + written);
+			let done = 0;
+			while (done < received) {
+				const count = await target.write(bytes.subarray(done), position + done);
 				if (count === 0) throw new CodedError(ErrorCodes.DISK_FULL, 'Copy made no write progress');
-				written += count;
+				done += count;
 			}
 			position += received;
+			if (position === info.size) written?.();
 			progress(position);
 		}
 		const copiedChecksum = hasher.digest('hex');
@@ -278,7 +280,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let commitStarted = false;
 	let linkedMove = false;
 	const linkedPaths = new Set<string>();
-	/** The files that are whole in the destination. */
+	/** The files that are whole in the destination, from the last byte written: another item may take its data from one before it is read back. */
 	const finished = new Set<string>();
 	let committed = false;
 	let failure: unknown;
@@ -484,10 +486,21 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
 				targetIdentities.set(file.path, (await output.stat()).identity);
 				try {
-					const guard = await copyFile(input, output, file, manifest, verification, fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }), assertWanted);
+					const guard = await copyFile(
+						input,
+						output,
+						file,
+						manifest,
+						verification,
+						fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }),
+						assertWanted,
+						() => finished.add(file.path)
+					);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
-					finished.add(file.path);
+				} catch (error) {
+					if (error instanceof CodedError && error.code === ErrorCodes.LISH_INVALID_MANIFEST) finished.delete(file.path);
+					throw error;
 				} finally {
 					await output.close();
 				}
