@@ -956,6 +956,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const place = await realPathOf(destination);
 		for (const item of dataServer.getDatasetDirectories()) {
 			if (item.lishID === lishID && itemVersions.get(lishID) === version) continue;
+			// Before the paths of the whole manifest are gone through.
+			if (!mayOverlap(await realPathOf(item.directory), place)) continue;
 			const usage = new DatasetUsage(place, lish);
 			await addStored(usage, place, item);
 			if (lish.files?.some(({ path }) => usage.isUsed(path))) await verifyIncomplete(item.lishID, true);
