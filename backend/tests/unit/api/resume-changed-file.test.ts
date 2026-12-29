@@ -172,6 +172,30 @@ for (const [how, change, verify] of [
 	});
 }
 
+it('shows a download that finds a peer right after a short pause as downloading', async () => {
+	const { recheckFiles } = Downloader.prototype;
+	const asked = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<void>();
+	const requestChunk = async (): Promise<never> => {
+		asked.resolve();
+		await answer.promise;
+		throw new Error('gone');
+	};
+	// The run before the pause still waits for a peer here, and goes on with this one.
+	const resuming = spyOn(Downloader.prototype, 'recheckFiles').mockImplementationOnce(function (this: Downloader) {
+		recheckFiles.call(this);
+		(this as any).peerManager.tryAdd('peer', { requestChunk, close: async () => {}, abort() {} }, 'DIRECT');
+	});
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+		await asked.promise;
+		expect(transfer.getActiveTransfers().map(({ type }) => type)).toEqual(['downloading']);
+	} finally {
+		answer.resolve();
+		resuming.mockRestore();
+	}
+});
+
 it('says that a download is on when a verification overtook its resume', async () => {
 	enabled = [];
 	holdLookup = async path => {

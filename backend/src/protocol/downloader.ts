@@ -424,10 +424,16 @@ export class Downloader {
 	/** Called before {@link enable}: have the download look at the files on the disk and at the stored chunks again, as both may have changed during the pause. The known peers are kept. */
 	recheckFiles(): void {
 		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
-		if (this.state === 'downloading') this.transitionTo('preparing', 'recheckFiles()');
-		if (!this.workMutex.isLocked()) return;
+		const prepareAgain = (): void => {
+			if (this.state === 'downloading') this.transitionTo('preparing', 'recheckFiles()');
+		};
+		if (!this.workMutex.isLocked()) return prepareAgain();
 		// The run the pause interrupted has not ended yet: the resume cannot start one, and the retry it leaves behind comes 10 s later.
+		// Until then it may still find a peer and download, so the state stays.
 		void this.workMutex.waitForUnlock().then(() => {
+			// The end of another pause looks again anyway.
+			if (this.destroyed || this.disabled) return;
+			prepareAgain();
 			this.lastExhaustedTime = 0;
 			return this.doWork().catch(e => {
 				if (!(e instanceof CodedError && e.code === ErrorCodes.DOWNLOAD_CANCELLED)) console.error('[DL] doWork error:', e);
