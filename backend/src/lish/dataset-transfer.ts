@@ -231,6 +231,12 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const result: DatasetMoveResult = { cleanupWarnings: [] };
 	let targetIdentities = new Map<string, string>();
 	let sourceIdentities = new Map<string, string>();
+	/** How the move left each file it copied: one that is not like that any more is somebody else's. */
+	const written = new Map<string, DatasetEntryInfo>();
+	const rememberWritten = async (dataset: SafeDataset, path: string): Promise<void> => {
+		const info = await dataset.statFile(path).catch(() => undefined);
+		if (info) written.set(path, info);
+	};
 	try {
 		await source.prepare(manifest, { reserve: false, writable: false });
 		sourceIdentities = await snapshot(source, manifest);
@@ -350,6 +356,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					completedBytes += guard.size;
 				} finally {
 					await output.close();
+					// Asked anew: Windows may set the time of the last write only now.
+					await rememberWritten(target, file.path);
 				}
 			} finally {
 				await input.close();
@@ -410,6 +418,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		if (!commitStarted) {
 			// Before the question below: it waits for imports, and one of them may wait for the deletion that waits for this.
 			await source.close().catch(() => {});
+			// Nor may a file that was only reserved by then be taken for one put there during the wait.
+			if (target) for (const { path } of files) if (!written.has(path) && !linkedPaths.has(path)) await rememberWritten(target, path);
 			// An item added again may have its data in the copy, and Windows deletes nothing that is open.
 			await target?.close().catch(() => {});
 			target = undefined;
@@ -436,6 +446,10 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					} finally {
 						await names?.close();
 					}
+				}
+				for (const [path, { size, modified }] of written) {
+					const current = await target.statFile(path);
+					if (current && (current.size !== size || current.modified !== modified)) rollbackIdentities.delete(path);
 				}
 				await removeContents(target, manifest, rollbackIdentities, targetCreated);
 			} catch (cleanupError) {

@@ -12,7 +12,7 @@ import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-fi
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
 import { lishOwnershipUsers } from '../../../src/lish/lish-ownership.ts';
 import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy.ts';
-import type { ILISH } from '@shared';
+import { CodedError, ErrorCodes, type ILISH } from '@shared';
 
 /**
  * The move that ends a download runs outside the lock an import takes, and unlike a requested move
@@ -555,6 +555,44 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 		for (const directory of [from, join(base, 'moving')]) expect(await readFile(join(directory, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 	});
+
+	for (const how of ['edits', 'replaces'] as const) {
+		it(`leaves a file that the user ${how} in the copy while the move waits to remove it`, async () => {
+			// As on a disk without links.
+			const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+			const { moving, release } = await heldBeforeCommit();
+			const file = join(base, 'moving', 'payload.bin');
+			const adding = Promise.withResolvers<void>();
+			const added = Promise.withResolvers<void>();
+			const prepare = SafeDataset.prototype.prepare;
+			let prepared: { mockRestore: () => void } | undefined;
+			try {
+				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+				prepared = spyOn(SafeDataset.prototype, 'prepare').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+					adding.resolve();
+					await added.promise;
+					return prepare.apply(this, args);
+				});
+				const importing = handlers.importManifest({ ...manifest, id: 'other', name: 'other' }, base, share);
+				await adding.promise;
+				release();
+				await Bun.sleep(100);
+				if (how === 'replaces') await rm(file);
+				await writeFile(file, 'edited by a user');
+				added.resolve();
+				await importing;
+				expect(await moving).toEqual({ success: false });
+			} finally {
+				added.resolve();
+				release();
+				prepared?.mockRestore();
+				linking.mockRestore();
+				await moving.catch(() => {});
+			}
+			expect(await readFile(file, 'utf8')).toBe('edited by a user');
+			expect(await readFile(join(temp, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
+	}
 
 	for (const place of ['a folder', 'the folder above'] as const) {
 		it(`leaves the copy to an item added with its data in ${place} of it`, async () => {
