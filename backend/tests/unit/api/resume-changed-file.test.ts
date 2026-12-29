@@ -1817,6 +1817,30 @@ describe('a download that belongs to one of two joined networks', () => {
 			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 		});
 
+	for (const how of ['with a verification', 'after an error'])
+		it(`does not say that it waits for its network when a resume ${how} was refused during a move`, async () => {
+			if (how === 'after an error') {
+				await settings.set('network.autoErrorRecovery', false);
+				(current as any).setError('DOWNLOAD_ERROR');
+				await until(() => errorCode() === 'DOWNLOAD_ERROR' && !running());
+			} else transfer.disableDownload({ lishID: ID });
+			leaveNetwork();
+			let answer: unknown;
+			const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async () => {
+				answer = await transfer.enableDownload({ lishID: ID, ...(how === 'with a verification' ? { verify: true } : {}) });
+				throw new Error('permission denied');
+			});
+			try {
+				await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+			} finally {
+				holding.mockRestore();
+			}
+			expect(answer).toEqual({ success: false });
+			joinNetwork();
+			await Bun.sleep(100);
+			expect(running()).toBe(false);
+		});
+
 	it('keeps its progress when its folder goes away while its files are looked at', async () => {
 		leaveNetwork();
 		await until(() => !running());
