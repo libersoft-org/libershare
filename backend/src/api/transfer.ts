@@ -1128,7 +1128,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);
-						keptNetworks.delete(p.lishID);
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
 						if (lish.finalDirectory && finalizeDownloadAdmitted) {
 							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
