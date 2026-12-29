@@ -533,7 +533,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// After verify completes, restartDownloadIfEnabled picks up the enabled flag automatically.
 		if (opts.enableSharing) enableUpload(lish.id);
 		if (opts.enableDownloading) markDownloadEnabled(lish.id);
-		enqueueVerification(lish.id);
+		// One that began since the work on a replaced item was stopped reads the files of that one.
+		if (currentVerification?.lishID === lish.id) await verifyAdmitted({ lishID: lish.id });
+		else enqueueVerification(lish.id);
 	}
 
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {

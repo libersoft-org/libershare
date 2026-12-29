@@ -199,6 +199,44 @@ for (const found of ['whole', 'damaged'] as const)
 		expect(data.getMissingChunks('other' as never).map(({ chunkID }) => chunkID as string)).toEqual(found === 'whole' ? [] : [second!]);
 	}, 20_000);
 
+it('verifies an item that replaces another one while that is being verified', async () => {
+	const again = join(base, 'again');
+	await mkdir(join(again, 'x'), { recursive: true });
+	for (const { path } of files) await writeFile(join(again, 'x', path), CONTENT);
+	const { prepare, openFile } = SafeDataset.prototype;
+	const [adding, addGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	const [reading, readGate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+	const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+		adding.resolve();
+		await addGate.promise;
+		return prepare.apply(this, args);
+	});
+	let opening: { mockRestore: () => void } | undefined;
+	try {
+		const importing = handlers.importManifest({ id: 'x', name: 'x', created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files } as never, again, { enableSharing: false, enableDownloading: false, acceptUnverified: true, overwrite: true });
+		await adding.promise;
+		opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+			reading.resolve();
+			await readGate.promise;
+			return openFile.apply(this, args);
+		} as never);
+		await handlers.verify({ lishID: 'x' });
+		await reading.promise;
+		addGate.resolve();
+		await importing;
+		readGate.resolve();
+		for (let waited = 0; (isBusy('x') || data.isVerifyPending('x' as never)) && waited < 300; waited++) await Bun.sleep(10);
+		expect(data.getDirectory('x' as never)).toBe(join(again, 'x'));
+		expect(data.isVerifyPending('x' as never)).toBe(false);
+		expect(data.getMissingChunks('x' as never)).toEqual([]);
+	} finally {
+		addGate.resolve();
+		readGate.resolve();
+		opening?.mockRestore();
+		preparing.mockRestore();
+	}
+});
+
 for (const when of ['queued', 'running'] as const)
 	it(`leaves the ${when} verification of an item added again while a move of the old one waited`, async () => {
 		const [source, again] = [join(base, 'source'), join(base, 'again')];
