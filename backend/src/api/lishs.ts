@@ -18,7 +18,7 @@ import { lstat } from 'node:fs/promises';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
-import { realpath } from 'node:fs/promises';
+import { realpath as realPath } from 'node:fs/promises';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -1182,7 +1182,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			isCopyUsed: async directory => {
 				// A disk may take names that differ only in case or Unicode form for one. When in doubt the copy stays.
 				const comparable = (path: string): string => path.normalize('NFC').toLowerCase();
-				const copy = comparable(await realpath(directory).catch(() => directory));
+				const copy = comparable(await realPath(directory).catch(() => directory));
 				const inCopy = (path: string): boolean => comparable(path) === copy || comparable(path).startsWith(join(copy, '/'));
 				const realPaths = new Map<string, string>();
 				for (;;) {
@@ -1196,7 +1196,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						move.takingBack = !used;
 						return used;
 					}
-					for (const other of unknown) realPaths.set(other, await realpath(other).catch(() => other));
+					for (const other of unknown) realPaths.set(other, await realPath(other).catch(() => other));
 				}
 			},
 			endUnwanted: report => void (move.reportEnd = report),
