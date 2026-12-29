@@ -1747,6 +1747,15 @@ it('ends well without a network when the verification finds the data whole', asy
 	expect(resumed.code).toBe(0);
 });
 
+it('says which LISH is verified without letting its ID steer the terminal', async () => {
+	const strange = { ...WHOLE, id: 'evil\u001b[2J\nVerified' };
+	let asked = 0;
+	server.answer({ 'lishs.list': () => ({ ...LIST, items: [strange], uploadEnabled: [], downloadEnabled: [strange.id], verifying: asked++ === 1 ? strange.id : null }) as never, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true }, 'lishnets.infoAll': [] });
+	const { err } = await server.run('download', 'resume', 'evil', '--overwrite');
+	expect(err).toContain('Verifying the data first: evil\\x1b[2J\\x0aVerified');
+	expect(err).not.toContain('\u001b');
+});
+
 it('resumes a LISH that lacks a file on the disk without asking for --overwrite', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: true } });
 	expect((await server.run('download', 'resume', WHOLE.id)).code).toBe(0);

@@ -515,12 +515,12 @@ const start: Command = {
  *
  * @returns whether there was anything to wait for.
  */
-async function verified(api: Connection['api'], lishID: string): Promise<boolean> {
+async function verified({ api, redact }: Connection, lishID: string): Promise<boolean> {
 	for (let told = false; ; await Bun.sleep(VERIFIED_POLL_MS)) {
 		const checked = isChecked(lishID, setsOf(await api.lishs.list()));
 		// Asked second: the start follows the end of the verification at once.
 		if (!checked && !(await api.call<ActiveTransfer[]>('transfer.getActiveTransfers')).some(transfer => transfer.lishID === lishID && transfer.type === 'starting')) return told;
-		if (!told) console.error(`Verifying the data first: ${lishID}`);
+		if (!told) console.error(redact(`Verifying the data first: ${clean(lishID)}`));
 		told = true;
 	}
 }
@@ -534,7 +534,8 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 		...(name === 'resume' ? { options: [{ name: '--overwrite', summary: 'Resume even if a file on the disk is not as listed or cannot be looked at, which may write over it; the data are verified first' }] } : {}),
 		notes: [LISH_NOTE],
 		run: async invocation => {
-			const { api, client } = await invocation.connect();
+			const connection = await invocation.connect();
+			const { api, client } = connection;
 			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
 			let { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: name === 'resume' });
 			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !isWorkedOn(lish.id, { ...stateFrom(before, list), sets: { ...setsOf(list), moving: new Set() } });
@@ -563,7 +564,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					return again;
 				};
 				// Without a network a refusal looks the same whether it came from that or from a verification that is over by now.
-				if (strands && ((await verified(api, lish.id)) || overwrite || isUnproven(lish) || response?.success !== true)) {
+				if (strands && ((await verified(connection, lish.id)) || overwrite || isUnproven(lish) || response?.success !== true)) {
 					response = await askAgain();
 					strands = offline !== undefined || response?.waitsForNetwork === true;
 				}
