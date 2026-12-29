@@ -68,12 +68,15 @@ async function write(path: string, content: string): Promise<void> {
 		// A full disk has room for what was there.
 		if (before) await Bun.write(path, before).catch(() => {});
 		// Where a link led to no file yet, the file goes and the link stays.
-		else if (!there)
-			await realpath(path)
-				.then(made => rm(made))
-				.catch(() => {});
+		else if (!there) await removePart(await endOfLinks(path), content);
 		throw error;
 	}
+}
+
+/** Remove a file that could not be written whole, unless another run has put its own in its place. */
+async function removePart(place: string, content: string): Promise<void> {
+	const left = await readFile(place).catch(() => undefined);
+	if (!left || Buffer.from(content).subarray(0, left.length).equals(left)) await rm(place, { force: true }).catch(() => {});
 }
 
 /**
@@ -86,9 +89,9 @@ async function writeOver(path: string, content: string): Promise<void> {
 		try {
 			// A device or a pipe does not give back what it got.
 			if (!(await stat(path)).isFile() || (await readFile(path)).equals(Buffer.from(content))) return;
-		} catch (error: any) {
-			// A run that failed took it for its own and removed it. What may be written but not read is left at that.
-			if (error.code !== 'ENOENT') return;
+		} catch {
+			// What was written is not for this user to read, or another program has taken it away already.
+			return;
 		}
 	}
 	throw new Error(`${path} is being written by other programs`);
@@ -151,15 +154,12 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 				await file.close();
 			} catch (error) {
 				await file.close().catch(() => {});
-				await rm(place, { force: true }).catch(() => {});
+				await removePart(place, content);
 				throw error;
 			}
 			// A run that was given the whole path does not wait for this one and may have written at the same time.
-			const left = await readFile(place).catch((error: NodeJS.ErrnoException) => error);
-			if (left instanceof Error ? left.code !== 'ENOENT' : isWhole(left)) return;
-			if (!(left instanceof Error)) return writeOver(path, content);
-			// It could not finish, and took this file away as its own.
-			continue;
+			const left = await readFile(place).catch(() => undefined);
+			return left && !isWhole(left) ? writeOver(path, content) : undefined;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
