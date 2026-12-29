@@ -749,6 +749,16 @@ export class Downloader {
 		return operation;
 	}
 
+	/** Hold the work mutex for one run of the download. */
+	private runExclusively(run: () => Promise<void>): Promise<void> {
+		return this.workMutex.runExclusive(() =>
+			run().catch(error => {
+				this.runFailed = true;
+				throw error;
+			})
+		);
+	}
+
 	private async doWorkInternal(): Promise<void> {
 		if (this.destroyed) return;
 		if (this.disabled) return;
@@ -963,16 +973,6 @@ export class Downloader {
 				}
 			}
 		});
-	}
-
-	/** Hold the work mutex for one run of the download. */
-	private runExclusively(run: () => Promise<void>): Promise<void> {
-		return this.workMutex.runExclusive(() =>
-			run().catch(error => {
-				this.runFailed = true;
-				throw error;
-			})
-		);
 	}
 
 	static setMaxDownloadSpeed(kbPerSec: number): void {
