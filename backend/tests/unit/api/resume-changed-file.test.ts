@@ -1740,6 +1740,16 @@ describe('a download that belongs to one of two joined networks', () => {
 		expect(current.getOriginalNetworkIDs()).toEqual(['network-b']);
 	});
 
+	it('waits for its network after an error and a factory reset that kept the networks', async () => {
+		await fail('DISK_FULL');
+		const snapshot = await transfer.clearAll();
+		await transfer.restoreAll(new Set(), snapshot, () => true);
+		transfer.resumeAll();
+		joined = false;
+		otherJoined = true;
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false, waitsForNetwork: true });
+	});
+
 	it('says that it runs to the last of several resumes with pauses between them', async () => {
 		transfer.disableDownload({ lishID: ID });
 		holdLookup = path => (path.endsWith('film.bin') ? Bun.sleep(300) : Promise.resolve());

@@ -1537,6 +1537,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	 */
 	async function restoreAllTransfers(lishIDs: Set<string>, snapshot: TransferRestoreSnapshot = new Map(), isKnown: (networkID: string) => boolean = () => true): Promise<void> {
 		for (const [lishID, bound] of pausedByUser) if (bound) pausedByUser.set(lishID, new Set([...bound].filter(isKnown)));
+		// One that is off, as after an error, starts nothing now, but a later resume has to find its lishnets.
+		for (const [lishID, { networkIDs, originalNetworkIDs }] of snapshot) if (!lishIDs.has(lishID) && dataServer.get(lishID) && !isStoredComplete(lishID)) keepNetworks(lishID, (originalNetworkIDs.length > 0 ? originalNetworkIDs : networkIDs).filter(isKnown));
 		const isJoined = (networkID: string): boolean => networks.isJoined(networkID);
 		await restoreTransferBatch<PreparedStoredDownloader>([...lishIDs], {
 			activeCount: () => activeDownloaders.size,
