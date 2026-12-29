@@ -1954,6 +1954,20 @@ describe('overwrite import of a download that is being moved to its place', () =
 				expect(files!.map(({ size, checksums }) => ({ size, checksums }))).toEqual([{ size: PAYLOAD.length, checksums: manifest.files![0]!.checksums }]);
 			});
 
+		it('leaves no half of a file to an item imported meanwhile when the move ends in the middle', async () => {
+			const moving = move();
+			await half.promise;
+			await handlers.importManifest({ ...manifest, id: 'other' }, join(base, 'asked'), share);
+			const deleting = handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: true });
+			await Bun.sleep(50);
+			gate.resolve();
+			expect(await moving).toBeInstanceOf(Error);
+			expect(await deleting).toBe(true);
+			expect(existsSync(join(target, 'payload.bin'))).toBe(false);
+			for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
+			expect(dataServer.getMissingChunks('other' as never)).toHaveLength(1);
+		});
+
 		it('ends at once when it is stopped while it waits, and the move goes on', async () => {
 			const moving = move();
 			await half.promise;

@@ -278,6 +278,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let commitStarted = false;
 	let linkedMove = false;
 	const linkedPaths = new Set<string>();
+	/** What was read of the files that were copied to their end. */
+	const sourceGuards = new Map<string, DatasetContentGuard>();
 	let committed = false;
 	let failure: unknown;
 	let failed = false;
@@ -347,7 +349,6 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		// The item may have been deleted or replaced during the wait.
 		assertCurrent?.();
 		const sizes = new Map<string, number>();
-		const sourceGuards = new Map<string, DatasetContentGuard>();
 		const sourceDevices = new Set<string>();
 		let uniqueSources = true;
 		const sourceInfos = new Map<string, DatasetEntryInfo>();
@@ -545,7 +546,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const rollbackIdentities = new Map(targetIdentities);
 				// The only name a file is left with is never removed.
 				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);
-				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, isUsed);
+				// A file whose copying did not end has nothing for anybody.
+				const unfinished = new Set(files.map(({ path }) => path).filter(path => !linkedPaths.has(path) && !sourceGuards.has(path)));
+				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => !unfinished.has(path) && !!isUsed?.(path));
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);
 			}
