@@ -653,6 +653,31 @@ describe('overwrite import that downloads', () => {
 		expect(isBusy(lish.id)).toBe(false);
 	});
 
+	for (const end of ['a deletion', 'a move'] as const) {
+		for (const all of [false, true]) {
+			it(`says nothing of whole data as complete when ${end} waits for a verification that the user then stops${all ? ' with all others' : ''}`, async () => {
+				const lish = manifest(`stopped-behind-${end.length}-${all}`);
+				const place = join(temp, lish.id);
+				await mkdir(place);
+				await writeFile(join(place, 'a.bin'), PAYLOAD);
+				dataServer.add({ ...lish, directory: place, finalDirectory: join(base, lish.id), chunks: lish.files!.flatMap(({ checksums }) => checksums) } as never);
+				const verification = holdCall('openFile');
+				await handlers.verify({ lishID: lish.id });
+				await verification.reached;
+				const ending = outcomeOf(end === 'a move' ? handlers.move({ lishID: lish.id, newDirectory: join(base, 'x'), moveData: true }) : handlers.delete({ lishID: lish.id, deleteLISH: true, deleteData: true }));
+				await Bun.sleep(50);
+				const stopping = all ? handlers.stopVerifyAll() : handlers.stopVerify({ lishID: lish.id });
+				events.length = 0;
+				await transfer.enableDownload({ lishID: lish.id });
+				expect(events).not.toContain('transfer.download:complete');
+				verification.release();
+				await stopping;
+				await ending;
+				await until(() => !isBusy(lish.id));
+			});
+		}
+	}
+
 	for (const end of ['a deletion of the data', 'a move'] as const) {
 		it(`says nothing of whole data as complete once ${end} has begun behind a verification the user stopped`, async () => {
 			const lish = manifest(`behind-stopped-${end.length}`);
@@ -677,6 +702,67 @@ describe('overwrite import that downloads', () => {
 			await ending;
 		});
 	}
+
+	/** Hold the preparation of the directory of one item. */
+	const holdPrepare = (...ids: string[]): Record<string, { reached: Promise<void>; go: (error?: Error) => void }> & { restore: () => void } => {
+		const held = ids.map(id => ({ id, reached: Promise.withResolvers<void>(), gate: Promise.withResolvers<void>() }));
+		const prepare = SafeDataset.prototype.prepare;
+		const spy = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+			const one = held.find(({ id }) => id === (args[0] as { id?: string }).id);
+			one?.reached.resolve();
+			await one?.gate.promise;
+			return prepare.apply(this, args);
+		});
+		const items = held.map(({ id, reached, gate }) => [id, { reached: reached.promise, go: (error?: Error) => (error ? gate.reject(error) : gate.resolve()) }]);
+		return Object.assign(Object.fromEntries(items), { restore: () => spy.mockRestore() });
+	};
+
+	it('is refused while a deletion of another item with some of the same files waits for a batch', async () => {
+		const { a, b, source } = await sharing('shared-batch-waits');
+		const batch = [manifest('shared-batch-1'), manifest('shared-batch-2')];
+		const last = batch[1]!.id;
+		const held = holdPrepare(last);
+		const storing = handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+		let deleting: Promise<unknown> | undefined;
+		try {
+			await held[last]!.reached;
+			deleting = handlers.delete({ lishID: a.id, deleteLISH: true, deleteData: true });
+			expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(`LISH_ALREADY_EXISTS: Another dataset with some of the files is being deleted: ${a.id}`);
+		} finally {
+			held[last]!.go();
+			await storing;
+			held.restore();
+		}
+		expect(await deleting).toBe(true);
+	});
+
+	it('no longer shows a final move as running when it goes on waiting for a batch', async () => {
+		const lish = manifest('waits-on');
+		const place = join(temp, lish.id);
+		await mkdir(place);
+		await writeFile(join(place, 'a.bin'), PAYLOAD);
+		dataServer.add({ ...lish, directory: place, finalDirectory: join(base, lish.id), chunks: lish.files!.flatMap(({ checksums }) => checksums) } as never);
+		const batch = [manifest('waits-on-1'), manifest('waits-on-2')];
+		const last = batch[1]!.id;
+		const held = holdPrepare(lish.id, last);
+		const failing = outcomeOf(handlers.importManifest(lish, join(base, 'other'), { ...share, overwrite: true }));
+		await held[lish.id]!.reached;
+		const moving = handlers.finalizeDownload(lish.id);
+		const storing = handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, overwrite: true, ...download });
+		try {
+			await held[last]!.reached;
+			events.length = 0;
+			held[lish.id]!.go(new Error('no such disk'));
+			await failing;
+			await until(() => events.includes('lishs:move:status'));
+			held.restore();
+		} finally {
+			held[last]!.go();
+			await storing;
+			held.restore();
+		}
+		expect(await moving).toEqual({ success: true });
+	});
 
 	for (const again of [true, false]) {
 		it(`is not refused by the unfinished move of another item ${again ? 'that was deleted and added again' : 'whose data were deleted'} since`, async () => {

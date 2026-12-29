@@ -431,22 +431,27 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return runRequest(p, async () => {
 			// Reads the whole manifest, so only when something may store the item again before the delete has its turn.
 			const asked = batches.size > 0 || lishOwnershipUsers(p.lishID) > 0 ? placedItem(p.lishID) : undefined;
-			if (batches.size > 0) {
-				if (!asked) return false;
-				await untilBatchesStored();
+			const deletion = { lishID: p.lishID, waits: batches.size > 0 };
+			if (p.deleteData) askedDeletions.add(deletion);
+			try {
+				if (deletion.waits) {
+					if (!asked) return false;
+					await untilBatchesStored();
+					deletion.waits = false;
+				}
+				return await deleteAdmitted(p, asked);
+			} finally {
+				askedDeletions.delete(deletion);
 			}
-			return deleteAdmitted(p, asked);
 		});
 	}
 
 	/** `asked` is the item the delete was asked for: until the ID is owned, an import may store it again elsewhere. */
 	async function deleteAdmitted(p: { lishID: string; deleteLISH: boolean; deleteData: boolean }, asked: PlacedItem | undefined): Promise<boolean> {
-		const deletion = { lishID: p.lishID };
-		if (p.deleteData) askedDeletions.add(deletion);
 		return withLISHOwnership(p.lishID, () => {
 			if (asked) refuseOtherItem(p.lishID, asked);
 			return deleteOwned(p);
-		}).finally(() => askedDeletions.delete(deletion));
+		});
 	}
 
 	/** What a request that has to wait is about, or nothing when no such item is stored. */
@@ -574,7 +579,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Refused before the first is stored: a move of a later one would otherwise cut the batch in half.
-		if (overwrite && opts.enableDownloading && opts.batch) await storeNext(opts.batch);
+		if (overwrite && opts.enableDownloading) {
+			if (opts.batch) await storeNext(opts.batch);
+			else if ([...askedDeletions].some(({ waits }) => waits)) await refuseMovedData([lish]);
+		}
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
 		validateLISHStructure(lish, maxChunkSize);
@@ -782,11 +790,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return root ? datasetRootPath(root) : directory!;
 	}
 
-	/** Refuse to replace an item while it is moved, or another one that has some of its files and is among `taken` or being moved or deleted now. */
-	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Pick<TakenFiles, 'id' | 'files'>>): Promise<void> {
+	/** Refuse to replace an item while it is moved, or another one that has some of its files and is among `taken` or being moved or deleted now. `begins` is an import no deletion waits for yet. */
+	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Pick<TakenFiles, 'id' | 'files'>>, begins = false): Promise<void> {
 		refuseDuringMove(existing);
 		// Those that take no files yet, as they first have the work on them stopped or wait for their turn.
-		const deleting = new Set([...askedDeletions].map(({ lishID }) => lishID));
+		const deleting = new Set([...askedDeletions].filter(({ waits }) => begins || !waits).map(({ lishID }) => lishID));
 		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...deleting])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
 		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
@@ -826,7 +834,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function refuseMovedData(lishs: readonly ILISH[]): Promise<void> {
 		for (const lish of lishs) {
 			const existing = dataServer.get(lish.id);
-			if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenNow());
+			if (existing && goesOnWith(existing, lish)) await refuseDuringMoves(existing, takenNow(), true);
 		}
 	}
 
@@ -1116,8 +1124,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined; unwanted?: boolean }>();
 	/** Deletions of data in progress per LISH; a final move waits for them, as only a deletion that fails leaves it something to move. */
 	const dataDeletions = new Map<string, Promise<void>>();
-	/** Deletions of data that no batch keeps waiting, also those that still wait for the ID. */
-	const askedDeletions = new Set<{ readonly lishID: string }>();
+	/** Deletions of data from the request on. One that `waits` begins only once every batch is stored. */
+	const askedDeletions = new Set<{ readonly lishID: string; waits: boolean }>();
 	/** One object per stored item, new with every import of its ID: tells an item from the one that replaced it, whatever paths they name. */
 	const itemVersions = new Map<string, object>();
 	// Imports in progress per LISH; the move that ends a download waits for them before it reads the item.
@@ -1307,6 +1315,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		dataServer.setVerifyPending(p.lishID, false);
 		// Stop if currently running
 		if (currentVerification?.lishID === p.lishID) currentVerification.ac.abort();
+		markTaken(p.lishID);
 		// Remove from queue if pending
 		const qIDx = verificationQueue.indexOf(p.lishID);
 		if (qIDx >= 0) {
@@ -1328,6 +1337,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			clearBusy(run.lishID);
 			run.ac.abort();
 		}
+		for (const lishID of [...dataDeletions.keys(), ...movingLISHs.keys()]) markTaken(lishID);
 		while (activeVerificationRuns.size > 0) await Promise.allSettled([...activeVerificationRuns].map(run => run.promise));
 		currentVerification = null;
 		stoppingAllVerifications = false;
@@ -1374,13 +1384,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return dataServer.getDatasetRoot(lish.id, final) ?? conservativeDatasetRoot(directory);
 	}
 
+	/** An item whose data are being deleted or moved is busy with that when it is not with anything else. */
+	function markTaken(lishID: string): void {
+		if (getBusyReason(lishID)) return;
+		if (dataDeletions.has(lishID)) setBusy(lishID, 'deleting');
+		else if (isMoving(lishID)) setBusy(lishID, 'moving');
+	}
+
 	async function stopDatasetWork(lishID: string): Promise<void> {
 		const runs = [...activeVerificationRuns].filter(run => run.lishID === lishID);
 		// A verification the user stopped no longer counts as busy, though it may be a while yet. Its end clears this.
-		if (runs.length > 0 && !getBusyReason(lishID)) {
-			if (dataDeletions.has(lishID)) setBusy(lishID, 'deleting');
-			else if (isMoving(lishID)) setBusy(lishID, 'moving');
-		}
+		if (runs.length > 0) markTaken(lishID);
 		for (const run of runs) run.ac.abort();
 		const index = verificationQueue.indexOf(lishID);
 		if (index >= 0) verificationQueue.splice(index, 1);
@@ -1524,8 +1538,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 		const lish = dataServer.get(lishID);
 		const isWanted = isDownloaded() && !waiting.unwanted;
-		// A list read meanwhile showed the item as moving; it does not move when it was replaced or deleted, or has nowhere to move to.
-		if (waitingMoves.delete(waiting) && !(isWanted && lish?.finalDirectory) && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
+		// A list read meanwhile showed the item as moving; it does not when it was replaced or deleted, has nowhere to move to, or waits for a batch.
+		if (waitingMoves.delete(waiting) && !(isWanted && lish?.finalDirectory && batches.size === 0) && !movingNow().includes(lishID)) broadcast('lishs:move:status', { lishID, moving: false });
 		if (!lish) throw new CodedError(ErrorCodes.LISH_NOT_FOUND, lishID);
 		if (!isWanted) return { success: false };
 		if (!lish.finalDirectory || !lish.directory) return { success: true };
