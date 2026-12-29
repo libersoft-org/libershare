@@ -541,11 +541,8 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const { api, client } = connection;
 			const before = name === 'pause' ? await runningDownloads(api) : new Set<string>();
 			let { lish, list } = await findLISH(api, invocation.args[0]!, { checkDisk: name === 'resume' });
-			// The download of whole data stays on: it begins anew when they are deleted. A pause does not stop their move.
-			const hasNothingToPause = (): boolean => {
-				const state = stateFrom(before, list);
-				return isComplete(lish) && !isUnproven(lish) && !(state.sets.moving.has(lish.id) ? isWorkedOn(lish.id, { ...state, sets: { ...state.sets, moving: new Set() } }) : isTurnedOn(lish.id, state));
-			};
+			// The download of whole data stays on: it begins anew when they are deleted.
+			const hasNothingToPause = (): boolean => isComplete(lish) && !isUnproven(lish) && !isTurnedOn(lish.id, stateFrom(before, list));
 			// The disk is looked at only when it decides: that takes long for many files, and a verification of them longer still.
 			if (name === 'pause' && hasNothingToPause()) ({ lish, list } = await findLISH(api, lish.id, { checkDisk: true }));
 			// Whole data whose check goes on may turn out to lack something, which the backend then downloads.
@@ -556,7 +553,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}${running}`);
 			}
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
-			const waits = name === 'resume' && isComplete(lish) && (await whereIs({ api }, lish.id)) === 'temp';
+			const inTemp = name === 'resume' && (await whereIs({ api }, lish.id)) === 'temp';
 			const ask = (how: { verify?: true; unlessPaused?: true }): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> => api.call(method, { lishID: lish.id, ...how });
 			let response = await ask(overwrite ? { verify: true } : {});
 			if (name === 'resume') {
@@ -577,6 +574,9 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				}
 				const running = (await runningDownloads(api)).has(lish.id);
 				let now = await api.lishs.list(undefined, undefined, [lish.id]);
+				const isWhole = (): boolean => now.items.some(item => item.id === lish.id && isComplete(item) && !item.diskFault);
+				// Also data that only the verification found whole.
+				const waits = inTemp && (isComplete(lish) || (isWhole() && !setsOf(list).moving.has(lish.id)));
 				// A move is refused within moments when its place is taken, and only its end tells so.
 				for (let asked = 0; waits && asked < MOVE_POLLS && setsOf(now).moving.has(lish.id); asked++) {
 					await Bun.sleep(VERIFIED_POLL_MS);
@@ -584,7 +584,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				}
 				const sets = setsOf(now);
 				if (waits && sets.moving.has(lish.id)) return invocation.show({ success: true, lishID: lish.id }, () => `The data are being moved to their place; "${TOOL_NAME} download watch ${lish.id}" shows how it ends`);
-				const whole = now.items.some(item => item.id === lish.id && isComplete(item) && !item.diskFault);
+				const whole = isWhole();
 				// The backend refuses while it verifies the data, or checks first what it kept, and downloads by itself afterwards when the download is on.
 				if (isChecked(lish.id, sets) && sets.downloadEnabled.has(lish.id)) {
 					return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
@@ -612,7 +612,8 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				if (!waits && !running && !unproven && response?.success === true && now.items.some(item => item.id === lish.id && isComplete(item) && !item.errorCode) && isComplete(lish)) return invocation.show({ ...response, lishID: lish.id }, () => `Nothing to download, the LISH is complete: ${lish.id}`);
 			}
 			mustSucceed(response, `${name} the download of ${lish.id}`);
-			invocation.show({ ...response, lishID: lish.id }, () => `Download ${done}: ${lish.id}`);
+			const goesOn = name === 'pause' && setsOf(list).moving.has(lish.id) ? '; the move of its data goes on' : '';
+			invocation.show({ ...response, lishID: lish.id }, () => `Download ${done}: ${lish.id}${goesOn}`);
 		},
 	};
 }

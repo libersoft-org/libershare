@@ -863,6 +863,21 @@ it('download resume moves whole data that wait in the temporary directory', asyn
 	expect(left.code).toBe(1);
 });
 
+it('download resume tells of the move of data that only the verification found whole', async () => {
+	let [listed, asked] = [0, 0];
+	server.answer({
+		'lishs.get': { ...ARCHIVE, directory: '/data/temp/Archive', finalDirectory: '/data/finished/Archive' },
+		'lishs.list': () => (++listed < 4 ? { ...LIST, items: [ARCHIVE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id], verifying: ARCHIVE.id } : { ...LIST, items: [WHOLE], uploadEnabled: [], downloadEnabled: [ARCHIVE.id], moving: [ARCHIVE.id] }) as never,
+		'transfer.getActiveTransfers': [],
+		'transfer.enableDownload': () => ({ success: ++asked === 1 }),
+		'lishnets.infoAll': [],
+	});
+	const { code, out, err } = await server.run('download', 'resume', ARCHIVE.id);
+	expect(err.trim()).toBe(`Verifying the data first: ${ARCHIVE.id}`);
+	expect(out.trim()).toBe(`The data are being moved to their place; "libershare-cli download watch ${ARCHIVE.id}" shows how it ends`);
+	expect(code).toBe(0);
+});
+
 it('download watch and start --watch fail for a complete LISH that is deleted while they ask where its data is', async () => {
 	for (const args of [
 		['watch', FILM.id],
@@ -1037,13 +1052,15 @@ for (const [what, state, code] of [
 	['is still checked for a download that waits for its network', { verifying: ARCHIVE.id, downloadEnabled: [], waitingForNetwork: [ARCHIVE.id] }, 0],
 	['would be downloaded again if they were deleted', { downloadEnabled: [ARCHIVE.id] }, 0],
 	['is checked without a download', { verifying: ARCHIVE.id, downloadEnabled: [] }, 1],
-	['is only moved to its place', { moving: [ARCHIVE.id], downloadEnabled: [ARCHIVE.id] }, 1],
+	['is moved to its place', { moving: [ARCHIVE.id], downloadEnabled: [ARCHIVE.id] }, 0],
+	['is moved while its download is off', { moving: [ARCHIVE.id], downloadEnabled: [] }, 1],
 ] as const) {
 	it(`download pause ${code === 0 ? 'pauses' : 'refuses'} a LISH with all its data that ${what}`, async () => {
 		server.answer({ 'transfer.disableDownload': { success: true }, 'lishs.list': { ...LIST, items: [WHOLE], ...state } });
 		const paused = await server.run('download', 'pause', ARCHIVE.id);
 		expect(server.sent('transfer.disableDownload')).toHaveLength(code === 0 ? 1 : 0);
 		expect(paused.code).toBe(code);
+		if (code === 0) expect(paused.out.trim()).toBe(`Download paused: ${ARCHIVE.id}${'moving' in state ? '; the move of its data goes on' : ''}`);
 		if (!('moving' in state)) expect((await server.run('download', 'list')).out.includes(ARCHIVE.id)).toBe('verifying' in state ? code === 0 : 'pendingVerification' in state);
 	});
 }
