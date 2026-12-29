@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
-import { readFile, realpath, rm, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, readlink, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
 import { refuseUnknown, valueOf } from './arguments';
 
@@ -25,14 +25,14 @@ function takeTurn(): Database | undefined {
 	} catch (error: any) {
 		lock?.close();
 		if (String(error.code).startsWith('SQLITE_BUSY')) throw new Error('another makenet has been writing its file for too long');
-		// Without a place for the lock a single run still works.
+		// Without a place for the lock a single run still works, and two networks still do not share a file.
 		return undefined;
 	}
 }
 
-/** Refuse a file that is not of the network `name`. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
-async function refuseOther(path: string, name: string): Promise<void> {
-	if (!(await Bun.file(path).exists())) return;
+/** Refuse a file that is not of the network `name`; tells whether there is one of that network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
+async function refuseOther(path: string, name: string): Promise<boolean> {
+	if (!(await Bun.file(path).exists())) return false;
 	// What keeps it from being read is for the user to know.
 	const content = await Bun.file(path).text();
 	let taken: unknown;
@@ -40,6 +40,7 @@ async function refuseOther(path: string, name: string): Promise<void> {
 		taken = JSON.parse(content)?.name;
 	} catch {}
 	if (taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
+	return true;
 }
 
 /** Write the file. When it cannot be written whole, what was there is put back, and a file that was not there goes. */
@@ -59,6 +60,46 @@ async function write(path: string, content: string): Promise<void> {
 				.catch(() => {});
 		throw error;
 	}
+}
+
+/** Where a path leads to, also when there is no file yet at the end of its links. */
+async function endOfLinks(path: string): Promise<string> {
+	let place = path;
+	for (let links = 0; links < 40; links++) {
+		const target = await readlink(place).catch(() => undefined);
+		if (target === undefined) break;
+		place = isAbsolute(target) ? target : `${dirname(place)}/${target}`;
+	}
+	return place;
+}
+
+/**
+ * Write a file named after its network. Only the run that makes the file fills it, so of two networks with one
+ * file name the later one finds the file of the other, also when the runs do not share the lock.
+ */
+async function writeNamed(path: string, name: string, content: string): Promise<void> {
+	// The write says why when the directory cannot be made.
+	await mkdir(dirname(resolve(path)), { recursive: true }).catch(() => {});
+	for (let tries = 0; tries < 40; tries++) {
+		const place = await endOfLinks(path);
+		const file = await open(place, 'wx').catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'EEXIST') throw error;
+		});
+		if (file) {
+			try {
+				await file.writeFile(content);
+				await file.close();
+			} catch (error) {
+				await file.close().catch(() => {});
+				await rm(place, { force: true }).catch(() => {});
+				throw error;
+			}
+			return;
+		}
+		// Not there any more: the run that made it could not fill it. Something that is no file is for the write to complain of.
+		if ((await refuseOther(path, name)) || (await stat(path).catch(() => undefined))) return write(path, content);
+	}
+	throw new Error(`${path} is being written by other programs`);
 }
 
 interface IArgs {
@@ -172,7 +213,6 @@ async function main(): Promise<void> {
 	}
 	try {
 		const turn = takeTurn();
-		if (outputTemplate.includes('[NAME]')) await refuseOther(outputFile, name);
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
@@ -194,7 +234,8 @@ async function main(): Promise<void> {
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
 		const content = JSON.stringify(network, null, '\t');
-		await write(outputFile, content);
+		if (outputTemplate.includes('[NAME]')) await writeNamed(outputFile, name, content);
+		else await write(outputFile, content);
 		turn?.close();
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
