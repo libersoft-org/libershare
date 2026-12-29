@@ -153,6 +153,13 @@ export class Downloader {
 	private resuming = false;
 	/** Peers that found every place of this download taken. The next one to come free is offered to them. */
 	private readonly turnedAway = new Set<NodeID>();
+	/**
+	 * Peers that may be gone, with their failed dials in a row: 0 for one not heard of since before a pause.
+	 * A dial to one that is gone holds its place for 10 s, so the others are offered a free place first.
+	 */
+	private readonly doubtful = new Map<NodeID, number>();
+	/** Downloads that take peers, for {@link offerPlacesOfAll}. */
+	private static readonly takingPeers = new Set<Downloader>();
 	/** Peers being dialed or probed, for a free place, after a HAVE or by a discovery round. Each holds its place until the dial ends, also when a pause comes meanwhile. */
 	private readonly offered = new Set<NodeID>();
 	/** Peers found by a discovery round were passed over, because dials under way held every place. Another round looks at them once a place is free. */
@@ -394,6 +401,7 @@ export class Downloader {
 		for (const [peerID] of this.peerManager.snapshot()) this.pausedPeers.add(peerID);
 		for (const peerID of [...this.reconnectTimers.values(), ...this.offered, ...this.turnedAway]) this.pausedPeers.add(peerID);
 		this.turnedAway.clear();
+		for (const peerID of this.seederHave.keys()) if (!this.pausedPeers.has(peerID) && !this.doubtful.has(peerID)) this.doubtful.set(peerID, 0);
 		this.pauses++;
 		this.disabled = true;
 		this.clearRetryTimer();
@@ -480,6 +488,7 @@ export class Downloader {
 		this.peerDisconnectDisposer = undefined;
 		this.haveAnnouncementDisposer?.();
 		this.haveAnnouncementDisposer = undefined;
+		Downloader.takingPeers.delete(this);
 	}
 
 	async destroy(): Promise<void> {
@@ -526,6 +535,7 @@ export class Downloader {
 	private registerPeerDisconnectHandler(): void {
 		this.peerDisconnectDisposer?.();
 		this.peerDisconnectDisposer = this.network.onPeerDisconnect(peerID => this.dropPeer(peerID));
+		Downloader.takingPeers.add(this);
 	}
 
 	/**
@@ -984,6 +994,11 @@ export class Downloader {
 		downloadLimiter.reset();
 	}
 
+	/** The limit of peers per LISH may have been raised: peers that wait for a place are dialed now. */
+	static offerPlacesOfAll(): void {
+		for (const downloader of Downloader.takingPeers) downloader.offerFreePlaces();
+	}
+
 	private callForPeers(): Promise<void> {
 		return this.trackManifestDiscovery(() => this.callForPeersInternal());
 	}
@@ -1179,8 +1194,10 @@ export class Downloader {
 		if (this.destroyed || this.disabled) return;
 		const now = Date.now();
 		const recent = (this.reconnectAttempts.get(peerID) ?? []).filter(at => now - at < Downloader.RECONNECT_WINDOW_MS);
-		if (recent.length >= Downloader.RECONNECT_MAX_ATTEMPTS) {
-			console.log(`[DL] Peer ${peerID.slice(0, 12)} lost ${recent.length} connections in ${Downloader.RECONNECT_WINDOW_MS / 1000}s, dropping`);
+		// With many peers to dial, those of one that is gone are further apart than the window.
+		const failedDials = this.doubtful.get(peerID) ?? 0;
+		if (recent.length >= Downloader.RECONNECT_MAX_ATTEMPTS || failedDials > Downloader.RECONNECT_MAX_ATTEMPTS) {
+			console.log(`[DL] Peer ${peerID.slice(0, 12)}: ${recent.length} connections lost in ${Downloader.RECONNECT_WINDOW_MS / 1000}s, ${failedDials} dials failed in a row, dropping`);
 			this.peerManager.remove(peerID, 'drop');
 			return;
 		}
@@ -1191,7 +1208,10 @@ export class Downloader {
 			// It came back by itself; on the list it would take the next free place from one that waits.
 			if (this.peerManager.has(peerID)) return;
 			// Through the queue of free places: dialed on its own, it would come on top of the dials that hold them.
-			this.turnedAway.add(peerID);
+			// One whose connection worked a moment ago is the surest of all that wait.
+			const others = this.doubtful.has(peerID) ? [] : [...this.turnedAway];
+			for (const other of others) this.turnedAway.delete(other);
+			for (const next of [peerID, ...others]) this.turnedAway.add(next);
 			this.offerFreePlaces();
 		}, 1000 * recent.length);
 		this.reconnectTimers.set(timer, peerID);
@@ -1209,6 +1229,7 @@ export class Downloader {
 
 	/** Give the peer a place in this download, with what it announced last, also during its dial. One refused only because all are taken is remembered for {@link offerFreePlaces}. */
 	private addPeer(peerID: NodeID, client: LISHClient, connectionType: ConnectionType): boolean {
+		this.doubtful.delete(peerID);
 		if (this.resuming) {
 			this.turnedAway.add(peerID);
 			return false;
@@ -1239,8 +1260,11 @@ export class Downloader {
 	 */
 	private offerFreePlaces(): void {
 		if (this.wantsNoPeers()) return;
-		for (const peerID of this.turnedAway) {
+		const waiting = [...this.turnedAway];
+		for (const peerID of [...waiting.filter(peerID => !this.doubtful.has(peerID)), ...waiting.filter(peerID => this.doubtful.has(peerID))]) {
 			if (!this.hasFreePlace()) return;
+			// One place stays free for a peer that announces itself meanwhile, unless it is the only one.
+			if (this.doubtful.has(peerID) && this.offered.size > 0 && this.offered.size + 1 >= this.peerManager.freePlaces()) break;
 			// It announced itself again while it is dialed, and stays on the list in case that dial fails.
 			if (this.offered.has(peerID)) continue;
 			this.turnedAway.delete(peerID);
@@ -1287,6 +1311,7 @@ export class Downloader {
 			if (this.peerManager.has(peerID) || this.pauses !== pauses) return;
 			// It announced the LISH during the dial and waits for a free place already.
 			if (this.seederHave.get(peerID) !== have && this.turnedAway.has(peerID)) return;
+			this.doubtful.set(peerID, (this.doubtful.get(peerID) ?? 0) + 1);
 			this.onPeerConnectionLost(peerID);
 			return;
 		}
@@ -1371,6 +1396,7 @@ export class Downloader {
 	private async onHaveAnnouncementInternal(ann: HaveAnnouncement): Promise<void> {
 		if (this.destroyed) return;
 		if (ann.lishID !== this.lishID) return;
+		this.doubtful.delete(ann.peerID);
 		if (this.disabled) {
 			// Kept for the resume; the seeder does not answer again for a minute.
 			this.seederHave.set(ann.peerID, { multiaddrs: ann.multiaddrs, chunks: ann.chunks });

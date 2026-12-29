@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from 'bun:test';
+import { describe, it, expect, afterEach, setSystemTime } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { setPeerEmit, startPeerEmitter, stopPeerEmitter, subscribePeers, unsubscribeAllPeers } from '../../../src/protocol/peer-tracker.ts';
+import { applyNetworkLimits } from '../../../src/protocol/network-limits.ts';
 import { MockNetwork } from '../helpers/mock-network.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, DEFAULT_MAX_MESSAGE_SIZE, useNetworkSettings } from '../../../src/settings.ts';
 import { CodedError, ErrorCodes, type ChunkID } from '@shared';
@@ -176,6 +177,121 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			remove(dl, 'peer-a');
 			await settle(20);
 			expect(s.net.dials.length).toBe(4);
+		});
+
+		describe('and seeders that are gone', () => {
+			const ADDRESS = '/ip4/198.51.100.7/tcp/';
+			/** Announce the peer under a port of its own, by which its dials are told apart. */
+			const haveAt = (dl: Downloader, port: number): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl)['lishID'], peerID: `peer-${port}`, multiaddrs: [ADDRESS + port], chunks: 'all' });
+			/** Dials to ports up to 100 fail after `ms`, the others connect. */
+			const dialing = (net: DialingNetwork, ms: number): number[] => {
+				const ports: number[] = [];
+				const dial = net.dialProtocol.bind(net);
+				net.dialProtocol = async (multiaddrs: unknown[]): Promise<never> => {
+					const port = Number(String(multiaddrs[0]).slice(ADDRESS.length));
+					ports.push(port);
+					if (port > 100) return dial(multiaddrs);
+					await settle(ms);
+					throw new Error('dial timed out');
+				};
+				return ports;
+			};
+			/** A download with `limit` places that knows `gone` seeders from before its pauses. */
+			async function resumed(limit: number, gone: number, ms: number, pauses = 1): Promise<number[]> {
+				useNetworkSettings(() => network(limit));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				(dl as any).transitionTo('downloading', 'test', true);
+				for (let port = 1; port <= gone; port++) (priv(dl)['seederHave'] as Map<string, unknown>).set(`peer-${port}`, { multiaddrs: [ADDRESS + port], chunks: 'all' });
+				const ports = dialing(s.net, ms);
+				for (let i = 0; i < pauses; i++) {
+					dl.disable();
+					await dl.enable();
+					await settle(20);
+				}
+				return ports;
+			}
+
+			it('dials at once a seeder that announces itself while those of before the pause are dialed', async () => {
+				const ports = await resumed(3, 12, 1500);
+				expect(ports).toEqual([1, 2]);
+				await haveAt(dl!, 101);
+				expect(peerManager(dl!).has('peer-101')).toBe(true);
+			});
+
+			for (const pauses of [1, 3])
+				it(`dials with one place a seeder that announces itself before those not heard of since ${pauses} pause(s)`, async () => {
+					const ports = await resumed(1, 6, 150, pauses);
+					await haveAt(dl!, 101);
+					await settle(400);
+					expect(peerManager(dl!).has('peer-101')).toBe(true);
+					expect(ports.filter(port => port > 1)).toEqual([101]);
+				});
+
+			it('dials first the seeders that announced themselves during the pause', async () => {
+				useNetworkSettings(() => network(2));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				(dl as any).transitionTo('downloading', 'test', true);
+				for (const port of [1, 2, 3]) (priv(dl)['seederHave'] as Map<string, unknown>).set(`peer-${port}`, { multiaddrs: [ADDRESS + port], chunks: 'all' });
+				const ports = dialing(s.net, 1500);
+				dl.disable();
+				await haveAt(dl, 101);
+				await haveAt(dl, 102);
+				await dl.enable();
+				await settle(50);
+				expect(ports).toEqual([101, 102]);
+			});
+
+			it('dials a seeder that lost its connection before others that wait', async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				(dl as any).transitionTo('downloading', 'test', true);
+				const ports = dialing(s.net, 1200);
+				await haveAt(dl, 101);
+				for (const port of [1, 2, 3, 4]) await haveAt(dl, port);
+				(priv(dl)['peerManager'] as { remove(id: string, reason: string): void }).remove('peer-101', 'disconnect');
+				lost(dl, 'peer-101');
+				await settle(1500);
+				expect(ports).toEqual([101, 1, 101]);
+				expect(peerManager(dl).has('peer-101')).toBe(true);
+			});
+
+			it('gives up on a seeder no dial gets to, however far apart its dials are', async () => {
+				const start = Date.now();
+				try {
+					const ports = await resumed(1, 1, 0);
+					for (let hours = 1; hours < 6; hours++) {
+						setSystemTime(start + hours * 3_600_000);
+						await settle(1050);
+					}
+					expect(ports).toEqual([1, 1, 1, 1]);
+					expect(peerManager(dl!).isDropped('peer-1')).toBe(true);
+				} finally {
+					setSystemTime();
+				}
+			}, 10_000);
+		});
+
+		it('dials the peers that wait once the limit is raised', async () => {
+			let limit = 1;
+			useNetworkSettings(() => network(limit));
+			const s = await setup(resumeDirectory());
+			dl = s.dl;
+			(dl as any).transitionTo('downloading', 'test', true);
+			for (const peerID of ['peer-first', 'peer-second', 'peer-third']) await have(dl, peerID);
+			expect(s.net.dials).toHaveLength(1);
+			limit = 2;
+			applyNetworkLimits(network(limit));
+			await settle(20);
+			expect(peerManager(dl).has('peer-second')).toBe(true);
+			expect(peerManager(dl).has('peer-third')).toBe(false);
+			await dl.destroy();
+			limit = 3;
+			applyNetworkLimits(network(limit));
+			await settle(20);
+			expect(s.net.dials).toHaveLength(2);
 		});
 
 		it('dials no more peers at once than there are places when failed dials are repeated', async () => {
