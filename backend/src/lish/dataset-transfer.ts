@@ -355,6 +355,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let targetIdentities = new Map<string, string>();
 	let sourceIdentities = new Map<string, string>();
 	const linkedVersions = new Map<string, DatasetEntryInfo>();
+	const sourceInfos = new Map<string, DatasetEntryInfo>();
 	/** The files copied to the end. */
 	const copies = new Map<string, WrittenFile>();
 	/** Told before the destination is let go: from then on it is opened for each look at it. */
@@ -447,7 +448,6 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 		const sourceGuards = new Map<string, DatasetContentGuard>();
 		const sourceDevices = new Set<string>();
 		let uniqueSources = true;
-		const sourceInfos = new Map<string, DatasetEntryInfo>();
 		for (const file of files) {
 			const info = await source.statFile(file.path);
 			if (!info) throw new CodedError(ErrorCodes.IO_NOT_FOUND, 'Source file is missing');
@@ -666,6 +666,12 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const rollbackIdentities = new Map(targetIdentities);
 				// The only name a file is left with is never removed.
 				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);
+				// Data that are being deleted lose the old name as well, so a file that was edited meanwhile keeps the new one.
+				if (isWanted?.() === false)
+					for (const path of linkedPaths) {
+						const [current, before] = [await target.statFile(path), sourceInfos.get(path)!];
+						if (current && (current.size !== before.size || current.modified !== before.modified)) rollbackIdentities.delete(path);
+					}
 				// Nor is what somebody else has put in the place of a copy.
 				for (const file of files) {
 					const copy = copies.get(file.path);
@@ -697,9 +703,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				}
 			}
 		}
+		releaseVolume();
 		releaseFiles();
 	}
 	if (failed) throw failure;
 	return result;
 }
-		releaseVolume();
