@@ -388,13 +388,19 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			result.cleanupWarnings.push(cleanupWarning('source-cleanup', error));
 		}
 	} catch (error) {
+		const copied = target !== undefined && !commitStarted;
 		if (!commitStarted) {
 			// Before the question below: it waits for imports, and one of them may wait for the deletion that waits for this.
 			await source.close().catch(() => {});
+			// An item added again may have its data in the copy, and Windows deletes nothing that is open.
+			await target?.close().catch(() => {});
+			target = undefined;
 			released?.();
 		}
-		if (target && !commitStarted && !(await isCopyUsed?.())) {
+		if (copied && !(await isCopyUsed?.())) {
 			try {
+				target = await openDataset(targetCreated && targetRoot.kind === 'explicit' ? conservativeDatasetRoot(targetRoot.path) : targetRoot);
+				await target.prepare({ files: [] }, { reserve: false, writable: false });
 				const rollbackIdentities = new Map(targetIdentities);
 				// Failed link moves retain both names rather than risk removing the last surviving one.
 				// One that was turned away can take back the name of each file that still has the one in the source.
@@ -411,7 +417,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				}
 				await removeContents(target, manifest, rollbackIdentities, targetCreated);
 			} catch (cleanupError) {
-				console.warn('The incomplete copy could not be removed safely:', cleanupError);
+				// Whoever deleted the item that was given the copy has removed it already.
+				if (target || (cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('The incomplete copy could not be removed safely:', cleanupError);
 			}
 		}
 		failure = error;
