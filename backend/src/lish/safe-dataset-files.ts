@@ -251,12 +251,11 @@ export class SafeDataset {
 		if (options.reserve && !forWrite) unsafe('Read-only preparation cannot reserve files');
 		if (options.exclusive && !options.reserve) unsafe('Exclusive preparation must reserve files');
 		const { files, sortedDirs } = namespace(manifest);
+		const naming = (path: string) => (error: unknown) => Promise.reject(Object.assign(error as Error, { path }));
 		try {
 			for (const path of sortedDirs) {
 				abort(options.signal);
-				const info = await this.statDirectory(path).catch(error => {
-					throw Object.assign(error as Error, { path });
-				});
+				const info = await this.statDirectory(path).catch(naming(path));
 				if (info && options.exclusive) throw Object.assign(new Error('Copy destination already exists'), { code: 'EEXIST' });
 			}
 			for (const path of files) {
@@ -280,23 +279,23 @@ export class SafeDataset {
 				this.reservingExclusive = options.exclusive ?? false;
 				for (const path of sortedDirs) {
 					abort(options.signal);
-					await this.ensureDirectory(path);
+					await this.ensureDirectory(path).catch(naming(path));
 				}
 				for (const path of options.reserve === 'directories' ? [] : files) {
 					abort(options.signal);
 					let file: DatasetFileHandle;
 					if (options.exclusive) {
-						file = await this.file(path, 'create', false);
+						file = await this.file(path, 'create', false).catch(naming(path));
 					} else
 						try {
 							file = await this.file(path, 'write', false);
 						} catch (error) {
-							if (code(error) !== 'ENOENT') throw error;
+							if (code(error) !== 'ENOENT') return await naming(path)(error);
 							try {
 								file = await this.file(path, 'create', false);
 							} catch (creation) {
-								if (code(creation) !== 'EEXIST') throw creation;
-								file = await this.file(path, 'write', false);
+								if (code(creation) !== 'EEXIST') return await naming(path)(creation);
+								file = await this.file(path, 'write', false).catch(naming(path));
 							}
 						}
 					await file.close();

@@ -1343,7 +1343,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: false };
 			}
 			const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
-			const detail = err instanceof CodedError ? err.detail : err.message;
+			const detail = err instanceof CodedError ? err.detail : err.path ? `${err.path}: ${err.message}` : err.message;
 			console.error(`[Transfer] ${p.lishID.slice(0, 8)}: enableDownload failed (${code}): ${detail}`);
 			dropClaim(p.lishID);
 			dataServer.setError(p.lishID, code, detail);
