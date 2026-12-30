@@ -34,10 +34,13 @@ export function expandHome(input: string, deps: ResolvePathDeps = NATIVE): strin
  *
  * A complete path is passed on as typed. A Windows path that starts with a separator but names
  * no drive gets the drive of the client's working directory, so the server does not pick its
- * own. Anything else is resolved against the working directory.
+ * own. Anything else is resolved against the working directory, a POSIX path with a `..` as typed:
+ * the `..` goes back from where a link before it leads, not from where the link is.
  */
 export function resolvePath(input: string, deps: ResolvePathDeps = NATIVE): string {
 	const expanded = expandHome(input, deps);
 	const complete = deps.path.isAbsolute(expanded) && (deps.path.sep === '/' || deps.path.parse(expanded).root.length > 1);
-	return complete ? expanded : deps.path.resolve(deps.cwd(), expanded);
+	if (complete) return expanded;
+	if (deps.path.sep === '/' && expanded.split('/').includes('..')) return `${deps.cwd().replace(/\/$/, '')}/${expanded}`;
+	return deps.path.resolve(deps.cwd(), expanded);
 }
