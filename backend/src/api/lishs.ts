@@ -19,7 +19,7 @@ import { readDatasetRange } from '../lish/dataset-chunk-io.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
-import { realpath as realPath } from 'node:fs/promises';
+import { pathFrom, placeOf } from '../lish/disk-place.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -1285,34 +1285,37 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			isUsed: async directory => {
 				// A disk may take names that differ only in case or Unicode form for one. When in doubt the copy stays.
 				const comparable = (path: string): string => path.normalize('NFC').toLowerCase();
-				const copy = comparable(await realPath(directory).catch(() => directory));
+				const place = await placeOf(directory);
+				const copy = comparable(place.path);
 				const inCopy = (path: string): boolean => comparable(path) === copy || comparable(path).startsWith(join(copy, '/'));
-				const realPaths = new Map<string, string>();
+				const paths = new Map<string, string>();
 				for (;;) {
 					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
 					// From here to the answer without an await, unless a directory is new: an item can be added during any.
 					const others = dataServer.getDatasets().map(({ files = [], directories = [], ...other }) => ({ directory: datasetRootPath(storedRoot(other as IStoredLISH)), entries: [...files, ...directories] }));
-					const unknown = others.map(other => other.directory).filter(other => !realPaths.has(other));
+					const unknown = others.map(other => other.directory).filter(other => !paths.has(other));
 					if (unknown.length === 0) {
 						// The item may lie in a folder of the copy, or have the copy as one of its own folders.
-						const used = others.some(({ directory, entries }) => inCopy(realPaths.get(directory)!) || entries.some(entry => inCopy(join(realPaths.get(directory)!, entry.path))));
+						const used = others.some(({ directory, entries }) => inCopy(paths.get(directory)!) || entries.some(entry => inCopy(join(paths.get(directory)!, entry.path))));
 						move.takingBack = !used;
 						return used;
 					}
-					for (const other of unknown) realPaths.set(other, await realPath(other).catch(() => other));
+					const known = new Map();
+					for (const other of unknown) paths.set(other, pathFrom(place, await placeOf(other, known)));
 				}
 			},
 			// Asked after that, while imports wait: which files the items in the copy list with the content they have there.
 			keptBy: lish => async directory => {
 				const content = ({ chunkSize, checksumAlgo }: ILISH, { size, checksums }: NonNullable<ILISH['files']>[number]): string => JSON.stringify([chunkSize, checksumAlgo, size, checksums]);
-				const copy = await realPath(directory);
-				const own = new Map((lish.files ?? []).map(file => [join(copy, file.path), { path: file.path, content: content(lish, file) }]));
+				const copy = await placeOf(directory);
+				const own = new Map((lish.files ?? []).map(file => [join(copy.path, file.path), { path: file.path, content: content(lish, file) }]));
 				const kept = new Set<string>();
 				const replaced = new Set<string>();
+				const known = new Map();
 				for (const other of dataServer.getDatasets()) {
-					const root = await realPath(datasetRootPath(storedRoot(other))).catch(() => undefined);
-					for (const file of (root !== undefined && other.files) || []) {
-						const mine = own.get(join(root!, file.path));
+					const root = pathFrom(copy, await placeOf(datasetRootPath(storedRoot(other)), known));
+					for (const file of other.files ?? []) {
+						const mine = own.get(join(root, file.path));
 						if (mine) (mine.content === content(other, file) ? kept : replaced).add(mine.path);
 					}
 				}

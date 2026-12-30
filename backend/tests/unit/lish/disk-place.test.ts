@@ -1,0 +1,58 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathFrom, placeOf, type DiskPlace } from '../../../src/lish/disk-place.ts';
+import { overNetwork } from '../helpers/network-path.ts';
+
+describe('the place of a directory on the disk', () => {
+	let base: string;
+	beforeAll(async () => {
+		base = await realpath(await mkdtemp(join(tmpdir(), 'lish-place-')));
+		await mkdir(join(base, 'data', 'films'), { recursive: true });
+		await symlink(join(base, 'data'), join(base, 'link'), 'junction');
+	});
+	afterAll(() => rm(base, { recursive: true, force: true }));
+
+	/** The place of the last of `names`, each `name=number` a directory in the one before it. */
+	function made(...names: string[]): DiskPlace {
+		return names.reduce<DiskPlace | undefined>((parent, name) => {
+			const [path, entry] = name.split('=') as [string, string | undefined];
+			return { path: parent ? join(parent.path, path) : join('/', path), entry, parent };
+		}, undefined)!;
+	}
+	const disk = ['=1', 'data=2', 'films=3'];
+
+	for (const [what, place, other, path] of [
+		['by its other name', disk, ['=8', 'mnt=9', 'films=3'], ['data', 'films']],
+		['in the other name of the place', disk, ['=8', 'films=3', 'new=4', 'one=5'], ['data', 'films', 'new', 'one']],
+		['above the place', disk, ['=8', 'share=2'], ['data']],
+		['beside the place', disk, ['=8', 'share=2', 'music=6'], ['data', 'music']],
+		['not there yet in the other name of the place', disk, ['=8', 'films=3', 'new'], ['data', 'films', 'new']],
+		['of another disk', disk, ['=8', 'share=9'], ['share']],
+		['of a disk that numbers nothing', ['=', 'data='], ['=', 'share='], ['share']],
+	] as [string, string[], string[], string[]][])
+		it(`gives a directory ${what} the path it has from there`, () => {
+			expect(pathFrom(made(...place), made(...other))).toBe(join('/', ...path));
+		});
+
+	it('is told by the real path, also of what is not there yet', async () => {
+		expect((await placeOf(join(base, 'link', 'films'))).path).toBe(join(base, 'data', 'films'));
+		const absent = await placeOf(join(base, 'link', 'new', 'one'));
+		expect(absent.path).toBe(join(base, 'data', 'new', 'one'));
+		expect(absent.entry).toBeUndefined();
+	});
+
+	it('looks at a directory above several others once', async () => {
+		const known = new Map<string, DiskPlace>();
+		const [one, other] = [await placeOf(join(base, 'data'), known), await placeOf(join(base, 'data', 'films'), known)];
+		expect(other.parent).toBe(one);
+	});
+
+	it.skipIf(!existsSync(overNetwork(tmpdir())))('is the same over the network', async () => {
+		const films = join(base, 'data', 'films');
+		expect(pathFrom(await placeOf(films), await placeOf(overNetwork(films)))).toBe(films);
+		expect(pathFrom(await placeOf(overNetwork(films)), await placeOf(join(films, 'new')))).toBe(join(await realpath(overNetwork(films)), 'new'));
+	});
+});
