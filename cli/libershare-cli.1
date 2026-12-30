@@ -201,6 +201,7 @@ Its name gets the ending
 .It Ic lish delete Ar lish-id Op Fl -data | -only-data
 Have the backend forget a LISH and leave its data on the disk.
 The whole ID is needed, because nothing brings a deleted LISH or its data back.
+When the backend keeps files because another LISH uses them, the output says so.
 .Bl -tag -width Ds
 .It Fl -data
 Delete the data of the LISH too.

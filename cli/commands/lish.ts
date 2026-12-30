@@ -345,7 +345,7 @@ const deleteLISH: Command = {
 		{ name: '--data', summary: 'Delete the data of the LISH too' },
 		{ name: '--only-data', summary: 'Delete the data and keep the LISH, to download it again' },
 	],
-	notes: ['The whole ID is needed: nothing brings a deleted LISH or its data back.', 'With --only-data a download that is on begins anew, also one that was complete; pause it first to keep the space free.'],
+	notes: ['The whole ID is needed: nothing brings a deleted LISH or its data back.', 'When the backend keeps files because another LISH uses them, the output says so.', 'With --only-data a download that is on begins anew, also one that was complete; pause it first to keep the space free.'],
 	run: async invocation => {
 		const onlyData = invocation.has('--only-data');
 		const data = invocation.has('--data') || onlyData;
@@ -353,10 +353,17 @@ const deleteLISH: Command = {
 		const { api } = await invocation.connect();
 		const { lish, list } = await findLISH(api, invocation.args[0]!, { whole: 'delete a LISH' });
 		const downloadsAgain = onlyData && (setsOf(list).downloadEnabled.has(lish.id) || setsOf(list).waitingForNetwork.has(lish.id));
+		let keptFiles = false;
+		if (data) {
+			// Comes before the answer.
+			api.on('lishs:delete:kept', ({ lishID }: { lishID: string }) => void (keptFiles ||= lishID === lish.id));
+			await api.subscribe('lishs:delete:kept');
+		}
 		const deleted = await api.lishs.delete(lish.id, !onlyData, data);
 		if (deleted !== true) throw new Error(`The backend deleted nothing for ${lish.id}`);
 		const named = lish.name ? `${lish.id} (${lish.name})` : lish.id;
-		invocation.show({ lishID: lish.id, deletedLISH: !onlyData, deletedData: data, ...(downloadsAgain ? { downloadsAgain } : {}) }, () => (onlyData ? `Deleted the data of ${lish.id}; the LISH was kept.${downloadsAgain ? ' Its download is on, so the data are downloaded again; "download pause" stops that.' : ''}` : data ? `Deleted ${named} and its data.` : `Deleted ${named}; its data was kept.`));
+		const except = keptFiles ? ', except the files another LISH uses' : '';
+		invocation.show({ lishID: lish.id, deletedLISH: !onlyData, deletedData: data, ...(keptFiles ? { keptFiles } : {}), ...(downloadsAgain ? { downloadsAgain } : {}) }, () => (onlyData ? `Deleted the data of ${lish.id}${except}; the LISH was kept.${downloadsAgain ? ' Its download is on, so the data are downloaded again; "download pause" stops that.' : ''}` : data ? `Deleted ${named} and its data${except}.` : `Deleted ${named}; its data was kept.`));
 	},
 };
 

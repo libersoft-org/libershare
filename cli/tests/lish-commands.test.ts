@@ -272,6 +272,26 @@ it('lish delete removes the data too, or only the data, when told', async () => 
 	expect(only.out.trim()).toBe(`Deleted the data of ${BROKEN.id}; the LISH was kept.`);
 });
 
+it('lish delete tells of the files that the backend keeps for another LISH, and not of those of another deletion', async () => {
+	const deletesKeeping = (kept: string) => ({
+		'lishs.list': LIST,
+		'lishs.delete': () => {
+			server.emit('lishs:delete:kept', { lishID: kept });
+			return true;
+		},
+	});
+	server.answer(deletesKeeping(FILM.id));
+	const both = await server.run('lish', 'delete', FILM.id, '--data');
+	expect(server.sent('events.subscribe')[0]!.params).toEqual({ events: ['lishs:delete:kept'] });
+	expect(both.out.trim()).toBe(`Deleted ${FILM.id} (Film) and its data, except the files another LISH uses.`);
+	const only = await server.run('lish', 'delete', FILM.id, '--only-data');
+	expect(only.out.trim()).toBe(`Deleted the data of ${FILM.id}, except the files another LISH uses; the LISH was kept.`);
+	const asJSON = await server.run('lish', 'delete', FILM.id, '--data', '--json');
+	expect(JSON.parse(asJSON.out)).toEqual({ lishID: FILM.id, deletedLISH: true, deletedData: true, keptFiles: true });
+	server.answer(deletesKeeping(BROKEN.id));
+	expect((await server.run('lish', 'delete', FILM.id, '--data')).out.trim()).toBe(`Deleted ${FILM.id} (Film) and its data.`);
+});
+
 for (const waits of [false, true]) {
 	it(`lish delete --only-data says that a download that ${waits ? 'waits for a network' : 'is on'} brings the data back`, async () => {
 		const list = { ...LIST, downloadEnabled: waits ? [] : [FILM.id], waitingForNetwork: waits ? [FILM.id] : [] };
