@@ -293,6 +293,59 @@ for (const when of ['while the folder of its file is made', 'while its file is w
 	});
 }
 
+for (const when of ['before its file is written', 'during the last look at the data'] as const) {
+	for (const [typed, left] of [
+		['new/deeper/out.lish', []],
+		['new/../out.lish', []],
+		['there/new/out.lish', ['there']],
+		['new/deeper/out.lish', ['new', 'new/deeper', 'new/deeper/other.txt']],
+	] as [string, string[]][]) {
+		it(`leaves ${left.length > 0 ? `only ${left.at(-1)}` : 'no folder'} of the path ${typed} when it is stopped ${when}`, async () => {
+			const source = await tempDir('lish-stopped-folders-');
+			await writeFile(join(source, 'a.bin'), 'data');
+			const out = await tempDir('lish-stopped-folders-out-');
+			await mkdir(join(out, 'there'));
+			const client = {};
+			const handler = initLISHsHandlers(
+				dataServer,
+				() => {},
+				() => {},
+				settings
+			);
+			handlers.push(handler);
+			const stop = async (): Promise<void> => {
+				if (left.at(-1) === 'new/deeper/other.txt') await writeFile(join(out, 'new/deeper/other.txt'), 'theirs');
+				await handler.stopCreate(undefined, client);
+			};
+			const makeDirectory = fsPromises.mkdir;
+			const prepare = SafeDataset.prototype.prepare;
+			const stopping =
+				when === 'before its file is written'
+					? spyOn(fsPromises, 'mkdir').mockImplementationOnce((async (...args: Parameters<typeof makeDirectory>) => {
+							const made = await makeDirectory(...args);
+							await stop();
+							return made;
+						}) as never)
+					: spyOn(SafeDataset.prototype, 'prepare').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+							await prepare.apply(this, args);
+							await stop();
+						});
+			try {
+				const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: `${out}/${typed}` }, client).then(
+					() => 'created',
+					error => error.code
+				);
+				expect(stopping).toHaveBeenCalled();
+				expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+			} finally {
+				stopping.mockRestore();
+			}
+			const names = (await readdir(out, { recursive: true })).map(name => name.replaceAll('\\', '/'));
+			expect(names.sort()).toEqual([...new Set(['there', ...left])].sort());
+		});
+	}
+}
+
 for (const when of ['while its file is written', 'during the last look at the data'] as const) {
 	it(`gives a file written over what it had when it is stopped ${when}`, async () => {
 		const source = await tempDir('lish-stopped-over-');
