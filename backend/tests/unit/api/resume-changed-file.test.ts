@@ -390,6 +390,32 @@ describe('a download by the path of its signed file', () => {
 			expect(await transfer.download(file, null)).toEqual({ downloadDir });
 		});
 
+	it('is not refused for a verification that still runs when the file is not signed', async () => {
+		const { directory: _directory, ...lish } = data.get(ID as never)!;
+		const lishPath = join(dir, 'plain.lish');
+		await writeFile(lishPath, JSON.stringify({ ...lish, id: 'plain' }));
+		await mkdir(join(dir, 'plain'));
+		await writeFile(join(dir, 'plain', 'film.bin'), content);
+		data.add({ ...lish, id: 'plain', directory: join(dir, 'plain') } as never);
+		const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+		const { openFile } = SafeDataset.prototype;
+		const reading = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+			reach();
+			await gate;
+			return openFile.apply(this, args);
+		});
+		try {
+			await verify('plain');
+			await reached;
+			expect(await transfer.download({ networkID: 'network-a', lishPath, acceptUnverified: true }, null)).toHaveProperty('downloadDir');
+		} finally {
+			release();
+			reading.mockRestore();
+		}
+		await until(() => !isBusy('plain'));
+	});
+
 	for (const outcome of ['fails', 'is stopped'] as const)
 		it(`stays paused when a verification ${outcome} during its first resume`, async () => {
 			await until(downloading);
