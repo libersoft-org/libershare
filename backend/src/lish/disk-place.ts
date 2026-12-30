@@ -1,5 +1,5 @@
-import { realpath, stat } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { lstat, readlink, realpath, stat, statfs } from 'node:fs/promises';
+import { basename, dirname, join, parse, resolve, sep } from 'node:path';
 
 /**
  * Where a file or directory really is, with the directories above it. One directory may have several
@@ -33,10 +33,16 @@ async function realPlaceOf(path: string, known: Map<string, DiskPlace>): Promise
 	return place;
 }
 
-/** How long a disk has to answer. One that is off or cannot be reached over the network does so after a minute or never. */
-const ANSWER_TIME_MS = 5_000;
+/** How long the disks have to answer all questions about one path. One that is off or cannot be reached over the network does so after a minute or never. */
+const ANSWER_TIME_MS = 4_000;
 
-/** Directories somebody still waits for an answer about after that time. */
+/** How long that takes at most with the question whether the directory above the one without an answer is on the same silent disk. */
+const WAIT_TIME_MS = 5_000;
+
+/** How many links a path may lead through, as many as Linux follows. */
+const MAX_LINKS = 40;
+
+/** Directories on disks that have not answered in that time, until they do. */
 const silent = new Set<string>();
 
 /**
@@ -45,33 +51,93 @@ const silent = new Set<string>();
  */
 export async function placeInTime(path: string, known: Map<string, DiskPlace> = new Map()): Promise<DiskPlace> {
 	const absolute = resolve(path);
-	const way = [absolute];
-	while (dirname(way[0]!) !== way[0]) way.unshift(dirname(way[0]!));
-	const look = async (): Promise<DiskPlace | 'silent'> => {
-		// From the root, so that all items on one silent disk meet the same directory.
-		for (const directory of way) if (!known.has(directory) && (await inTime(directory, () => stat(directory).catch(() => undefined))) === 'silent') return 'silent';
-		return inTime(absolute, () => placeOf(absolute, known));
+	const timers: ReturnType<typeof setTimeout>[] = [];
+	const after = (ms: number): Promise<'silent'> => new Promise(settle => timers.push(setTimeout(() => settle('silent'), ms)));
+	const [late, over] = [after(ANSWER_TIME_MS), after(WAIT_TIME_MS)];
+	/** The disk of each directory on the way that has answered. */
+	const disks = new Map<string, string>();
+	const inTime = async <T>(directory: string, answer: Promise<T>): Promise<T | 'silent'> => {
+		const given = await Promise.race([answer, late]);
+		if (given !== 'silent') return given;
+		markSilent([directory], answer);
+		// The disk may have answered before. The next item on it has to meet a directory that is marked all the same.
+		const above = sameDiskAbove(directory, disks);
+		if (above.length > 0) {
+			const check = askDisk(above[0]!);
+			if ((await Promise.race([check, over])) === 'silent') markSilent(above, check);
+		}
+		return 'silent';
 	};
-	const place = await look();
-	if (place !== 'silent') return place;
-	// The disk may have answered before. The next item on it has to meet that directory all the same.
-	for (const directory of way) known.delete(directory);
-	return { path: absolute, entry: undefined, parent: undefined };
+	const look = async (): Promise<DiskPlace | 'silent'> => {
+		// From the root and through the links, so that all items on one silent disk meet the same directory.
+		let { root: directory } = parse(absolute);
+		const names = namesIn(absolute);
+		let links = 0;
+		for (;;) {
+			if (silent.has(directory)) return 'silent';
+			const entry = known.get(directory)?.entry;
+			if (entry) disks.set(directory, entry.split(':')[0]!);
+			if (!disks.has(directory)) {
+				const found = await inTime(directory, lookAt(directory, disks.get(dirname(directory))));
+				if (found === 'silent') return 'silent';
+				if (found?.target !== undefined && links++ < MAX_LINKS) {
+					directory = parse(found.target).root;
+					names.unshift(...namesIn(found.target));
+					continue;
+				}
+				if (found) disks.set(directory, found.disk);
+			}
+			if (names.length === 0) return inTime(directory, placeOf(absolute, known));
+			directory = join(directory, names.shift()!);
+		}
+	};
+	try {
+		const place = await look();
+		return place === 'silent' ? { path: absolute, entry: undefined, parent: undefined } : place;
+	} finally {
+		for (const timer of timers) clearTimeout(timer);
+	}
 }
 
-/** What `ask` finds out about a directory, unless the disk does not answer in time. */
-function inTime<T>(directory: string, ask: () => Promise<T>): Promise<T | 'silent'> {
-	if (silent.has(directory)) return Promise.resolve('silent');
-	return new Promise(settle => {
-		const timer = setTimeout(() => {
-			silent.add(directory);
-			settle('silent');
-		}, ANSWER_TIME_MS);
-		void ask().then(answer => {
-			clearTimeout(timer);
-			silent.delete(directory);
-			settle(answer);
-		});
+function namesIn(path: string): string[] {
+	return path.slice(parse(path).root.length).split(sep).filter(Boolean);
+}
+
+/** The disk an entry is on and, of a link, the path it leads to. A disk that the way comes to has to answer itself. */
+async function lookAt(path: string, diskAbove: string | undefined): Promise<{ disk: string; target?: string } | undefined> {
+	try {
+		const info = await lstat(path, { bigint: true });
+		const disk = `${info.dev}`;
+		if (info.isSymbolicLink()) return { disk, target: resolve(dirname(path), await readlink(path)) };
+		if (disk !== diskAbove) await askDisk(path);
+		return { disk };
+	} catch {
+		return undefined;
+	}
+}
+
+/** Have the disk of a directory answer: the system may remember what `stat` tells, but not how full a network disk is. */
+async function askDisk(directory: string): Promise<void> {
+	await statfs(directory).catch(() => undefined);
+}
+
+/** The nearest directory above that is there, with those above it on the same disk. */
+function sameDiskAbove(directory: string, disks: Map<string, string>): string[] {
+	const above: string[] = [];
+	let at = directory;
+	while (dirname(at) !== at) {
+		at = dirname(at);
+		if (!disks.has(at)) continue;
+		if (above.length > 0 && disks.get(at) !== disks.get(above[0]!)) break;
+		above.push(at);
+	}
+	return above;
+}
+
+function markSilent(directories: string[], answer: Promise<unknown>): void {
+	for (const directory of directories) silent.add(directory);
+	void answer.then(() => {
+		for (const directory of directories) silent.delete(directory);
 	});
 }
 
