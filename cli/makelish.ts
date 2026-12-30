@@ -71,6 +71,9 @@ function showHelp(program: string): void {
 	console.log('  ' + program + ' --input ./data --url ws://192.168.1.10:1158 --add-to-sharing --name "Remote server data"');
 }
 
+/** The options that take a value. */
+export const MAKELISH_VALUED: readonly string[] = ['--input', '--output', '--name', '--chunk', '--algo', '--description', '--threads', '--url', '--timeout-ms', '--compression'];
+
 function parseArgs(args: string[]): IArgs {
 	const parsed: IArgs = {};
 	// A map: "constructor" is a name every plain object answers to.
@@ -84,7 +87,7 @@ function parseArgs(args: string[]): IArgs {
 		['--threads', 'threads'],
 		['--url', 'url'],
 	]);
-	const options = new Set([...argMap.keys(), '--add-to-sharing', '--sign', '--minify-json', '--compress', '--compress-gzip', '--compression', '--timeout-ms', '--help', '-h']);
+	const options = new Set([...MAKELISH_VALUED, '--add-to-sharing', '--sign', '--minify-json', '--compress', '--compress-gzip', '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		if (arg === '--help' || arg === '-h') continue;

@@ -249,6 +249,9 @@ function showHelp(program: string): void {
 	console.log('  ' + program + ' --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
 }
 
+/** The options that take a value. */
+export const MAKENET_VALUED: readonly string[] = ['--name', '--description', '--output', '--bootstrap'];
+
 function parseArgs(args: string[]): IArgs {
 	const parsed: IArgs = {
 		bootstrap: [],
@@ -259,7 +262,7 @@ function parseArgs(args: string[]): IArgs {
 		['--description', 'description'],
 		['--output', 'output'],
 	]);
-	const options = new Set([...argMap.keys(), '--bootstrap', '--help', '-h']);
+	const options = new Set([...MAKENET_VALUED, '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		const key = argMap.get(arg);

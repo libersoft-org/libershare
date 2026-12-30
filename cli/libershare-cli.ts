@@ -107,6 +107,8 @@ async function runCommand(command: Command, path: string, words: readonly string
 async function startProgram(program: Program, path: string, words: readonly string[], tool: ToolOptions): Promise<number | undefined> {
 	const end = words.indexOf('--');
 	const options = end < 0 ? words : words.slice(0, end);
+	const left = options.find((word, at) => program.valued.includes(word) && ['--version', '--json'].includes(options[at + 1] ?? ''));
+	if (left) throw new Refusal(`${left} needs a value`, path);
 	if (options.includes('--version')) return showVersion();
 	if (tool.json || options.includes('--json')) throw new Refusal(`--json is not available for ${path}`, path);
 	const argv = [...words];

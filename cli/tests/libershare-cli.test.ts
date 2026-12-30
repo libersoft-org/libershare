@@ -146,9 +146,13 @@ it('refuses an option left without its value', async () => {
 		['lish', 'list', '--sort'],
 		['lish', 'list', '--sort', '--desc'],
 		['lish', 'list', '--url'],
+		['lish', 'create', '--description', '--version', '--input', 'data'],
+		['lish', 'create', '--timeout-ms', '--json'],
+		['network', 'create', '--bootstrap', '--version'],
+		['console', '-u', '--version'],
 	]) {
 		const { code, err } = await server.bare(line);
-		expect(err + line.join(' ')).toContain(`${line[2]} needs a value`);
+		expect(err + line.join(' ')).toContain(`${line.find(word => word.startsWith('-'))} needs a value`);
 		expect(code).toBe(1);
 	}
 });

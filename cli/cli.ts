@@ -70,7 +70,9 @@ An argument is all the text after the command, spaces included. One pair of quot
 the whole of it is dropped.
 `;
 
-const OPTIONS: ReadonlySet<string> = new Set(['--url', '-u', '--timeout-ms', '--help', '-h']);
+/** The options of the console that take a value. */
+export const CONSOLE_VALUED = ['--url', '-u', '--timeout-ms'] as const;
+const OPTIONS: ReadonlySet<string> = new Set([...CONSOLE_VALUED, '--help', '-h']);
 let serverURL = DEFAULT_API_URL;
 let requestTimeoutMs: number | undefined;
 

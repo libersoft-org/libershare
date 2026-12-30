@@ -1,7 +1,7 @@
 import { Advised } from '../command.ts';
 import type { API, LISHNetworkConfig, NetworkInfo, NetworkMutationOutcome, NetworkMutationResponse } from '@shared';
 import type { Command, Group } from '../command.ts';
-import { runMakenet } from '../makenet.ts';
+import { MAKENET_VALUED, runMakenet } from '../makenet.ts';
 import { failureText } from '../api-client.ts';
 import { matchID } from '../match.ts';
 import { fields, table } from '../output.ts';
@@ -212,5 +212,5 @@ const peers: Command = {
 export const network: Group = {
 	name: 'network',
 	summary: 'LISH networks the node knows, and the peers connected in them',
-	commands: [list, show, { name: 'create', summary: 'Write a network file; needs no backend', connects: false, start: runMakenet }, importNetwork, exportNetwork, setEnabled('enable', 'Join a network the node knows'), setEnabled('disable', 'Leave a network and keep it for later'), deleteNetwork, peers],
+	commands: [list, show, { name: 'create', summary: 'Write a network file; needs no backend', connects: false, valued: MAKENET_VALUED, start: runMakenet }, importNetwork, exportNetwork, setEnabled('enable', 'Join a network the node knows'), setEnabled('disable', 'Leave a network and keep it for later'), deleteNetwork, peers],
 };

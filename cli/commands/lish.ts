@@ -1,7 +1,7 @@
 import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type DiskFault, type ILISHSummary, type ImportLISHResponse, type LISHSortField } from '@shared';
 import { Advised, Refusal, TOOL_NAME, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
-import { runMakelish } from '../makelish.ts';
+import { MAKELISH_VALUED, runMakelish } from '../makelish.ts';
 import { matchID } from '../match.ts';
 import type { ActiveTransfer } from './download.ts';
 import { fields, percent, size, table } from '../output.ts';
@@ -351,5 +351,5 @@ const verify: Command = {
 export const lish: Group = {
 	name: 'lish',
 	summary: 'LISHs the backend keeps, and the data they describe',
-	commands: [list, show, { name: 'create', summary: 'Have the backend create a LISH from a file or a directory', connects: true, start: runMakelish }, importLISH, exportLISH, deleteLISH, verify],
+	commands: [list, show, { name: 'create', summary: 'Have the backend create a LISH from a file or a directory', connects: true, valued: MAKELISH_VALUED, start: runMakelish }, importLISH, exportLISH, deleteLISH, verify],
 };

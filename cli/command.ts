@@ -88,6 +88,8 @@ export interface Program {
 	readonly summary: string;
 	/** Whether the program talks to the backend, and so takes the address and the limit of the tool. */
 	readonly connects: boolean;
+	/** The options of the program that take a value: an option of the tool right after one stands where the value was left out. */
+	readonly valued: readonly string[];
 	/** @param program how the program's own help should name it. */
 	readonly start: (argv: string[], program: string) => Promise<void>;
 }
