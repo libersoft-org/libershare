@@ -762,6 +762,45 @@ it('download watch stays until the backend has moved the finished data to its pl
 	expect(code).toBe(0);
 });
 
+for (const [args, isStopped] of [
+	[['watch', ARCHIVE.id], false],
+	[['watch', ARCHIVE.id], true],
+	[['start', 'archive.lish', '--watch'], true],
+] as const)
+	it(`download ${args[0]} stays with moved data until the check of them ${isStopped ? 'is stopped, and fails then' : 'is over'}`, async () => {
+		let state: 'downloading' | 'moving' | 'moved' | 'over' = 'downloading';
+		server.answer({
+			'events.subscribe': true,
+			'settings.list': SETTINGS,
+			'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' },
+			'lishs.list': () => ({
+				...LIST,
+				items: [state === 'downloading' ? ARCHIVE : { ...WHOLE, ...(state === 'over' && isStopped ? { errorCode: 'LISH_VERIFY_STOPPED' } : {}) }],
+				...(state === 'moving' ? { moving: [ARCHIVE.id] } : {}),
+				...(state === 'moving' || state === 'moved' ? { verifying: ARCHIVE.id } : {}),
+			}),
+		});
+		server.afterRequest(request => {
+			if (request.method !== 'lishs.list' || state !== 'downloading') return;
+			state = 'moving';
+			server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+			setTimeout(() => {
+				state = 'moved';
+				server.emit('lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' });
+				server.emit('lishs:move:status', { lishID: ARCHIVE.id, moving: false });
+			}, 300);
+			setTimeout(() => {
+				state = 'over';
+				if (isStopped) server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'LISH_VERIFY_STOPPED' });
+				else server.emit('transfer.download:enabled', { lishID: ARCHIVE.id });
+			}, 1500);
+		});
+		const { code, out } = await server.run('download', ...args);
+		expect(out).toContain('Archive (bbbb2222): moved to /data/finished/Archive');
+		expect(state as string).toBe('over');
+		expect(code).toBe(isStopped ? 1 : 0);
+	});
+
 it('download watch fails when the finished data could not be moved to its place', async () => {
 	moveAfterDownload({}, ['lishs:finalize:error', { lishID: ARCHIVE.id, error: 'IO_NOT_FOUND', errorDetail: '/data/finished is gone' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
 	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
