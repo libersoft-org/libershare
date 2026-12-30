@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LIST } from './samples.ts';
@@ -42,6 +42,20 @@ for (const [script, usage] of scripts) {
 		}
 	}, 30_000);
 }
+
+it.skipIf(windows)('build.sh refuses a --target without a value instead of building for this machine', async () => {
+	// In a directory of its own: what is built there stays when it does build.
+	const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+	try {
+		cpSync(join(import.meta.dir, '..', 'build.sh'), join(dir, 'build.sh'));
+		const proc = Bun.spawn(['sh', join(dir, 'build.sh'), '--target'], { env: environment(), stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+		const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+		expect(out).toBe('--target needs a value\n');
+		expect(code).toBe(1);
+	} finally {
+		rmSync(dir, { recursive: true });
+	}
+});
 
 const gitShell = join(process.env['ProgramFiles'] ?? '', 'Git', 'bin', 'sh.exe');
 for (const script of ['makelish', 'makenet', 'cli', 'libershare-cli']) {

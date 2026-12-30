@@ -22,6 +22,10 @@ for arg in "$@"; do
 		;;
 	esac
 done
+if [ -n "$MODE" ]; then
+	echo "--$MODE needs a value"
+	exit 1
+fi
 
 OUTPUT=build/libershare-cli
 case "$BUN_TARGET" in
