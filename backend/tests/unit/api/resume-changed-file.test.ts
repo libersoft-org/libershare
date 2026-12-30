@@ -76,6 +76,13 @@ afterAll(() => {
 	globalThis.setTimeout = realTimeout;
 });
 
+/** The message a call fails with. Not expect().rejects: it holds the event loop, and on Windows neither the worker that opens folders nor a timer already due comes to run then. */
+const failureOf = (work: Promise<unknown>): Promise<unknown> =>
+	work.then(
+		() => undefined,
+		error => error.message
+	);
+
 /** The first half of the only file is here, and the download is paused with its downloader kept. */
 beforeEach(async () => {
 	dir = await mkdtemp(join(tmpdir(), 'lish-resume-changed-'));
@@ -1238,28 +1245,22 @@ describe('a folder that is away while something reads it', () => {
 				if (what === 'a peer asks for a file that is lost') await onceClosed(() => rm(join(own, 'film.bin')));
 				if (what === 'a peer asks for a file that cannot be read') opening.mockRejectedValue(Object.assign(new Error('input/output error'), { code: 'EIO' }));
 				const denied = new Error('permission denied');
-				// Not expect().rejects: it holds the event loop, and the worker that opens folders on Windows never starts.
-				const failure = (work: Promise<unknown>): Promise<unknown> =>
-					work.then(
-						() => undefined,
-						error => error.message
-					);
 				if (what.startsWith('a peer')) await peerAsks(3);
 				else if (what === 'a deletion of the data fails') {
 					const holding = spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(denied);
-					expect(await failure(handlers.delete({ lishID: ID, deleteLISH: false, deleteData: true }))).toBe('permission denied');
+					expect(await failureOf(handlers.delete({ lishID: ID, deleteLISH: false, deleteData: true }))).toBe('permission denied');
 					holding.mockRestore();
 				} else if (what === 'an import fails to replace the LISH') {
 					const { directory: _directory, chunks: _chunks, ...manifest } = data.get(ID as never)!;
 					const preparing = spyOn(SafeDataset.prototype, 'prepare').mockRejectedValueOnce(denied);
-					expect(await failure(handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }))).toBe('permission denied');
+					expect(await failureOf(handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }))).toBe('permission denied');
 					preparing.mockRestore();
 				} else {
 					if (what === 'a move is refused') {
 						await mkdir(away);
 						await writeFile(join(away, 'film.bin'), 'of the user');
 					}
-					const moving = failure(handlers.move({ lishID: ID, newDirectory: away, moveData: true, createSubdirectory: false }));
+					const moving = failureOf(handlers.move({ lishID: ID, newDirectory: away, moveData: true, createSubdirectory: false }));
 					expect(await moving).toEqual(what === 'a move is refused' ? expect.stringContaining('FS_ALREADY_EXISTS') : undefined);
 				}
 				await Bun.sleep(50);
@@ -2132,7 +2133,7 @@ describe('a verification that cannot read a file', () => {
 			throw new Error('permission denied');
 		});
 		try {
-			await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'moved'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+			expect(await failureOf(handlers.move({ lishID: ID, newDirectory: join(dir, 'moved'), moveData: true, createSubdirectory: false }))).toBe('permission denied');
 		} finally {
 			holding.mockRestore();
 		}
@@ -2244,7 +2245,7 @@ describe('a verification that cannot read a file', () => {
 					: spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(failure);
 			try {
 				const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: what === 'deletion', deleteData: true });
-				await expect(failed).rejects.toThrow('permission denied');
+				expect(await failureOf(failed)).toBe('permission denied');
 				otherJoined = true;
 			} finally {
 				failing.mockRestore();
@@ -2273,7 +2274,7 @@ describe('a verification that cannot read a file', () => {
 			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual(answer);
 			const failing = spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(new Error('permission denied'));
 			try {
-				await expect(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true })).rejects.toThrow('permission denied');
+				expect(await failureOf(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true }))).toBe('permission denied');
 			} finally {
 				failing.mockRestore();
 			}
@@ -2288,7 +2289,7 @@ describe('a verification that cannot read a file', () => {
 		const failing = spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(new Error('permission denied'));
 		try {
 			const resumed = transfer.enableDownload({ lishID: ID, verify: true });
-			await expect(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true })).rejects.toThrow('permission denied');
+			expect(await failureOf(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true }))).toBe('permission denied');
 			expect(await resumed).toMatchObject({ success: false });
 		} finally {
 			failing.mockRestore();
@@ -2313,7 +2314,7 @@ describe('a verification that cannot read a file', () => {
 				const failing = what === 'replacement' ? spyOn(SafeDataset.prototype, 'prepare').mockRejectedValueOnce(failure) : spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(failure);
 				try {
 					const failed = what === 'replacement' ? handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }) : handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true });
-					await expect(failed).rejects.toThrow('permission denied');
+					expect(await failureOf(failed)).toBe('permission denied');
 				} finally {
 					failing.mockRestore();
 				}
@@ -2813,7 +2814,7 @@ describe('a download that belongs to one of two joined networks', () => {
 				throw new Error('permission denied');
 			});
 			try {
-				await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+				expect(await failureOf(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false }))).toBe('permission denied');
 			} finally {
 				holding.mockRestore();
 			}
@@ -2841,7 +2842,7 @@ describe('a download that belongs to one of two joined networks', () => {
 			throw new Error('permission denied');
 		});
 		try {
-			await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+			expect(await failureOf(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false }))).toBe('permission denied');
 		} finally {
 			holding.mockRestore();
 		}
@@ -2865,7 +2866,7 @@ describe('a download that belongs to one of two joined networks', () => {
 				throw new Error('permission denied');
 			});
 			try {
-				await expect(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false })).rejects.toThrow('permission denied');
+				expect(await failureOf(handlers.move({ lishID: ID, newDirectory: join(dir, 'to'), moveData: true, createSubdirectory: false }))).toBe('permission denied');
 			} finally {
 				holding.mockRestore();
 			}
@@ -2996,7 +2997,7 @@ describe('a download that belongs to one of two joined networks', () => {
 			});
 			try {
 				await loseSharing();
-				await expect(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true })).rejects.toThrow('permission denied');
+				expect(await failureOf(handlers.delete({ lishID: ID, deleteLISH: true, deleteData: true }))).toBe('permission denied');
 				await rename(join(dir, 'away'), own);
 				if (stopped) await Bun.sleep(1500);
 				else await until(() => getEnabledUploads().has(ID));
