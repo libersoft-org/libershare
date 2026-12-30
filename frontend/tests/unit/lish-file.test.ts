@@ -20,3 +20,11 @@ for (const [path, compression, existing] of cases) {
 		expect(await existingLISHFile(path, compression, exists)).toBe(existing);
 	});
 }
+
+it('does not take a file that cannot be asked about for one that is not there', async () => {
+	const failing = async (path: string): Promise<IPathExistsResult> => {
+		if (path === '/x/backup.gz') throw new Error('input/output error');
+		return exists(path);
+	};
+	await expect(existingLISHFile('/x/backup', 'gzip', failing)).rejects.toThrow('input/output error');
+});

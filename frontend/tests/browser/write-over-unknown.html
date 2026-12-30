@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+	<meta charset="utf-8" />
+	<link rel="icon" href="data:," />
+	<title>Writing a file that cannot be asked about</title>
+	<pre id="results">Running...</pre>
+	<div id="page"></div>
+	<script type="module">
+		import '/src/app.css';
+		import { mount, unmount, tick } from 'svelte';
+		import { get } from 'svelte/store';
+		import { CodedError, ErrorCodes } from '@shared';
+		import { api } from '/src/scripts/api.ts';
+		import { t, translateError, translations } from '/src/scripts/language.ts';
+		import { defaultCompress, storageLISHPath } from '/src/scripts/settings.ts';
+		import ExportFileForm from '/src/components/Export/ExportFileForm.svelte';
+		import DownloadLISHCreate from '/src/pages/Download/DownloadLISHCreate.svelte';
+		const target = document.querySelector('#page');
+		const originals = { exists: api.fs.exists, list: api.fs.list, subscribe: api.subscribe, unsubscribe: api.unsubscribe, create: api.lishs.create };
+		const results = [];
+		const failure = new CodedError(ErrorCodes.FS_IO, 'EIO: /lish/custom.gz');
+		// What the backend is asked to do beside the questions about files.
+		let asked = [];
+		const assert = (condition, message) => {
+			if (!condition) throw new Error(message);
+		};
+		const settle = async () => {
+			for (let round = 0; round < 3; round++) {
+				await tick();
+				await new Promise(resolve => setTimeout(resolve, 0));
+			}
+		};
+		const pages = {
+			create: { component: DownloadLISHCreate, button: 'common.createLISH', props: { initialDataPath: '/data/custom' } },
+			export: { component: ExportFileForm, button: 'common.save', props: { filePath: '/lish/custom.gz', defaultDirectory: '/lish', extension: 'lish', fallbackFileName: 'out.lish', doExport: async () => asked.push('export') && { success: true }, onSuccess: () => {} } },
+		};
+		async function test(name, { component, button, props }, exists, check) {
+			let page;
+			asked = [];
+			api.fs.exists = exists;
+			try {
+				page = mount(component, { target, props: { areaID: 'write-over', ...props } });
+				await settle();
+				[...target.querySelectorAll('.button')].find(candidate => candidate.textContent.trim() === get(t)(button)).click();
+				await settle();
+				check();
+				results.push({ name, passed: true });
+			} catch (error) {
+				results.push({ name, passed: false, error: error.message });
+			} finally {
+				if (page) await unmount(page);
+			}
+		}
+		try {
+			for (const deadline = Date.now() + 3000; !get(translations).common?.createLISH && Date.now() < deadline;) await new Promise(resolve => setTimeout(resolve, 5));
+			api.fs.list = async () => ({ entries: [{ name: 'a.bin', type: 'file' }] });
+			api.subscribe = api.unsubscribe = async () => {};
+			api.lishs.create = async () => asked.push('create') && { lishID: 'made' };
+			storageLISHPath.set('/lish/');
+			defaultCompress.set(true);
+			for (const [name, page] of Object.entries(pages)) {
+				const dataOnly = async path => {
+					if (path.startsWith('/data/')) return { exists: true, type: 'directory' };
+					throw failure;
+				};
+				await test(`${name}: shows the error and writes nothing when the disk cannot tell whether the file is there`, page, dataOnly, () => {
+					assert(target.querySelector('.alert.error')?.textContent.includes(translateError(failure)), 'The error is not shown');
+					assert(asked.length === 0, `The backend was asked for ${asked}`);
+				});
+				await test(
+					`${name}: writes a file that is not there`,
+					page,
+					async path => (path.startsWith('/data/') ? { exists: true, type: 'directory' } : { exists: false }),
+					() => {
+						assert(!target.querySelector('.alert.error'), 'An error is shown');
+						assert(asked.length > 0, 'The backend was asked for nothing');
+					}
+				);
+			}
+		} catch (error) {
+			results.push({ name: 'fixture setup', passed: false, error: error.message });
+		} finally {
+			Object.assign(api.fs, { exists: originals.exists, list: originals.list });
+			Object.assign(api, { subscribe: originals.subscribe, unsubscribe: originals.unsubscribe });
+			api.lishs.create = originals.create;
+			document.querySelector('#results').textContent = JSON.stringify(results, null, 2);
+			document.documentElement.dataset.testStatus = results.length === 4 && results.every(result => result.passed) ? 'passed' : 'failed';
+		}
+	</script>
+</html>

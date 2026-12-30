@@ -8,8 +8,10 @@ import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { Downloader } from '../../../src/protocol/downloader.ts';
 import { FileAllocator } from '../../../src/protocol/file-allocator.ts';
 import { type Settings } from '../../../src/settings.ts';
+import { CodedError, ErrorCodes } from '@shared';
 
 /**
  * Two enable attempts for the same LISH must resolve to the SAME outcome.
@@ -28,13 +30,13 @@ function makeDataServer(): DataServer {
 	return {
 		clearError: (): void => {},
 		isVerifyPending: () => false,
-		getDownloadEnabledLishs: () => new Set(),
 		getDataPath: (): string => MISSING_DIR,
 		setError: (): void => {},
 		get: (): any => ({ directory: MISSING_DIR, files: [{ path: 'a.bin', size: 1 }] }),
 		getMissingChunks: (): string[] => ['chunk-0'],
 		getAllChunkCount: (): number => 4,
 		resetVerification: (): void => {},
+		getDownloadEnabledLishs: () => new Set([LISH_ID]),
 	} as unknown as DataServer;
 }
 
@@ -264,6 +266,55 @@ describe('enableDownload — concurrent attempts', () => {
 			expect(lishs.list()).toMatchObject({ downloadEnabled: [LISH_ID], waitingForNetwork: [] });
 		} finally {
 			await lishs.stopVerifyAll();
+			await handlers.clearAll();
+			initDownloadState(new Set(), () => {});
+			db.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('waits for no network once the disk has ended the download that lost it, until it is turned on again', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'left-failed-'));
+		const db = openDatabase(dir);
+		const dataServer = new DataServer(db);
+		const lishs = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		let isJoined = true;
+		let onLeft = (_networkID: string): void => {};
+		const networks = {
+			getNetwork,
+			getRunningNetwork: () => ({ onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true }),
+			getEnabled: () => (isJoined ? [{ networkID: 'net-a' }] : []),
+			isJoined: () => isJoined,
+			isJoinAnnounced: () => isJoined,
+			set onNetworkLeft(cb: typeof onLeft) {
+				onLeft = cb;
+			},
+			set onNetworkJoined(_cb: unknown) {},
+		} as unknown as Networks;
+		const handlers = initTransferHandlers(networks, dataServer, dir, () => {}, undefined, settings);
+		const { promise, reject } = Promise.withResolvers<void>();
+		const running = spyOn(Downloader.prototype, 'download').mockImplementation(() => promise);
+		try {
+			dataServer.add({ id: LISH_ID, created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'a.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('safe').digest('hex')] }] });
+			initDownloadState(new Set(), (lishID, on) => dataServer.setDownloadEnabled(lishID, on));
+			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: true });
+			isJoined = false;
+			onLeft('net-a');
+			expect(lishs.list().waitingForNetwork).toEqual([LISH_ID]);
+
+			reject(new CodedError(ErrorCodes.DIRECTORY_ACCESS_DENIED, dir));
+			await Bun.sleep(20);
+			expect(lishs.list()).toMatchObject({ downloadEnabled: [], waitingForNetwork: [], items: [{ errorCode: ErrorCodes.DIRECTORY_ACCESS_DENIED }] });
+
+			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false, waitsForNetwork: true });
+			expect(lishs.list().waitingForNetwork).toEqual([LISH_ID]);
+		} finally {
+			running.mockRestore();
 			await handlers.clearAll();
 			initDownloadState(new Set(), () => {});
 			db.close();
