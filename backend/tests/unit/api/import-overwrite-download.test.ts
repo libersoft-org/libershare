@@ -363,6 +363,18 @@ describe('overwrite import that downloads', () => {
 		expect(await readFile(join(temp, 'cut', 'a.bin'))).toEqual(PAYLOAD);
 	});
 
+	it('goes on in the temporary directory of a download that was still making room for its files', async () => {
+		const lish = manifest('room');
+		lish.files = ['whole.bin', 'begun.bin', 'next.bin'].map(path => ({ path, size: 2048, checksums: [sha256(PAYLOAD), sha256(OTHER)] }));
+		await mkdir(join(temp, 'room'));
+		for (const [index, size] of [2048, 1024, 0].entries()) await writeFile(join(temp, 'room', lish.files[index]!.path), Buffer.alloc(size));
+		waiting(lish);
+		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(temp, 'room'));
+		await until(() => !isBusy('room'));
+		expect(readdirSync(temp)).toEqual(['room']);
+	});
+
 	it('repairs a shared LISH that lost one file in place, downloading only the chunks of that file', async () => {
 		const lish = manifest('shared');
 		lish.files = Array.from({ length: 20 }, (_, i) => ({ path: `${i}.bin`, size: 1024, checksums: [sha256(Buffer.alloc(1024, i))] }));

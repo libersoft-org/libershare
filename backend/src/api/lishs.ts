@@ -717,7 +717,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * lists the same content for the same destination. A second copy could never be moved over a
 	 * destination that exists. Undefined means a new temporary directory, also for a destination that
 	 * lacks only some of the files with data, and for either directory with a file of another size: the
-	 * download would write such a file anew, over the part of it that is right. The same with a file
+	 * download would write such a file anew, over the part of it that is right. One in the temporary
+	 * directory that an allocation left unfinished has no such part. The same with a file
 	 * that another item lists with other content and that is not on the disk as the manifest lists it:
 	 * the other item would lose its data. Moves and deletes that begin later wait until what is
 	 * returned is disposed of: the item is to be stored with what was found here.
@@ -880,9 +881,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				let missing = false;
 				for (const file of lish.files ?? []) {
 					const size = (await dataset.statFile(file.path))?.size;
-					if (size !== undefined && size !== file.size) return undefined;
+					// One the download was still making room for holds nothing yet, and is made anew by it.
+					if (size !== undefined && size !== file.size && (inPlace || size > file.size || !(await isBlank(dataset, file.path, size)))) return undefined;
 					if (file.size === 0) continue;
-					if (size === undefined) missing = true;
+					if (size !== file.size) missing = true;
 					else present = true;
 				}
 				// With none of them there, as before the first allocation, the whole download goes there.
@@ -935,6 +937,22 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			}
 		}
 		return false;
+	}
+
+	/** Whether the first `size` bytes of a file are zeros. */
+	async function isBlank(dataset: Awaited<ReturnType<typeof openDataset>>, path: string, size: number): Promise<boolean> {
+		const zeros = new Uint8Array(1024 * 1024);
+		const file = await dataset.openFile(path, 'read');
+		try {
+			for (let offset = 0; offset < size; offset += zeros.length) {
+				if (closing) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'LISH changes are paused during factory reset');
+				const bytes = await readDatasetRange(file, offset, Math.min(zeros.length, size - offset));
+				if (Buffer.compare(bytes, zeros.subarray(0, bytes.length)) !== 0) return false;
+			}
+			return true;
+		} finally {
+			await file.close();
+		}
 	}
 
 	/** Whether a file is on the disk as the manifest lists it. */
