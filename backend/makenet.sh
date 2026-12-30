@@ -7,4 +7,4 @@ export MSYS2_ARG_CONV_EXCL="/ip4;/ip6;/dns${MSYS2_ARG_CONV_EXCL:+;$MSYS2_ARG_CON
 program="$(dirname "$(readlink -f "$0")")/../cli/makenet.ts"
 nothing=/dev/null
 command -v cygpath >/dev/null && program="$(cygpath -m "$program")" && nothing=NUL
-bun --no-env-file --config=$nothing run "$program" "$@"
+exec bun --no-env-file --config=$nothing run "$program" "$@"
