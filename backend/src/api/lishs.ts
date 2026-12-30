@@ -16,7 +16,7 @@ import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type Data
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
-import { pathFrom, placeOf } from '../lish/disk-place.ts';
+import { pathFrom, placeInTime, placeOf } from '../lish/disk-place.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -850,7 +850,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						return used;
 					}
 					const known = new Map();
-					for (const other of unknown) paths.set(other, pathFrom(place, await placeOf(other, known)));
+					for (const other of unknown) paths.set(other, pathFrom(place, await placeInTime(other, known)));
 				}
 			},
 			// Asked after that, while imports wait: which files the items in the copy list with the content they have there.
@@ -862,7 +862,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				const replaced = new Set<string>();
 				const known = new Map();
 				for (const other of dataServer.getDatasets()) {
-					const root = pathFrom(copy, await placeOf(datasetRootPath(storedRoot(other)), known));
+					const root = pathFrom(copy, await placeInTime(datasetRootPath(storedRoot(other)), known));
 					for (const file of other.files ?? []) {
 						const mine = own.get(join(root, file.path));
 						if (mine) (mine.content === content(other, file) ? kept : replaced).add(mine.path);
