@@ -181,6 +181,14 @@ Whole data are not moved over a directory that is already in their place: they s
 | `console`                       | Start the [interactive console](#interactive-console)                 |
 | `help [command]`                | Show the help of a command                                            |
 
+How the quotes of JSON are typed depends on the shell:
+
+| Shell                                  | The parameters of `call lishs.get` |
+| -------------------------------------- | ---------------------------------- |
+| Linux, macOS, PowerShell 7.3 and newer | `'{"lishID":"..."}'`               |
+| cmd                                    | `"{\"lishID\":\"...\"}"`           |
+| Windows PowerShell                     | `'{\"lishID\":\"...\"}'`           |
+
 ## Scripts
 
 | Exit code | Meaning                                                                             |

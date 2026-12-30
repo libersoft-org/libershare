@@ -113,6 +113,17 @@ export const TOOL_OPTIONS: readonly OptionSpec[] = [
 	{ name: '--version', summary: 'Show the version' },
 ];
 
+/**
+ * JSON as the help shows it: quoted for the shell where one way of doing so is right in all of them. Windows hands
+ * a program its arguments as one line of text, and each shell there writes the double quotes into it in its own way.
+ */
+export function shellJSON(text: string): string {
+	return process.platform === 'win32' ? text : `'${text}'`;
+}
+
+/** What the help of a command that takes JSON adds on Windows. */
+export const JSON_NOTES: readonly string[] = process.platform === 'win32' ? ['How the quotes of JSON are typed depends on the shell:', '  cmd                       "{\\"name\\":\\"value\\"}"', '  Windows PowerShell        \'{\\"name\\":\\"value\\"}\'', '  PowerShell 7.3 and newer  \'{"name":"value"}\''] : [];
+
 /** What was given of {@link TOOL_OPTIONS}. */
 export interface ToolOptions {
 	url?: string;

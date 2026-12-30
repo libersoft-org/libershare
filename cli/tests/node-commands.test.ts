@@ -1,5 +1,8 @@
 import { expect, it } from 'bun:test';
-import { Failure, standIn } from './stand-in.ts';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Failure, standIn, toolCommand } from './stand-in.ts';
 
 /** The `node`, `settings` and `call` commands: what each asks the backend for and what it prints. */
 
@@ -188,11 +191,39 @@ it('call prints null for an answer that carries nothing', async () => {
 it('call refuses parameters that are not a JSON object, before it connects', async () => {
 	for (const params of ['{lishID: abc}', '[1]', '"text"', '5', 'null']) {
 		const { code, err } = await server.run('call', 'lishs.get', params);
-		expect(err + params).toContain('Error: The parameters must be a JSON object, such as \'{"lishID":"..."}\'');
+		expect(err + params).toContain(process.platform === 'win32' ? 'Error: The parameters must be a JSON object, such as {"lishID":"..."}; the help shows how its quotes are typed' : 'Error: The parameters must be a JSON object, such as \'{"lishID":"..."}\'');
 		expect(code).toBe(1);
 	}
 	expect(server.handshakes).toHaveLength(0);
 });
+
+it.skipIf(process.platform !== 'win32')(
+	'the JSON the help shows for a shell of Windows reaches the backend from that shell',
+	async () => {
+		server.answer({ 'lishs.get': null });
+		const help = (await server.run('call', '--help')).out;
+		const dir = mkdtempSync(join(tmpdir(), 'lish-shell-'));
+		const tool = toolCommand(process.env);
+		try {
+			for (const [shell, file, line, command] of [
+				['cmd', 'call.cmd', (typed: string) => `@${tool.map(part => `"${part}"`).join(' ')} --url ${server.url} call lishs.get ${typed}\r\n`, ['cmd', '/d', '/c']],
+				['Windows PowerShell', 'call.ps1', (typed: string) => `& ${tool.map(part => `'${part}'`).join(' ')} --url ${server.url} call lishs.get ${typed}\r\n`, ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File']],
+			] as const) {
+				const typed = help
+					.split(/\r?\n/)
+					.find(row => row.startsWith(`  ${shell}  `))!
+					.slice(shell.length + 2)
+					.trim();
+				writeFileSync(join(dir, file), line(typed));
+				await Bun.spawn([...command, join(dir, file)], { stdout: 'ignore', stderr: 'ignore', stdin: 'ignore' }).exited;
+			}
+		} finally {
+			rmSync(dir, { recursive: true });
+		}
+		expect(server.sent('lishs.get').map(({ params }) => params)).toEqual([{ name: 'value' }, { name: 'value' }]);
+	},
+	30_000
+);
 
 it('call reports an error of the backend and fails', async () => {
 	server.answer({ 'nothing.here': new Failure('UNKNOWN_METHOD', 'nothing.here') });

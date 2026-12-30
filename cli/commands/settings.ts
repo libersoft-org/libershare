@@ -1,6 +1,6 @@
 import type { API } from '@shared';
 import { failureText } from '../api-client.ts';
-import type { Command, Group } from '../command.ts';
+import { JSON_NOTES, shellJSON, type Command, type Group } from '../command.ts';
 
 /**
  * Every setting of a tree as a line `path = value`, the value as JSON. A list and an empty
@@ -63,7 +63,7 @@ const set: Command = {
 	name: 'set',
 	summary: 'Change one setting',
 	args: ['<path>', '<value>'],
-	notes: ['The value is read as JSON: 100, true, ["a","b"]. What is not JSON is taken as text, so a path needs no quotes.', 'For text that reads as JSON, quote it as JSON: \'"100"\'.'],
+	notes: ['The value is read as JSON: 100, true, ["a","b"]. What is not JSON is taken as text, so a path needs no quotes.', `For text that reads as JSON, quote it as JSON: ${shellJSON('"100"')}.`, ...JSON_NOTES],
 	run: async invocation => {
 		const path = invocation.args[0]!;
 		const value = readValue(invocation.args[1]!);
