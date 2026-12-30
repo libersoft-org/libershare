@@ -491,29 +491,26 @@ test('looks at each file of the copy right before it is removed', async () => {
 	expect(existsSync(copy)).toBe(edited);
 });
 
-test('does not copy over what another program wrote into a file still to be copied', async () => {
+test('copies over a file that another item began to download before its turn came', async () => {
 	const f = await fixture();
 	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
 	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
 	const looks = withoutLinks();
 	try {
-		await expect(
-			moveDatasetData(
-				f.manifest,
-				f.root,
-				f.target,
-				() => {},
-				event => {
-					if (event.type === 'file' && event.path === 'data.bin') writeFileSync(join(f.base, 'target', 'later.bin'), 'written by another program', { flag: 'r+' });
-				}
-			)
-		).rejects.toThrow(ErrorCodes.FS_FILE_CHANGED);
+		await moveDatasetData(
+			f.manifest,
+			f.root,
+			f.target,
+			() => {},
+			event => {
+				if (event.type === 'file' && event.path === 'data.bin') writeFileSync(join(f.base, 'target', 'later.bin'), 'abcd\0\0\0\0', { flag: 'r+' });
+			}
+		);
 	} finally {
 		looks.mockRestore();
 	}
-	expect(await readFile(join(f.base, 'target', 'later.bin'), 'utf8')).toBe('written by another program');
-	expect(await readdir(join(f.base, 'target'))).toEqual(['later.bin']);
-	for (const { path } of f.manifest.files!) expect(await readFile(join(f.source, path), 'utf8')).toBe('abcdefgh');
+	for (const { path } of f.manifest.files!) expect(await readFile(join(f.base, 'target', path), 'utf8')).toBe('abcdefgh');
+	expect(await readdir(f.base)).toEqual(['target']);
 });
 
 test('removes a copy that another program gave new times but no other content', async () => {
