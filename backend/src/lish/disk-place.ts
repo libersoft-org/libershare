@@ -69,7 +69,11 @@ function answers(directory: string): Promise<boolean> {
 	});
 }
 
-/** The path of `other` as it is from `place`:a directory that is above both, or is one of them, has the path it has there. */
+/**
+ * The path of `other` as it is from `place`: a directory that is above both, or is one of them, has
+ * the path it has there. A second path that begins below `place`, as a network share of a folder in
+ * it does, is not recognized: nothing tells what is above it.
+ */
 export function pathFrom(place: DiskPlace, other: DiskPlace): string {
 	for (let theirs: DiskPlace | undefined = other; theirs; theirs = theirs.parent) {
 		if (!theirs.entry) continue;
