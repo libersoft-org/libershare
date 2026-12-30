@@ -8,7 +8,6 @@ import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { directoriesOf, holdDatasetFiles, type DatasetRemoval, type DatasetUse, type LeftFile } from '../lish/dataset-transfer.ts';
 import { DatasetUsage, comparable, mayOverlap } from '../lish/dataset-usage.ts';
-import { pathFrom, placeOf, type DiskPlace } from '../lish/disk-place.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
@@ -19,6 +18,7 @@ import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type Data
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
+import { pathFrom, placeInTime, placeOf, type DiskPlace } from '../lish/disk-place.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -910,7 +910,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Register that a move writes to `place` once no creation reads there, until the returned function is called. */
 	async function startWritingTo(place: DiskPlace): Promise<() => void> {
 		const looked = new Set<Arrival>();
-		for (let creation; (creation = [...creating].find(one => !looked.has(one))); looked.add(creation)) if (mayOverlap(await placeOf(creation.places[0]!), place)) await creation.ended;
+		for (let creation; (creation = [...creating].find(one => !looked.has(one))); looked.add(creation)) if (mayOverlap(await placeInTime(creation.places[0]!), place)) await creation.ended;
 		return take(writings, place);
 	}
 
@@ -949,7 +949,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const directories = new Map(dataServer.getDatasetDirectories().map(item => [item.lishID as string, item]));
 		for (const lishID of arrived) {
 			const { directory } = directories.get(lishID) ?? {};
-			if (!directory || !mayOverlap(await placeOf(directory), place)) continue;
+			if (!directory || !mayOverlap(await placeInTime(directory), place)) continue;
 			await verifyIncomplete(lishID);
 		}
 	}
@@ -961,7 +961,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		for (const item of dataServer.getDatasetDirectories()) {
 			if (item.lishID === lishID && itemVersions.get(lishID) === version) continue;
 			// Before the paths of the whole manifest are gone through.
-			if (!mayOverlap(await placeOf(item.directory, known), place)) continue;
+			if (!mayOverlap(await placeInTime(item.directory, known), place)) continue;
 			const usage = new DatasetUsage(place, lish);
 			await addStored(usage, place, item, known);
 			if (lish.files?.some(({ path }) => usage.isUsed(path))) await verifyIncomplete(item.lishID, true);
@@ -1020,13 +1020,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	async function isInWay(arrival: Arrival, usage: DatasetUsage, place: DiskPlace, withRoot: boolean): Promise<boolean> {
 		// A creation only reads, so what the item does not list in the same directory is not in its way.
 		const isRead = creating.has(arrival);
-		const places = await Promise.all(arrival.places.map(path => placeOf(path)));
+		const places = await Promise.all(arrival.places.map(path => placeInTime(path)));
 		return places.some(path => (isRead ? usage.mayDisturb(path, withRoot) : mayOverlap(path, place)));
 	}
 
 	/** Take what a stored item has in `place` into `usage`. `known` is that of {@link placeOf}. */
 	async function addStored(usage: DatasetUsage, place: DiskPlace, item: { lishID: string; directory: string }, known: Map<string, DiskPlace>): Promise<void> {
-		const root = await placeOf(item.directory, known);
+		const root = await placeInTime(item.directory, known);
 		const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
 		if (other) await usage.add(root, other);
 	}
