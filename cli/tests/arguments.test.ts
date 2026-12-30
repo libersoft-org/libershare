@@ -35,6 +35,8 @@ it.each([
 	['makelish, at the end of the line', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--name'], '--name'],
 	['makelish, before another option', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--output', '--add-to-sharing'], '--output'],
 	['makelish, the compression', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--compression'], '--compression'],
+	['makelish, with an empty text for the file', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--output', ''], '--output'],
+	['makelish, with an empty text for the algorithm', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--algo', ''], '--algo'],
 	['makenet, at the end of the line', MAKENET, ['--bootstrap', PEER, '--name'], '--name'],
 	['makenet, before another option', MAKENET, ['--name', 'Lab', '--bootstrap', '--description', 'x'], '--bootstrap'],
 	['makenet, with an empty text for it', MAKENET, ['--name', 'Lab', '--bootstrap', PEER, '--output', ''], '--output'],

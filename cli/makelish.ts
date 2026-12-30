@@ -1,6 +1,6 @@
 import { SUPPORTED_ALGOS, type HashAlgorithm, COMPRESSION_ALGORITHMS, type CompressionAlgorithm, detectCompression, DEFAULT_ALGO, DEFAULT_CHUNK_SIZE, DEFAULT_API_URL, ErrorCodes, formatBytes, parseBytes, eachProgress, API } from '@shared';
 import { redactAnswer, APIClient, failureText, displayURL, parseTimeoutMs, CONNECT_HINT, CREATE_TIMEOUT_MS } from './api-client.ts';
-import { refuse, refuseUnknown, valueOf } from './arguments.ts';
+import { filledValueOf, refuse, refuseUnknown, valueOf } from './arguments.ts';
 import { clean } from './output.ts';
 
 /** How long an interrupted run waits for the backend to confirm that it stopped the creation. */
@@ -128,7 +128,7 @@ function parseArgs(args: string[]): IArgs {
 		}
 		const key = argMap.get(arg);
 		if (!key) refuseUnknown(arg);
-		const value = valueOf(args, i++, options);
+		const value = (key === 'output' || key === 'algo' ? filledValueOf : valueOf)(args, i++, options);
 		if (key === 'chunk') parsed.chunk = chunkBytes(value);
 		else if (key === 'threads') parsed.threads = threadCount(value);
 		else (parsed as any)[key] = value;
