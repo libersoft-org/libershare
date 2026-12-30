@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -55,6 +55,28 @@ for (const [script, usage] of scripts) {
 			rmSync(cwd, { recursive: true });
 		}
 	}, 30_000);
+
+	it.if(windows)(
+		`${script}: its launch script starts the program also when PATH finds it by a name in quotes`,
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+			try {
+				for (const name of ['cli', 'here']) mkdirSync(join(dir, name));
+				writeFileSync(join(dir, 'cli', `${script}.ts`), 'console.log("another program ran");\n');
+				writeFileSync(join(dir, 'here', 'call.bat'), `@"${script}.bat" --help\r\n`);
+				const env = environment();
+				const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH')!;
+				env[key] = BACKEND + delimiter + env[key];
+				const { code, output } = await run(['cmd', '/d', '/c', join(dir, 'here', 'call.bat')], join(dir, 'here'), env);
+				expect(output).toContain(usage);
+				expect(output).not.toContain('another program ran');
+				expect(code).toBe(0);
+			} finally {
+				rmSync(dir, { recursive: true });
+			}
+		},
+		30_000
+	);
 
 	it.skipIf(windows)(
 		`${script}: its launch script starts the program also through a link to it`,
