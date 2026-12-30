@@ -272,13 +272,19 @@ async function isAsWritten(dataset: SafeDataset, file: NonNullable<ILISH['files'
 	}
 }
 
-/** Whether a file is as an item left it, and has only what a download puts there: the listed data, or zeros in a chunk that has not come. */
+/**
+ * Whether a file is as an item left it, and has only what a download puts there: the listed data, or zeros in a chunk
+ * that has not come. One that is shorter than listed has only zeros: a download fills the whole file before any data come.
+ */
 async function isAsLeft(dataset: SafeDataset, path: string, { info, file, manifest }: LeftFile): Promise<boolean> {
-	if (info.size !== file.size || !isUnchanged(info, await dataset.statFile(path))) return false;
-	const zeros = (size: number): string => new Bun.CryptoHasher(manifest.checksumAlgo as any).update(new Uint8Array(size)).digest('hex');
-	const [empty, last] = [zeros(Math.min(manifest.chunkSize, file.size)), zeros(file.size % manifest.chunkSize || manifest.chunkSize)];
-	const checksums = file.checksums.map((_, index) => (index === file.checksums.length - 1 ? last : empty));
-	return isAsWritten(dataset, { ...file, path }, manifest, { info, checksums, at: performance.now(), unsure: checksums.length }, () => {});
+	if (info.size > file.size || !isUnchanged(info, await dataset.statFile(path))) return false;
+	const { chunkSize, checksumAlgo } = manifest;
+	const zeros = (size: number): string => new Bun.CryptoHasher(checksumAlgo as any).update(new Uint8Array(size)).digest('hex');
+	const [empty, last] = [zeros(Math.min(chunkSize, info.size)), zeros(info.size % chunkSize || Math.min(chunkSize, info.size))];
+	const count = Math.ceil(info.size / chunkSize);
+	const checksums = Array.from({ length: count }, (_, index) => (index === count - 1 ? last : empty));
+	const listed = info.size === file.size ? file.checksums : [];
+	return isAsWritten(dataset, { ...file, path, checksums: listed }, manifest, { info, checksums, at: performance.now(), unsure: count }, () => {});
 }
 
 async function checkCopySources(source: SafeDataset, files: NonNullable<ILISH['files']>, identities: ReadonlyMap<string, string>): Promise<void> {

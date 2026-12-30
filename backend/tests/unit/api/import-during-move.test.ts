@@ -1644,7 +1644,10 @@ describe('overwrite import of a download that is being moved to its place', () =
 	for (const [what, content, stays] of [
 		['another program wrote', 'text of the user', true],
 		['another program wrote with the size that is listed', 'x'.repeat(2 * PAYLOAD.length), true],
+		['another program has written a part of', PAYLOAD, true],
 		['has the beginning of a download', PAYLOAD + '\0'.repeat(PAYLOAD.length), false],
+		['a download has begun to fill with zeros', '\0'.repeat(PAYLOAD.length + 1), false],
+		['a download has only made', '', false],
 		['has a finished download', PAYLOAD.repeat(2), false],
 	] as const)
 		it(`a move that fails ${stays ? 'leaves' : 'removes'} a file that ${what} before an item left it to the move`, async () => {
