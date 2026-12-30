@@ -1,4 +1,4 @@
-import { type ILISHListResult, type ILISHSummary } from '@shared';
+import { type DiskFault, type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
 import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type Added, type ListSets } from './lish.ts';
@@ -201,11 +201,19 @@ async function withoutNetwork(api: Connection['api']): Promise<string | undefine
 /** What a download waits for that goes on only in networks of which none is joined, whatever others are. */
 const OWN_NETWORK = `the network it was started in is not joined; see "${TOOL_NAME} network list"`;
 
+/** What to do about files that are not as listed. A download that is on may write over them although nobody resumes it. */
+function faultAdvice(lishID: string, fault: DiskFault, state: ILISHState): string {
+	const advice = diskAdvice(lishID, fault);
+	if (fault === 'missing' || !isTurnedOn(lishID, state)) return advice;
+	const risk = state.running.has(lishID) ? 'runs and may write over it at any time' : `is on and may write over it once ${state.sets.waitingForNetwork.has(lishID) ? 'its network is joined' : 'it goes on'}`;
+	return `${advice}. The download ${risk}; "${TOOL_NAME} download pause ${lishID}" stops that`;
+}
+
 /** Why the backend does not download a LISH that is not complete. */
-async function whyIdle({ api }: Connection, lish: ILISHSummary, sets: ListSets): Promise<string> {
+async function whyIdle({ api }: Connection, lish: ILISHSummary, state: ILISHState): Promise<string> {
 	if (lish.errorCode) return `error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`;
-	if (lish.diskFault) return `incomplete: ${diskAdvice(lish.id, lish.diskFault)}`;
-	const strands = (await withoutNetwork(api)) ?? (sets.waitingForNetwork.has(lish.id) ? OWN_NETWORK : undefined);
+	if (lish.diskFault) return `incomplete: ${faultAdvice(lish.id, lish.diskFault, state)}`;
+	const strands = (await withoutNetwork(api)) ?? (state.sets.waitingForNetwork.has(lish.id) ? OWN_NETWORK : undefined);
 	return strands ? `not downloading: ${strands}` : `not downloading; ${resumeAdvice(lish)}`;
 }
 
@@ -355,7 +363,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 				end(lishID, false);
 				continue;
 			}
-			stop(lishID, !lish || where === 'gone' ? 'deleted' : where === 'temp' ? 'complete, but still in the temporary directory' : await whyIdle(connection, lish, sets));
+			stop(lishID, !lish || where === 'gone' ? 'deleted' : where === 'temp' ? 'complete, but still in the temporary directory' : await whyIdle(connection, lish, { running, items, sets }));
 		}
 	};
 	/** Say that a download waits for peers when nothing was reported of it: the backend said so before this run and does not repeat it. */
@@ -585,8 +593,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			if (name === 'pause' && hasNothingToPause()) throw new Error(`${lish.id} is complete; there is no download to pause`);
 			const overwrite = name === 'resume' && invocation.has('--overwrite');
 			if (name === 'resume' && lish.diskFault && lish.diskFault !== 'missing' && !overwrite) {
-				const running = (await runningDownloads(api)).has(lish.id) ? `. The download runs and may write over it at any time; "${TOOL_NAME} download pause ${lish.id}" stops that` : '';
-				throw new Error(`Nothing was resumed: ${diskAdvice(lish.id, lish.diskFault)}${running}`);
+				throw new Error(`Nothing was resumed: ${faultAdvice(lish.id, lish.diskFault, stateFrom(await runningDownloads(api), list))}`);
 			}
 			// Whole data that still wait in the temporary directory are moved to their place by a resume.
 			const inTemp = name === 'resume' && (await whereIs({ api }, lish.id)) === 'temp';
@@ -668,7 +675,7 @@ const listDownloads: Command = {
 	summary: 'List the downloads that have not ended, and what each is doing',
 	options: [CHECK_DISK],
 	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
-	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified, or after a check of its data that did not come to its end, which shows an error. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete", told only with --check-disk, is one whose data were all here, but a file or a folder is now missing on the disk, or one with files there that are not as listed or cannot be looked at; "${TOOL_NAME} download watch" with its ID tells what it is and what to do.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
+	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified, or after a check of its data that did not come to its end, which shows an error. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete", told only with --check-disk, is one with a file or a folder on the disk that is not as listed or cannot be looked at, or one whose data were all here and now lack a file or a folder; "${TOOL_NAME} download watch" with its ID tells what it is and what to do.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
@@ -691,7 +698,7 @@ const watch: Command = {
 	name: 'watch',
 	summary: 'Report downloads until they end: one LISH, or everything that downloads',
 	args: ['[lish]'],
-	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused or deleted, its data could not be moved there, or the backend does not download it, as when no network is joined.', 'Without a LISH, and with nothing that downloads, it says so and ends with 0.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON; the reason of a download that stopped without a report has the event "stopped".', LISH_NOTE],
+	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused or deleted, its data could not be moved there, or the backend does not download it, as when no network is joined.', 'Without a LISH it follows every download that is on, also one whose data could not be moved, but not one that waits for a network. When there is none, it says so and ends with 0.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON; the reason of a download that stopped without a report has the event "stopped".', LISH_NOTE],
 	run: async invocation => {
 		const connection = await invocation.connect();
 		const reports = await listen(connection);
@@ -708,9 +715,9 @@ const watch: Command = {
 			if (settled || (list.moving.includes(lish.id) && !isUnproven(lish))) tellComplete(lish, invocation.json, connection);
 			if (settled) return 0;
 		} else if (!goesOn(lish, state) && !reports.has(lish.id)) {
-			if (!lish.errorCode && lish.diskFault) throw new Error(`${lish.id} is incomplete: ${diskAdvice(lish.id, lish.diskFault)}`);
-			if (!lish.errorCode && state.sets.waitingForNetwork.has(lish.id)) throw new Error(`${lish.id} is ${await whyIdle(connection, lish, state.sets)}`);
-			throw new Error(`${lish.id} ${lish.errorCode ? `stopped on the ${connection.redact(clean(`error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`))}` : 'is paused'}; ${resumeAdvice(lish)}`);
+			if (!lish.errorCode && lish.diskFault) throw new Error(`${lish.id} is incomplete: ${faultAdvice(lish.id, lish.diskFault, state)}`);
+			if (!lish.errorCode && state.sets.waitingForNetwork.has(lish.id)) throw new Error(`${lish.id} is ${await whyIdle(connection, lish, state)}`);
+			throw new Error(`${lish.id} ${lish.errorCode ? `stopped on the ${connection.redact(clean(`error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`))}` : 'is paused'}; ${lish.diskFault ? faultAdvice(lish.id, lish.diskFault, state) : resumeAdvice(lish)}`);
 		}
 		return await follow(connection, reports, state, [lish.id], invocation.json);
 	},

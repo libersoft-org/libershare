@@ -1718,6 +1718,32 @@ it('refuses a resume over a changed file also while the download runs, and says 
 	expect(server.sent('transfer.enableDownload')).toEqual([]);
 });
 
+for (const [diskFault, waits, warns] of [
+	['changed', true, true],
+	['unreadable', true, true],
+	['missing', true, false],
+	['changed', false, false],
+] as const)
+	it(`${warns ? 'says' : 'does not say'} that a download which ${waits ? 'waits for a network' : 'is paused'} may write over a file that is ${diskFault}`, async () => {
+		server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, verifiedChunks: 1, diskFault }], uploadEnabled: [], downloadEnabled: [], waitingForNetwork: waits ? [WHOLE.id] : [] }, 'transfer.getActiveTransfers': [], 'transfer.enableDownload': { success: false } });
+		const line = `The download is on and may write over it once its network is joined; "libershare-cli download pause ${WHOLE.id}" stops that`;
+		for (const command of ['watch', 'resume']) {
+			const { code, err } = await server.run('download', command, WHOLE.id);
+			expect(err.includes(line)).toBe(warns);
+			expect(code).toBe(1);
+		}
+	}, 20_000);
+
+it('says that a followed download may write over a changed file once its network is joined', async () => {
+	let asked = 0;
+	const changed = { ...WHOLE, verifiedChunks: 1, diskFault: 'changed' };
+	server.answer({ 'lishs.list': () => ({ ...LIST, items: [changed], uploadEnabled: [], downloadEnabled: asked++ === 0 ? [WHOLE.id] : [], waitingForNetwork: asked > 1 ? [WHOLE.id] : [] }), 'transfer.getActiveTransfers': [] });
+	const { code, out } = await server.run('download', 'watch', WHOLE.id);
+	expect(out).toContain('incomplete: a file on the disk has another size');
+	expect(out).toContain(`may write over it once its network is joined; "libershare-cli download pause ${WHOLE.id}" stops that`);
+	expect(code).toBe(1);
+}, 20_000);
+
 it('pauses without a look at the disk, unless the LISH looks complete', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [WHOLE], uploadEnabled: [], downloadEnabled: [WHOLE.id], verifying: WHOLE.id }, 'transfer.getActiveTransfers': [], 'transfer.disableDownload': { success: true } });
 	expect((await server.run('download', 'pause', WHOLE.id)).code).toBe(0);

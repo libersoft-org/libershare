@@ -142,7 +142,7 @@ With `--overwrite`, the data of the LISH may be downloaded again or written over
 
 Whole data are not moved over a directory that is already in their place: they stay in the temporary directory, and the LISH shows the error `LISH_ALREADY_EXISTS`. Move away what is there, then run `download resume`.
 
-`download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it, also when it runs already: `download pause` keeps the file then. It is also refused when a file or a folder cannot be looked at. Move away what you want to keep, or give `--overwrite`: the backend then verifies the data and downloads what does not match. A file changed without changing its size is not noticed. After the error `LISH_UNSAFE_PATH`, when something else had the place of a file or a folder, `download resume` always has the data verified first.
+`download resume` is refused when a file on the disk has another size than the LISH lists, because the download may write over it. One that runs, or waits for a network, may do so without a resume: `download pause` keeps the file then. It is also refused when a file or a folder cannot be looked at. Move away what you want to keep, or give `--overwrite`: the backend then verifies the data and downloads what does not match. A file changed without changing its size is not noticed. After the error `LISH_UNSAFE_PATH`, when something else had the place of a file or a folder, `download resume` always has the data verified first.
 
 ### Sharing
 
@@ -195,7 +195,7 @@ Whole data are not moved over a directory that is already in their place: they s
 # the IDs of the LISHs that are not whole
 libershare-cli --json lish list --check-disk | jq -r '.items[] | select(.verifiedChunks < .totalChunks or .diskFault) | .id'
 
-# tell somebody how one download ended; without a LISH only what still downloads is watched, not what failed before
+# tell somebody how one download ended; without a LISH every download that is on is watched, also one whose data could not be moved
 if libershare-cli download watch "$LISH_ID"; then notify-send "Download complete"; else notify-send "Download failed"; fi
 ```
 

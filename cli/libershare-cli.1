@@ -255,7 +255,10 @@ Pause the download of a LISH.
 Resume the download of a LISH.
 It is refused when a file on the disk has another size than listed, or something
 else has the name of a file or a folder, or when one cannot be looked at.
-This also holds while the download runs.
+This also holds while the download runs or waits for a network; it may write over
+such a file by itself then, which
+.Ic download pause
+stops.
 After the error LISH_UNSAFE_PATH, when something else had the place of a file or
 a folder, the data are always verified first.
 .Bl -tag -width Ds
@@ -278,8 +281,8 @@ is one that is off, or waits for a network to be joined.
 .Dq incomplete ,
 told only with
 .Fl -check-disk ,
-is one whose data were all here, but a file or a folder is now missing on the
-disk, or one with files there that are not as listed or cannot be looked at;
+is one with a file or a folder on the disk that is not as listed or cannot be
+looked at, or one whose data were all here and now lack a file or a folder;
 .Ic download watch
 with its ID tells what it is and what to do.
 .Dq waiting to move
@@ -295,7 +298,9 @@ This takes long with many files.
 .It Ic download watch Op Ar lish
 Report one download, or everything that downloads, until the data is in its
 place.
-Without a LISH, and with nothing that downloads, it says so and ends with 0.
+Without a LISH it follows every download that is on, also one whose data could
+not be moved, but not one that waits for a network.
+When there is none, it says so and ends with 0.
 Ctrl+C ends the report; the download goes on in the backend.
 With
 .Fl -json
