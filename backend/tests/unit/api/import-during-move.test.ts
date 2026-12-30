@@ -13,7 +13,7 @@ import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
 import { lishOwnershipUsers } from '../../../src/lish/lish-ownership.ts';
 import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy.ts';
 import { CodedError, ErrorCodes, type ILISH } from '@shared';
-import { overNetwork } from '../helpers/network-path.ts';
+import { mountAgain, overNetwork } from '../helpers/second-path.ts';
 
 /**
  * The move that ends a download runs outside the lock an import takes, and unlike a requested move
@@ -714,21 +714,24 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
-	it.skipIf(!existsSync(overNetwork(tmpdir())))('leaves the copy to an item added in it under its path over the network', async () => {
-		const { moving, release } = await heldBeforeCommit();
-		const finalDir = join(base, 'moving');
-		try {
-			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
-			dataServer.add({ ...manifest, id: 'other' as never, directory: overNetwork(finalDir) });
-			release();
-			expect(await moving).toEqual({ success: false });
-		} finally {
-			release();
-			await moving.catch(() => {});
-			dataServer.delete('other' as never);
-		}
-		expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
-	});
+	for (const where of ['over the network', 'where its disk is mounted again'] as const)
+		it.skipIf(where === 'over the network' && !existsSync(overNetwork(tmpdir())))(`leaves the copy to an item added in it under its path ${where}`, async () => {
+			const { moving, release } = await heldBeforeCommit();
+			const finalDir = join(base, 'moving');
+			const mounted = where === 'over the network' ? undefined : await mountAgain(base, join(temp, 'mounted'));
+			try {
+				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+				dataServer.add({ ...manifest, id: 'other' as never, directory: mounted ? join(temp, 'mounted', 'moving') : overNetwork(finalDir) });
+				release();
+				expect(await moving).toEqual({ success: false });
+			} finally {
+				release();
+				await moving.catch(() => {});
+				mounted?.mockRestore();
+				dataServer.delete('other' as never);
+			}
+			expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
 
 	for (const listed of ['moving', 'MOVING/empty'])
 		it(`leaves the folder of the copy to an item added meanwhile that lists nothing but ${listed}`, async () => {
