@@ -684,15 +684,15 @@ describe('overwrite import that downloads', () => {
 	}
 
 	/** Two items in one directory that have a file in common; `b` has one of its own too. */
-	const sharing = async (name: string): Promise<{ a: ILISH; b: ILISH; source: string; target: string }> => {
+	const sharing = async (name: string, common = 'common.bin'): Promise<{ a: ILISH; b: ILISH; source: string; target: string }> => {
 		const [source, target] = [join(base, 'a'), join(base, 'b')];
 		const file = (path: string): NonNullable<ILISH['files']>[number] => ({ path, size: 1024, checksums: [sha256(PAYLOAD)] });
-		const b = { ...manifest(`${name}-b`), name, files: [file('common.bin'), file('own.bin')] };
-		const a = { ...manifest(`${name}-a`), name, files: [file('common.bin')] };
+		const b = { ...manifest(`${name}-b`), name, files: [file(common), file('own.bin')] };
+		const a = { ...manifest(`${name}-a`), name, files: [file(common)] };
 		await handlers.importManifest(b, source, share);
 		await until(() => !isBusy(b.id));
 		const place = dataServer.get(b.id as never)!.directory!;
-		for (const path of ['common.bin', 'own.bin']) await writeFile(join(place, path), PAYLOAD);
+		for (const path of [common, 'own.bin']) await writeFile(join(place, path), PAYLOAD);
 		dataServer.add({ ...a, directory: place, chunks: a.files[0]!.checksums });
 		return { a, b, source, target };
 	};
@@ -1139,14 +1139,20 @@ describe('overwrite import that downloads', () => {
 		}
 	});
 
-	for (const differs of ['folder', 'file'] as const) {
+	for (const [differs, common, name] of [
+		['folder', 'common.bin', 'common.bin'],
+		['file', 'common.bin', 'COMMON.bin'],
+		// The first one ends with another form of the letter when it is written small.
+		['Greek file', 'ΟΔΟΣ', 'οδοσ'],
+	] as const) {
 		it(`asks the disk whether another item that is moved has the same files when the name of a ${differs} differs in case`, async () => {
-			const { a, b, source, target } = await sharing(`case-${differs}`);
+			const { a, b, source, target } = await sharing(`case-${differs}`, common);
 			const place = dataServer.get(b.id as never)!.directory!;
-			const [other, name] = differs === 'folder' ? [join(base, 'A', b.name!), 'common.bin'] : [place, 'COMMON.bin'];
+			const other = differs === 'folder' ? join(base, 'A', b.name!) : place;
 			await mkdir(other, { recursive: true });
 			await writeFile(join(other, name), PAYLOAD);
-			const ignoresCase = readdirSync(differs === 'folder' ? base : place).filter(entry => entry.toLowerCase() === (differs === 'folder' ? 'a' : 'common.bin')).length === 1;
+			const [directory, ...names] = differs === 'folder' ? [base, 'a', 'A'] : [place, common, name];
+			const ignoresCase = readdirSync(directory!).filter(entry => names.includes(entry)).length === 1;
 			dataServer.delete(a.id as never);
 			dataServer.add({ ...a, files: [{ ...a.files![0]!, path: name }], directory: other, chunks: a.files![0]!.checksums });
 			const { reached, release } = holdMove();

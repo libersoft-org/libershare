@@ -755,7 +755,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** A path in the form that two names of one entry share on a disk that ignores case or Unicode form. */
 	function foldedPath(path: string): string {
-		return path.normalize('NFC').toLowerCase();
+		// Capitals come last: the small sigma has two forms, and which one a name gets depends on the letters around it.
+		return path.normalize('NFC').toLowerCase().toUpperCase();
 	}
 
 	/** Whether two paths with the same {@link foldedPath} name one entry, which depends on the disk. When in doubt they do. `known` keeps the answers. */
