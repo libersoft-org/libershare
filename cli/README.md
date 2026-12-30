@@ -130,7 +130,7 @@ Options of `download start` and `lish import`:
 
 | Option                  | Meaning                                                                                             |
 | ----------------------- | --------------------------------------------------------------------------------------------------- |
-| `--to <directory>`      | Where the directory of the LISH is or will be; `storage.downloadPath` of the settings when not given |
+| `--to <directory>`      | Where the directory of the LISH will be, or is (`lish import`); `storage.downloadPath` if not given |
 | `--share`, `--no-share` | Share the LISH or not, whatever the settings say                                                    |
 | `--overwrite`           | Replace a LISH with the same ID that the backend already keeps                                      |
 | `--accept-unverified`   | Add a LISH that is not signed or whose signature does not hold                                      |

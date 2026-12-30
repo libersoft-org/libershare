@@ -211,14 +211,20 @@ const show: Command = {
 	},
 };
 
-/** The options of the commands that add a LISH from a LISH file. */
-export const ADD_OPTIONS: readonly OptionSpec[] = [
-	{ name: '--to', value: '<directory>', summary: 'Where the directory of the LISH is, or is to be created (default: the download directory in the settings)' },
-	{ name: '--share', summary: 'Share the LISH, whatever the settings say' },
-	{ name: '--no-share', summary: 'Do not share the LISH, whatever the settings say' },
-	{ name: '--overwrite', summary: 'Replace a LISH with the same ID that the backend already keeps' },
-	{ name: '--accept-unverified', summary: 'Add the LISH even if it is not signed or its signature does not hold' },
-];
+/**
+ * The options of the commands that add a LISH from a LISH file.
+ *
+ * @param to what the directory of `--to` is to the command.
+ */
+export function addOptions(to: string): OptionSpec[] {
+	return [
+		{ name: '--to', value: '<directory>', summary: `${to} (default: the download directory in the settings)` },
+		{ name: '--share', summary: 'Share the LISH, whatever the settings say' },
+		{ name: '--no-share', summary: 'Do not share the LISH, whatever the settings say' },
+		{ name: '--overwrite', summary: 'Replace a LISH with the same ID that the backend already keeps' },
+		{ name: '--accept-unverified', summary: 'Add the LISH even if it is not signed or its signature does not hold' },
+	];
+}
 
 /** What adding a LISH came to. */
 export interface Added extends ImportLISHResponse {
@@ -258,6 +264,11 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 		if (!added) throw new Error(`Nothing was added: ${source} holds no LISH`);
 		return { ...added, lishIDs: added.lishIDs ?? [added.lishID], downloadPath: directory, sharing };
 	} catch (error) {
+		const { code, detail } = (error ?? {}) as { code?: unknown; detail?: unknown };
+		// With anything else than an ID the backend says that it moves or deletes the LISH just now.
+		if (code === 'LISH_ALREADY_EXISTS' && !invocation.has('--overwrite') && typeof detail === 'string' && !/\s/.test(detail)) {
+			throw new Advised(failureText(error), download ? `To go on with its download, run "${TOOL_NAME} download resume" with this ID; to add it anew, repeat the command with --overwrite.` : 'To replace it with what the file holds, repeat the command with --overwrite.');
+		}
 		const unverified = unverifiedLISHFromError(error);
 		if (!unverified) throw error;
 		// The backend keeps the LISH until it hears an answer. This run gives none later, so it says no now.

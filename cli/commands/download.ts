@@ -1,7 +1,7 @@
 import { type DiskFault, type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, print, printLine, size, table } from '../output.ts';
-import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type Added, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, addOptions, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type Added, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -521,7 +521,7 @@ const start: Command = {
 	name: 'start',
 	summary: 'Add a LISH from a LISH file or an address and start downloading it',
 	args: ['<lish-file-or-url>'],
-	options: [...ADD_OPTIONS, { name: '--watch', summary: 'Stay and report the download until it ends' }],
+	options: [...addOptions('Where the directory of the LISH is to be created'), { name: '--watch', summary: 'Stay and report the download until it ends' }],
 	notes: ['The data is downloaded to the temporary directory of the backend and moved to its place when complete.', PATH_NOTE, `With --watch the run ends once the data is in its place. ${CTRL_C_NOTE}`],
 	run: async invocation => {
 		const watch = invocation.has('--watch');
