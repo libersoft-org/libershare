@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, it } from 'bun:test';
-import { basename, join, parse, sep } from 'node:path';
+import { basename, delimiter, dirname, join, parse, sep } from 'node:path';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { APIClient } from '../api-client.ts';
@@ -86,11 +86,14 @@ interface Running {
 	resume(): void;
 }
 
-function start(entry: string, args: string[], options: { cwd?: string; home?: string } = {}): Running {
+/** @param options.script the entry is a launch script, and Ctrl+C reaches it and what it started alike, as in a terminal. */
+function start(entry: string, args: string[], options: { cwd?: string; home?: string; script?: boolean } = {}): Running {
 	const env: Record<string, string> = { ...(process.env as Record<string, string>) };
 	delete env['LISH_TOKEN'];
 	if (options.home) env['HOME'] = env['USERPROFILE'] = options.home;
-	const proc = Bun.spawn([process.execPath, entry, ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'pipe', ...(options.cwd ? { cwd: options.cwd } : {}) });
+	// The scripts call Bun by its name.
+	if (options.script) env['PATH'] = dirname(process.execPath) + delimiter + (env['PATH'] ?? '');
+	const proc = Bun.spawn([options.script ? 'sh' : process.execPath, entry, ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'pipe', detached: options.script === true, ...(options.cwd ? { cwd: options.cwd } : {}) });
 	let output = '';
 	// Where the last awaited text ended, so that a text printed twice is awaited twice.
 	let awaited = 0;
@@ -127,7 +130,7 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 			clearTimeout(killer);
 			return code;
 		},
-		interrupt: () => proc.kill('SIGINT'),
+		interrupt: () => void (options.script ? process.kill(-proc.pid, 'SIGINT') : proc.kill('SIGINT')),
 		suspend: () => proc.kill('SIGSTOP'),
 		resume: () => proc.kill('SIGCONT'),
 	};
@@ -639,6 +642,24 @@ it.skipIf(process.platform === 'win32')(
 		expect(output).toContain('LISH created successfully');
 		expect(output).not.toContain(UNCONFIRMED);
 		expect(code).toBe(0);
+	},
+	30_000
+);
+
+it.skipIf(process.platform === 'win32')(
+	'makelish: its launch script passes on that a creation finished in spite of the interrupt',
+	async () => {
+		let creation: { ws: TestSocket; request: TestRequest } | undefined;
+		onRequest = (ws, request) => {
+			if (request.method === 'events.subscribe') return answer(ws, request, true);
+			if (request.method === 'lishs.create') return void (creation = { ws, request });
+			if (request.method === 'lishs.stopCreate' && creation) answer(creation.ws, creation.request, { lishID: 'test-item' });
+		};
+		const makelish = start(join(import.meta.dir, '..', '..', 'backend', 'makelish.sh'), makelishArgs(), { script: true });
+		for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+		makelish.interrupt();
+		expect(await makelish.exit()).toBe(0);
+		expect(makelish.output()).toContain('LISH created successfully');
 	},
 	30_000
 );
