@@ -401,9 +401,11 @@ export class Downloader {
 	disable(): void {
 		// Added to what is still owed: a pause that follows a resume at once finds those peers not dialed yet.
 		for (const [peerID] of this.peerManager.snapshot()) this.pausedPeers.add(peerID);
-		for (const peerID of [...this.reconnectTimers.values(), ...this.offered.keys(), ...this.turnedAway]) this.pausedPeers.add(peerID);
+		for (const peerID of this.reconnectTimers.values()) this.pausedPeers.add(peerID);
+		const unsure = [...this.offered.keys(), ...this.turnedAway.keys()];
+		for (const peerID of [...unsure, ...this.seederHave.keys()]) if (!this.pausedPeers.has(peerID) && !this.doubtful.has(peerID)) this.doubtful.set(peerID, 0);
+		for (const peerID of unsure) this.pausedPeers.add(peerID);
 		this.turnedAway.clear();
-		for (const peerID of this.seederHave.keys()) if (!this.pausedPeers.has(peerID) && !this.doubtful.has(peerID)) this.doubtful.set(peerID, 0);
 		this.pauses++;
 		this.disabled = true;
 		this.clearRetryTimer();

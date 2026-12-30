@@ -228,6 +228,23 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 					expect(ports.filter(port => port > 1)).toEqual([101]);
 				});
 
+			it('dials with one place a seeder that announces itself before those that waited for the place at the pause', async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				(dl as any).transitionTo('downloading', 'test', true);
+				for (const port of [1, 2, 3, 4]) await haveAt(dl, port);
+				expect(peerManager(dl).has('peer-1')).toBe(true);
+				const ports = dialing(s.net, 150);
+				dl.disable();
+				await dl.enable();
+				await settle(20);
+				await haveAt(dl, 101);
+				await settle(400);
+				expect(peerManager(dl).has('peer-101')).toBe(true);
+				expect(ports).toEqual([1, 101]);
+			});
+
 			describe('or whose dials take long', () => {
 				const holding = Downloader as unknown as { PLACE_HOLD_MS: number };
 				const usual = holding.PLACE_HOLD_MS;
