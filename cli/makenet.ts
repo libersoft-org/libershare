@@ -170,7 +170,9 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 		if (file) {
 			await fill(file, path, content);
 			// A run that was given the whole path does not wait for this one and may have written at the same time.
-			const left = await readFile(place).catch(() => undefined);
+			// What Windows makes of "CON" is the console, and reading that would wait for the keyboard.
+			const made = await stat(place).catch(() => undefined);
+			const left = made?.isFile() ? await readFile(place).catch(() => undefined) : undefined;
 			return left && !isWhole(left) ? writeOver(path, content) : undefined;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
