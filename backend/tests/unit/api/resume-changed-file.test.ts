@@ -688,6 +688,40 @@ describe('a folder that is away while something reads it', () => {
 		await handleLISHProtocol(stream as never, data, 'peer-a');
 	}
 
+	it('goes on with a verification that began while a peer asked for a file that is lost', async () => {
+		await place(4);
+		enableUpload(ID);
+		// The first one is the peer's, the second one the verification's.
+		const gates = [0, 1].map(() => ({ reached: Promise.withResolvers<void>(), gate: Promise.withResolvers<void>() }));
+		const { openFile } = SafeDataset.prototype;
+		const opening = spyOn(SafeDataset.prototype, 'openFile');
+		for (const { reached, gate } of gates)
+			opening.mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+				reached.resolve();
+				await gate.promise;
+				return openFile.apply(this, args);
+			});
+		const asking = peerAsks(1);
+		try {
+			await gates[0]!.reached.promise;
+			await verify(ID);
+			await gates[1]!.reached.promise;
+			const begun = events.length;
+			await rm(join(own, 'film.bin'));
+			gates[0]!.gate.resolve();
+			await asking;
+			expect(missing()).toBe(4);
+			gates[1]!.gate.resolve();
+			await until(() => !isBusy(ID));
+			expect(events).toHaveLength(begun);
+			expect(data.isVerifyPending(ID as never)).toBe(false);
+		} finally {
+			for (const { gate } of gates) gate.resolve();
+			await asking;
+			opening.mockRestore();
+		}
+	});
+
 	it('shares whole data again once their folder is back, also when a verification failed on it', async () => {
 		await place(4);
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
@@ -838,6 +872,41 @@ describe('a folder that is away while something reads it', () => {
 		}, 15_000);
 	}
 
+	for (const what of ['is lost', 'cannot be read'] as const) {
+		it(`leaves a verification stopped until the user's resume when a peer asks for a file that ${what}`, async () => {
+			await place(2);
+			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const { openFile } = SafeDataset.prototype;
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+				reached.resolve();
+				await gate.promise;
+				return openFile.apply(this, args);
+			} as never);
+			try {
+				expect(await transfer.enableDownload({ lishID: ID, verify: true })).toMatchObject({ success: true });
+				await reached.promise;
+				const stopping = handlers.stopVerify({ lishID: ID });
+				gate.resolve();
+				await stopping;
+				await until(() => !isBusy(ID));
+				enableUpload(ID);
+				if (what === 'is lost') await rm(join(own, 'film.bin'));
+				else opening.mockRejectedValue(Object.assign(new Error('input/output error'), { code: 'EIO' }));
+				await peerAsks(3);
+				await Bun.sleep(50);
+			} finally {
+				gate.resolve();
+				opening.mockRestore();
+			}
+			expect(error()).toBe('LISH_VERIFY_STOPPED');
+			expect(data.isVerifyStopped(ID as never)).toBe(true);
+			expect(isBusy(ID) || downloading()).toBe(false);
+			expect((await transfer.enableDownload({ lishID: ID })).success).toBe(true);
+			await until(downloading);
+			expect(missing()).toBe(what === 'is lost' ? 4 : 2);
+		});
+	}
+
 	for (const what of ['folder', 'disk'] as const) {
 		it(`keeps half-downloaded data when the backend starts with a verification owed while their ${what} is away`, async () => {
 			await place(2);
@@ -962,7 +1031,8 @@ for (const [when, held] of [
 			if (preparing) preparing.mockRestore();
 			if (holding) holding.mockRestore();
 		}
-		expect(started).toEqual([to]);
+		// The look may end before the move has stopped the download, which then begins once more in the new folder.
+		expect(held ? started : started.slice(-1)).toEqual([to]);
 		expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
 		expect(missing()).toBe(2);
 		expect(await stat(join(from, 'film.bin')).catch(() => null)).toBeNull();
