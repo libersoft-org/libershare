@@ -817,6 +817,13 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 				const chunkData = chunkResult;
 				// Register the upload peer with the first chunk this stream is served for the LISH.
 				if (slotTakenNow && remotePeerID) registerUploadPeer(chunkReq.lishID, fullRemotePeer, connType);
+				// The upload is on from here. Its first chunk can wait many seconds for the speed limit below,
+				// and the UI has to know all that time that something is being sent.
+				if (broadcastFn && !activeUploads.has(chunkReq.lishID)) {
+					const peers = activeStreamCount.get(chunkReq.lishID) ?? 1;
+					activeUploads.set(chunkReq.lishID, { chunks: 0, startTime: Date.now(), bytes: 0, peers, speedSamples: [] });
+					broadcastFn('transfer.upload:progress', { lishID: chunkReq.lishID, uploadedChunks: 0, bytesPerSecond: 0, peers });
+				}
 				// Send raw binary chunk — msgpack native bin type, no base64.
 				const response: LISHGetChunkResponse = { data: chunkData };
 				if (!(await reply(codecEncode(response)))) break;
@@ -827,12 +834,8 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 				await uploadLimiter.throttle(chunkData.length, abortSignal);
 				if (abortSignal?.aborted) break;
 				// Upload progress tracking (sliding window speed, 1s polling)
-				if (broadcastFn) {
-					let info = activeUploads.get(chunkReq.lishID);
-					if (!info) {
-						info = { chunks: 0, startTime: Date.now(), bytes: 0, peers: 0, speedSamples: [] };
-						activeUploads.set(chunkReq.lishID, info);
-					}
+				const info = activeUploads.get(chunkReq.lishID);
+				if (broadcastFn && info) {
 					info.chunks++;
 					info.bytes += chunkData.length;
 					info.peers = activeStreamCount.get(chunkReq.lishID) ?? 1;
