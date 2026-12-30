@@ -116,6 +116,17 @@ describe('overwrite import that downloads', () => {
 		expect(readdirSync(temp)).toEqual([]);
 	});
 
+	it('goes on in place beside an item that is stored under a path of another system', async () => {
+		await mkdir(join(base, 'beside'));
+		await writeFile(join(base, 'beside', 'a.bin'), PAYLOAD);
+		await handlers.importManifest(manifest('beside'), base, share);
+		dataServer.add({ ...manifest('foreign'), directory: join(base, 'foreign') });
+		db.run('INSERT OR REPLACE INTO lishs_roots (lish_id, is_final, root) VALUES (?, 0, ?)', ['foreign', JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'data/films' : 'C:\\data\\films' })]);
+		const again = await handlers.importManifest(manifest('beside'), base, { ...download, overwrite: true });
+		expect(again.directory).toBe(join(base, 'beside'));
+		await until(() => !isBusy('beside'));
+	});
+
 	it('goes on in place when the manifest lists the same files in another order', async () => {
 		const lish = manifest('order');
 		lish.files = ['a.bin', 'b.bin'].map(path => ({ ...lish.files![0]!, path }));

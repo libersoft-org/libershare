@@ -39,12 +39,19 @@ function parsedRoot(stored: string): DatasetRoot {
 	}
 }
 
-/** The directory of every item that has one, as a whole path, in one query and without reading any manifest. */
+/** The directory of every item that has one, as a whole path, in one query and without reading any manifest. Left out is an item whose root is none on this system, such as one stored on another: nothing opens its data. */
 export function getDatasetDirectories(db: Database): { lishID: LISHid; directory: string }[] {
 	return db
 		.query<{ lishID: LISHid; directory: string; root: string | null }, []>('SELECT l.lish_id AS lishID, l.directory, r.root FROM lishs l LEFT JOIN lishs_roots r ON r.lish_id = l.lish_id AND r.is_final = 0 WHERE l.directory IS NOT NULL')
 		.all()
-		.map(({ lishID, directory, root }) => ({ lishID, directory: root === null ? resolve(directory) : datasetRootPath(parsedRoot(root)) }));
+		.flatMap(({ lishID, directory, root }) => {
+			if (root === null) return { lishID, directory: resolve(directory) };
+			try {
+				return { lishID, directory: datasetRootPath(parsedRoot(root)) };
+			} catch {
+				return [];
+			}
+		});
 }
 
 export function addDataset(db: Database, lish: IStoredLISH, root: DatasetRoot, finalRoot?: DatasetRoot, options: AddLISHOptions = {}): void {
