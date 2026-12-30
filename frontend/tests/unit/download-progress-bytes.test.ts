@@ -46,7 +46,7 @@ const fakeApi = {
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
 
-const { downloads, initDownloads, resetMovedState } = await import('../../src/scripts/downloads.ts');
+const { downloads, initDownloads, isStartable, resetMovedState } = await import('../../src/scripts/downloads.ts');
 const { notifications } = await import('../../src/scripts/notifications.ts');
 
 test('progress uses the backend cumulative byte count after a fresh database snapshot', async () => {
@@ -96,6 +96,24 @@ for (const [error, on] of [
 		expect(item()?.downloadEnabled).toBe(true);
 		handlers.get('transfer.download:error')!({ lishID: detail.id, error });
 		expect(item()).toMatchObject({ status: 'error', errorCode: error, downloadEnabled: on });
+	});
+}
+
+for (const [error, taken] of [
+	['LISH_VERIFY_STOPPED', true],
+	['LISH_VERIFY_FAILED', true],
+	['DISK_FULL', false],
+] as const) {
+	test(`a paused download is ${taken ? 'started' : 'left out'} by a request to start all after ${error}`, async () => {
+		await initDownloads();
+		const item = () => get(downloads).find(download => download.id === detail.id)!;
+		expect(isStartable(item())).toBe(true);
+		handlers.get('transfer.download:error')!({ lishID: detail.id, error });
+		handlers.get('transfer.download:disabled')!({ lishID: detail.id });
+		expect(item()).toMatchObject({ status: 'error', downloadEnabled: false });
+		expect(isStartable(item())).toBe(taken);
+		handlers.get('lishs:verify')!({ lishID: detail.id, filePath: '', verifiedChunks: 0, queued: true });
+		expect(isStartable(item())).toBe(false);
 	});
 }
 

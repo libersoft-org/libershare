@@ -333,7 +333,7 @@ export function stopRecoveryForLISH(lishID: string): () => void {
 	return _stopRecoveryFn?.(lishID) ?? (() => {});
 }
 
-/** Restart download for a LISH if it was enabled, or waits for a lishnet, which may have been joined meanwhile. Called after busy state clears. */
+/** Restart download for a LISH if it was enabled, also one that waits for a lishnet: that may have been joined meanwhile, or its data may be whole by now. Called after busy state clears. */
 let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>) | null = null;
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
@@ -1286,6 +1286,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				} else {
 					const send = broadcast ?? (() => {});
 					send('transfer.download:enabled', { lishID: p.lishID });
+					networkSuspended.delete(p.lishID);
 					return { success: true };
 				}
 			}

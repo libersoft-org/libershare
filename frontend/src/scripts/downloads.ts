@@ -157,6 +157,11 @@ function isCheckError(code: string | undefined): boolean {
 	return code === ErrorCodes.LISH_VERIFY_FAILED || code === ErrorCodes.LISH_VERIFY_STOPPED;
 }
 
+/** Whether a request to start all LISHs takes this one: neither one that is worked on, nor one with an error, unless it is a check that did not end, which waits for the user. */
+export function isStartable({ status, errorCode }: Pick<DownloadData, 'status' | 'errorCode'>): boolean {
+	return status === 'error' ? isCheckError(errorCode) : !['moving', 'verifying', 'pending-verification', 'retrying'].includes(status);
+}
+
 /** What is shown of a LISH once a new check of its data is asked for: how the last one ended is over, as in the backend. */
 function withoutCheckError(d: DownloadData): DownloadData {
 	return isCheckError(d.errorCode) ? { ...d, errorCode: undefined, errorMessage: undefined } : d;
