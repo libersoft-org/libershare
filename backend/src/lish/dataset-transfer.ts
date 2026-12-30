@@ -138,8 +138,8 @@ function isUnchanged(left: DatasetEntryInfo, now: DatasetEntryInfo | null): bool
 	return !now || (now.size === left.size && now.modified === left.modified);
 }
 
-/** Copy a file and read the copy back. `written` is called once all of it is in the target, and `copied` is given the copy before it is read, as another program can write into it from then on. */
-async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, copied?: (copy: WrittenFile) => void, written?: () => void): Promise<DatasetContentGuard> {
+/** Copy a file and read the copy back. `written` is called after each write and told whether all of the file is in the target, and `copied` is given the copy before it is read, as another program can write into it from then on. */
+async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, written?: (isWhole: boolean) => void, copied?: (copy: WrittenFile) => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
 	if (info.modified === undefined || info.changed === undefined) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const contentHash = new Bun.CryptoHasher('sha256');
@@ -163,9 +163,9 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 				const count = await target.write(bytes.subarray(done), position + done);
 				if (count === 0) throw new CodedError(ErrorCodes.DISK_FULL, 'Copy made no write progress');
 				done += count;
+				written?.(position + done === info.size);
 			}
 			position += received;
-			if (position === info.size) written?.();
 			progress(position);
 		}
 		const copiedChecksum = hasher.digest('hex');
@@ -174,12 +174,14 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 		copiedChecksums.push(copiedChecksum === checksum ? checksum : copiedChecksum);
 	}
 	await target.truncate(info.size);
-	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: 0 };
+	// Maybe written to by another program already, so all of it is looked at before it is removed, unless it is read back to the end.
+	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: copiedChecksums.length };
 	copied?.(copy);
 	// Read back the new file before committing its location.
 	let offset = 0;
+	let unsure = 0;
 	for (const checksum of copiedChecksums) {
-		if (!showsChanges(copy)) copy.unsure++;
+		if (!showsChanges(copy)) unsure++;
 		const end = Math.min(offset + manifest.chunkSize, info.size);
 		const hasher = new Bun.CryptoHasher(manifest.checksumAlgo as any);
 		while (offset < end) {
@@ -189,12 +191,9 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 			hasher.update(buffer.subarray(0, received));
 			offset += received;
 		}
-		if (hasher.digest('hex') !== checksum) {
-			// Maybe written to by another program, so all of it is looked at before it is removed.
-			copy.unsure = copiedChecksums.length;
-			throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
-		}
+		if (hasher.digest('hex') !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
 	}
+	copy.unsure = unsure;
 	const current = await source.stat();
 	if (current.size !== info.size || current.modified !== info.modified || current.changed !== info.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	return { size: info.size, modified: info.modified, changed: info.changed, checksum: contentHash.digest('hex') };
@@ -609,7 +608,10 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
-				targetIdentities.set(file.path, (await output.stat()).identity);
+				const opened = await output.stat();
+				targetIdentities.set(file.path, opened.identity);
+				if (createTargetsIndividually) reserved.set(file.path, opened);
+				let isBegun = false;
 				try {
 					// Written over whatever is in it: another item added in the copy may have begun to download it.
 					const guard = await copyFile(
@@ -620,8 +622,11 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						verification,
 						fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }),
 						assertWanted,
-						copy => copies.set(file.path, copy),
-						() => finished.add(file.path)
+						isWhole => {
+							isBegun = true;
+							if (isWhole) finished.add(file.path);
+						},
+						copy => copies.set(file.path, copy)
 					);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
@@ -630,8 +635,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					throw error;
 				} finally {
 					await output.close();
-					// Asked anew: Windows may set the time of the last write only now.
-					const info = copies.has(file.path) ? undefined : await target.statFile(file.path).catch(() => undefined);
+					// Asked anew: Windows may set the time of the last write only now. What is in a file the move has not written to is somebody else's.
+					const info = !isBegun || copies.has(file.path) ? undefined : await target.statFile(file.path).catch(() => undefined);
 					if (info) reserved.set(file.path, info);
 				}
 			} finally {
