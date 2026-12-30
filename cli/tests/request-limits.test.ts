@@ -554,6 +554,33 @@ it.skipIf(process.platform === 'win32')(
 	30_000
 );
 
+for (const [what, unconfirmed] of [
+	['the connection is lost', true],
+	['an answer cannot be read', true],
+	['it times out and its stop is not answered', true],
+	['it times out and its stop is confirmed', false],
+	['the server ends it with an error', false],
+] as const) {
+	it(`makelish: ${unconfirmed ? 'says' : 'does not say'} that a creation may go on when ${what}`, async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'events.subscribe') return answer(ws, request, true);
+			if (request.method === 'lishs.stopCreate' && what === 'it times out and its stop is confirmed') {
+				answer(ws, request, true);
+				return void ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+			}
+			if (request.method !== 'lishs.create') return;
+			if (what === 'the connection is lost') (ws as unknown as { close(): void }).close();
+			if (what === 'an answer cannot be read') ws.send('not JSON');
+			if (what === 'the server ends it with an error') ws.send(JSON.stringify({ id: request.id, error: 'DIRECTORY_EMPTY' }));
+		};
+		const { code, output } = await run(MAKELISH, makelishArgs('--timeout-ms', '500'));
+		expect(output).toContain('Error creating LISH:');
+		const said = 'The backend did not confirm the end of the creation and may still create the LISH.';
+		expect(output.includes(said)).toBe(unconfirmed);
+		expect(code).toBe(1);
+	}, 30_000);
+}
+
 it.skipIf(process.platform === 'win32')(
 	'makelish: reports an interrupted creation that failed for another reason as failed',
 	async () => {
