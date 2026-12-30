@@ -102,12 +102,13 @@ async function runCommand(command: Command, path: string, words: readonly string
 
 /**
  * Hand the command line to one of the older programs. It prints and ends the run on its own, so
- * nothing is returned for the tool to exit with. The version they do not know, so it is shown here.
+ * nothing is returned for the tool to exit with. They know neither the version, which is shown here, nor JSON.
  */
 async function startProgram(program: Program, path: string, words: readonly string[], tool: ToolOptions): Promise<number | undefined> {
 	const end = words.indexOf('--');
-	if ((end < 0 ? words : words.slice(0, end)).includes('--version')) return showVersion();
-	if (tool.json) throw new Refusal(`--json is not available for ${path}`, path);
+	const options = end < 0 ? words : words.slice(0, end);
+	if (options.includes('--version')) return showVersion();
+	if (tool.json || options.includes('--json')) throw new Refusal(`--json is not available for ${path}`, path);
 	const argv = [...words];
 	// Given before the command, these are the tool's. They go in front: the program takes the same
 	// ones after its name, and of two it uses the later.
