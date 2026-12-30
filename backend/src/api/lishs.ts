@@ -485,7 +485,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (ownMove) ownMove.unwanted = true;
 		try {
 			const deleted = await deleteStored(p, lish, ownMove?.released);
-			for (const waiting of waitingMoves) if (waiting.lishID === p.lishID) waiting.unwanted = true;
+			for (const move of [...waitingMoves, ...movesToFollow]) if (move.lishID === p.lishID) move.unwanted = true;
 			return deleted;
 		} catch (error) {
 			if (turnsAway) {
@@ -839,8 +839,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return move !== undefined && move.version === itemVersions.get(lishID);
 	}
 
+	/** Whether a final move of the stored item is to begin. One of data that turned out not to be whole will not. */
 	function isMoveToFollow(lishID: string): boolean {
-		return [...movesToFollow].some(move => move.lishID === lishID && move.version === itemVersions.get(lishID));
+		return [...movesToFollow].some(move => move.lishID === lishID && !move.unwanted && move.version === itemVersions.get(lishID)) && dataServer.getMissingChunks(lishID as LISHid).length === 0;
 	}
 
 	/** Refuse to replace an item whose data are being moved, or were since it was read. */
@@ -1223,8 +1224,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const movingLISHs = new Map<string, DatasetMove>();
 	/** Items whose final move waits for an import, a deletion or another move to end; `unwanted` once their data are deleted. */
 	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined; unwanted?: boolean }>();
-	/** Final moves that begin once the batches, requests and verifications under way have ended. */
-	const movesToFollow = new Set<{ readonly lishID: string; readonly version: object | undefined }>();
+	/** Final moves that begin once the batches, requests and verifications under way have ended; `unwanted` once their data are deleted. */
+	const movesToFollow = new Set<{ readonly lishID: string; readonly version: object | undefined; unwanted?: boolean }>();
 	/** Deletions of data in progress per LISH; a final move waits for them, as only a deletion that fails leaves it something to move. */
 	const dataDeletions = new Map<string, Promise<void>>();
 	/** Deletions from the request on; one that `takesData` is not only of the item. One that `waits` begins only once every batch is stored. */
@@ -1369,7 +1370,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					currentVerification = null;
 				}
 				// One asked for during a deletion or a move ends before that. A move of what is not whole leaves the download to go on.
-				if (isOwner && (dataDeletions.has(lishID) || ((isMoving(lishID) || isMoveToFollow(lishID)) && dataServer.getMissingChunks(lishID as LISHid).length === 0))) markTaken(lishID);
+				if (isOwner && (dataDeletions.has(lishID) || isMoveToFollow(lishID) || (isMoving(lishID) && dataServer.getMissingChunks(lishID as LISHid).length === 0))) markTaken(lishID);
 				// Resume download if enabled — no-op if download not enabled or LISH deleted.
 				if (isOwner && !unsafe && !failed && !ac.signal.aborted && !mutationAdmission.isClosed) restartDownloadIfEnabled(lishID);
 				if (!mutationAdmission.isClosed) processVerificationQueue();
@@ -1462,7 +1463,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			clearBusy(run.lishID);
 			run.ac.abort();
 		}
-		for (const lishID of [...dataDeletions.keys(), ...movingLISHs.keys()]) markTaken(lishID);
+		for (const lishID of [...dataDeletions.keys(), ...movingLISHs.keys(), ...[...movesToFollow].map(move => move.lishID)]) markTaken(lishID);
 		while (activeVerificationRuns.size > 0) await Promise.allSettled([...activeVerificationRuns].map(run => run.promise));
 		currentVerification = null;
 		stoppingAllVerifications = false;
@@ -1682,7 +1683,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
 			// So does one whose data were deleted or could not be moved.
 			const now = dataServer.get(lishID);
-			if (!now || !dataServer.isCompleteLISH(now)) return { success: false };
+			if (!now || waiting.unwanted || !dataServer.isCompleteLISH(now)) return { success: false };
 			return finalizeDownloadAdmitted(lishID);
 		}
 		const targetRoot = storedRoot(lish, true);

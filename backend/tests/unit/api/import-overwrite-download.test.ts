@@ -8,7 +8,7 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
+import { initDownloadState, initTransferHandlers, markDownloadEnabled, restartDownloadIfEnabled } from '../../../src/api/transfer.ts';
 import { isBusy } from '../../../src/api/busy.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import type { ILISH } from '@shared';
@@ -1248,6 +1248,53 @@ describe('overwrite import that downloads', () => {
 				expect(['transfer.download:complete', 'lishs:finalize'].map(event => seen.filter(name => name === event).length)).toEqual([1, 1]);
 				expect(dataServer.getMissingChunks(id as never)).toEqual([]);
 			});
+
+		it('is told of once and moved when all verifications are stopped before that one had its turn', async () => {
+			const id = 'verified-not';
+			const { from, go, isMoved } = await endVerified(id, true);
+			go();
+			await handlers.cancelVerifyAll();
+			// Whoever starts the stopped items again must not tell of the end of this one a second time.
+			restartDownloadIfEnabled(id);
+			await until(() => isMoved() && !isBusy(id));
+			await Bun.sleep(60);
+			const seen = events.slice(from);
+			expect(['transfer.download:complete', 'lishs:finalize'].map(event => seen.filter(name => name === event).length)).toEqual([1, 1]);
+			expect(await readFile(join(base, id, 'a.bin'))).toEqual(PAYLOAD);
+		});
+
+		it('is downloaded again when its data are deleted meanwhile, also without a chunk to miss', async () => {
+			const id = 'verified-deleted';
+			const lish: ILISH = { ...manifest(id), files: [{ path: 'empty.bin', size: 0, checksums: [] }] };
+			await mkdir(join(temp, id));
+			await writeFile(join(temp, id, 'empty.bin'), '');
+			waiting(lish);
+			const [begun, go] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const open = dataServer.openDataset.bind(dataServer);
+			const opening = spyOn(dataServer, 'openDataset').mockImplementationOnce(async asked => {
+				begun.resolve();
+				await go.promise;
+				return open(asked);
+			});
+			const from = events.length;
+			try {
+				await handlers.verify({ lishID: id });
+				await begun.promise;
+				markDownloadEnabled(id);
+				const moving = handlers.finalizeDownloadAdmitted(id);
+				await Bun.sleep(60);
+				const deleting = handlers.delete({ lishID: id, deleteLISH: false, deleteData: true });
+				go.resolve();
+				expect(await deleting).toBe(true);
+				expect(await moving).toEqual({ success: false });
+			} finally {
+				go.resolve();
+				opening.mockRestore();
+			}
+			await until(() => existsSync(join(base, id, 'empty.bin')) && !isBusy(id));
+			expect(events.slice(from)).not.toContain('lishs:finalize:error');
+			expect(dataServer.listSummaries().find(item => item.id === id)?.errorCode).toBeUndefined();
+		});
 
 		for (const paused of [false, true])
 			for (const end of ['the backend ends', 'the network restarts'] as const)
