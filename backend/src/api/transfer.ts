@@ -808,7 +808,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (activeDownloaders.get(lishID) === downloader) activeDownloaders.delete(lishID);
 				if (err instanceof CodedError && err.code === ErrorCodes.DOWNLOAD_CANCELLED) return;
 				const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
-				const detail = err instanceof CodedError ? err.detail : err.message;
+				const detail = Utils.failureDetail(err);
 				dropClaim(lishID);
 				dataServer.setError(lishID, code, detail);
 				downloadEnabledLishs.delete(lishID);
@@ -1344,7 +1344,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: false };
 			}
 			const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
-			const detail = err instanceof CodedError ? err.detail : err.path ? `${err.path}: ${err.message}` : err.message;
+			const detail = Utils.failureDetail(err);
 			console.error(`[Transfer] ${p.lishID.slice(0, 8)}: enableDownload failed (${code}): ${detail}`);
 			dropClaim(p.lishID);
 			dataServer.setError(p.lishID, code, detail);
