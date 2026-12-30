@@ -16,6 +16,7 @@ import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy
 import { Utils } from '../../../src/utils.ts';
 import { CodedError, ErrorCodes, type ILISH } from '@shared';
 import { mountAgain, overNetwork } from '../helpers/second-path.ts';
+import { silence } from '../helpers/silent-disk.ts';
 
 /**
  * The move that ends a download runs outside the lock an import takes, and unlike a requested move
@@ -758,6 +759,25 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 			expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		});
+
+	it('takes the copy back without waiting for the disk of another item that does not answer', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const away = join(temp, 'away');
+		await mkdir(away);
+		dataServer.add({ ...manifest, id: 'other' as never, directory: join(away, 'films') });
+		const disk = silence(away);
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			release();
+			expect(await Promise.race([moving, Bun.sleep(4_000)])).toEqual({ success: false });
+			expect(existsSync(join(base, 'moving'))).toBe(false);
+		} finally {
+			release();
+			disk.answer();
+			await moving.catch(() => {});
+			dataServer.delete('other' as never);
+		}
+	});
 
 	for (const listed of ['moving', 'MOVING/empty'])
 		it(`leaves the folder of the copy to an item added meanwhile that lists nothing but ${listed}, where the disk takes that for the same folder`, async () => {

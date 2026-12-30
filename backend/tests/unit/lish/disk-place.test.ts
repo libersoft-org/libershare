@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathFrom, placeOf, type DiskPlace } from '../../../src/lish/disk-place.ts';
+import { pathFrom, placeInTime, placeOf, type DiskPlace } from '../../../src/lish/disk-place.ts';
 import { mountAgain, overNetwork } from '../helpers/second-path.ts';
+import { silence } from '../helpers/silent-disk.ts';
 
 describe('the place of a directory on the disk', () => {
 	let base: string;
@@ -48,6 +49,22 @@ describe('the place of a directory on the disk', () => {
 		const known = new Map<string, DiskPlace>();
 		const [one, other] = [await placeOf(join(base, 'data'), known), await placeOf(join(base, 'data', 'films'), known)];
 		expect(other.parent).toBe(one);
+	});
+
+	it('is not waited for on a disk that does not answer, which is asked once', async () => {
+		const away = join(base, 'away');
+		await mkdir(join(away, 'films'), { recursive: true });
+		const disk = silence(away);
+		try {
+			for (const name of ['films', 'music', 'films']) expect(await placeInTime(join(away, name))).toEqual({ path: join(away, name), entry: undefined, parent: undefined });
+			expect(disk.asked()).toBe(1);
+			expect(await placeInTime(join(base, 'data'))).toEqual(await placeOf(join(base, 'data')));
+		} finally {
+			disk.answer();
+		}
+		await Bun.sleep(20);
+		expect((await placeInTime(join(base, 'link', 'films'))).path).toBe(join(base, 'data', 'films'));
+		expect(await placeInTime(join(away, 'films'))).toEqual(await placeOf(join(away, 'films')));
 	});
 
 	it('is the same where the disk is mounted again', async () => {
