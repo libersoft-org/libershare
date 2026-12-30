@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { sep } from 'node:path';
 import * as readline from 'readline';
 import { APIClient, failureText, withToken, redactAnswer, redactTokens, displayURL, parseTimeoutMs, CONNECT_HINT, REQUEST_TIMEOUT_MS, CREATE_TIMEOUT_MS, STOP_TIMEOUT_MS } from './api-client';
 import { refuseUnknown, valueOf } from './arguments';
@@ -161,13 +162,14 @@ async function main(): Promise<void> {
 	/**
 	 * The path to import as the server is to read it. Windows completes a path that starts with a
 	 * separator with the drive of this machine, and elsewhere a path with a drive is an ordinary
-	 * file name; a server that has another disk gets either as typed.
+	 * file name; a server that has another disk gets either as typed. Through a tunnel the server
+	 * takes this program for one on its own machine, so its separator is compared too.
 	 */
 	async function serverPath(typed: string): Promise<string> {
 		const resolved = resolvePath(typed);
 		if (resolved === typed || !/^([A-Za-z]:)?[\\/]/.test(typed)) return resolved;
 		const info = await api.fs.info().catch(() => undefined);
-		return info?.localFilesystem === false ? typed : resolved;
+		return info && (info.localFilesystem === false || info.separator !== sep) ? typed : resolved;
 	}
 
 	/** Say on leaving that the data of an import may still end up shared. */
