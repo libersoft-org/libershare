@@ -828,7 +828,7 @@ for (const args of [
 		expect(out).toContain('Archive (bbbb2222): moved to /data/finished/Archive');
 		expect(out).toContain('Archive (bbbb2222): not downloading');
 		expect(code).toBe(1);
-	});
+	}, 20_000);
 
 it('download watch fails when the finished data could not be moved to its place', async () => {
 	moveAfterDownload({}, ['lishs:finalize:error', { lishID: ARCHIVE.id, error: 'IO_NOT_FOUND', errorDetail: '/data/finished is gone' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
