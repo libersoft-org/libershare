@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
 import { peerIdFromPrivateKey } from '@libp2p/peer-id';
 import { ErrorCodes, type ILISH } from '@shared';
-import { initDownloadState, initTransferHandlers, setActiveDownloadersRef } from '../../../src/api/transfer.ts';
+import { initDownloadState, initTransferHandlers, setActiveDownloadersRef, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initUploadState } from '../../../src/protocol/lish-protocol.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
@@ -36,6 +36,8 @@ const dirs: string[] = [];
 
 afterEach(async () => {
 	setActiveDownloadersRef(new Map());
+	// The next test file in the process would ask the networks of this one, which are only stand-ins.
+	setNetworkSuspendedRef(new Map());
 	for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => {});
 });
 
