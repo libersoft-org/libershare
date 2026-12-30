@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick, untrack, onMount } from 'svelte';
-	import { t } from '../../scripts/language.ts';
+	import { t, translateError } from '../../scripts/language.ts';
 	import { activateArea } from '../../scripts/areas.ts';
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { CONTENT_POSITIONS } from '../../scripts/navigationLayout.ts';
@@ -247,7 +247,9 @@
 						return;
 					}
 				} catch (e) {
-					// If check fails, proceed anyway
+					// Not known to be free: nothing is written over without a question.
+					errorMessage = translateError(e);
+					return;
 				}
 			}
 			openProgressPage(params);
