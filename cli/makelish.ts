@@ -40,6 +40,8 @@ function showHelp(): void {
 	console.log('  --compression <algo>    Compress LISH file with the given algorithm (implies --compress)');
 	console.log('  --help                  Show this help message');
 	console.log('');
+	console.log('The backend reads both paths on its own machine; a relative one starts in its working directory.');
+	console.log('');
 	console.log('Supported hash algorithms:');
 	console.log('  ' + SUPPORTED_ALGOS.join(', '));
 	console.log('');
