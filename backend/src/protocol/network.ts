@@ -1428,17 +1428,16 @@ export class Network {
 	private async renewOneWayPubsub(node: Libp2p, pubsub: PubSub, epoch: number, now: number = Date.now()): Promise<void> {
 		const router = pubsub as any;
 		if (!(router.streamsOutbound instanceof Map) || !(router.streamsInbound instanceof Map)) return;
-		const isDirect = (peer: PeerID): boolean => node.getConnections(peer).some(c => c.status === 'open' && (c as any).limits == null && !Circuit.matches(c.remoteAddr));
 		const direct = node
 			.getPeers()
-			.filter(isDirect)
-			.map(peer => peer.toString());
+			.map(peer => peer.toString())
+			.filter(peerID => this.hasDirectConnection(peerID));
 		const due = this.oneWayPubsub.check({ outbound: router.streamsOutbound.keys(), inbound: router.streamsInbound.keys(), direct }, now);
 		for (const peerID of due) {
 			if (epoch !== this.runEpoch || this.node !== node) return;
 			const peer = peerIDFromString(peerID);
 			// Renewing an earlier peer awaited a dial; this one may have paired up or reconnected meanwhile.
-			if (!router.streamsOutbound.has(peerID) || router.streamsInbound.has(peerID) || !isDirect(peer)) continue;
+			if (!router.streamsOutbound.has(peerID) || router.streamsInbound.has(peerID) || !this.hasDirectConnection(peerID)) continue;
 			console.log(`[NET] no pubsub from ${peerID.slice(0, 12)} for ${ONE_WAY_PUBSUB_GRACE_MS / 1000}s while connected, renewing the connection`);
 			try {
 				await node.hangUp(peer);
@@ -3284,6 +3283,11 @@ export class Network {
 		} catch {
 			return false;
 		}
+	}
+
+	/** Whether a connection is open that leads to this peer without a relay and without limits, the kind a dial takes instead of making its own. */
+	hasDirectConnection(peerID: string): boolean {
+		return !!this.node?.getConnections(peerIDFromString(peerID)).some(({ status, limits, remoteAddr }) => status === 'open' && limits == null && !Circuit.matches(remoteAddr));
 	}
 
 	canListSharesTo(peerID: string): boolean {

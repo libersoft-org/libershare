@@ -149,6 +149,33 @@ test('the same answer is terminal while the manifest is still missing and no oth
 	expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
 });
 
+test('a refusal is reported when the last peer was dropped while it waited to be dialed again', async () => {
+	chunkLimit = CHUNK_LIMIT;
+	const dl = makeDownloader(new Map([['peer-probe-0002', () => ({ ...validManifest(), chunkSize: 0 })]]));
+	priv(dl)['state'] = 'awaiting-manifest';
+	priv(dl)['needsManifest'] = true;
+	priv(dl)['lish'] = null;
+	priv(dl)['peerManager'].peers.set('peer-connected-01', {
+		async requestManifest(): Promise<IStoredLISH> {
+			throw new CodedError(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE, '8.00 MB > 1.00 MB');
+		},
+		async close(): Promise<void> {},
+	});
+	priv(dl)['onPeerConnectionLost']('peer-probe-0002');
+	try {
+		await dl.doWork();
+		await priv(dl)['probeTopicPeers']();
+		await roundsEnded(dl);
+		expect(priv(dl)['peerManager'].isDropped('peer-probe-0002')).toBe(true);
+		expect(dl.getError()).toBeNull();
+		await Bun.sleep(1200);
+		await settled(dl);
+		expect(priv(dl)['errorCode']).toBe(ErrorCodes.LISH_CHUNK_SIZE_TOO_LARGE);
+	} finally {
+		await dl.destroy();
+	}
+});
+
 test('a peer that comes back and refuses again does not put the report off a second time', async () => {
 	chunkLimit = CHUNK_LIMIT;
 	const dl = makeDownloader();

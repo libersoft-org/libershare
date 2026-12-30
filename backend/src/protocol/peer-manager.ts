@@ -47,6 +47,12 @@ export class PeerManager {
 	/** Wall-clock timestamp of the last droppedPeers reset. Drives maybeResetDroppedAfter5Min(). */
 	private lastDroppedReset = Date.now();
 	private callbacks: PeerManagerCallbacks = {};
+	private readonly onPlaceFreed: (() => void) | undefined;
+
+	/** @param onPlaceFreed called after a connected peer was removed on its own; closing all of them at once does not call it */
+	constructor(onPlaceFreed?: () => void) {
+		this.onPlaceFreed = onPlaceFreed;
+	}
 
 	// ============ Lifecycle ============
 
@@ -76,6 +82,11 @@ export class PeerManager {
 		return this.peers.has(peerID);
 	}
 
+	/** Whether the peer is connected by this very client; it may have been removed and be back by another one. */
+	holds(peerID: NodeID, client: LISHClient): boolean {
+		return this.peers.get(peerID) === client;
+	}
+
 	isBanned(peerID: NodeID): boolean {
 		return this.bannedPeers.has(peerID);
 	}
@@ -103,8 +114,13 @@ export class PeerManager {
 	 * tryAdd() re-checks atomically — this is just an advisory gate.
 	 */
 	hasCapacity(): boolean {
+		return this.freePlaces() > 0;
+	}
+
+	/** How many more peers fit under the per-LISH cap; Infinity without one. */
+	freePlaces(): number {
 		const cap = maxDownloadPeersPerLISH();
-		return cap === 0 || this.peers.size < cap;
+		return cap === 0 ? Infinity : cap - this.peers.size;
 	}
 
 	// ============ Adding / removing peers ============
@@ -146,6 +162,7 @@ export class PeerManager {
 		if (reason === 'ban') this.bannedPeers.add(peerID);
 		if (client) {
 			client.close().catch((err: any) => trace(`[PM] remove(${reason}) close: ${err?.message ?? err}`));
+			this.onPlaceFreed?.();
 		}
 	}
 
@@ -158,6 +175,7 @@ export class PeerManager {
 		if (reason === 'drop') this.droppedPeers.add(peerID);
 		if (reason === 'ban') this.bannedPeers.add(peerID);
 		if (client) {
+			this.onPlaceFreed?.();
 			await client.close().catch((err: any) => trace(`[PM] removeAwait(${reason}) close: ${err?.message ?? err}`));
 		}
 	}

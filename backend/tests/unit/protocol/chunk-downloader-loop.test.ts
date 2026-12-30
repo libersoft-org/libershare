@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'bun:test';
+import { describe, it, expect, afterEach, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -161,7 +161,7 @@ class GatedClient extends ScriptedClient {
 	}
 }
 
-function makeDownloader(ds: FakeDataServer, pm: PeerManager, chunkCount: number, lifecycle?: { controller?: AbortController; isDestroyed?: () => boolean; isDisabled?: () => boolean; pauseController?: PauseController; inflightBudget?: ByteBudget; fileSize?: number; onSetError?: (code: string, detail?: string) => void }): ChunkDownloader {
+function makeDownloader(ds: FakeDataServer, pm: PeerManager, chunkCount: number, lifecycle?: { controller?: AbortController; isDestroyed?: () => boolean; isDisabled?: () => boolean; pauseController?: PauseController; inflightBudget?: ByteBudget; fileSize?: number; onSetError?: (code: string, detail?: string) => void; onPeerConnectionLost?: (peerID: string) => void }): ChunkDownloader {
 	const lish = { id: LISH_ID, name: 'test', chunkSize: CHUNK_SIZE, checksumAlgo: 'sha256', files: [{ path: 'f.bin', size: lifecycle?.fileSize ?? chunkCount * CHUNK_SIZE, checksums: [] }] } as unknown as IStoredLISH;
 	const controller = lifecycle?.controller ?? new AbortController();
 	const pc =
@@ -184,6 +184,7 @@ function makeDownloader(ds: FakeDataServer, pm: PeerManager, chunkCount: number,
 		isDisabled: lifecycle?.isDisabled ?? (() => false),
 		inflightBudget: lifecycle?.inflightBudget ?? new ByteBudget(() => 64 * 1024 * 1024),
 		onSetError: lifecycle?.onSetError ?? (() => {}),
+		onPeerConnectionLost: lifecycle?.onPeerConnectionLost,
 		emitAllocProgress: () => {},
 	} as unknown as ChunkDownloaderDeps;
 	return new ChunkDownloader(deps);
@@ -528,6 +529,115 @@ describe('ChunkDownloader peerLoop — stopping a peer', () => {
 		expect(pm.isActive(peerID)).toBe(true);
 		await run;
 		expect(ds.downloadedChunks.size).toBe(3);
+	}, 15000);
+});
+
+describe('ChunkDownloader peerLoop — a pause', () => {
+	for (const resumed of [false, true])
+		for (const failure of [ErrorCodes.PEER_UNREACHABLE, ErrorCodes.LISH_NOT_FOUND])
+			it(`blames no peer for ${failure} after a pause closed the streams${resumed ? ', also when the download runs again by then' : ''}`, async () => {
+				const { missing, data } = makeChunks(1);
+				const ds = new FakeDataServer(missing);
+				const pm = new PeerManager();
+				const client = new GatedClient(new Map(data));
+				// The stream closed under the request fails it as unreachable.
+				client.gate(missing[0]!.chunkID, failure);
+				pm.tryAdd('peer-paused-0000', client as never, 'DIRECT');
+				let disabled = false;
+				const pauseController = new PauseController(
+					() => disabled,
+					() => false
+				);
+				const lost: string[] = [];
+				const logged: string[] = [];
+				const log = spyOn(console, 'log').mockImplementation((...parts: unknown[]) => void logged.push(parts.join(' ')));
+				try {
+					const run = makeDownloader(ds, pm, 1, { isDisabled: () => disabled, pauseController, onPeerConnectionLost: peerID => void lost.push(peerID) }).run();
+					while (client.requests.length === 0) await Bun.sleep(5);
+					disabled = true;
+					pauseController.notifyStateChange();
+					pm.closeAll('disable');
+					if (resumed) {
+						disabled = false;
+						pauseController.notifyStateChange();
+					}
+					client.open(missing[0]!.chunkID);
+					await run;
+				} finally {
+					log.mockRestore();
+				}
+				expect(logged.filter(line => (resumed ? /connection lost/i : /connection lost|exhausted/i).test(line))).toEqual([]);
+				expect(lost).toEqual([]);
+				expect(pm.isDropped('peer-paused-0000')).toBe(false);
+			}, 15000);
+
+	for (const [during, others] of [
+		['a chunk is being written', 0],
+		['a chunk is being written and another peer has the last one in flight', 1],
+	] as const)
+		it(`does not rule a peer out by its answers from before a pause that is over while ${during}`, async () => {
+			const { missing, data } = makeChunks(2);
+			const [held, lacked] = missing as [MissingChunk, MissingChunk];
+			const ds = new FakeDataServer(missing);
+			const pm = new PeerManager();
+			const client = new ScriptedClient(new Map<ChunkID, Reply>([[held.chunkID, data.get(held.chunkID)!]]));
+			client.delayByChunk.set(held.chunkID, 50);
+			const other = new GatedClient(new Map());
+			pm.tryAdd('peer-paused-0000', client as never, 'DIRECT');
+			let disabled = false;
+			const pauseController = new PauseController(
+				() => disabled,
+				() => false
+			);
+			const writing = Promise.withResolvers<void>();
+			const gate = Promise.withResolvers<void>();
+			ds.writeChunkHook = async (): Promise<void> => {
+				writing.resolve();
+				await gate.promise;
+			};
+			const run = makeDownloader(ds, pm, 2, { isDisabled: () => disabled, pauseController }).run();
+			await writing.promise;
+			while (!client.requests.includes(lacked.chunkID)) await Bun.sleep(5);
+			await Bun.sleep(20);
+			if (others > 0) {
+				other.gate(lacked.chunkID, ErrorCodes.PEER_UNREACHABLE);
+				pm.tryAdd('peer-other-0000', other as never, 'DIRECT');
+				while (other.requests.length === 0) await Bun.sleep(5);
+			}
+			disabled = true;
+			pauseController.notifyStateChange();
+			pm.closeAll('disable');
+			disabled = false;
+			pauseController.notifyStateChange();
+			gate.resolve();
+			await Bun.sleep(50);
+			if (others > 0) other.open(lacked.chunkID);
+			await run;
+			expect(pm.isDropped('peer-paused-0000')).toBe(false);
+			expect(ds.downloadedChunks.has(held.chunkID)).toBe(true);
+		}, 15000);
+
+	it('counts no busy answer that arrives after a pause is over', async () => {
+		const { missing } = makeChunks(1);
+		const ds = new FakeDataServer(missing);
+		const pm = new PeerManager();
+		const client = new ScriptedClient(new Map<ChunkID, Reply>([[missing[0]!.chunkID, 'busy']]), 10);
+		pm.tryAdd('peer-paused-0000', client as never, 'DIRECT');
+		let disabled = false;
+		const pauseController = new PauseController(
+			() => disabled,
+			() => false
+		);
+		const run = makeDownloader(ds, pm, 1, { isDisabled: () => disabled, pauseController }).run();
+		while (client.requests.length < 3) await Bun.sleep(1);
+		disabled = true;
+		pauseController.notifyStateChange();
+		pm.closeAll('disable');
+		disabled = false;
+		pauseController.notifyStateChange();
+		await run;
+		expect(client.requests.length).toBeLessThan(10);
+		expect(pm.isDropped('peer-paused-0000')).toBe(false);
 	}, 15000);
 });
 

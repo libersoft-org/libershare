@@ -9,7 +9,7 @@ import { chunkInflightBudget } from './inflight-budget.ts';
  *
  * Only the rates are pushed. Every other `network.*` limit (peer caps, message
  * size) is read straight from settings at each use — see `networkSetting()` —
- * so it cannot go stale. A rate is different: the bucket carries a throttle
+ * so it cannot go stale; downloads are only told to look at a raised peer cap. A rate is different: the bucket carries a throttle
  * cursor that has to be reset the moment the rate changes, which a plain read
  * cannot express. `SpeedLimiter.setLimit()` no-ops on an unchanged value, so
  * re-pushing on every `network.*` write is safe.
@@ -17,6 +17,7 @@ import { chunkInflightBudget } from './inflight-budget.ts';
 export function applyNetworkLimits(net: SettingsData['network']): void {
 	Downloader.setMaxDownloadSpeed(net.maxDownloadSpeed);
 	setMaxUploadSpeed(net.maxUploadSpeed);
+	Downloader.offerPlacesOfAll();
 	// The budget reads its capacity live, but reservations already waiting are granted only on
 	// the next release; a raised budget should let them through now.
 	chunkInflightBudget.refresh();
