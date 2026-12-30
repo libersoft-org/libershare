@@ -123,8 +123,8 @@ function isUnchanged(left: DatasetEntryInfo, now: DatasetEntryInfo | null): bool
 	return !now || (now.size === left.size && (now.size === 0 || now.modified === left.modified));
 }
 
-/** Copy a file and read the copy back. `written` is called after each write, and `copied` is given the copy before it is read, as another program can write into it from then on. */
-async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, written: () => void, copied: (copy: WrittenFile) => void): Promise<DatasetContentGuard> {
+/** Copy a file and read the copy back. `writing` is told how many bytes the target has and how many once the write under way succeeds, and `copied` is given the copy before it is read, as another program can write into it from then on. */
+async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, writing: (bytes: number, soon: number) => void, copied: (copy: WrittenFile) => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
 	if (info.modified === undefined || info.changed === undefined) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const contentHash = new Bun.CryptoHasher('sha256');
@@ -144,11 +144,12 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 			hasher.update(bytes);
 			contentHash.update(bytes);
 			let done = 0;
+			writing(position, position + received);
 			while (done < received) {
 				const count = await target.write(bytes.subarray(done), position + done);
 				if (count === 0) throw new CodedError(ErrorCodes.DISK_FULL, 'Copy made no write progress');
 				done += count;
-				written();
+				writing(position + done, position + received);
 			}
 			position += received;
 			progress(position);
@@ -296,9 +297,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const copies = new Map<string, WrittenFile>();
 	/** How the move left the others: one that is not like that any more is somebody else's. */
 	const written = new Map<string, DatasetEntryInfo>();
-	const rememberWritten = async (dataset: SafeDataset, path: string): Promise<void> => {
+	const rememberWritten = async (dataset: SafeDataset, path: string, isOwn: (size: number) => boolean = () => true): Promise<void> => {
 		const info = await dataset.statFile(path).catch(() => undefined);
-		if (info) written.set(path, info);
+		if (info && isOwn(info.size)) written.set(path, info);
 	};
 	try {
 		await source.prepare(manifest, { reserve: false, writable: false });
@@ -418,7 +419,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const opened = await output.stat();
 				targetIdentities.set(file.path, opened.identity);
 				if (createTargetsIndividually) written.set(file.path, opened);
-				let isBegun = false;
+				let [bytes, soon] = [0, 0];
 				try {
 					// Written over whatever is in it: another item added in the copy may have begun to download it.
 					const guard = await copyFile(
@@ -429,15 +430,16 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						verification,
 						fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }),
 						assertWanted,
-						() => (isBegun = true),
+						(...sizes) => ([bytes, soon] = sizes),
 						copy => copies.set(file.path, copy)
 					);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
 				} finally {
 					await output.close();
-					// Asked anew: Windows may set the time of the last write only now. What is in a file the move has not written to is somebody else's.
-					if (isBegun && !copies.has(file.path)) await rememberWritten(target, file.path);
+					// Asked anew: Windows may set the time of the last write only now. What is in a file the move has not written to is somebody
+					// else's, and so is what gave one a size that neither the move nor the download of another item gives it.
+					if (bytes > 0 && !copies.has(file.path)) await rememberWritten(target, file.path, size => size === file.size || (size >= bytes && size <= soon));
 				}
 			} finally {
 				await input.close();
