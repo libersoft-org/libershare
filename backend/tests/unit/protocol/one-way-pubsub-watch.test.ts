@@ -44,10 +44,11 @@ function networkWithOneWayPeer(opts: { suppressed?: boolean; peers?: string[]; o
 	const calls: string[] = [];
 	const state = { suppressed: opts.suppressed === true };
 	const peerIDs = opts.peers ?? [PEER_A];
+	const connections: unknown[] = [{ status: 'open', remoteAddr: multiaddr('/ip4/192.0.2.1/tcp/9090') }];
 	const pubsub = { streamsOutbound: new Map<string, unknown>(peerIDs.map(id => [id, {}])), streamsInbound: new Map<string, unknown>() };
 	const node = {
 		getPeers: () => peerIDs.map(id => ({ toString: () => id })),
-		getConnections: () => [{ status: 'open', remoteAddr: multiaddr('/ip4/192.0.2.1/tcp/9090') }],
+		getConnections: () => connections,
 		hangUp: async (id: { toString(): string }) => void calls.push(`hangUp ${id.toString()}`),
 		dial: async (id: { toString(): string }) => {
 			calls.push(`dial ${id.toString()}`);
@@ -62,7 +63,7 @@ function networkWithOneWayPeer(opts: { suppressed?: boolean; peers?: string[]; o
 	(network as any).isRedialSuppressed = () => state.suppressed;
 	(network as any).isPeerNeededByJoinedNetwork = () => opts.neededElsewhere === true;
 	const tick = (now: number): Promise<void> => (network as any).renewOneWayPubsub(node, pubsub, 1, now);
-	return { calls, tick, pubsub, state };
+	return { calls, tick, pubsub, state, network, connections };
 }
 
 describe('Network — one-way pubsub renewal', () => {
@@ -79,6 +80,23 @@ describe('Network — one-way pubsub renewal', () => {
 		await tick(0);
 		await tick(ONE_WAY_PUBSUB_GRACE_MS);
 		expect(calls).toEqual([`hangUp ${PEER_A}`]);
+	});
+
+	it('leaves alone a peer connected only through a relay, with limits or no longer', async () => {
+		const direct = { status: 'open', remoteAddr: multiaddr('/ip4/192.0.2.1/tcp/9090') };
+		for (const connection of [
+			{ ...direct, remoteAddr: multiaddr(`/ip4/192.0.2.1/tcp/9090/p2p/${PEER_B}/p2p-circuit`) },
+			{ ...direct, limits: { bytes: 1n } },
+			{ ...direct, status: 'closing' },
+		]) {
+			const { calls, tick, network, connections } = networkWithOneWayPeer();
+			expect(network.hasDirectConnection(PEER_A)).toBe(true);
+			connections.splice(0, 1, connection);
+			expect(network.hasDirectConnection(PEER_A)).toBe(false);
+			await tick(0);
+			await tick(ONE_WAY_PUBSUB_GRACE_MS);
+			expect(calls).toEqual([]);
+		}
 	});
 
 	for (const neededElsewhere of [false, true]) {
