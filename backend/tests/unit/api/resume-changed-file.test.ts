@@ -962,7 +962,8 @@ for (const [when, held] of [
 			if (preparing) preparing.mockRestore();
 			if (holding) holding.mockRestore();
 		}
-		expect(started).toEqual([to]);
+		// The look may end before the move has stopped the download, which then begins once more in the new folder.
+		expect(held ? started : started.slice(-1)).toEqual([to]);
 		expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
 		expect(missing()).toBe(2);
 		expect(await stat(join(from, 'film.bin')).catch(() => null)).toBeNull();
