@@ -333,6 +333,12 @@ export function stopRecoveryForLISH(lishID: string): () => void {
 	return _stopRecoveryFn?.(lishID) ?? (() => {});
 }
 
+/** Give up the recovery of a download whose verification failed or was stopped: only the user starts it again. */
+let _giveUpDownloadRecoveryFn: ((lishID: string) => void) | null = null;
+export function giveUpDownloadRecovery(lishID: string): void {
+	_giveUpDownloadRecoveryFn?.(lishID);
+}
+
 /** Restart download for a LISH if it was enabled, also one that waits for a lishnet: that may have been joined meanwhile, or its data may be whole by now. Called after busy state clears. */
 let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>) | null = null;
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
@@ -577,6 +583,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			const lish = downloadID !== undefined && dataServer.get(downloadID);
 			if (lish) await assertStoredDatasetOpens(dataServer, lish);
 		},
+		// While one runs or waits for its turn, nothing is known yet.
+		isDownloadHeld: lishID => dataServer.isVerifyPending(lishID) && !isBusy(lishID),
 	});
 
 	function startRecoveryIfEnabled(lishID: string, errorCode: string, prev: { downloadEnabled: boolean; uploadEnabled: boolean }): void {
@@ -1394,6 +1402,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	// Register enableDownload for module-level restartDownloadIfEnabled
 	setEnableDownloadFn(p => enableDownload(p, undefined, true, undefined, false));
 	setStopRecoveryFn(lishID => recovery.suspend(lishID));
+	_giveUpDownloadRecoveryFn = lishID => recovery.giveUpDownload(lishID);
 	// Hook upload I/O errors into download recovery
 	setUploadRecoveryHooks(
 		(lishID, errorCode, prev) => startRecoveryIfEnabled(lishID, errorCode, prev),

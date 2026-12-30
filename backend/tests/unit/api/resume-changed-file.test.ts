@@ -951,6 +951,43 @@ for (const back of [true, false]) {
 	}, 15_000);
 }
 
+for (const outcome of ['fails', 'is stopped'] as const) {
+	for (const isShared of [false, true]) {
+		it(`gives up the recovery of a download whose verification ${outcome}${isShared ? ', and still recovers its sharing' : ''}`, async () => {
+			if (isShared) enableUpload(ID);
+			let denied = true;
+			const { prepare } = SafeDataset.prototype;
+			const opening = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args) {
+				if (denied) throw Object.assign(new Error('permission denied'), { code: 'EACCES', path: 'film.bin' });
+				return prepare.apply(this, args);
+			});
+			// The first wait takes a minute.
+			const wait = globalThis.setTimeout;
+			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 60_000 ? ms / 100 : ms, ...args)) as never);
+			try {
+				await transfer.enableDownload({ lishID: ID });
+				await until(() => recoveries.includes('scheduled'));
+				denied = false;
+				recoveries.length = 0;
+				await verifyInVain(outcome);
+				expect(recoveries).toEqual(isShared ? [] : ['exhausted']);
+				if (isShared) await until(() => recoveries.includes('recovered'));
+				else await Bun.sleep(800);
+				expect(recoveries).toEqual(isShared ? ['attempting', 'recovered'] : ['exhausted']);
+				expect(getEnabledUploads().has(ID)).toBe(isShared);
+				expect(told()).toBe(outcome === 'fails' ? 'LISH_VERIFY_FAILED' : 'LISH_VERIFY_STOPPED');
+				expect(downloading()).toBe(false);
+				expect((await transfer.enableDownload({ lishID: ID })).success).toBe(true);
+				await until(downloading);
+				expect(told()).toBeUndefined();
+			} finally {
+				sooner.mockRestore();
+				opening.mockRestore();
+			}
+		}, 15_000);
+	}
+}
+
 for (const what of ['file', 'folder'] as const) {
 	it(`gives up the recovery of a download that may read its data and not create a missing ${what}`, async () => {
 		const stored = data.get(ID as never)!;

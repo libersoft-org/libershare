@@ -31,6 +31,8 @@ interface RecoveryDeps {
 	getLISH: (lishID: string) => RecoveryLISHRef | null;
 	/** Fails while the directory, or with `downloadID` a file or folder of that download in it, cannot be opened. */
 	checkAccess: (path: string, downloadID?: string) => Promise<void>;
+	/** Whether the download waits for the user: the verification of its data failed or was stopped. */
+	isDownloadHeld?: (lishID: string) => boolean;
 }
 
 /** Only these error codes trigger auto-recovery (IO-related, may self-resolve). */
@@ -70,8 +72,15 @@ export class ErrorRecovery {
 
 	start(lishID: string, errorCode: string, prev: { downloadEnabled: boolean; uploadEnabled: boolean }): void {
 		if (!RECOVERABLE_CODES.has(errorCode as any)) return;
-		// Independent failures share a retry without losing either direction's intent.
 		const pending = this.entries.get(lishID);
+		if (prev.downloadEnabled && this.deps.isDownloadHeld?.(lishID)) {
+			if (!prev.uploadEnabled && !pending) {
+				this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode, attempts: this.cumulativeRetries.get(lishID) ?? 0 });
+				return;
+			}
+			prev = { ...prev, downloadEnabled: false };
+		}
+		// Independent failures share a retry without losing either direction's intent.
 		if (pending) {
 			pending.downloadWasEnabled ||= prev.downloadEnabled;
 			pending.uploadWasEnabled ||= prev.uploadEnabled;
@@ -143,6 +152,14 @@ export class ErrorRecovery {
 			this.stop(lishID);
 			this.cumulativeRetries.delete(lishID);
 		}
+	}
+
+	/** Give up a download that waits for the user from now on. The sharing is still recovered. */
+	giveUpDownload(lishID: string): void {
+		const pending = this.entries.get(lishID);
+		if (!pending?.downloadWasEnabled) return;
+		this.completeDirection(lishID, 'download');
+		if (!this.entries.has(lishID)) this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode: pending.errorCode, attempts: pending.retryCount });
 	}
 
 	private removeEntry(lishID: string): void {

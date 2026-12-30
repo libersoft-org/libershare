@@ -8,7 +8,7 @@ import { exportToJSONFile, wholePathOf, withExportedFile, writePlaceOf } from '.
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { disableReplacedDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, holdDownloadStarts, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { disableReplacedDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, holdDownloadStarts, destroyActiveDownloader, removeDownloadState, rememberDownloadState, restartDownloadIfEnabled, isDownloadRunning, holdDownload, markDownloadEnabled, stopRecoveryForLISH, giveUpDownloadRecovery, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, rm, stat, access, writeFile } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -862,6 +862,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					holdDownload(lishID);
 					dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_FAILED, detail);
 					broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_FAILED, errorDetail: detail });
+					giveUpDownloadRecovery(lishID);
 				} else {
 					unsafe = true;
 					const detail = Utils.failureDetail(error);
@@ -974,6 +975,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (isDownloadRunning(lishID) || !dataServer.isVerifyUnsettled(lishID)) return dataServer.setVerifyPending(lishID, false);
 		dataServer.setVerifyStopped(lishID);
 		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
+		giveUpDownloadRecovery(lishID);
 	}
 
 	async function stopVerify(p: { lishID: string }): Promise<SuccessResponse> {
