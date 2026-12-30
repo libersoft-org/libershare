@@ -209,6 +209,9 @@ async function main(): Promise<void> {
 	}
 	process.on('SIGINT', () => void leaveNow());
 
+	// Whoever reads the output may leave first, as a "| tee" does that Ctrl+C ends too. An import under way still has to be stopped then.
+	process.stdout.on('error', () => {});
+
 	const rl = readline.createInterface({
 		input: process.stdin,
 		output: process.stdout,

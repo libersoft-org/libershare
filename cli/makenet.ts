@@ -19,8 +19,9 @@ const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
 function takeTurn(place: string): Database | undefined {
 	let lock: Database | undefined;
 	try {
-		// Out of 4096, so that runs for other files seldom wait and the locks left behind stay few. "Lab" and "lab" can be one file.
-		const slot = BigInt(Bun.hash(place.toLowerCase())) % 4096n;
+		// Out of 4096, so that runs for other files seldom wait and the locks left behind stay few. "Lab" and "lab" can be one file, as can two Unicode forms of a name.
+		// Capitals come last: the small sigma has two forms, and which one a name gets depends on the letters around it.
+		const slot = BigInt(Bun.hash(place.normalize('NFC').toLowerCase().toUpperCase())) % 4096n;
 		const file = join(realpathSync(tmpdir()), `libershare-makenet-${process.getuid?.() ?? 'user'}-${slot}.lock`);
 		// Everybody can put a link of that name into a shared directory; following it would make a file wherever it leads.
 		lock = new Database(file, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE | constants.SQLITE_OPEN_NOFOLLOW);
