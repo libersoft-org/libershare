@@ -742,8 +742,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 			release();
 			expect(await moving).toEqual({ success: false });
 			expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
-			// The name it had before the move is of no use to anybody.
-			expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
+			// The name it had before the move is of no use to anybody. On Windows a move copies.
+			expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(process.platform === 'win32');
 		} finally {
 			release();
 			await moving.catch(() => {});
