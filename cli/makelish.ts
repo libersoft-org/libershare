@@ -233,7 +233,8 @@ async function makeLISH(args: IArgs): Promise<void> {
 	if (addToSharing) console.log('\x1b[33mAdd to sharing:\x1b[0m       yes');
 	if (sign) console.log('\x1b[33mSign:\x1b[0m                 yes');
 	if (minifyJSON) console.log('\x1b[33mMinify JSON:\x1b[0m          yes');
-	if (compress) console.log('\x1b[33mCompress:\x1b[0m              ' + compressionAlgorithm);
+	// The backend goes by the name of the file before the algorithm it is asked for.
+	if (compress) console.log('\x1b[33mCompress:\x1b[0m              ' + (named ?? compressionAlgorithm));
 	console.log('');
 
 	// Connect to backend via WebSocket

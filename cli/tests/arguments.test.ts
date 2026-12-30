@@ -75,6 +75,11 @@ it.each([
 	expect(out).toContain('Connecting to');
 });
 
+it('makelish: says the compression that the name of the file asks for, not another one that is typed', async () => {
+	const { out } = await run(MAKELISH, '--url', NOWHERE, '--input', 'data', '--output', 'film.lish.br', '--compression', 'gzip');
+	expect(out).toContain('Compress:\x1b[0m              brotli\n');
+});
+
 it.each([
 	['makelish', MAKELISH],
 	['makenet', MAKENET],
