@@ -60,11 +60,12 @@ async function snapshot(dataset: SafeDataset, manifest: ILISH): Promise<Map<stri
 	return identities;
 }
 
-async function removeContents(dataset: SafeDataset, manifest: ILISH, identities: Map<string, string>, removeRoot: boolean, guards?: ReadonlyMap<string, DatasetContentGuard>): Promise<boolean> {
+/** `mayGo` is asked right before each file is removed. */
+async function removeContents(dataset: SafeDataset, manifest: ILISH, identities: Map<string, string>, removeRoot: boolean, guards?: ReadonlyMap<string, DatasetContentGuard>, mayGo?: (file: NonNullable<ILISH['files']>[number]) => Promise<boolean>): Promise<boolean> {
 	let retained = false;
 	for (const file of manifest.files ?? []) {
 		const identity = identities.get(file.path);
-		if (identity) await dataset.removeFile(file.path, identity, guards?.get(file.path));
+		if (identity && (!mayGo || (await mayGo(file)))) await dataset.removeFile(file.path, identity, guards?.get(file.path));
 	}
 	for (const path of [...directoriesOf(manifest), ...(removeRoot ? [''] : [])]) {
 		const identity = identities.get(path);
@@ -114,6 +115,11 @@ function showsChanges({ info, at }: WrittenFile): boolean {
 
 function hasSameTimes(one: DatasetEntryInfo, other: DatasetEntryInfo): boolean {
 	return one.modified === other.modified && one.changed === other.changed;
+}
+
+/** Whether a file made for a copy is still as the move left it, or gone. */
+function isUnchanged(left: DatasetEntryInfo, now: DatasetEntryInfo | null): boolean {
+	return !now || (now.size === left.size && now.modified === left.modified);
 }
 
 /** Copy a file and read the copy back. `copied` is given the copy before that, as another program can write into it from then on. */
@@ -166,7 +172,11 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 			hasher.update(buffer.subarray(0, received));
 			offset += received;
 		}
-		if (hasher.digest('hex') !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
+		if (hasher.digest('hex') !== checksum) {
+			// Maybe written to by another program, so all of it is looked at before it is removed.
+			copy.unsure = copiedChecksums.length;
+			throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
+		}
 	}
 	const current = await source.stat();
 	if (current.size !== info.size || current.modified !== info.modified || current.changed !== info.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
@@ -404,8 +414,13 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
-				targetIdentities.set(file.path, (await output.stat()).identity);
+				let isOurs = false;
 				try {
+					const found = await output.stat();
+					const reserved = written.get(file.path);
+					if (reserved && !isUnchanged(reserved, found)) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+					isOurs = true;
+					targetIdentities.set(file.path, found.identity);
 					const guard = await copyFile(
 						input,
 						output,
@@ -421,7 +436,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				} finally {
 					await output.close();
 					// Asked anew: Windows may set the time of the last write only now.
-					if (!copies.has(file.path)) await rememberWritten(target, file.path);
+					if (isOurs && !copies.has(file.path)) await rememberWritten(target, file.path);
 				}
 			} finally {
 				await input.close();
@@ -516,16 +531,15 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						await names?.close();
 					}
 				}
-				for (const file of files) {
+				const copyRoot = target;
+				await removeContents(copyRoot, manifest, rollbackIdentities, targetCreated, undefined, async file => {
 					// Of two names one can go whatever is in the file.
-					if (wanted && linkedPaths.has(file.path)) continue;
+					if (wanted && linkedPaths.has(file.path)) return true;
 					const copy = copies.get(file.path);
-					if (copy && !(await isAsWritten(target, file, manifest, copy).catch(() => false))) rollbackIdentities.delete(file.path);
-					const before = copy ? undefined : written.get(file.path);
-					const current = before && (await target.statFile(file.path));
-					if (current && (current.size !== before.size || current.modified !== before.modified)) rollbackIdentities.delete(file.path);
-				}
-				await removeContents(target, manifest, rollbackIdentities, targetCreated);
+					if (copy) return isAsWritten(copyRoot, file, manifest, copy).catch(() => false);
+					const before = written.get(file.path);
+					return !before || isUnchanged(before, await copyRoot.statFile(file.path));
+				});
 			} catch (cleanupError) {
 				// Whoever deleted the item that was given the copy has removed it already.
 				if (target || (cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('The incomplete copy could not be removed safely:', cleanupError);
