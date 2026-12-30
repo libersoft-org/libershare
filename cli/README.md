@@ -38,10 +38,10 @@ On Linux and macOS, `man ./cli/libershare-cli.1` opens the manual page.
 
 ## Address and token
 
-| What    | Taken from, in this order                                              |
-| ------- | ---------------------------------------------------------------------- |
-| Address | `--url`, the variable `LISH_URL`, `ws://localhost:1158`                |
-| Token   | `?token=` in the address given by `--url`, the variable `LISH_TOKEN`   |
+| What    | Taken from, in this order                                            |
+| ------- | -------------------------------------------------------------------- |
+| Address | `--url`, the variable `LISH_URL`, `ws://localhost:1158`              |
+| Token   | `?token=` in that address, the variable `LISH_TOKEN`                 |
 
 ```sh
 export LISH_TOKEN=...                    # the token the backend was started with
