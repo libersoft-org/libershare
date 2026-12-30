@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { generateKeyPairFromSeed } from '@libp2p/crypto/keys';
@@ -700,6 +700,34 @@ it('stores the whole path of a folder typed as relative', async () => {
 		process.chdir(before);
 	}
 });
+
+for (const [what, typed, stored] of [
+	['a folder', 'alias/../source', 'source'],
+	['a folder behind another link', 'alias/../link', 'link'],
+	['a file', 'alias/../source/a.bin', 'source'],
+	['the folder it ends in', 'alias/inner/..', 'linked'],
+] as const) {
+	it.skipIf(process.platform === 'win32')(`reads and stores the same place when the path of ${what} goes back from a linked folder`, async () => {
+		const base = await realpath(await tempDir('lish-back-'));
+		// The system goes back to `real`; without the link followed, the path is one next to it.
+		for (const [root, data] of [
+			[join(base, 'real'), 'right'],
+			[base, 'wrong'],
+		] as const) {
+			await mkdir(join(root, 'source'), { recursive: true });
+			await writeFile(join(root, 'source', 'a.bin'), data);
+			await symlink('source', join(root, 'link'));
+		}
+		await mkdir(join(base, 'real', 'linked', 'inner'), { recursive: true });
+		await writeFile(join(base, 'real', 'linked', 'a.bin'), 'right');
+		await symlink(join(base, 'real', 'linked'), join(base, 'alias'));
+		const { lishID } = await create(`${base}/${typed}`, false);
+		const { directory, files } = dataServer.get(lishID as never)!;
+		expect(directory).toBe(join(base, 'real', stored));
+		expect(files).toMatchObject([{ path: 'a.bin', size: 5, checksums: [new Bun.CryptoHasher('sha256').update('right').digest('hex')] }]);
+		expect(await readFile(join(directory!, 'a.bin'), 'utf8')).toBe('right');
+	});
+}
 
 it('ends at once when it is stopped while it waits for its file, and does not wait for another file', async () => {
 	const source = await tempDir('lish-stopped-wait-');
