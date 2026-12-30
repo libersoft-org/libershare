@@ -77,26 +77,81 @@ describe('the place of a directory on the disk', () => {
 		expect(await placeInTime(join(away, 'films'))).toEqual(await placeOf(join(away, 'films')));
 	});
 
-	// The questions about an item: the directory and its folder, then the real path of the folder, and both again by that.
-	for (const answered of [1, 2, 3, 4, 6])
-		it(`is not waited for on a disk that answers ${answered} times and then falls silent`, async () => {
+	// The questions about an item: the directory, its disk and the folder, then the real path of the folder, and both again by that.
+	for (const answered of [1, 2, 3, 4, 5, 6])
+		it(`is waited for once on a disk that answers ${answered} times and then falls silent`, async () => {
 			const away = join(base, `falling-${answered}`);
 			await mkdir(join(away, 'films'), { recursive: true });
 			await mkdir(join(away, 'music'));
-			const disk = silence(away, answered);
+			const disk = silence(away, { answered });
 			const known = new Map<string, DiskPlace>();
 			const found: Record<string, DiskPlace> = {};
 			try {
 				for (const name of ['films', 'music', 'new', 'one', 'other']) found[name] = await placeInTime(join(away, name), known);
 				// Once where it fell silent, and once for the directory all of them are in.
 				expect(disk.asked()).toBeLessThanOrEqual(2);
+				expect(disk.ranOut()).toBeLessThanOrEqual(1);
+				expect(await placeInTime(join(base, 'data'), known)).toEqual(await placeOf(join(base, 'data')));
 			} finally {
 				disk.answer();
 			}
 			for (const name of ['new', 'one', 'other']) expect(found[name]).toEqual({ path: join(away, name), entry: undefined, parent: undefined });
 			// What it was asked about before that is known.
-			expect(found['films']!.entry !== undefined).toBe(answered > 4);
+			expect(found['films']!.entry !== undefined).toBe(answered > 5);
 		});
+
+	it('is waited for five seconds together on a disk that takes three to answer and then falls silent', async () => {
+		const away = join(base, 'slow');
+		await mkdir(join(away, 'films'), { recursive: true });
+		const disk = silence(away, { answered: 1, slow: 600, speed: 5 });
+		try {
+			const start = performance.now();
+			expect((await placeInTime(join(away, 'films'))).entry).toBeUndefined();
+			expect(performance.now() - start).toBeLessThan(1_300);
+			expect(await placeInTime(join(base, 'data'))).toEqual(await placeOf(join(base, 'data')));
+		} finally {
+			disk.answer();
+		}
+	});
+
+	it('is asked about once on a silent disk when several items on it are looked up together', async () => {
+		const away = join(base, 'together');
+		await mkdir(away);
+		const disk = silence(away);
+		try {
+			const names = ['films', 'music', 'series'];
+			const found = await Promise.all(names.map(name => placeInTime(join(away, name))));
+			expect(found.map(({ path }) => path)).toEqual(names.map(name => join(away, name)));
+			expect(disk.asked()).toBe(1);
+		} finally {
+			disk.answer();
+		}
+	});
+
+	it('is waited for once on a silent disk that several links lead to', async () => {
+		const away = join(base, 'linked');
+		const links = ['films', 'music', 'series'];
+		for (const name of links) {
+			await mkdir(join(away, name), { recursive: true });
+			await symlink(join(away, name), join(base, `to-${name}`), 'junction');
+		}
+		const disk = silence(away);
+		try {
+			for (const name of links) expect(await placeInTime(join(base, `to-${name}`, 'one'))).toEqual({ path: join(base, `to-${name}`, 'one'), entry: undefined, parent: undefined });
+			expect(disk.asked()).toBe(1);
+		} finally {
+			disk.answer();
+		}
+		await Bun.sleep(20);
+		for (const name of links) expect(await placeInTime(join(base, `to-${name}`, 'one'))).toEqual(await placeOf(join(away, name, 'one')));
+	});
+
+	it('is found in time also through links that lead in a circle or nowhere', async () => {
+		await symlink(join(base, 'circle-2'), join(base, 'circle-1'), 'junction');
+		await symlink(join(base, 'circle-1'), join(base, 'circle-2'), 'junction');
+		await symlink(join(base, 'nowhere'), join(base, 'broken'), 'junction');
+		for (const name of ['circle-1', 'broken']) expect(await placeInTime(join(base, name, 'films'))).toEqual(await placeOf(join(base, name, 'films')));
+	});
 
 	it('is the same where the disk is mounted again', async () => {
 		const films = join(base, 'data', 'films');
