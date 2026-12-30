@@ -572,6 +572,19 @@ async function verified({ api, redact }: Connection, lishID: string): Promise<bo
 	}
 }
 
+/**
+ * Wait for the end of a move of the data of a LISH, though not for long.
+ *
+ * @param before the list from before the request that the move may have refused.
+ */
+async function moveOf({ api }: Connection, lishID: string, before: ILISHListResult): Promise<'none' | 'over' | 'goes on'> {
+	for (let asked = 0, seen = setsOf(before).moving.has(lishID); ; asked++, seen = true) {
+		if (!setsOf(await api.lishs.list()).moving.has(lishID)) return seen ? 'over' : 'none';
+		if (asked === MOVE_POLLS) return 'goes on';
+		await Bun.sleep(VERIFIED_POLL_MS);
+	}
+}
+
 /** `download pause` and `download resume`: the same but for the method and the words. */
 function toggle(name: 'pause' | 'resume', method: string, done: string, summary: string): Command {
 	return {
@@ -599,8 +612,12 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 			const inTemp = name === 'resume' && (await whereIs({ api }, lish.id)) === 'temp';
 			const ask = (how: { verify?: true; unlessPaused?: true }): Promise<{ success: boolean; waitsForNetwork?: true; paused?: true }> => api.call(method, { lishID: lish.id, ...how });
 			const verifies = overwrite || (name === 'resume' && stoppedAtUnsafe(lish));
-			let response = await ask(verifies ? { verify: true } : {});
+			const how = verifies ? { verify: true as const } : {};
+			let response = await ask(how);
 			if (name === 'resume') {
+				// A move refuses a download that is off and leaves it so, which is no pause given meanwhile: once it is over, the same is asked for again.
+				const move = response?.success === true || response?.paused ? 'none' : await moveOf(connection, lish.id, list);
+				if (move === 'over') response = await ask(how);
 				if (response?.paused) throw new Error(`The download of ${lish.id} was paused before it went on`);
 				const offline = await withoutNetwork(api);
 				// Only the end of the verification tells whether anything has to be downloaded, which nothing does without a network.
@@ -612,7 +629,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					return again;
 				};
 				// Without a network a refusal looks the same whether it came from that or from a verification that is over by now.
-				if (strands && ((await verified(connection, lish.id)) || verifies || isUnproven(lish) || response?.success !== true)) {
+				if (strands && move !== 'goes on' && ((await verified(connection, lish.id)) || verifies || isUnproven(lish) || response?.success !== true)) {
 					response = await askAgain();
 					strands = offline !== undefined || response?.waitsForNetwork === true;
 				}
@@ -622,7 +639,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 				// Also data that only the verification found whole.
 				const waits = inTemp && (isComplete(lish) || (isWhole() && !setsOf(list).moving.has(lish.id)));
 				// A move is refused within moments when its place is taken, and only its end tells so.
-				for (let asked = 0; waits && asked < MOVE_POLLS && setsOf(now).moving.has(lish.id); asked++) {
+				for (let asked = move === 'goes on' ? MOVE_POLLS : 0; waits && asked < MOVE_POLLS && setsOf(now).moving.has(lish.id); asked++) {
 					await Bun.sleep(VERIFIED_POLL_MS);
 					now = await api.lishs.list(undefined, undefined, [lish.id]);
 				}
