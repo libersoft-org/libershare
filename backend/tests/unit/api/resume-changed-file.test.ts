@@ -1547,13 +1547,20 @@ describe('a verification that cannot read a file', () => {
 	}
 
 	let release: () => void;
+	/** Settles once somebody waits for the release of the last {@link holdReads}. */
+	let held: Promise<void>;
 	/** Have verifications read nothing until the returned release. A move may copy the data, which reads them too. */
 	const holdReads = (): (() => void) => {
 		unreadable = false;
 		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+		const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+		held = reached;
 		const original = open.getMockImplementation()!;
 		open.mockImplementation(async function (this: SafeDataset, ...args: unknown[]) {
-			if (getBusyReason(ID) !== 'moving') await gate;
+			if (getBusyReason(ID) !== 'moving') {
+				reach();
+				await gate;
+			}
 			return original.apply(this, args);
 		});
 		return release;
@@ -1596,6 +1603,8 @@ describe('a verification that cannot read a file', () => {
 				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
 				release = holdReads();
 				await verify(pair);
+				// Before a move begins, during which it would not be held.
+				await held;
 				await verify(ID);
 				await wait();
 				await until(() => handlers.list().pendingVerification.includes(ID));
