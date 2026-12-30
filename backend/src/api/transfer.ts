@@ -1364,8 +1364,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	setUploadRecoveryHooks(
 		(lishID, errorCode, prev) => startRecoveryIfEnabled(lishID, errorCode, prev),
 		lishID => downloadEnabledLishs.has(lishID),
-		// One that began while a peer waited for a lost file goes on: it finds the loss, or the read has noted it.
-		triggerVerification && (lishID => (getBusyReason(lishID) === 'verifying' ? dataServer.setVerifyUnsettled(lishID as LISHid) : triggerVerification(lishID)))
+		// One the user stopped waits for the user. One that began while a peer waited for a lost file goes on: it finds the loss, or the read has noted it.
+		triggerVerification &&
+			(lishID => {
+				if (dataServer.isVerifyStopped(lishID as LISHid)) return;
+				if (getBusyReason(lishID) === 'verifying') dataServer.setVerifyUnsettled(lishID as LISHid);
+				else triggerVerification(lishID);
+			})
 	);
 
 	function getActiveTransfers(): ActiveTransfer[] {
