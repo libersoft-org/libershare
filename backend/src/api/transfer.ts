@@ -348,7 +348,7 @@ export function handleLeftDownloader(deps: LeftDownloaderDeps, networkID: string
 	return cleanup;
 }
 
-export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>): TransferHandlers {
+export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, isFinalMoveWaiting?: (lishID: string) => boolean): TransferHandlers {
 	const activeDownloaders = new Map<string, Downloader>();
 	const transferAdmission = new TransferAdmissionGate();
 	const pendingDownloaderCleanups = new Set<Promise<void>>();
@@ -896,7 +896,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);
 						// Whole, yet still in the temporary directory: no download will run to end with the move.
-						if (lish.finalDirectory && finalizeDownloadAdmitted) {
+						if (lish.finalDirectory && finalizeDownloadAdmitted && !isFinalMoveWaiting?.(p.lishID)) {
 							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
 							trackDownloadLifecycle(
 								finalizeDownloadAdmitted(p.lishID).then(

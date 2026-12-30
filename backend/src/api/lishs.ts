@@ -144,6 +144,8 @@ interface LISHsHandlers {
 	finalizeDownload: (lishID: string) => Promise<SuccessResponse>; // Move from temp to final directory after download completes
 	/** Continue finalization for a transfer lifecycle admitted before mutation shutdown. */
 	finalizeDownloadAdmitted: (lishID: string) => Promise<SuccessResponse>;
+	/** Whether the final move of the stored item was asked for and has yet to begin, so that the end of its download was told of. */
+	isFinalMoveWaiting: (lishID: string) => boolean;
 	importManifest: (lish: ILISH, downloadPath: string, opts?: ImportManifestOptions) => Promise<ImportLISHResponse>; // Shared import entrypoint
 	/** As {@link LISHsHandlers.importManifest}, for a caller that already holds mutation admission. */
 	importManifestAdmitted: (lish: ILISH, downloadPath: string, opts?: ImportManifestOptions) => Promise<ImportLISHResponse>;
@@ -841,9 +843,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return move !== undefined && move.version === itemVersions.get(lishID);
 	}
 
+	/** Whether one of the final moves that wait is of the stored item. */
+	function hasMoveOf(moves: typeof waitingMoves, lishID: string): boolean {
+		return [...moves].some(move => move.lishID === lishID && !move.unwanted && move.version === itemVersions.get(lishID));
+	}
+
 	/** Whether a final move of the stored item is to begin. One of data that turned out not to be whole will not. */
 	function isMoveToFollow(lishID: string): boolean {
-		return [...movesToFollow].some(move => move.lishID === lishID && !move.unwanted && move.version === itemVersions.get(lishID)) && dataServer.getMissingChunks(lishID as LISHid).length === 0;
+		return hasMoveOf(movesToFollow, lishID) && dataServer.getMissingChunks(lishID as LISHid).length === 0;
+	}
+
+	function isFinalMoveWaiting(lishID: string): boolean {
+		return hasMoveOf(waitingMoves, lishID) || hasMoveOf(movesToFollow, lishID);
 	}
 
 	/** Refuse to replace an item whose data are being moved, or were since it was read. */
@@ -1781,5 +1792,5 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
-	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
+	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, isFinalMoveWaiting, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
 }

@@ -50,7 +50,8 @@ describe('overwrite import that downloads', () => {
 			event => void events.push(event),
 			settings,
 			handlers.startVerification,
-			handlers.finalizeDownloadAdmitted
+			handlers.finalizeDownloadAdmitted,
+			handlers.isFinalMoveWaiting
 		);
 	};
 
@@ -1653,6 +1654,51 @@ describe('overwrite import that downloads', () => {
 			expect(events).not.toContain('lishs:finalize:error');
 		});
 	}
+
+	for (const waitsFor of ['a batch of others', 'an import of the same item'] as const)
+		it(`tells of the end of a download once when that is turned off and on while its final move waits for ${waitsFor}`, async () => {
+			const lish = manifest(`told-once-${waitsFor.length}`);
+			const { id } = lish;
+			await mkdir(join(temp, id));
+			await writeFile(join(temp, id, 'a.bin'), PAYLOAD);
+			dataServer.add({ ...lish, directory: join(temp, id), finalDirectory: join(base, id), chunks: lish.files![0]!.checksums });
+			const batch = [manifest(`${id}-1`), manifest(`${id}-2`)];
+			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const last = waitsFor === 'a batch of others' ? batch[1]!.id : id;
+			const { prepare } = SafeDataset.prototype;
+			let isHeld = false;
+			const preparing = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof prepare>) {
+				if (!isHeld && (args[0] as { id?: string }).id === last) {
+					isHeld = true;
+					reached.resolve();
+					await gate.promise;
+				}
+				return prepare.apply(this, args);
+			});
+			const from = events.length;
+			const again = { ...download, overwrite: true };
+			const storing = outcomeOf(last === id ? handlers.importManifest(lish, join(base, 'elsewhere'), again) : handlers.importFromJSON({ json: JSON.stringify(batch), downloadPath: base, ...again }));
+			try {
+				await reached.promise;
+				for (let i = 0; i < 2; i++) {
+					expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+					transfer.disableDownload({ lishID: id });
+				}
+				const before = events.length;
+				expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: true });
+				expect(events.slice(before)).toContain('transfer.download:enabled');
+			} finally {
+				// What is stored goes on once the import has failed.
+				gate.reject(new Error('no space'));
+				await storing;
+				preparing.mockRestore();
+			}
+			await until(() => dataServer.get(id as never)?.directory === join(base, id) && !isBusy(id));
+			await Bun.sleep(60);
+			const seen = events.slice(from);
+			expect(['transfer.download:complete', 'lishs:finalize', 'lishs:finalize:error'].map(event => seen.filter(name => name === event).length)).toEqual([1, 1, 0]);
+			expect(await readFile(join(base, id, 'a.bin'))).toEqual(PAYLOAD);
+		});
 
 	it('does not report or move data that were added again to another place while the disk was asked about them', async () => {
 		const item: ILISH = { ...manifest('replaced'), directories: [{ path: 'folder' }] };
