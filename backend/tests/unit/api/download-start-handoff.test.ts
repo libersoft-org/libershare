@@ -52,6 +52,7 @@ for (const batch of [false, true])
 				getTransferStats: () => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 				clearError: () => {},
 				isVerifyPending: () => false,
+				getDownloadEnabledLishs: () => new Set(),
 				setError: () => {},
 			} as unknown as DataServer;
 			const originalInit = Downloader.prototype.initFromManifest;
