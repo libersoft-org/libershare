@@ -10,6 +10,9 @@ import { BINARY, Failure, standIn } from './stand-in.ts';
 const server = standIn();
 const DOWNLOAD_EVENTS = ['transfer.download:progress', 'transfer.download:complete', 'transfer.download:error', 'transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:retrying', 'transfer.download:resumed', 'lishs:finalize', 'lishs:finalize:error', 'lishs:move:status', 'lishs:remove'];
 
+/** How the line about a check that failed or was stopped goes on. */
+const checkAgain = (lishID: string): string => `; "libershare-cli lish verify ${lishID}" has the data checked again`;
+
 /** Send events once the tool has asked for the list the first time, which it does after subscribing. */
 function emitAfterList(...events: [string, object][]): void {
 	let sent = false;
@@ -416,7 +419,7 @@ it('download watch does not call data good whose check was stopped before they a
 	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [{ ...ARCHIVE, errorCode: 'LISH_VERIFY_STOPPED' }] } });
 	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }]);
 	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
-	expect(out.trim().split('\n')).toEqual(['Archive (bbbb2222): complete', 'Archive (bbbb2222): error LISH_VERIFY_STOPPED']);
+	expect(out.trim().split('\n')).toEqual(['Archive (bbbb2222): complete', `Archive (bbbb2222): error LISH_VERIFY_STOPPED${checkAgain(ARCHIVE.id)}`]);
 	expect(code).toBe(1);
 });
 
@@ -425,7 +428,7 @@ for (const errorCode of ['LISH_VERIFY_STOPPED', 'LISH_UNSAFE_PATH'])
 		server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [{ ...FILM, errorCode }], moving: [FILM.id] } });
 		emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 		const { code, out } = await server.run('download', 'watch', FILM.id);
-		expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): moved to /data/Film', `Film (aaaa1111): error ${errorCode}`]);
+		expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): moved to /data/Film', `Film (aaaa1111): error ${errorCode}${errorCode === 'LISH_UNSAFE_PATH' ? '' : checkAgain(FILM.id)}`]);
 		expect(code).toBe(1);
 	});
 
@@ -438,7 +441,7 @@ for (const [end, data, lines] of [
 		server.answer({ 'events.subscribe': true, 'lishs.list': () => ({ ...LIST, items: [asked++ === 0 ? FILM : { ...FILM, errorCode: 'LISH_VERIFY_STOPPED' }], moving: [FILM.id] }) });
 		emitAfterList(['transfer.download:error', { lishID: FILM.id, error: 'LISH_VERIFY_STOPPED' }], [end, { lishID: FILM.id, ...data }]);
 		const { code, out } = await server.run('download', 'watch', FILM.id);
-		expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): complete', ...lines, 'Film (aaaa1111): error LISH_VERIFY_STOPPED']);
+		expect(out.trim().split('\n')).toEqual(['Film (aaaa1111): complete', ...lines, `Film (aaaa1111): error LISH_VERIFY_STOPPED${checkAgain(FILM.id)}`]);
 		expect(code).toBe(1);
 	});
 
@@ -471,7 +474,7 @@ it('download watch without a LISH tells of complete data that were moved at a re
 for (const [what, error, waitingForNetwork, line, end] of [
 	['is only shared', 'LISH_VERIFY_STOPPED', [], '', 0],
 	['is only shared', 'LISH_UNSAFE_PATH', [], '', 0],
-	['waits for a network', 'LISH_VERIFY_STOPPED', [ARCHIVE.id], 'Archive (bbbb2222): error LISH_VERIFY_STOPPED\n', 1],
+	['waits for a network', 'LISH_VERIFY_STOPPED', [ARCHIVE.id], `Archive (bbbb2222): error LISH_VERIFY_STOPPED${checkAgain(ARCHIVE.id)}\n`, 1],
 ] as const) {
 	it(`download watch without a LISH ends with ${end} when the check of a LISH that ${what} ends with ${error}`, async () => {
 		let asked = 0;
@@ -521,7 +524,7 @@ for (const error of ['LISH_UNSAFE_PATH', 'LISH_VERIFY_FAILED', 'LISH_VERIFY_STOP
 					});
 				} else emitAfterList(...reports, ['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 				const { code, out } = await server.run('download', 'watch');
-				const told = wasOff ? [] : [`Archive (bbbb2222): error ${error}`];
+				const told = wasOff ? [] : [`Archive (bbbb2222): error ${error}${error === 'LISH_UNSAFE_PATH' ? '' : checkAgain(ARCHIVE.id)}`];
 				expect(out.trim().split('\n')).toEqual(alone && wasOff ? ['Nothing is downloading.'] : [...told, ...(alone ? [] : ['Film (aaaa1111): moved to /data/Film'])]);
 				expect(code).toBe(wasOff ? 0 : 1);
 			}, 20_000);

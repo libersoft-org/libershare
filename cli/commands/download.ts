@@ -123,7 +123,7 @@ function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, asJSON: boolean, 
 function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'errorDetail'>, asJSON: boolean, { redact }: Connection): boolean {
 	if (!lish.errorCode) return false;
 	const data = { lishID: lish.id, error: lish.errorCode, ...(lish.errorDetail ? { errorDetail: lish.errorDetail } : {}) };
-	printLine(asJSON ? json({ event: 'transfer.download:error', data }, undefined, redact) : redact(`${labelOf(lish)}: ${clean(`error ${failureOf(data)}${placeAdvice(lish.id, lish.errorCode)}`)}`));
+	printLine(asJSON ? json({ event: 'transfer.download:error', data }, undefined, redact) : redact(`${labelOf(lish)}: ${clean(`error ${failureOf(data)}${errorAdvice(lish.id, lish.errorCode)}`)}`));
 	return true;
 }
 
@@ -211,7 +211,7 @@ function faultAdvice(lishID: string, fault: DiskFault, state: ILISHState): strin
 
 /** Why the backend does not download a LISH that is not complete. */
 async function whyIdle({ api }: Connection, lish: ILISHSummary, state: ILISHState): Promise<string> {
-	if (lish.errorCode) return `error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`;
+	if (lish.errorCode) return `error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}${errorAdvice(lish.id, lish.errorCode)}`;
 	if (lish.diskFault) return `incomplete: ${faultAdvice(lish.id, lish.diskFault, state)}`;
 	const strands = (await withoutNetwork(api)) ?? (state.sets.waitingForNetwork.has(lish.id) ? OWN_NETWORK : undefined);
 	return strands ? `not downloading: ${strands}` : `not downloading; ${resumeAdvice(lish)}`;
@@ -225,9 +225,10 @@ function failureOf(data: Record<string, unknown>): string {
 	return [data['error'], data['errorDetail']].filter(part => typeof part === 'string' && part !== '').join(': ');
 }
 
-/** What to do about whole data that could not be moved because something is in their place. */
-function placeAdvice(lishID: string, errorCode: unknown): string {
-	return errorCode === 'LISH_ALREADY_EXISTS' ? `; move away what is in its place, then run "${TOOL_NAME} download resume ${lishID}"` : '';
+/** What to do about an error a download ended with: something is in the place of its whole data, or the check of them did not come to its end. */
+function errorAdvice(lishID: string, errorCode: unknown): string {
+	if (errorCode === 'LISH_ALREADY_EXISTS') return `; move away what is in its place, then run "${TOOL_NAME} download resume ${lishID}"`;
+	return errorCode === 'LISH_VERIFY_STOPPED' || errorCode === 'LISH_VERIFY_FAILED' ? `; "${TOOL_NAME} lish verify ${lishID}" has the data checked again` : '';
 }
 
 /** How the line of a download that no peer sends data for ends. */
@@ -252,7 +253,7 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 		case 'complete':
 			return 'complete';
 		case 'error':
-			return `error ${failureOf(data)}`;
+			return `error ${failureOf(data)}${errorAdvice(String(data['lishID']), data['error'])}`;
 		case 'disabled':
 			return data['waitsForNetwork'] === true ? 'waiting for a network' : 'paused';
 		case 'retrying':
@@ -262,7 +263,7 @@ function lineOf(event: string, data: Record<string, unknown>): string | undefine
 		case 'finalize':
 			return `moved to ${String(data['directory'])}`;
 		case 'finalize:error':
-			return `not moved to its place: ${failureOf(data)}${placeAdvice(String(data['lishID']), data['error'])}`;
+			return `not moved to its place: ${failureOf(data)}${errorAdvice(String(data['lishID']), data['error'])}`;
 		case 'remove':
 			return 'deleted';
 		default:
@@ -654,7 +655,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 					return invocation.show({ success: true, lishID: lish.id }, () => `The download is on and goes on once the data are verified: ${lish.id}`);
 				}
 				const { errorCode, errorDetail } = now.items.find(item => item.id === lish.id) ?? {};
-				const reason = errorCode ? `: ${client.redact(clean(`error ${failureOf({ error: errorCode, errorDetail })}${placeAdvice(lish.id, errorCode)}`))}` : '';
+				const reason = errorCode ? `: ${client.redact(clean(`error ${failureOf({ error: errorCode, errorDetail })}${errorAdvice(lish.id, errorCode)}`))}` : '';
 				if (response?.success !== true) {
 					const busy = busyWith(lish.id, sets);
 					if (busy) throw new Error(busy);
