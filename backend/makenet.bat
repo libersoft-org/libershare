@@ -1,2 +1,3 @@
 @echo off
-bun run "%~dp0..\cli\makenet.ts" %*
+rem See makelish.bat.
+bun --no-env-file --config=NUL run "%~dp0..\cli\makenet.ts" %*

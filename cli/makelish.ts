@@ -8,6 +8,7 @@ const STOP_TIMEOUT_MS = 5_000;
 /** What a shell reports for a command ended by Ctrl+C. */
 const INTERRUPTED_EXIT_CODE = 130;
 const STOP_UNCONFIRMED = 'The backend did not confirm the stop and may still be working on it.';
+const END_UNCONFIRMED = 'The backend did not confirm the end of the creation and may still create the LISH.';
 
 interface IArgs {
 	input?: string;
@@ -342,6 +343,7 @@ async function makeLISH(args: IArgs): Promise<void> {
 			process.exit(INTERRUPTED_EXIT_CODE);
 		}
 		console.error('\x1b[31mError creating LISH:\x1b[0m ' + shown(failureText(error)));
+		if (client.creationUnconfirmed) console.error(END_UNCONFIRMED);
 		process.exit(interrupted && timedOut ? INTERRUPTED_EXIT_CODE : 1);
 	} finally {
 		ended = true;

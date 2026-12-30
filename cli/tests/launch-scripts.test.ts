@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LIST } from './samples.ts';
@@ -23,11 +23,14 @@ function environment(): Record<string, string> {
 	return env;
 }
 
-async function launch(script: string, cwd: string): Promise<{ code: number; output: string }> {
-	const command = windows ? ['cmd', '/d', '/c', join(BACKEND, `${script}.bat`), '--help'] : ['sh', join(BACKEND, `${script}.sh`), '--help'];
-	const proc = Bun.spawn(command, { cwd, env: environment(), stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+async function run(command: string[], cwd: string, env = environment()): Promise<{ code: number; output: string }> {
+	const proc = Bun.spawn(command, { cwd, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 	const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 	return { code, output: out + err };
+}
+
+function launch(script: string, cwd: string, ...args: string[]): Promise<{ code: number; output: string }> {
+	return run([...(windows ? ['cmd', '/d', '/c', join(BACKEND, `${script}.bat`)] : ['sh', join(BACKEND, `${script}.sh`)]), ...args], cwd);
 }
 
 // The interactive client has a shell script only.
@@ -36,11 +39,41 @@ const scripts: Array<[string, string]> = [['makelish', 'Usage: ./makelish.sh'], 
 for (const [script, usage] of scripts) {
 	it(`${script}: its launch script starts the program from its own directory and from another one`, async () => {
 		for (const cwd of [BACKEND, tmpdir()]) {
-			const { code, output } = await launch(script, cwd);
+			const { code, output } = await launch(script, cwd, '--help');
 			expect(output).toContain(usage);
 			expect(code).toBe(0);
 		}
 	}, 30_000);
+
+	it(`${script}: its launch script runs no code from the directory it is started in`, async () => {
+		const cwd = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+		try {
+			writeFileSync(join(cwd, 'bunfig.toml'), 'preload = ["./preloaded.ts"]\n');
+			writeFileSync(join(cwd, 'preloaded.ts'), 'console.log("code from the working directory ran");\n');
+			const { code, output } = await launch(script, cwd, '--help');
+			expect(output).toContain(usage);
+			expect(output).not.toContain('code from the working directory ran');
+			expect(code).toBe(0);
+		} finally {
+			rmSync(cwd, { recursive: true });
+		}
+	}, 30_000);
+
+	it.skipIf(windows)(
+		`${script}: its launch script starts the program also through a link to it`,
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+			try {
+				symlinkSync(join(BACKEND, `${script}.sh`), join(dir, script));
+				const { code, output } = await run([join(dir, script), '--help'], dir);
+				expect(output).toContain(usage);
+				expect(code).toBe(0);
+			} finally {
+				rmSync(dir, { recursive: true });
+			}
+		},
+		30_000
+	);
 }
 
 it.skipIf(windows)('build.sh refuses a --target without a value instead of building for this machine', async () => {
@@ -48,14 +81,34 @@ it.skipIf(windows)('build.sh refuses a --target without a value instead of build
 	const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
 	try {
 		cpSync(join(import.meta.dir, '..', 'build.sh'), join(dir, 'build.sh'));
-		const proc = Bun.spawn(['sh', join(dir, 'build.sh'), '--target'], { env: environment(), stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
-		const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-		expect(out).toBe('--target needs a value\n');
+		const { code, output } = await run(['sh', join(dir, 'build.sh'), '--target'], dir);
+		expect(output).toBe('--target needs a value\n');
 		expect(code).toBe(1);
 	} finally {
 		rmSync(dir, { recursive: true });
 	}
 });
+
+it('makelish: its launch script sends no token from the directory it is started in', async () => {
+	const cwd = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+	const asked: string[] = [];
+	const server = Bun.serve({
+		port: 0,
+		hostname: '127.0.0.1',
+		fetch(req) {
+			asked.push(new URL(req.url).search);
+			return new Response('no backend', { status: 400 });
+		},
+	});
+	try {
+		writeFileSync(join(cwd, '.env'), 'LISH_TOKEN=token-from-dotenv\n');
+		await launch('makelish', cwd, '--input', 'data', '--add-to-sharing', '--url', `ws://127.0.0.1:${server.port}`);
+		expect(asked).toEqual(['']);
+	} finally {
+		void server.stop(true);
+		rmSync(cwd, { recursive: true });
+	}
+}, 30_000);
 
 const gitShell = join(process.env['ProgramFiles'] ?? '', 'Git', 'bin', 'sh.exe');
 for (const script of ['makelish', 'makenet', 'cli', 'libershare-cli']) {
@@ -63,9 +116,8 @@ for (const script of ['makelish', 'makenet', 'cli', 'libershare-cli']) {
 		`${script}: its shell script starts the program in Git Bash with the path conversion turned off`,
 		async () => {
 			const path = `/${join(BACKEND, `${script}.sh`).replace(':', '').replaceAll('\\', '/')}`;
-			const proc = Bun.spawn([gitShell, '-c', `"${path}" --help`], { cwd: tmpdir(), env: { ...environment(), MSYS_NO_PATHCONV: '1' }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
-			const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-			expect(out + err).toContain('Usage:');
+			const { code, output } = await run([gitShell, '-c', `"${path}" --help`], tmpdir(), { ...environment(), MSYS_NO_PATHCONV: '1' });
+			expect(output).toContain('Usage:');
 			expect(code).toBe(0);
 		},
 		30_000
@@ -117,9 +169,8 @@ it.if(windows && existsSync(gitShell)).each([
 			const script = join(BACKEND, `${name}.sh`).replaceAll('\\', '/');
 			// Called from a command line of the shell, as typed: only there would the addresses be rewritten.
 			const command = `"${script}"${action} --name Lab ${peers.map(peer => `--bootstrap ${peer}`).join(' ')} --output net.lishnet`;
-			const proc = Bun.spawn([gitShell, '-c', command], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
-			const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-			expect(out + err).toContain('created successfully');
+			const { code, output } = await run([gitShell, '-c', command], dir, env);
+			expect(output).toContain('created successfully');
 			expect(code).toBe(0);
 			expect(JSON.parse(readFileSync(join(dir, 'net.lishnet'), 'utf8')).bootstrapPeers).toEqual(peers);
 		} finally {
