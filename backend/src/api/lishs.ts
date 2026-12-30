@@ -1301,7 +1301,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// of a copy that stays, when it is to be removed.
 			isUsed: async directory => {
 				// A disk may take names that differ only in case or Unicode form for one. When in doubt the copy stays.
-				const comparable = (path: string): string => path.normalize('NFC').toLowerCase();
+				// Capitals come last: the small sigma has two forms, and which one a name gets depends on the letters around it.
+				const comparable = (path: string): string => path.normalize('NFC').toLowerCase().toUpperCase();
 				const place = await placeOf(directory);
 				const copy = comparable(place.path);
 				const inCopy = (path: string): boolean => comparable(path) === copy || comparable(path).startsWith(join(copy, '/'));

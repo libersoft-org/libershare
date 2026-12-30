@@ -149,9 +149,9 @@ describe('overwrite import of a download that is being moved to its place', () =
 	});
 
 	/** Store the finished item, start its final or a requested move and keep the move waiting once the data are copied, right before its commit. */
-	async function heldBeforeCommit(requested = false): Promise<{ moving: Promise<{ success: boolean }>; release: () => void }> {
+	async function heldBeforeCommit(requested = false, folder = 'moving'): Promise<{ moving: Promise<{ success: boolean }>; release: () => void }> {
 		const tempDir = join(temp, 'moving');
-		const finalDir = join(base, 'moving');
+		const finalDir = join(base, folder);
 		await mkdir(tempDir);
 		await writeFile(join(tempDir, 'payload.bin'), PAYLOAD);
 		dataServer.add({ ...manifest, directory: tempDir, finalDirectory: finalDir, chunks: manifest.files![0]!.checksums });
@@ -753,9 +753,13 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	});
 
-	for (const listed of ['moving', 'MOVING/empty'])
-		it(`leaves the folder of the copy to an item added meanwhile that lists nothing but ${listed}`, async () => {
-			const { moving, release } = await heldBeforeCommit();
+	for (const [folder, listed] of [
+		['moving', 'moving'],
+		['moving', 'MOVING/empty'],
+		['ΟΔΟΣ', 'οδοσ/empty'],
+	] as const)
+		it(`leaves the folder ${folder} of the copy to an item added meanwhile that lists nothing but ${listed}`, async () => {
+			const { moving, release } = await heldBeforeCommit(false, folder);
 			try {
 				await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
 				dataServer.add({ ...manifest, id: 'other' as never, files: [], directories: [{ path: listed }], directory: base });
@@ -766,7 +770,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 				await moving.catch(() => {});
 				dataServer.delete('other' as never);
 			}
-			expect(existsSync(join(base, 'moving'))).toBe(true);
+			expect(existsSync(join(base, folder))).toBe(true);
 		});
 
 	it('leaves the copy to an item added while the directories of the others are looked up', async () => {
