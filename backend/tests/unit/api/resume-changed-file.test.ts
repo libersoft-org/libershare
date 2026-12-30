@@ -673,6 +673,18 @@ describe('a folder that is away while something reads it', () => {
 		expect(missing()).toBe(4 - have);
 	}
 
+	/** Do what Windows refuses while a file is still being closed, which a stopped verification does after its LISH is no longer busy. */
+	async function onceClosed(work: () => Promise<void>): Promise<void> {
+		for (let tries = 0; ; tries++) {
+			try {
+				return await work();
+			} catch (error) {
+				if (tries === 200) throw error;
+				await Bun.sleep(5);
+			}
+		}
+	}
+
 	/** One peer asks for the first chunk `times` times. */
 	async function peerAsks(times: number): Promise<void> {
 		const frame = lpEncode.single(encode({ type: 'getChunk', lishID: ID, chunkID: data.get(ID as never)!.files![0]!.checksums[0] })).subarray();
@@ -838,14 +850,7 @@ describe('a folder that is away while something reads it', () => {
 			const told = outcome === 'stopped' ? 'LISH_VERIFY_STOPPED' : 'LISH_VERIFY_FAILED';
 			expect(error()).toBe(told);
 
-			// Windows moves no folder in which a file is still being closed.
-			let moved = false;
-			for (let tries = 0; !moved && tries < 200; tries++)
-				moved = await rename(own, away).then(
-					() => true,
-					() => Bun.sleep(5).then(() => false)
-				);
-			expect(moved).toBe(true);
+			await onceClosed(() => rename(own, away));
 			// The waits between the attempts, 7 s and more, take a fiftieth of their time.
 			const wait = globalThis.setTimeout;
 			const sooner = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms = 0, ...args: never[]) => wait(run, ms >= 7000 ? ms / 50 : ms, ...args)) as never);
@@ -872,8 +877,8 @@ describe('a folder that is away while something reads it', () => {
 		}, 15_000);
 	}
 
-	for (const what of ['is lost', 'cannot be read'] as const) {
-		it(`leaves a verification stopped until the user's resume when a peer asks for a file that ${what}`, async () => {
+	for (const what of ['a peer asks for a file that is lost', 'a peer asks for a file that cannot be read', 'the data are moved', 'a move is refused', 'a deletion of the data fails', 'an import fails to replace the LISH'] as const) {
+		it(`leaves a verification stopped until the user's resume when ${what}`, async () => {
 			await place(2);
 			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 			const { openFile } = SafeDataset.prototype;
@@ -890,9 +895,33 @@ describe('a folder that is away while something reads it', () => {
 				await stopping;
 				await until(() => !isBusy(ID));
 				enableUpload(ID);
-				if (what === 'is lost') await rm(join(own, 'film.bin'));
-				else opening.mockRejectedValue(Object.assign(new Error('input/output error'), { code: 'EIO' }));
-				await peerAsks(3);
+				if (what === 'a peer asks for a file that is lost') await onceClosed(() => rm(join(own, 'film.bin')));
+				if (what === 'a peer asks for a file that cannot be read') opening.mockRejectedValue(Object.assign(new Error('input/output error'), { code: 'EIO' }));
+				const denied = new Error('permission denied');
+				// Not expect().rejects: it holds the event loop, and the worker that opens folders on Windows never starts.
+				const failure = (work: Promise<unknown>): Promise<unknown> =>
+					work.then(
+						() => undefined,
+						error => error.message
+					);
+				if (what.startsWith('a peer')) await peerAsks(3);
+				else if (what === 'a deletion of the data fails') {
+					const holding = spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(denied);
+					expect(await failure(handlers.delete({ lishID: ID, deleteLISH: false, deleteData: true }))).toBe('permission denied');
+					holding.mockRestore();
+				} else if (what === 'an import fails to replace the LISH') {
+					const { directory: _directory, chunks: _chunks, ...manifest } = data.get(ID as never)!;
+					const preparing = spyOn(SafeDataset.prototype, 'prepare').mockRejectedValueOnce(denied);
+					expect(await failure(handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }))).toBe('permission denied');
+					preparing.mockRestore();
+				} else {
+					if (what === 'a move is refused') {
+						await mkdir(away);
+						await writeFile(join(away, 'film.bin'), 'of the user');
+					}
+					const moving = failure(handlers.move({ lishID: ID, newDirectory: away, moveData: true, createSubdirectory: false }));
+					expect(await moving).toEqual(what === 'a move is refused' ? expect.stringContaining('FS_ALREADY_EXISTS') : undefined);
+				}
 				await Bun.sleep(50);
 			} finally {
 				gate.resolve();
@@ -903,9 +932,33 @@ describe('a folder that is away while something reads it', () => {
 			expect(isBusy(ID) || downloading()).toBe(false);
 			expect((await transfer.enableDownload({ lishID: ID })).success).toBe(true);
 			await until(downloading);
-			expect(missing()).toBe(what === 'is lost' ? 4 : 2);
+			expect(missing()).toBe(what === 'a peer asks for a file that is lost' ? 4 : 2);
 		});
 	}
+
+	it('verifies the data in another folder that a LISH is given after its verification was stopped', async () => {
+		await place(2);
+		data.setVerifyPending(ID as never, true);
+		data.setVerifyStopped(ID as never);
+		await mkdir(away);
+		await writeFile(join(away, 'film.bin'), content);
+		await handlers.move({ lishID: ID, newDirectory: away, moveData: false, createSubdirectory: false });
+		await until(() => !isBusy(ID));
+		expect(error()).toBeUndefined();
+		expect(missing()).toBe(0);
+	});
+
+	it('names the folder in the error of a verification that cannot open it', async () => {
+		await place(2);
+		const opening = spyOn(data, 'openDataset').mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+		try {
+			await verify(ID);
+			await until(() => !isBusy(ID));
+		} finally {
+			opening.mockRestore();
+		}
+		expect(data.listSummaries()[0]).toMatchObject({ errorCode: 'LISH_VERIFY_FAILED', errorDetail: `${own}: permission denied` });
+	});
 
 	for (const what of ['folder', 'disk'] as const) {
 		it(`keeps half-downloaded data when the backend starts with a verification owed while their ${what} is away`, async () => {
