@@ -98,7 +98,27 @@ export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot): Pro
 	}
 }
 
-async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void): Promise<DatasetContentGuard> {
+/** A file that was copied: how it was once all of it was written, and the checksums of its chunks. */
+interface WrittenFile {
+	info: DatasetEntryInfo;
+	readonly checksums: readonly string[];
+	/** When {@link info} was read, by `performance.now()`. */
+	at: number;
+	/** How many chunks from the first one may have changed after they were last read without a change of {@link info}. */
+	unsure: number;
+}
+
+/** Whether a change made to a file now shows in its times: a disk gives the changes of a few milliseconds, FAT those of two seconds, the same time. Windows knows no time of a change there at all. */
+function showsChanges({ info, at }: WrittenFile): boolean {
+	return performance.now() - at > (/^0$|00000$/.test(info.changed ?? '') ? 2500 : 50);
+}
+
+function hasSameTimes(one: DatasetEntryInfo, other: DatasetEntryInfo): boolean {
+	return one.modified === other.modified && one.changed === other.changed;
+}
+
+/** Copy a file and read the copy back. `copied` is given the copy before that, as another program can write into it from then on. */
+async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, copied?: (copy: WrittenFile) => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
 	if (info.modified === undefined || info.changed === undefined) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const contentHash = new Bun.CryptoHasher('sha256');
@@ -128,12 +148,16 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 		}
 		const copiedChecksum = hasher.digest('hex');
 		if (verification === 'manifest' && copiedChecksum !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file checksum does not match the manifest');
-		copiedChecksums.push(copiedChecksum);
+		// The string of the manifest where they are equal, so that a large dataset is not held twice.
+		copiedChecksums.push(copiedChecksum === checksum ? checksum : copiedChecksum);
 	}
 	await target.truncate(info.size);
+	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: 0 };
+	copied?.(copy);
 	// Read back the new file before committing its location.
 	let offset = 0;
 	for (const checksum of copiedChecksums) {
+		if (!showsChanges(copy)) copy.unsure++;
 		const end = Math.min(offset + manifest.chunkSize, info.size);
 		const hasher = new Bun.CryptoHasher(manifest.checksumAlgo as any);
 		while (offset < end) {
@@ -150,13 +174,16 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 	return { size: info.size, modified: info.modified, changed: info.changed, checksum: contentHash.digest('hex') };
 }
 
-async function verifyLinkedFile(handle: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, progress: (bytes: number) => void): Promise<DatasetEntryInfo> {
+/** Read a file and compare it with the manifest, a copy with what was written as far as that is not sure. */
+async function verifyFile(handle: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, progress: (bytes: number) => void, copy?: WrittenFile): Promise<DatasetEntryInfo> {
 	const before = await handle.stat();
-	if (before.size !== file.size) throw new CodedError(ErrorCodes.IO_NOT_FOUND, 'Source file size changed');
+	const size = copy?.info.size ?? file.size;
+	if (before.size !== size) throw new CodedError(ErrorCodes.IO_NOT_FOUND, 'Source file size changed');
+	if (copy && (before.identity !== copy.info.identity || !hasSameTimes(before, copy.info))) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const buffer = new Uint8Array(Math.min(256 * 1024, manifest.chunkSize));
 	let position = 0;
-	for (const checksum of file.checksums) {
-		const end = Math.min(position + manifest.chunkSize, file.size);
+	for (const checksum of copy?.checksums.slice(0, copy.unsure) ?? file.checksums) {
+		const end = Math.min(position + manifest.chunkSize, size);
 		const hasher = new Bun.CryptoHasher(manifest.checksumAlgo as any);
 		while (position < end) {
 			const count = await handle.read(buffer.subarray(0, Math.min(buffer.length, end - position)), position);
@@ -168,8 +195,27 @@ async function verifyLinkedFile(handle: DatasetFileHandle, file: NonNullable<ILI
 		if (hasher.digest('hex') !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST);
 	}
 	const after = await handle.stat();
-	if (after.size !== before.size || after.modified !== before.modified || after.changed !== before.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+	if (after.size !== before.size || !hasSameTimes(after, before)) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	return after;
+}
+
+/** Whether a copied file still has what was written to it. The number of a removed file goes to the next one on some disks, so an equal identity is not enough. */
+async function isAsWritten(dataset: SafeDataset, file: NonNullable<ILISH['files']>[number], manifest: ILISH, copy: WrittenFile): Promise<boolean> {
+	const current = await dataset.statFile(file.path);
+	if (!current || current.identity !== copy.info.identity || current.size !== copy.info.size) return false;
+	// New rights or another name change the times of a file too, so its content decides.
+	if (!hasSameTimes(current, copy.info)) Object.assign(copy, { info: current, unsure: copy.checksums.length });
+	if (copy.unsure === 0) return true;
+	const handle = await dataset.openFile(file.path, 'read');
+	try {
+		await verifyFile(handle, file, manifest, () => {}, copy);
+		return true;
+	} catch (error) {
+		if (error instanceof CodedError) return false;
+		throw error;
+	} finally {
+		await handle.close();
+	}
 }
 
 async function checkCopySources(source: SafeDataset, contents: ILISH, identities: ReadonlyMap<string, string>): Promise<void> {
@@ -233,7 +279,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	const result: DatasetMoveResult = { cleanupWarnings: [] };
 	let targetIdentities = new Map<string, string>();
 	let sourceIdentities = new Map<string, string>();
-	/** How the move left each file: one that is not like that any more is somebody else's. */
+	/** The files copied to the end. */
+	const copies = new Map<string, WrittenFile>();
+	/** How the move left the others: one that is not like that any more is somebody else's. */
 	const written = new Map<string, DatasetEntryInfo>();
 	const rememberWritten = async (dataset: SafeDataset, path: string): Promise<void> => {
 		const info = await dataset.statFile(path).catch(() => undefined);
@@ -297,7 +345,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			for (const file of files) {
 				const handle = await source.openFile(file.path, 'read');
 				try {
-					await verifyLinkedFile(handle, file, manifest, assertWanted);
+					await verifyFile(handle, file, manifest, assertWanted);
 				} finally {
 					await handle.close();
 				}
@@ -337,7 +385,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					if (verification === 'manifest') {
 						const fileHandle = await target.openFile(file.path, 'read');
 						try {
-							linkedVersions.set(file.path, await verifyLinkedFile(fileHandle, file, manifest, bytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + bytes, fileBytes: bytes, fileSize: sizes.get(file.path)! })));
+							linkedVersions.set(file.path, await verifyFile(fileHandle, file, manifest, bytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + bytes, fileBytes: bytes, fileSize: sizes.get(file.path)! })));
 						} catch (error) {
 							if ((await target.statFile(file.path))?.identity !== sourceIdentities.get(file.path)) throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'Linked destination was replaced');
 							throw error;
@@ -356,13 +404,22 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
 				targetIdentities.set(file.path, (await output.stat()).identity);
 				try {
-					const guard = await copyFile(input, output, file, manifest, verification, fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }), assertWanted);
+					const guard = await copyFile(
+						input,
+						output,
+						file,
+						manifest,
+						verification,
+						fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }),
+						assertWanted,
+						copy => copies.set(file.path, copy)
+					);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
 				} finally {
 					await output.close();
 					// Asked anew: Windows may set the time of the last write only now.
-					await rememberWritten(target, file.path);
+					if (!copies.has(file.path)) await rememberWritten(target, file.path);
 				}
 			} finally {
 				await input.close();
@@ -457,11 +514,14 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						await names?.close();
 					}
 				}
-				for (const [path, { size, modified }] of written) {
+				for (const file of files) {
 					// Of two names one can go whatever is in the file.
-					if (wanted && linkedPaths.has(path)) continue;
-					const current = await target.statFile(path);
-					if (current && (current.size !== size || current.modified !== modified)) rollbackIdentities.delete(path);
+					if (wanted && linkedPaths.has(file.path)) continue;
+					const copy = copies.get(file.path);
+					if (copy && !(await isAsWritten(target, file, manifest, copy).catch(() => false))) rollbackIdentities.delete(file.path);
+					const before = copy ? undefined : written.get(file.path);
+					const current = before && (await target.statFile(file.path));
+					if (current && (current.size !== before.size || current.modified !== before.modified)) rollbackIdentities.delete(file.path);
 				}
 				await removeContents(target, manifest, rollbackIdentities, targetCreated);
 			} catch (cleanupError) {
