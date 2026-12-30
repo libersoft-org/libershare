@@ -86,7 +86,7 @@ it('makelish: its launch script sends no token from the directory it is started 
 	});
 	try {
 		writeFileSync(join(cwd, '.env'), 'LISH_TOKEN=token-from-dotenv\n');
-		await launch('makelish', cwd, '--input', 'data', '--url', `ws://127.0.0.1:${server.port}`);
+		await launch('makelish', cwd, '--input', 'data', '--add-to-sharing', '--url', `ws://127.0.0.1:${server.port}`);
 		expect(asked).toEqual(['']);
 	} finally {
 		void server.stop(true);
