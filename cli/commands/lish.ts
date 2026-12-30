@@ -21,8 +21,10 @@ export const PATH_NOTE = 'The backend reads a path on its own machine; a relativ
 export const LISH_NOTE = 'A LISH is named by its ID, or by the start of the ID when no other LISH begins the same way.';
 
 /** The file an export writes and whether it is compressed. The backend knows a compressed file by its ending only, so the two always agree. */
-export function outputFile(invocation: Invocation): { file: string; compress: boolean } {
+export function outputFile(invocation: Invocation, helpOf: string): { file: string; compress: boolean } {
 	const file = invocation.args[1]!;
+	// With the ending added, it would be a hidden file in that directory, the same one for every export.
+	if (/(^|[\\/])\.{0,2}$|^~$/.test(file)) throw new Refusal(`"${file}" names no file to write; give the path with the name of the file`, helpOf);
 	const named = /\.gz$/i.test(file);
 	const compress = named || invocation.has('--compress');
 	return { file: compress && !named ? `${file}.gz` : file, compress };
@@ -289,7 +291,7 @@ const exportLISH: Command = {
 	],
 	notes: [LISH_NOTE, PATH_NOTE],
 	run: async invocation => {
-		const { file, compress } = outputFile(invocation);
+		const { file, compress } = outputFile(invocation, 'lish export');
 		const { api } = await invocation.connect();
 		const { lish } = await findLISH(api, invocation.args[0]!);
 		const response = await api.lishs.exportToFile(lish.id, file, invocation.has('--minify'), compress);

@@ -360,3 +360,20 @@ it('lish export compresses a file whose name says so', async () => {
 	expect(server.sent('lishs.exportToFile')[0]!.params).toMatchObject({ filePath: 'film.lish.gz', compress: true });
 	expect(out.trim()).toBe('Written: film.lish.gz');
 });
+
+it('an export refuses a path that names a directory, before it connects', async () => {
+	for (const command of ['lish export', 'network export'])
+		for (const path of ['/exports/', 'C:\\exports\\', '/exports/..', '.', '~', '']) {
+			const { code, out, err } = await server.run(...command.split(' '), 'aaaa', path, '--compress');
+			expect(err.trim().split('\n')).toEqual([`Error: "${path}" names no file to write; give the path with the name of the file`, `See "libershare-cli ${command} --help".`]);
+			expect(out).toBe('');
+			expect(code).toBe(1);
+		}
+	expect(server.handshakes).toHaveLength(0);
+}, 30_000);
+
+it('an export writes a file whose name starts or ends with dots', async () => {
+	server.answer({ 'lishs.list': LIST, 'lishs.exportToFile': { success: true } });
+	for (const path of ['/exports/.film', 'film..', '~film', '/exports/~']) await server.run('lish', 'export', 'aaaa', path);
+	expect(server.sent('lishs.exportToFile').map(({ params }) => params['filePath'])).toEqual(['/exports/.film', 'film..', '~film', '/exports/~']);
+}, 30_000);

@@ -138,7 +138,7 @@ const exportNetwork: Command = {
 	],
 	notes: [NETWORK_NOTE, PATH_NOTE],
 	run: async invocation => {
-		const { file, compress } = outputFile(invocation);
+		const { file, compress } = outputFile(invocation, 'network export');
 		const { api } = await invocation.connect();
 		const network = await findNetwork(api, invocation.args[0]!);
 		const response = await api.lishnets.exportToFile(network.networkID, file, invocation.has('--minify'), compress);
