@@ -415,13 +415,9 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
-				let isOurs = false;
+				targetIdentities.set(file.path, (await output.stat()).identity);
 				try {
-					const found = await output.stat();
-					const reserved = written.get(file.path);
-					if (reserved && !isUnchanged(reserved, found)) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
-					isOurs = true;
-					targetIdentities.set(file.path, found.identity);
+					// Written over whatever is in it: another item added in the copy may have begun to download it.
 					const guard = await copyFile(
 						input,
 						output,
@@ -437,7 +433,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				} finally {
 					await output.close();
 					// Asked anew: Windows may set the time of the last write only now.
-					if (isOurs && !copies.has(file.path)) await rememberWritten(target, file.path);
+					if (!copies.has(file.path)) await rememberWritten(target, file.path);
 				}
 			} finally {
 				await input.close();
