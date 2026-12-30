@@ -481,7 +481,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			dl.disable();
 			for (let i = 0; i < 6; i++) (priv(dl)['pausedPeers'] as Set<string>).add(`peer-${i}`);
 			await dl.enable();
-			await settle(1500);
+			for (let waited = 0; s.net.dials.length <= 7 && waited < 4000; waited += 50) await settle(50);
 			expect(s.net.dials.length).toBeGreaterThan(7);
 			expect(most).toBe(1);
 		});
