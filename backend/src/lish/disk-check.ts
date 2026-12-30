@@ -1,4 +1,4 @@
-import { lstat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { DiskFault, ILISHDetail, ILISHListResult, ILISHSummary } from '@shared';
 import type { LISHEntries } from '../db/lishs.ts';
@@ -18,10 +18,11 @@ const LOOKUPS = 32;
  */
 export async function findDiskFault({ directory, isOwn, files, directories }: LISHEntries & { directory: string; isOwn?: boolean }): Promise<DiskFault | undefined> {
 	const wanted: { path: string; size?: number }[] = [...Array.from(foldersOf({ files, directories }), path => ({ path })), ...files];
-	if (isOwn && wanted.length > 0) wanted.unshift({ path: '' });
+	// Asked about itself: Windows says of a path under a file only that it does not exist.
+	if (wanted.length > 0) wanted.unshift({ path: '' });
 	const found = new Set<DiskFault | undefined>();
 	for (let start = 0; start < wanted.length && !found.has('changed'); start += LOOKUPS) {
-		for (const fault of await Promise.all(wanted.slice(start, start + LOOKUPS).map(({ path, size }) => faultOf(join(directory, path), size)))) found.add(fault);
+		for (const fault of await Promise.all(wanted.slice(start, start + LOOKUPS).map(({ path, size }) => faultOf(join(directory, path), size, path === '' && !isOwn)))) found.add(fault);
 	}
 	return (['changed', 'unreadable', 'missing'] as const).find(fault => found.has(fault));
 }
@@ -55,12 +56,12 @@ function foldersOf({ files, directories }: LISHEntries): Set<string> {
 	return folders;
 }
 
-/** What is wrong with one path: a file of that size, or a folder when no size is given. */
-async function faultOf(path: string, size: number | undefined): Promise<DiskFault | undefined> {
+/** What is wrong with one path: a file of that size, or a folder when no size is given, which may be a link only when that is allowed. */
+async function faultOf(path: string, size: number | undefined, mayBeLink: boolean): Promise<DiskFault | undefined> {
 	try {
 		// Asked before the size and after it: the writing may end or begin in between.
 		const filling = filesBeingAllocated.has(resolve(path));
-		const info = await lstat(path);
+		const info = await (mayBeLink ? stat : lstat)(path);
 		if (size === undefined) return info.isDirectory() ? undefined : 'changed';
 		if (!info.isFile()) return 'changed';
 		if (info.size === size) return undefined;
