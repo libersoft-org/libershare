@@ -81,13 +81,27 @@ export interface DatasetRemoval {
 	readonly end: () => void;
 }
 
-/** Remove the files and folders of a dataset but those used by others, each file once `assertRemovable` lets it go. Tells whether a folder stays because something else is in it. */
-async function removeContents(dataset: SafeDataset, manifest: ILISH, identities: Map<string, string>, removeRoot: boolean, guards?: ReadonlyMap<string, DatasetContentGuard>, isUsed: DatasetUse = () => false, assertRemovable?: (file: NonNullable<ILISH['files']>[number]) => Promise<void>): Promise<boolean> {
+/** How a move removes its old files: each once `assertRemovable` lets it go, and one that has to stay is told to `stays` and holds up no other. */
+interface OldFiles {
+	readonly assertRemovable: (file: NonNullable<ILISH['files']>[number]) => Promise<void>;
+	readonly stays: (error: unknown) => void;
+}
+
+/** Remove the files and folders of a dataset but those used by others. Tells whether a folder stays because something else is in it. */
+async function removeContents(dataset: SafeDataset, manifest: ILISH, identities: Map<string, string>, removeRoot: boolean, guards?: ReadonlyMap<string, DatasetContentGuard>, isUsed: DatasetUse = () => false, old?: OldFiles): Promise<boolean> {
 	let retained = false;
+	let told = false;
 	for (const file of manifest.files ?? []) {
 		if (isUsed(file.path)) continue;
 		const identity = identities.get(file.path);
-		if (identity) await dataset.removeFile(file.path, identity, guards?.get(file.path), assertRemovable && (() => assertRemovable(file)));
+		if (!identity) continue;
+		try {
+			await dataset.removeFile(file.path, identity, guards?.get(file.path), old && (() => old.assertRemovable(file)));
+		} catch (error) {
+			if (!old) throw error;
+			old.stays(error);
+			told = true;
+		}
 	}
 	for (const path of [...directoriesOf(manifest), ...(removeRoot ? [''] : [])]) {
 		const identity = identities.get(path);
@@ -99,7 +113,7 @@ async function removeContents(dataset: SafeDataset, manifest: ILISH, identities:
 			retained = true;
 		}
 	}
-	return retained;
+	return retained && !told;
 }
 
 /** Remove the files and folders of a dataset but those used by others. */
@@ -717,7 +731,12 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			await target.close().catch(error => result.cleanupWarnings.push(cleanupWarning('target-close', error)));
 			target = undefined;
 			released?.();
-			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards, removal?.isUsed, assertMoved)) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
+			// Many files can stay for one reason, but where a file was put aside is told of each.
+			const stays = (error: unknown): void => {
+				const warning = cleanupWarning('source-cleanup', error);
+				if (warning.retainedDirectory || !result.cleanupWarnings.some(({ stage, code }) => stage === warning.stage && code === warning.code)) result.cleanupWarnings.push(warning);
+			};
+			if (await removeContents(source, manifest, sourceIdentities, sourceRoot.kind === 'derived', linkedMove ? undefined : sourceGuards, removal?.isUsed, { assertRemovable: assertMoved, stays })) result.cleanupWarnings.push({ stage: 'source-cleanup', code: 'ENOTEMPTY' });
 		} catch (error) {
 			result.cleanupWarnings.push(cleanupWarning('source-cleanup', error));
 		}

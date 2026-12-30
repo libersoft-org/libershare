@@ -257,6 +257,28 @@ for (const linked of process.platform === 'win32' ? [false] : [false, true])
 		});
 	}
 
+for (const linked of process.platform === 'win32' ? [false] : [false, true])
+	test(`an old file that has to stay holds up no other, linked=${linked}`, async () => {
+		await using dataset = await twoFiles(linked);
+		const result = await dataset.move({ commit: () => rmSync(join(dataset.target, 'a.bin')) });
+		expect(result.cleanupWarnings).toEqual([{ stage: 'source-cleanup', code: 'FS_FILE_CHANGED' }]);
+		expect(contentOf(join(dataset.source, 'a.bin'))).toBe('abcd');
+		expect(existsSync(join(dataset.source, 'b.bin'))).toBe(false);
+		expect(contentOf(join(dataset.target, 'b.bin'))).toBe('abcd');
+	});
+
+test.skipIf(process.platform !== 'win32')('an old file another Windows writer holds open holds up no other', async () => {
+	await using dataset = await twoFiles();
+	const writer = await open(join(dataset.source, 'a.bin'), 'r+');
+	try {
+		expect((await dataset.move({})).cleanupWarnings).toHaveLength(1);
+		expect(contentOf(join(dataset.source, 'a.bin'))).toBe('abcd');
+		expect(existsSync(join(dataset.source, 'b.bin'))).toBe(false);
+	} finally {
+		await writer.close();
+	}
+});
+
 for (const [what, content, change] of [
 	['only gets other times', 'abcd', (path: string) => utimesSync(path, 1, 1)],
 	// The download of another item in the destination does that.
