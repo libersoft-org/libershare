@@ -29,23 +29,38 @@ export function cleanLines(text: string): string {
 const UNREAD = 141;
 
 /**
- * Print one line of a report that goes on and notice when nobody reads any more: the run then ends,
- * as a program in a pipe does, and not with 0, which would say that what it reports ended well.
- * `console.log` drops such a line in silence.
+ * Write a line to the output.
+ *
+ * @returns whether somebody reads it.
+ * @throws when it cannot be written, as to a full disk; `console.log` drops it in silence.
  */
-export function printLine(text: string): void {
+function write(text: string): boolean {
 	const bytes = Buffer.from(`${text}\n`);
 	for (let written = 0; written < bytes.length;) {
 		try {
 			written += writeSync(1, bytes, written);
 		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
+			const { code, message } = error as NodeJS.ErrnoException;
 			// A full pipe of a slow reader takes the rest in a moment.
 			if (code === 'EAGAIN') Bun.sleepSync(5);
-			else if (code === 'EPIPE' || code === 'EOF') process.exit(UNREAD);
-			else throw error;
+			else if (code === 'EPIPE' || code === 'EOF') return false;
+			else throw new Error(`The output cannot be written: ${message}`);
 		}
 	}
+	return true;
+}
+
+/** Print what a command answers. One whose answer nobody reads has done its work all the same. */
+export function print(text: string): void {
+	write(text);
+}
+
+/**
+ * Print one line of a report that goes on. When nobody reads any more, the run ends, as a program in
+ * a pipe does, and not with 0, which would say that what it reports ended well.
+ */
+export function printLine(text: string): void {
+	if (!write(text)) process.exit(UNREAD);
 }
 
 /**

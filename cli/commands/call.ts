@@ -1,5 +1,5 @@
 import { Refusal, type Command } from '../command.ts';
-import { json } from '../output.ts';
+import { json, print } from '../output.ts';
 
 /** `call`: any method of the API, for what no command covers. */
 export const call: Command = {
@@ -24,6 +24,6 @@ export const call: Command = {
 		const { api, redact } = await invocation.connect();
 		const answer = await api.call<unknown>(method, params);
 		// An answer without a result is `undefined` here, which JSON has no word for.
-		console.log(json(answer, 2, redact));
+		print(json(answer, 2, redact));
 	},
 };

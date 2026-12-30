@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { productVersion } from '@shared';
 import { ENTRIES } from '../commands.ts';
-import { Failure, standIn } from './stand-in.ts';
+import { LIST } from './samples.ts';
+import { Failure, standIn, toolCommand } from './stand-in.ts';
 
 /**
  * The tool as a whole: help at every level, command lines it cannot read, how it finds and
@@ -380,6 +381,31 @@ it('shows the version when --version follows a command or a group', async () => 
 	}
 	expect(server.handshakes).toHaveLength(0);
 });
+
+/** The tool behind a line of the shell, in which "$@" stands for it. */
+const inShell = (line: string): { command: string[] } => ({ command: ['sh', '-c', line, 'sh', ...toolCommand(process.env)] });
+
+it.if(existsSync('/dev/full'))(
+	'fails when its output cannot be written',
+	async () => {
+		server.answer({ 'lishs.list': LIST, 'node.version': '1.0' });
+		for (const words of [['lish', 'list'], ['lish', 'list', '--json'], ['call', 'node.version'], ['--help'], ['lish', 'list', '--help'], ['--version']]) {
+			const { code, err } = await server.runWith(inShell('"$@" > /dev/full'), ...words);
+			expect(err).toStartWith('Error: The output cannot be written: ENOSPC');
+			expect(code).toBe(1);
+		}
+	},
+	20_000
+);
+
+it.skipIf(process.platform === 'win32')(
+	'has done its work also when nobody reads the answer',
+	async () => {
+		server.answer({ 'lishs.list': LIST });
+		for (const words of [['lish', 'list'], ['--help']]) expect((await server.runWith(inShell('{ "$@"; echo "ended with $?" >&2; } | true'), ...words)).err).toBe('ended with 0\n');
+	},
+	20_000
+);
 
 it('says in the help how to give an argument that starts with a dash', async () => {
 	const { out } = await server.bare(['--help']);

@@ -3,7 +3,7 @@ import { API, DEFAULT_API_URL, productVersion } from '@shared';
 import { APIClient, CONNECT_HINT, displayURL, redactAnswer, redactTokens } from './api-client.ts';
 import { Advised, commandHelp, groupHelp, readCommandLine, Refusal, takeToolOption, TOOL_NAME, TOOL_OPTIONS, toolHelp, type Command, type Connection, type Entry, type Group, type Invocation, type Program, type ToolOptions, unknownOption } from './command.ts';
 import { ENTRIES } from './commands.ts';
-import { clean, json } from './output.ts';
+import { clean, json, print } from './output.ts';
 
 /** A failure with a message that is complete as it stands: no "Error:" in front of it. */
 class Plain extends Advised {
@@ -13,7 +13,7 @@ class Plain extends Advised {
 }
 
 function showVersion(): number {
-	console.log(`${TOOL_NAME} ${productVersion}`);
+	print(`${TOOL_NAME} ${productVersion}`);
 	return 0;
 }
 
@@ -68,7 +68,7 @@ async function open(tool: ToolOptions): Promise<Connection> {
 async function runCommand(command: Command, path: string, words: readonly string[], tool: ToolOptions): Promise<number> {
 	const line = readCommandLine(command, words, tool, path);
 	if (tool.help) {
-		console.log(commandHelp(command, path));
+		print(commandHelp(command, path));
 		return 0;
 	}
 	if (tool.version) return showVersion();
@@ -83,10 +83,10 @@ async function runCommand(command: Command, path: string, words: readonly string
 		},
 		connect: () => (connection ??= open(tool)),
 		show: (data, text) => {
-			if (tool.json) return console.log(json(data, 2, text => redactData(text, tool)));
+			if (tool.json) return print(json(data, 2, text => redactData(text, tool)));
 			const lines = text(data);
 			// What the backend keeps was written by others: a line of text is cleaned here, as JSON is where it is made.
-			console.log((typeof lines === 'string' ? [lines] : lines).map(line => redactData(clean(line), tool)).join('\n'));
+			print((typeof lines === 'string' ? [lines] : lines).map(line => redactData(clean(line), tool)).join('\n'));
 		},
 	};
 	try {
@@ -150,7 +150,7 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		if (tool.version) return showVersion();
 		const name = words[0];
 		if (name === undefined) {
-			console.log(toolHelp(ENTRIES, productVersion));
+			print(toolHelp(ENTRIES, productVersion));
 			return tool.help ? 0 : 1;
 		}
 		const entry = ENTRIES.find(entry => entry.name === name);
@@ -160,7 +160,7 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 		const [sub, ...rest] = afterOptions(words, 1, name);
 		if (tool.version) return showVersion();
 		if (sub === undefined) {
-			console.log(groupHelp(entry));
+			print(groupHelp(entry));
 			return tool.help ? 0 : 1;
 		}
 		const command = entry.commands.find(command => command.name === sub);

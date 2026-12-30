@@ -1,6 +1,6 @@
 import { type DiskFault, type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
-import { clean, fields, json, percent, printLine, size, table } from '../output.ts';
+import { clean, fields, json, percent, print, printLine, size, table } from '../output.ts';
 import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, ADD_OPTIONS, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type Added, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
@@ -501,7 +501,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		}
 		if (complete !== undefined) end(lishID, complete);
 	}
-	if (ended.size === 0 && !asJSON) console.log('Nothing is downloading.');
+	if (ended.size === 0 && !asJSON) print('Nothing is downloading.');
 	// A download that was paused, resumed and then finished did not stop short.
 	return [...ended.values()].every(complete => complete) ? 0 : 1;
 }
