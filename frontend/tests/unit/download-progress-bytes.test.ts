@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, mock, spyOn, test } from 'bun:test';
 import { get } from 'svelte/store';
 
 type EventHandler = (data: any) => void;
@@ -259,6 +259,26 @@ describe('the countdown to a recovery', () => {
 			expect(item()).toMatchObject({ status: 'error', errorCode: 'IO_NOT_FOUND', recoveryNextAt: undefined, recoveryRetryCount: undefined });
 		});
 });
+
+for (const [work, status] of [
+	[{ verifying: detail.id }, 'verifying'],
+	[{ pendingVerification: [detail.id] }, 'pending-verification'],
+	[{ moving: [detail.id] }, 'moving'],
+] as const)
+	test(`a window opened while a LISH with an error is ${status} shows that, and how it goes on`, async () => {
+		const listed = await fakeApi.lishs.list();
+		const listing = spyOn(fakeApi.lishs, 'list').mockResolvedValueOnce({ ...listed, items: [{ id: detail.id, errorCode: 'IO_NOT_FOUND', errorDetail: '/gone' }], ...work } as never);
+		await initDownloads();
+		listing.mockRestore();
+		const item = () => get(downloads).find(download => download.id === detail.id)!;
+		expect(item()).toMatchObject({ status, errorCode: 'IO_NOT_FOUND', errorMessage: '/gone' });
+		if (status === 'moving') return;
+		notifications.set([]);
+		handlers.get('lishs:verify')!({ lishID: detail.id, filePath: 'payload.bin', verifiedChunks: 1 });
+		expect(item()).toMatchObject({ status: 'verifying', verifiedChunks: 1, progress: 33.33 });
+		handlers.get('lishs:verify')!({ lishID: detail.id, filePath: '', verifiedChunks: 0, done: true });
+		expect(get(notifications).map(({ type }) => type)).toEqual(['success']);
+	});
 
 test('a download that waits for a network is shown on, a paused one is not', async () => {
 	await initDownloads();
