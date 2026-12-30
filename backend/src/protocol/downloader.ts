@@ -151,8 +151,10 @@ export class Downloader {
 	private readonly pausedPeers = new Set<NodeID>();
 	/** Set by a resume until the run its pause interrupted has ended. That run closes every peer as it ends, so nobody is given a place before. */
 	private resuming = false;
-	/** Peers that found every place of this download taken. The next one to come free is offered to them. */
-	private readonly turnedAway = new Set<NodeID>();
+	/** Peers that found every place of this download taken, with the time each was last heard of. The next one to come free is offered to them. */
+	private readonly turnedAway = new Map<NodeID, number>();
+	/** A peer not heard of for longer may be gone. A WANT, which has them all announce themselves again, goes out only every few minutes. */
+	private static readonly HEARD_OF_MS = 120_000;
 	/**
 	 * Peers that may be gone, with their failed dials in a row: 0 for one not heard of since before a pause.
 	 * A dial to one that is gone holds its place for a while, so the others are offered a free place first.
@@ -468,10 +470,10 @@ export class Downloader {
 			if (this.wantsNoPeers() || this.pauses !== pauses || this.runFailed) return;
 			// Whoever announced the data is worth a dial too: one being dialed at the pause is in neither list.
 			// Those of the pause come first; the ones there is no place for wait until one is free.
-			const waiting = [...this.pausedPeers, ...this.seederHave.keys(), ...this.turnedAway];
+			const waiting = [...this.pausedPeers, ...this.seederHave.keys(), ...this.turnedAway.keys()];
 			this.pausedPeers.clear();
 			this.turnedAway.clear();
-			for (const peerID of waiting) this.turnedAway.add(peerID);
+			for (const peerID of waiting) this.turnAway(peerID);
 			this.endQuestions();
 			this.offerFreePlaces();
 			// The interrupted run ended without a retry, and every start made while it held the mutex was skipped.
@@ -1114,7 +1116,7 @@ export class Downloader {
 						this.peerManager.remove(peerID, 'drop');
 						// A pause during the question owes it a dial, and the resume forgets who was dropped.
 						this.pausedPeers.delete(peerID);
-					} else this.turnedAway.add(peerID);
+					} else this.turnAway(peerID);
 					continue;
 				}
 
@@ -1223,8 +1225,9 @@ export class Downloader {
 			// Through the queue of free places: dialed on its own, it would come on top of the dials that hold them.
 			// One whose connection worked a moment ago is the surest of all that wait.
 			const others = this.doubtful.has(peerID) ? [] : [...this.turnedAway];
-			for (const other of others) this.turnedAway.delete(other);
-			for (const next of [peerID, ...others]) this.turnedAway.add(next);
+			for (const [other] of others) this.turnedAway.delete(other);
+			this.turnAway(peerID);
+			for (const [other, heardOf] of others) if (other !== peerID) this.turnedAway.set(other, heardOf);
 			this.endQuestion(peerID);
 			this.offerFreePlaces();
 			// With nobody left to dial, a refusal that waited for this timer is due.
@@ -1247,7 +1250,7 @@ export class Downloader {
 	private addPeer(peerID: NodeID, client: LISHClient, connectionType: ConnectionType): boolean {
 		this.doubtful.delete(peerID);
 		if (this.resuming) {
-			this.turnedAway.add(peerID);
+			this.turnAway(peerID);
 			return false;
 		}
 		const have = this.seederHave.get(peerID);
@@ -1256,8 +1259,13 @@ export class Downloader {
 			this.turnedAway.delete(peerID);
 			return true;
 		}
-		if (!this.peerManager.has(peerID)) this.turnedAway.add(peerID);
+		if (!this.peerManager.has(peerID)) this.turnAway(peerID);
 		return false;
+	}
+
+	/** Have the peer, just heard of, wait for a free place. One that waits already keeps its turn. */
+	private turnAway(peerID: NodeID): void {
+		this.turnedAway.set(peerID, Date.now());
 	}
 
 	private havePercentOf(chunks: HaveChunks): number {
@@ -1298,7 +1306,7 @@ export class Downloader {
 
 	/** The same for all that wait, once the manifest is here or a resume has them dialed. */
 	private endQuestions(): void {
-		for (const peerID of this.turnedAway) this.endQuestion(peerID);
+		for (const peerID of this.turnedAway.keys()) this.endQuestion(peerID);
 	}
 
 	/** The peer has connected to announce the LISH, while its dial may go on through addresses it has left, one after another. */
@@ -1322,11 +1330,12 @@ export class Downloader {
 	 */
 	private offerFreePlaces(): void {
 		if (this.wantsNoPeers()) return;
-		const waiting = [...this.turnedAway];
-		for (const peerID of [...waiting.filter(peerID => !this.doubtful.has(peerID)), ...waiting.filter(peerID => this.doubtful.has(peerID))]) {
+		const [sure, unsure]: [NodeID[], NodeID[]] = [[], []];
+		for (const [peerID, heardOf] of this.turnedAway) (this.doubtful.has(peerID) || Date.now() - heardOf > Downloader.HEARD_OF_MS ? unsure : sure).push(peerID);
+		for (const [turn, peerID] of [...sure, ...unsure].entries()) {
 			if (!this.hasFreePlace()) return;
 			// One place stays free for a peer that announces itself meanwhile, unless it is the only one.
-			if (this.doubtful.has(peerID) && this.placesHeld() > 0 && this.placesHeld() + 1 >= this.peerManager.freePlaces()) break;
+			if (turn >= sure.length && this.placesHeld() > 0 && this.placesHeld() + 1 >= this.peerManager.freePlaces()) break;
 			// It announced itself again while it is dialed, and stays on the list in case that dial fails.
 			if (this.offered.has(peerID)) continue;
 			this.turnedAway.delete(peerID);
@@ -1484,7 +1493,7 @@ export class Downloader {
 		// The dials under way hold places too, and one of them may be to this very peer.
 		if (this.offered.has(ann.peerID) || !this.hasFreePlace()) {
 			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
-			this.turnedAway.add(ann.peerID);
+			this.turnAway(ann.peerID);
 			this.endDial(ann.peerID);
 			return;
 		}

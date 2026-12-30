@@ -245,6 +245,29 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 				expect(ports).toEqual([1, 101]);
 			});
 
+			for (const limit of [1, 3])
+				it(`dials a seeder that announces itself before those that have waited in silence, with a limit of ${limit}`, async () => {
+					useNetworkSettings(() => network(limit));
+					const s = await setup(resumeDirectory());
+					dl = s.dl;
+					(dl as any).transitionTo('downloading', 'test', true);
+					const connected = Array.from({ length: limit }, (_, i) => 201 + i);
+					try {
+						const ports = dialing(s.net, 150);
+						for (const port of [...connected, 1, 2, 3, 4, 5]) await haveAt(dl, port);
+						expect(ports).toEqual(connected);
+						setSystemTime(Date.now() + 600_000);
+						for (const port of connected) remove(dl, `peer-${port}`);
+						await settle(20);
+						await haveAt(dl, 101);
+						await settle(400);
+						expect(peerManager(dl).has('peer-101')).toBe(true);
+						expect(ports.slice(limit, limit + Math.max(2, limit))).toEqual(limit === 1 ? [1, 101] : [1, 2, 101]);
+					} finally {
+						setSystemTime();
+					}
+				});
+
 			describe('or whose dials take long', () => {
 				const holding = Downloader as unknown as { PLACE_HOLD_MS: number };
 				const usual = holding.PLACE_HOLD_MS;
@@ -832,7 +855,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		const gate = Promise.withResolvers<void>();
 		s.net.gate = gate.promise;
 		s.net.unreachable = 'peer-a';
-		(priv(dl)['turnedAway'] as Set<string>).add('peer-a');
+		(priv(dl)['turnedAway'] as Map<string, number>).set('peer-a', Date.now());
 		(dl as any).offerFreePlaces();
 		await settle(10);
 		expect(s.net.dials).toEqual([{ kind: 'id', target: 'peer-a' }]);
@@ -1295,7 +1318,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		(dl as any).missingChunks = ds.getMissingChunks('');
 		(dl as any).transitionTo('downloading', 'test', true);
 		joined(dl, 'peer-first');
-		(priv(dl)['turnedAway'] as Set<string>).add('peer-waiting');
+		(priv(dl)['turnedAway'] as Map<string, number>).set('peer-waiting', Date.now());
 		await dl.doWork();
 		await settle(50);
 		expect(seen).toEqual([['peer-first'], ['peer-waiting']]);
