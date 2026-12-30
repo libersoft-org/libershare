@@ -11,6 +11,7 @@ import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { setActiveDownloadersRef, setEnableDownloadFn } from '../../../src/api/transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 import { datasetRootPath } from '../../../src/lish/dataset-root.ts';
+import { comparable } from '../../../src/lish/dataset-usage.ts';
 import { lishOwnershipUsers } from '../../../src/lish/lish-ownership.ts';
 import { clearBusy, getBusyReason, isBusy, setBusy } from '../../../src/api/busy.ts';
 import { Utils } from '../../../src/utils.ts';
@@ -2290,6 +2291,23 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 		});
 	}
+
+	it('leaves a file of a deleted item that another one lists with another form of a letter, where the disk takes the two for one', async () => {
+		const place = join(base, 'shared');
+		const [entry, name, same] = [manifest.files![0]!, 'ΟΔΟΣ/f.bin', 'οδοσ/f.bin'];
+		await mkdir(join(place, 'ΟΔΟΣ'), { recursive: true });
+		await writeFile(join(place, name), PAYLOAD);
+		const isOne = existsSync(join(place, same));
+		for (const [id, path] of [
+			['leaving', name],
+			['staying', same],
+		] as const)
+			dataServer.add({ ...manifest, id, files: [{ ...entry, path }], directory: place, chunks: entry.checksums });
+		await handlers.delete({ lishID: 'leaving', deleteLISH: true, deleteData: true });
+		expect(existsSync(join(place, name))).toBe(isOne);
+		// Not every disk tells the difference.
+		expect(comparable(name)).toBe(comparable(same));
+	});
 
 	for (const deleteLISH of [true, false]) {
 		it(`${deleteLISH ? 'an item deleted with its data' : 'the data of an item, deleted alone,'} leaves the files another item has`, async () => {

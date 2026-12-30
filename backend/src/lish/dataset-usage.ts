@@ -6,7 +6,8 @@ import { pathFrom, type DiskPlace } from './disk-place.ts';
 
 /** A path in the form that two names of one entry share on a disk that ignores case or Unicode form. */
 export function comparable(path: string): string {
-	return path.normalize('NFC').toLowerCase();
+	// Capitals come last: the small sigma has two forms, and which one a name gets depends on the letters around it.
+	return path.normalize('NFC').toLowerCase().toUpperCase();
 }
 
 /** Whether a real path may be `directory` or lie in it: names that differ only in case count as one. */
