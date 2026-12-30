@@ -798,7 +798,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		// Those that take no files yet, as they first have the work on them stopped or wait for their turn.
 		const deleting = new Set([...askedDeletions].filter(({ takesData, waits }) => takesData && (begins || !waits)).map(({ lishID }) => lishID));
 		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...deleting])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
-		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, lish: lish!, place: placeOf(pathOf(lish!)) }))].filter(({ id }) => id !== existing.id);
+		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, lish: lish!, place: placeInTime(pathOf(lish!)) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
 		const place = await placeOf(pathOf(existing));
 		const own = new Map<string, string[]>();
@@ -993,7 +993,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	let placesAbove = new Map<string, DiskPlace>();
 
 	async function findPlace(directory: string, above: Map<string, DiskPlace>): Promise<{ place: DiskPlace; folder: string }> {
-		const place = await placeOf(directory, above);
+		const place = await placeInTime(directory, above);
 		const found = { place, folder: foldedPath(join(place.path, '/')) };
 		// A directory that is not there may be made meanwhile.
 		if (place.entry !== undefined && batches.size > 0) places.set(directory, found);
@@ -1569,7 +1569,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. `isGoing` is that of {@link TakenFiles}. */
 	async function withChunkFilesClosed<T>(lish: IStoredLISH, operation: () => Promise<T>, isGoing: () => boolean = () => true): Promise<T> {
 		const release = await dataServer.holdChunkFiles(lish.id);
-		const place = placeOf(pathOf(lish));
+		const place = placeInTime(pathOf(lish));
 		const taken = { id: lish.id, isGoing, lish, place };
 		takenFiles.add(taken);
 		for (const look of looks) look.add(taken);

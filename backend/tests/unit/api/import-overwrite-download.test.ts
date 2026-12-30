@@ -13,6 +13,7 @@ import { isBusy } from '../../../src/api/busy.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import type { ILISH } from '@shared';
 import { mountAgain, overNetwork } from '../helpers/second-path.ts';
+import { silence } from '../helpers/silent-disk.ts';
 
 /**
  * An overwrite that downloads goes on in the dataset the item already has when the manifest
@@ -205,6 +206,29 @@ describe('overwrite import that downloads', () => {
 			}
 		});
 	}
+
+	for (const work of ['stored', 'moved', 'deleted'] as const)
+		it(`does not wait for the disk of another item ${work} there that does not answer`, async () => {
+			const away = join(base, 'away');
+			await mkdir(join(away, 'far'), { recursive: true });
+			await writeFile(join(away, 'far', 'a.bin'), PAYLOAD);
+			await mkdir(join(base, 'near'));
+			await writeFile(join(base, 'near', 'a.bin'), PAYLOAD);
+			dataServer.add({ ...manifest('far'), directory: join(away, 'far') });
+			dataServer.add({ ...manifest('near'), directory: join(base, 'near') });
+			const disk = silence(away);
+			let working: Promise<unknown> | undefined;
+			try {
+				if (work === 'moved') working = handlers.move({ lishID: 'far', newDirectory: join(base, 'to'), moveData: true });
+				if (work === 'deleted') working = handlers.delete({ lishID: 'far', deleteLISH: true, deleteData: true });
+				const again = await Promise.race([handlers.importManifest(manifest('near'), base, { ...download, overwrite: true }), Bun.sleep(4_000)]);
+				expect(again).toMatchObject({ directory: join(base, 'near') });
+			} finally {
+				disk.answer();
+				await working?.catch(() => {});
+			}
+			await until(() => !isBusy('near'));
+		});
 
 	it('ends when a factory reset waits for it while it looks at a file of two items', async () => {
 		const directory = join(base, 'shared');
