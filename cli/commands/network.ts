@@ -5,7 +5,7 @@ import { MAKENET_VALUED, runMakenet } from '../makenet.ts';
 import { failureText } from '../api-client.ts';
 import { matchID } from '../match.ts';
 import { fields, table } from '../output.ts';
-import { COMPRESS_SUMMARY, outputFile, PATH_NOTE, mustSucceed } from './lish.ts';
+import { COMPRESS_SUMMARY, mustNameNoFolder, outputFile, PATH_NOTE, mustSucceed } from './lish.ts';
 
 /** What the help of a command says about naming a network. */
 const NETWORK_NOTE = 'A network is named by its ID, or by the start of the ID when no other network begins the same way.';
@@ -141,6 +141,7 @@ const exportNetwork: Command = {
 		const { file, compress } = outputFile(invocation, 'network export');
 		const { api } = await invocation.connect();
 		const network = await findNetwork(api, invocation.args[0]!);
+		await mustNameNoFolder(api, invocation, file);
 		const response = await api.lishnets.exportToFile(network.networkID, file, invocation.has('--minify'), compress);
 		mustSucceed(response, `write the network file of ${network.networkID}`);
 		invocation.show({ ...response, networkID: network.networkID, filePath: file }, () => `Written: ${file}`);

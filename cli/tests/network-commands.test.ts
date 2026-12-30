@@ -74,11 +74,19 @@ it('network import says when an older backend did not tell whether it applied th
 });
 
 it('network export has the backend write the network file', async () => {
-	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.exportToFile': { success: true } });
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.exportToFile': { success: true }, 'fs.exists': { exists: false } });
 	const { code, out } = await server.run('network', 'export', '1111', '/nets/lab.lishnet', '--minify', '--compress');
 	expect(server.sent('lishnets.exportToFile')[0]!.params).toEqual({ networkID: LAB.networkID, filePath: '/nets/lab.lishnet.gz', minifyJSON: true, compress: true });
 	expect(out.trim()).toBe('Written: /nets/lab.lishnet.gz');
 	expect(code).toBe(0);
+});
+
+it('network export --compress writes no file beside a folder it is given', async () => {
+	server.answer({ 'lishnets.infoAll': NETWORKS, 'lishnets.exportToFile': { success: true }, 'fs.exists': { exists: true, type: 'directory' } });
+	const { code, err } = await server.run('network', 'export', '1111', '/nets', '--compress');
+	expect(server.sent('lishnets.exportToFile')).toHaveLength(0);
+	expect(err.trim()).toBe('Error: "/nets" is a folder; give the path with the name of the file');
+	expect(code).toBe(1);
 });
 
 it('network export fails when the backend did not write the file', async () => {

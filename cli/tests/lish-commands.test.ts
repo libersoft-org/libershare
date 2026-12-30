@@ -237,8 +237,19 @@ it('lish export has the backend write the LISH file', async () => {
 	expect(server.sent('lishs.exportToFile')[0]!.params).toEqual({ lishID: FILM.id, filePath: '/lish/film.lish', minifyJSON: false, compress: false });
 	expect(out.trim()).toBe('Written: /lish/film.lish');
 	expect(code).toBe(0);
+	server.answer({ 'lishs.list': LIST, 'lishs.exportToFile': { success: true }, 'fs.exists': { exists: true, type: 'file' } });
 	await server.run('lish', 'export', 'aaaa', 'film.lish', '--minify', '--compress');
 	expect(server.sent('lishs.exportToFile')[1]!.params).toEqual({ lishID: FILM.id, filePath: 'film.lish.gz', minifyJSON: true, compress: true });
+});
+
+it('lish export --compress writes no file beside a folder it is given', async () => {
+	server.answer({ 'lishs.list': LIST, 'lishs.exportToFile': { success: true }, 'fs.exists': { exists: true, type: 'directory' } });
+	const { code, out, err } = await server.run('lish', 'export', 'aaaa', '/exports', '--compress');
+	expect(server.sent('fs.exists').map(({ params }) => params)).toEqual([{ path: '/exports' }]);
+	expect(server.sent('lishs.exportToFile')).toHaveLength(0);
+	expect(err.trim()).toBe('Error: "/exports" is a folder; give the path with the name of the file');
+	expect(out).toBe('');
+	expect(code).toBe(1);
 });
 
 it('lish delete forgets the LISH and keeps its data', async () => {

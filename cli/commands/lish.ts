@@ -35,6 +35,15 @@ export function outputFile(invocation: Invocation, helpOf: string): { file: stri
 }
 
 /**
+ * Refuse a folder of the backend that was typed as the file to write. With the ending added, the
+ * export would write a file of that name beside the folder; without it, the backend refuses by itself.
+ */
+export async function mustNameNoFolder(api: API, invocation: Invocation, file: string): Promise<void> {
+	const typed = invocation.args[1]!;
+	if (file !== typed && (await api.fs.exists(typed)).type === 'directory') throw new Error(`"${typed}" is a folder; give the path with the name of the file`);
+}
+
+/**
  * Whether every chunk of the LISH is here and verified, and its files and folders are on the disk as it lists them.
  * Without chunks it is complete when it lists a file or a folder; one that lists nothing is a placeholder
  * whose manifest has not come yet. One that waits for a network, which `sets` tell, still has something to be
@@ -321,6 +330,7 @@ const exportLISH: Command = {
 		const { file, compress } = outputFile(invocation, 'lish export');
 		const { api } = await invocation.connect();
 		const { lish } = await findLISH(api, invocation.args[0]!);
+		await mustNameNoFolder(api, invocation, file);
 		const response = await api.lishs.exportToFile(lish.id, file, invocation.has('--minify'), compress);
 		mustSucceed(response, `write the LISH file of ${lish.id}`);
 		invocation.show({ ...response, lishID: lish.id, filePath: file }, () => `Written: ${file}`);
