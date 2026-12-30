@@ -1249,6 +1249,25 @@ describe('overwrite import that downloads', () => {
 				expect(dataServer.getMissingChunks(id as never)).toEqual([]);
 			});
 
+		for (const [what, options] of [
+			['adds the data as they are', share],
+			['downloads', download],
+		] as const)
+			for (const elsewhere of [false, true])
+				it(`is not replaced by an import that ${what} ${elsewhere ? 'elsewhere' : 'in the same place'} before it is moved`, async () => {
+					const id = `verified-kept-${what === 'downloads'}-${elsewhere}`;
+					const { go, isMoved } = await endVerified(id);
+					const place = elsewhere ? join(base, 'elsewhere') : base;
+					try {
+						await expect(handlers.importManifest(manifest(id), place, { ...options, overwrite: true })).rejects.toThrow('A dataset move is already running');
+					} finally {
+						go();
+					}
+					await until(() => isMoved() && !isBusy(id));
+					expect(await readFile(join(base, id, 'a.bin'))).toEqual(PAYLOAD);
+					expect(readdirSync(temp)).toEqual([]);
+				});
+
 		it('is told of once and moved when all verifications are stopped before that one had its turn', async () => {
 			const id = 'verified-not';
 			const { from, go, isMoved } = await endVerified(id, true);

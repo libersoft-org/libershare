@@ -649,7 +649,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function refuseDuringFinalMove(lishID: string): void {
 		const move = movingLISHs.get(lishID);
 		// The move of an item deleted since has nothing to do with the one added in its place, and one that a deletion turned away takes nothing any more.
-		if (move?.kind === 'final' && !move.unwanted && move.version === itemVersions.get(lishID)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
+		const isMoved = move?.kind === 'final' && !move.unwanted && move.version === itemVersions.get(lishID);
+		// Nor does one that waits for a verification once the data are being deleted.
+		if (isMoved || (isMoveToFollow(lishID) && !dataDeletions.has(lishID))) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, `A dataset move is already running: ${lishID}`);
 	}
 
 	async function storeImported(lish: ILISH, checks: LISHChecks, downloadPath: string, existing: IStoredLISH | null, enableSharing?: boolean, enableDownloading?: boolean): Promise<ImportLISHResponse> {
