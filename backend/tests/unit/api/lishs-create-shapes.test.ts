@@ -335,6 +335,44 @@ for (const when of ['while its file is written', 'during the last look at the da
 	});
 }
 
+for (const typed of ['out.lish.', 'out.lish ', 'out.lish. .', 'folder.\\out.lish']) {
+	for (const before of ['mine', undefined]) {
+		it.skipIf(process.platform !== 'win32')(`${before ? 'gives a file back what it had' : 'leaves no file'} when it is stopped and the path is typed as "${typed}", which Windows writes without the end`, async () => {
+			const source = await tempDir('lish-stopped-dots-');
+			await writeFile(join(source, 'a.bin'), 'data');
+			const out = await tempDir('lish-stopped-dots-out-');
+			await mkdir(join(out, 'folder'));
+			const lishFile = join(out, typed.startsWith('folder') ? 'folder' : '', 'out.lish');
+			if (before) await writeFile(lishFile, before);
+			const client = {};
+			const handler = initLISHsHandlers(
+				dataServer,
+				() => {},
+				() => {},
+				settings
+			);
+			handlers.push(handler);
+			const prepare = SafeDataset.prototype.prepare;
+			const stopping = spyOn(SafeDataset.prototype, 'prepare').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
+				await prepare.apply(this, args);
+				expect(await readFile(lishFile, 'utf8')).not.toBe('mine');
+				await handler.stopCreate(undefined, client);
+			});
+			try {
+				const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: `${out}\\${typed}` }, client).then(
+					() => 'created',
+					error => error.code
+				);
+				expect(stopping).toHaveBeenCalled();
+				expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
+			} finally {
+				stopping.mockRestore();
+			}
+			expect(existsSync(lishFile) ? await readFile(lishFile, 'utf8') : undefined).toBe(before);
+		});
+	}
+}
+
 it('gives a file written over what it had when both were written in the same tick of the clock', async () => {
 	const source = await tempDir('lish-tick-');
 	await writeFile(join(source, 'a.bin'), 'data');
