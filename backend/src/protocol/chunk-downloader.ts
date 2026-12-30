@@ -346,7 +346,7 @@ export class ChunkDownloader {
 			// File vanished (ENOENT) → 'requeue' into the existing recovery. Anything else → fail real.
 			const classify = (retryErr: any): 'retry' | 'requeue' | 'abort' => {
 				if (retryErr instanceof CodedError && retryErr.code === ErrorCodes.LISH_UNSAFE_PATH) {
-					this.deps.onSetError(retryErr.code, retryErr.detail);
+					this.deps.onSetError(retryErr.code, Utils.failureDetail(retryErr));
 					return 'abort';
 				}
 				const rc = retryErr?.code;
@@ -736,7 +736,7 @@ export class ChunkDownloader {
 						} catch (err: any) {
 							if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 							if (err instanceof CodedError && err.code === ErrorCodes.LISH_UNSAFE_PATH) {
-								this.deps.onSetError(err.code, err.detail);
+								this.deps.onSetError(err.code, Utils.failureDetail(err));
 								break;
 							}
 							if (err.code === 'ENOENT') {

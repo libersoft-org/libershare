@@ -554,6 +554,15 @@ describe('ChunkDownloader — write-retry retains chunk in memory (no re-downloa
 		expect(h.errors).toEqual([{ code: ErrorCodes.DOWNLOAD_ERROR, detail: 'a.bin: input/output error' }]);
 	});
 
+	it.each([false, true])('names the file that is not safe to write, during a retry: %s', async retained => {
+		const h = harness(0);
+		const failure = Object.assign(new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'has two links'), { path: 'a.bin' });
+		h.ds.writeChunkOutcomes = retained ? [Object.assign(new Error('full'), { code: 'ENOSPC' }), failure] : [failure];
+		await h.cd.run();
+
+		expect(h.errors).toEqual([{ code: ErrorCodes.LISH_UNSAFE_PATH, detail: 'a.bin: has two links' }]);
+	});
+
 	it('error changes to ENOENT mid-retry → re-queues (re-downloads), never mis-reports DISK_FULL', async () => {
 		const h = harness(0);
 		h.ds.writeChunkOutcomes = [
