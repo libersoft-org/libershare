@@ -1,4 +1,4 @@
-import { readlink, realpath } from 'fs/promises';
+import { readlink, realpath, stat } from 'fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { CodedError, ErrorCodes, type CompressionAlgorithm } from '@shared';
 import { withLISHOwnership } from '../lish/lish-ownership.ts';
@@ -21,9 +21,33 @@ async function writePlace(path: string, hops = { left: 40 }): Promise<string> {
 	return writePlace(isAbsolute(target) ? target : `${folder}/${target}`, hops);
 }
 
+/**
+ * The path Windows writes to: it drops the dots and spaces at the end of the file name and a single dot at the end
+ * of a folder name. `node:fs` takes such names as they are, so it would not find the file that `Bun.write` made.
+ */
+function windowsPath(typed: string): string {
+	return resolve(typed)
+		.replace(/(?<=[^\\. ])[. ]+$/, '')
+		.replace(/(?<=[^\\.])\.(?=\\)/g, '');
+}
+
 /** Where a write to the path the user typed ends. Windows drops a `..` with the name before it, other systems follow a link there first. */
 export function writePlaceOf(typed: string): Promise<string> {
-	return writePlace(process.platform === 'win32' ? resolve(typed) : typed);
+	return writePlace(process.platform === 'win32' ? windowsPath(typed) : typed);
+}
+
+/** The folders in the path of a file that are not there, so that a write of the file has to make them, the deepest first. */
+export async function missingFolders(path: string): Promise<string[]> {
+	const missing: string[] = [];
+	for (let folder = dirname(path); folder !== dirname(folder); folder = dirname(folder)) {
+		const error = await stat(folder).then(
+			() => undefined,
+			failure => failure
+		);
+		if (error?.code !== 'ENOENT') break;
+		missing.push(folder);
+	}
+	return missing;
 }
 
 /** The whole path of what the user typed, with the links in it, except those before a `..`: it goes back from the folder they lead to, as in {@link writePlaceOf}. */
