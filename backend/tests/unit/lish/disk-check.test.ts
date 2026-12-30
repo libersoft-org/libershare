@@ -81,6 +81,12 @@ it('finds a file in the place of a folder changed, also when only a file in it i
 	expect(await findDiskFault({ files: [{ path: 'data/a.bin', size: 4 }], directories: [], directory })).toBe('changed');
 });
 
+for (const isOwn of [true, false])
+	it(`finds a file in the place of the folder of the data changed, which ${isOwn ? 'the backend made' : 'the user has chosen'}`, async () => {
+		const place = join(directory, 'docs', 'empty.txt');
+		expect(await findDiskFault({ files: [{ path: 'a.bin', size: 4 }], directories: [], directory: place, isOwn })).toBe('changed');
+	});
+
 for (const [what, path, listed, isOwn, fault] of [
 	['a folder a file is in, which is not listed', 'data', false, false, 'changed'],
 	['a folder on the way to a listed one', 'spare', true, false, 'changed'],
