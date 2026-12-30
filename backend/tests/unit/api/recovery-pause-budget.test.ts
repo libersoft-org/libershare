@@ -111,6 +111,36 @@ test('a pause near the retry limit preserves earlier failures and permits the ne
 	}
 });
 
+for (const back of [true, false])
+	test(`the data are looked for five times before the recovery gives up, ${back ? 'and are found the fifth time' : 'in vain'}`, async () => {
+		const f = fixture();
+		try {
+			for (let failure = 1; failure <= 4; failure++) {
+				await f.begin();
+				f.finish(true);
+				await until(() => f.recovery.getState(f.id)?.timer != null);
+			}
+			await f.begin();
+			f.finish(!back);
+			await until(() => f.events.includes(back ? 'transfer.recovery:recovered' : 'transfer.recovery:exhausted'));
+			expect(f.recovery.getState(f.id)).toBeUndefined();
+			expect(f.attempts()).toBe(back ? 1 : 0);
+			expect(f.events.filter(event => event !== 'transfer.recovery:scheduled')).toEqual(back ? ['transfer.recovery:attempting', 'transfer.recovery:recovered'] : ['transfer.recovery:exhausted']);
+		} finally {
+			await f.close();
+		}
+	});
+
+test('an error that joins a pending recovery tells again when it goes on', async () => {
+	const f = fixture();
+	try {
+		f.recovery.start(f.id, ErrorCodes.IO_NOT_FOUND, { downloadEnabled: false, uploadEnabled: true });
+		expect(f.events).toEqual(['transfer.recovery:scheduled', 'transfer.recovery:scheduled']);
+	} finally {
+		await f.close();
+	}
+});
+
 for (const first of ['download', 'upload'] as const)
 	for (const failures of [0, 4])
 		test(`completing both directions cancels recovery: ${first} first, ${failures} failures`, async () => {

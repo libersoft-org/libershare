@@ -975,7 +975,7 @@ for (const what of ['file', 'folder'] as const) {
 		try {
 			await transfer.enableDownload({ lishID: ID });
 			await until(() => recoveries.includes('exhausted'));
-			expect(recoveries.filter(event => event === 'attempting')).toHaveLength(4);
+			expect(recoveries.filter(event => event === 'attempting')).toHaveLength(5);
 			expect(data.listSummaries()[0]).toMatchObject({ errorCode: ErrorCodes.DIRECTORY_ACCESS_DENIED, errorDetail: what === 'file' ? film : join(dir, 'folder') });
 		} finally {
 			sooner.mockRestore();

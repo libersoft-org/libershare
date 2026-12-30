@@ -140,6 +140,12 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 	};
 }
 
+/** Show again how much of a LISH is downloaded, once its move is over: until then it shows how much is moved. */
+function withoutMove(row: DownloadData): DownloadData {
+	const files = row.files.map(f => (f.type === 'file' ? { ...f, progress: overallProgress(f.verifiedChunks, f.totalChunks, 1) } : f));
+	return { ...row, progress: overallProgress(row.verifiedChunks, row.totalChunks, row.files.length), files };
+}
+
 // Stores
 // Statuses that should not be overridden by transfer events
 function isStatusLocked(status: DownloadStatus): boolean {
@@ -433,7 +439,7 @@ export async function initDownloads(): Promise<void> {
 					if (d.id !== data.lishID) return d;
 					// A move settles nothing about a check that did not come to its end.
 					const status: DownloadStatus = data.moving ? 'moving' : isCheckError(d.errorCode) ? 'error' : 'idling';
-					return { ...d, status };
+					return { ...(data.moving ? d : withoutMove(d)), status };
 				})
 			);
 		});
@@ -598,7 +604,8 @@ export async function initDownloads(): Promise<void> {
 					if (d.id !== data.lishID) return d;
 					const over = data.errorCleared === true && d.status === 'error';
 					const status = isStatusLocked(d.status) && !over ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
-					return { ...d, status, ...(over ? { errorCode: undefined, errorMessage: undefined, recoveryRetryCount: undefined, recoveryNextAt: undefined } : {}), downloadEnabled: data.waitsForNetwork === true, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
+					// The backend gives up its recovery with the download, and schedules it again where it goes on.
+					return { ...d, status, ...(over ? { errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined, downloadEnabled: data.waitsForNetwork === true, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
 				})
 			);
 		});
@@ -703,7 +710,7 @@ export async function initDownloads(): Promise<void> {
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
 					const status = isStatusLocked(d.status) ? d.status : computeStatus(activeDownloads.has(data.lishID), false);
-					return { ...d, status, uploadEnabled: false, uploadSpeed: '0 B/s', rawUploadSpeed: 0, uploadPeers: 0 };
+					return { ...d, status, uploadEnabled: false, uploadSpeed: '0 B/s', rawUploadSpeed: 0, uploadPeers: 0, recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
 			peerDetails.update(map => {
@@ -771,6 +778,11 @@ export async function initDownloads(): Promise<void> {
 					return { ...d, recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
+		});
+
+		// transfer.recovery:exhausted — recovery gave up, the error stays
+		api.on('transfer.recovery:exhausted', (data: { lishID: string }) => {
+			downloads.update(list => list.map(d => (d.id === data.lishID ? { ...d, recoveryRetryCount: undefined, recoveryNextAt: undefined } : d)));
 		});
 
 		// transfer.download:retrying — inline write retry in progress
@@ -874,6 +886,7 @@ export async function initDownloads(): Promise<void> {
 	api.subscribe('transfer.recovery:scheduled');
 	api.subscribe('transfer.recovery:attempting');
 	api.subscribe('transfer.recovery:recovered');
+	api.subscribe('transfer.recovery:exhausted');
 	api.subscribe('transfer.download:retrying');
 	api.subscribe('transfer.download:resumed');
 	api.subscribe('transfer.peers');

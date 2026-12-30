@@ -75,6 +75,8 @@ export class ErrorRecovery {
 		if (pending) {
 			pending.downloadWasEnabled ||= prev.downloadEnabled;
 			pending.uploadWasEnabled ||= prev.uploadEnabled;
+			// Whoever shows the errors took the direction that failed now for switched off, and its recovery for over.
+			this.deps.broadcast('transfer.recovery:scheduled', { lishID, delayMs: Math.max(0, pending.nextRetryDelay - (Date.now() - pending.scheduledAt)), retryCount: pending.retryCount });
 			return;
 		}
 		// An error soon after a recovery, with nothing downloaded since, is the same one again.
@@ -221,14 +223,6 @@ export class ErrorRecovery {
 		this.cumulativeRetries.set(lishID, entry.retryCount);
 		entry.timer = null;
 
-		// Max retries: stop permanently after exhausting attempts
-		if (entry.retryCount >= MAX_RECOVERY_ATTEMPTS) {
-			console.error(`[Recovery] ${lishID.slice(0, 8)}: max recovery attempts (${MAX_RECOVERY_ATTEMPTS}) exceeded for ${entry.errorCode}, giving up`);
-			this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode: entry.errorCode, attempts: entry.retryCount });
-			this.stop(lishID);
-			return;
-		}
-
 		const lish = this.deps.getLISH(lishID);
 		if (!lish || !lish.directory) {
 			console.debug(`[Recovery] ${lishID.slice(0, 8)}: LISH deleted or no directory, stopping recovery`);
@@ -257,6 +251,12 @@ export class ErrorRecovery {
 			// Maintenance interrupted this attempt before it could restore any work.
 			entry.retryCount = retriesBeforeAttempt;
 			this.cumulativeRetries.set(lishID, retriesBeforeAttempt);
+			return;
+		}
+		if (accessFailed && entry.retryCount >= MAX_RECOVERY_ATTEMPTS) {
+			console.error(`[Recovery] ${lishID.slice(0, 8)}: still inaccessible after ${entry.retryCount} attempts for ${entry.errorCode}, giving up`);
+			this.stop(lishID);
+			this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode: entry.errorCode, attempts: entry.retryCount });
 			return;
 		}
 		if (accessFailed) {
