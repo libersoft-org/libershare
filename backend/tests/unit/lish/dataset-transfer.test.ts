@@ -1,6 +1,6 @@
 import { afterEach, expect, test, spyOn } from 'bun:test';
 import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link } from 'node:fs/promises';
-import { renameSync, writeFileSync } from 'node:fs';
+import { renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodedError, ErrorCodes, type ILISH } from '@shared';
@@ -282,6 +282,89 @@ test('a precommit native error remains the result when closing also fails', asyn
 	}
 });
 
+/** Have moves copy as between two disks, where every file is made before the first one is copied. */
+function withoutLinks(): { mockRestore: () => void } {
+	const statFile = SafeDataset.prototype.statFile;
+	return spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+		const info = await statFile.call(this, path);
+		if (!info) return info;
+		const { device, ...rest } = info;
+		return rest;
+	});
+}
+
+for (const [how, content] of [
+	['', 'EDITED by another program'],
+	[' with as many bytes', 'EDITEDgh'],
+	[' and gave its old times', 'EDITEDgh'],
+] as const)
+	for (const isRead of [true, false])
+		test(`keeps a file of the copy that another program wrote${how} ${isRead ? 'while it was read back' : 'right after it was copied'}`, async () => {
+			const f = await fixture();
+			const copy = join(f.base, 'target', 'data.bin');
+			const write = (): void => {
+				const { atime, mtime } = statSync(copy);
+				writeFileSync(copy, content, { flag: 'r+' });
+				if (how === ' and gave its old times') utimesSync(copy, atime, mtime);
+			};
+			const looks = withoutLinks();
+			const openFile = SafeDataset.prototype.openFile;
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+				const file = await openFile.call(this, path, mode);
+				if (!isRead || mode === 'read') return file;
+				const read = file.read.bind(file);
+				file.read = (...args) => {
+					file.read = read;
+					write();
+					return read(...args);
+				};
+				return file;
+			});
+			try {
+				await expect(
+					moveDatasetData(
+						f.manifest,
+						f.root,
+						f.target,
+						() => {},
+						event => {
+							if (event.type !== 'file') return;
+							write();
+							throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST);
+						}
+					)
+				).rejects.toBeInstanceOf(CodedError);
+			} finally {
+				opening.mockRestore();
+				looks.mockRestore();
+			}
+			expect(await readFile(copy, 'utf8')).toBe(content);
+			expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+		});
+
+test('removes a copy that another program gave new times but no other content', async () => {
+	const f = await fixture();
+	const looks = withoutLinks();
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type !== 'file') return;
+					utimesSync(join(f.base, 'target', 'data.bin'), new Date(0), new Date(0));
+					throw new Error('the next file cannot be read');
+				}
+			)
+		).rejects.toThrow('the next file cannot be read');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(await readdir(f.base)).toEqual(['source']);
+});
+
 for (const [when, written] of [
 	['before the move came to it', 'later.bin'],
 	['after it was copied', 'data.bin'],
@@ -290,14 +373,7 @@ for (const [when, written] of [
 		const f = await fixture();
 		f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
 		await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
-		// As between two disks, where every file is made before the first one is copied.
-		const statFile = SafeDataset.prototype.statFile;
-		const looks = spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
-			const info = await statFile.call(this, path);
-			if (!info) return info;
-			const { device, ...rest } = info;
-			return rest;
-		});
+		const looks = withoutLinks();
 		try {
 			await expect(
 				moveDatasetData(

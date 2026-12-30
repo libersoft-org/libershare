@@ -131,8 +131,8 @@ function hasSameTimes(one: DatasetEntryInfo, other: DatasetEntryInfo): boolean {
 	return one.modified === other.modified && one.changed === other.changed;
 }
 
-/** Copy a file and read the copy back. `written` is called once all of it is in the target. */
-async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, written?: () => void): Promise<{ guard: DatasetContentGuard; copy: WrittenFile }> {
+/** Copy a file and read the copy back. `written` is called once all of it is in the target, and `copied` is given the copy before it is read, as another program can write into it from then on. */
+async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, copied?: (copy: WrittenFile) => void, written?: () => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
 	if (info.modified === undefined || info.changed === undefined) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const contentHash = new Bun.CryptoHasher('sha256');
@@ -168,6 +168,7 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 	}
 	await target.truncate(info.size);
 	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: 0 };
+	copied?.(copy);
 	// Read back the new file before committing its location.
 	let offset = 0;
 	for (const checksum of copiedChecksums) {
@@ -185,7 +186,7 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 	}
 	const current = await source.stat();
 	if (current.size !== info.size || current.modified !== info.modified || current.changed !== info.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
-	return { guard: { size: info.size, modified: info.modified, changed: info.changed, checksum: contentHash.digest('hex') }, copy };
+	return { size: info.size, modified: info.modified, changed: info.changed, checksum: contentHash.digest('hex') };
 }
 
 /** Read a file and compare it with the manifest. A copy is read as far as it is not sure, and may have in each chunk what was written there instead. */
@@ -586,7 +587,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
 				targetIdentities.set(file.path, (await output.stat()).identity);
 				try {
-					const { guard, copy } = await copyFile(
+					const guard = await copyFile(
 						input,
 						output,
 						file,
@@ -594,10 +595,10 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						verification,
 						fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }),
 						assertWanted,
+						copy => copies.set(file.path, copy),
 						() => finished.add(file.path)
 					);
 					sourceGuards.set(file.path, guard);
-					copies.set(file.path, copy);
 					completedBytes += guard.size;
 				} catch (error) {
 					if (error instanceof CodedError && error.code === ErrorCodes.LISH_INVALID_MANIFEST) finished.delete(file.path);
