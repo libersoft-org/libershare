@@ -71,7 +71,6 @@ describe('LISH factory-reset mutation drain', () => {
 		const pendingWrites: boolean[] = [];
 		const dataServer = {
 			get: () => ({ id: 'verify-reset', directory: '/tmp/verify-reset', chunkSize: 1024, checksumAlgo: 'sha256' }),
-			getDataPath: () => '/tmp/verify-reset',
 			openDataset: async () => ({
 				prepare: async () => {},
 				openFile: async () => {
@@ -89,6 +88,7 @@ describe('LISH factory-reset mutation drain', () => {
 					fileInternalID: 3,
 				},
 			],
+			getDataPath: () => '/tmp/verify-reset',
 			markAllFileChunksFailed: () => writes.push('file-failed'),
 			markChunkVerified: () => writes.push('chunk-verified'),
 			markChunkFailed: () => writes.push('chunk-failed'),
