@@ -405,7 +405,7 @@ it('download watch fails for complete data that keep the error of a failed move'
 	const unplaced = { ...FILM, errorCode: 'LISH_ALREADY_EXISTS', errorDetail: '/data/Film' };
 	server.answer({ 'events.subscribe': true, 'lishs.list': { ...LIST, items: [unplaced] } });
 	const text = await server.run('download', 'watch', FILM.id);
-	expect(text.out.trim()).toBe('Film (aaaa1111): error LISH_ALREADY_EXISTS: /data/Film');
+	expect(text.out.trim()).toBe(`Film (aaaa1111): error LISH_ALREADY_EXISTS: /data/Film; move away what is in its place, then run "libershare-cli download resume ${FILM.id}"`);
 	expect(text.code).toBe(1);
 	const asJSON = await server.run('download', 'watch', FILM.id, '--json');
 	expect(JSON.parse(asJSON.out)).toEqual({ event: 'transfer.download:error', data: { lishID: FILM.id, error: 'LISH_ALREADY_EXISTS', errorDetail: '/data/Film' } });
@@ -456,6 +456,15 @@ it('download watch without a LISH follows complete data that are being moved to 
 	emitAfterList(['lishs:finalize', { lishID: FILM.id, directory: '/data/Film' }]);
 	const { code, out } = await server.run('download', 'watch');
 	expect(out.trim()).toBe('Film (aaaa1111): moved to /data/Film');
+	expect(code).toBe(0);
+});
+
+it('download watch without a LISH tells of complete data that were moved at a request', async () => {
+	let asked = 0;
+	server.answer({ 'events.subscribe': true, 'lishs.get': { ...FILM, directory: '/data/Film' }, 'lishs.list': () => ({ ...LIST, moving: asked++ === 0 ? [FILM.id] : [], downloadEnabled: [] }) });
+	emitAfterList(['lishs:move:status', { lishID: FILM.id, moving: false }]);
+	const { code, out } = await server.run('download', 'watch');
+	expect(out).toBe('Film (aaaa1111): complete\n');
 	expect(code).toBe(0);
 });
 
@@ -854,8 +863,12 @@ it.skipIf(BINARY !== undefined)(
 			const preload = join(dir, 'clock.ts').replaceAll('\\', '/');
 			await writeFile(preload, 'const { now } = Date;\nconst start = now();\nDate.now = () => (now() - start > 1500 ? now() - 3_600_000 : now());\n');
 			server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
-			let sent = 0;
+			let [listens, sent] = [false, 0];
+			server.afterRequest(({ method }) => {
+				if (method === 'events.subscribe') listens = true;
+			});
 			const sending = setInterval(() => {
+				if (!listens) return;
 				if (++sent <= 20) server.emit('transfer.download:progress', { lishID: ARCHIVE.id, downloadedChunks: sent, totalChunks: 20, peers: 1, bytesPerSecond: 0 });
 				else server.emit('lishs:remove', { lishID: ARCHIVE.id });
 			}, 300);
@@ -1173,6 +1186,58 @@ for (const found of ['before the resume', 'by the verification'] as const) {
 		expect(code).toBe(0);
 	});
 }
+
+for (const joined of [true, false]) {
+	for (const [what, whole, moves, end] of [
+		['whole data that are being moved', true, Infinity, 'being moved to their place'],
+		['whole data whose move is over soon', true, 3, 'Download resumed'],
+		['data that are being moved elsewhere', false, Infinity, 'is being moved; repeat the command once that is over'],
+		['data whose move elsewhere is over soon', false, 3, joined ? 'Download resumed' : 'waits for a network: no network is joined'],
+		['data whose move elsewhere ends right after the first look', false, 1, joined ? 'Download resumed' : 'waits for a network: no network is joined'],
+	] as const) {
+		it(`download resume of a paused download with ${what} does not call it paused meanwhile${joined ? '' : ', without a network'}`, async () => {
+			let [listed, paused] = [0, true];
+			const isMoving = (): boolean => listed < moves;
+			server.answer({
+				'lishs.get': () => ({ ...ARCHIVE, directory: '/data/temp/Archive', ...(whole && isMoving() ? { finalDirectory: '/data/finished/Archive' } : {}) }),
+				'lishs.list': () => {
+					const moving = isMoving() ? [ARCHIVE.id] : [];
+					listed++;
+					return { ...LIST, items: [whole ? WHOLE : ARCHIVE], uploadEnabled: [], downloadEnabled: paused ? [] : [ARCHIVE.id], moving } as never;
+				},
+				'transfer.getActiveTransfers': () => (whole || paused || !joined ? [] : TRANSFERS),
+				// The backend puts the pause back that a resume during a move finds.
+				'transfer.enableDownload': ({ unlessPaused }: Record<string, unknown>) => {
+					if (paused && unlessPaused) return { success: false, paused: true };
+					// The last list that told of the move was asked for before it ended.
+					if (listed <= moves) return { success: false };
+					paused = false;
+					return { success: whole || joined };
+				},
+				'lishnets.infoAll': joined ? [{ networkID: 'n1', name: 'Home', enabled: true, joined: true }] : [],
+			});
+			const { code, out, err } = await server.run('download', 'resume', ARCHIVE.id);
+			expect(out + err).toContain(end);
+			expect(err).not.toContain('paused');
+			expect(code).toBe(whole || end === 'Download resumed' ? 0 : 1);
+		}, 20_000);
+	}
+}
+
+it('download resume --overwrite asks for the verification again that a move refused', async () => {
+	let listed = 0;
+	server.answer({
+		'lishs.list': () => ({ ...LIST, items: [{ ...ARCHIVE, diskFault: 'changed' }], uploadEnabled: [], downloadEnabled: [], moving: listed++ < 2 ? [ARCHIVE.id] : [] }) as never,
+		'transfer.enableDownload': () => ({ success: listed > 2 }),
+		'transfer.getActiveTransfers': () => (listed > 2 ? TRANSFERS : []),
+		'lishnets.infoAll': [{ networkID: 'n1', name: 'Home', enabled: true, joined: true }],
+	});
+	expect((await server.run('download', 'resume', ARCHIVE.id, '--overwrite')).code).toBe(0);
+	expect(server.sent('transfer.enableDownload').map(({ params }) => params)).toEqual([
+		{ lishID: ARCHIVE.id, verify: true },
+		{ lishID: ARCHIVE.id, verify: true },
+	]);
+});
 
 for (const during of ['move', 'verification'] as const) {
 	it(`download resume says that the LISH was deleted during the ${during} of its data`, async () => {
@@ -1617,7 +1682,7 @@ for (const [what, extra, state] of [
 
 for (const [what, extra, line] of [
 	['did not come', {}, 'complete, but still in the temporary directory'],
-	['failed', { errorCode: 'LISH_ALREADY_EXISTS', errorDetail: 'Film' }, 'error LISH_ALREADY_EXISTS: Film'],
+	['failed', { errorCode: 'LISH_ALREADY_EXISTS', errorDetail: 'Film' }, `error LISH_ALREADY_EXISTS: Film; move away what is in its place, then run "libershare-cli download resume ${FILM.id}"`],
 ] as const) {
 	it(`download watch without a LISH does not end well over whole data whose move ${what}`, async () => {
 		const lish = { ...FILM, ...extra, finalDirectory: '/data/finished/Film' };
