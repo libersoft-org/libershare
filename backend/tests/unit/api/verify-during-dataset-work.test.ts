@@ -195,7 +195,10 @@ for (const [found, came, written] of [
 			const isCopied = args[0] === 'b' && args[1] === 'write' && copied++ === 0;
 			if (isCopied && written === 'before it was copied') await interfere();
 			const file = await openFile.apply(this, args);
-			if (isCopied) file.write = interfere;
+			if (isCopied) {
+				const write = file.write.bind(file);
+				file.write = async (buffer, position) => (position === 0 ? write(buffer.subarray(0, 1), position) : interfere());
+			}
 			return file;
 		} as never);
 		if (came === 'before') {
