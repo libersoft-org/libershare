@@ -342,6 +342,47 @@ for (const [how, content] of [
 			expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
 		});
 
+for (const [how, replaced, after, kind] of [
+	['a copied file', 'data.bin', 'later.bin', 'copy'],
+	['a file not copied yet', 'later.bin', 'data.bin', 'copy'],
+	['a linked file', 'data.bin', 'later.bin', 'link'],
+] as const)
+	for (const isWanted of [true, false])
+		test.skipIf(kind === 'link' && process.platform === 'win32')(`takes back all but ${how} that another program replaced when ${isWanted ? 'the move then fails' : 'the data are deleted'}`, async () => {
+			const f = await fixture();
+			f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+			await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+			const looks = kind === 'copy' ? withoutLinks() : undefined;
+			let wanted = true;
+			try {
+				await expect(
+					moveDatasetData(
+						f.manifest,
+						f.root,
+						f.target,
+						() => {},
+						event => {
+							if (event.type !== 'file' || event.path !== after) return;
+							// As an editor saves: a new file that is then given the name of the old one.
+							writeFileSync(join(f.base, 'saved'), 'saved by another program');
+							renameSync(join(f.base, 'saved'), join(f.base, 'target', replaced));
+							wanted = isWanted;
+							throw new Error('the next file cannot be read');
+						},
+						undefined,
+						undefined,
+						undefined,
+						() => wanted
+					)
+				).rejects.toBeInstanceOf(Error);
+			} finally {
+				looks?.mockRestore();
+			}
+			expect(await readdir(join(f.base, 'target'))).toEqual([replaced]);
+			expect(await readFile(join(f.base, 'target', replaced), 'utf8')).toBe('saved by another program');
+			for (const { path } of f.manifest.files!) expect(await readFile(join(f.source, path), 'utf8')).toBe('abcdefgh');
+		});
+
 test.skipIf(process.platform === 'win32')('keeps what another program writes to the source while a failed move waits to give it a file of its own', async () => {
 	const f = await fixture();
 	const file = join(f.source, 'data.bin');

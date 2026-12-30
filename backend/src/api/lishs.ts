@@ -190,6 +190,8 @@ interface DatasetMove extends Arrival {
 	readonly arrived: Set<string>;
 	/** The dataset whose files it puts in its destination, from the moment that is its own until its commit. From then on the stored item tells what it uses, for as long as it is stored. */
 	writes?: ILISH;
+	/** Which of those files another item had as well when its own were removed there. They were left to the move, so nobody else takes them away. */
+	left?: DatasetUsage;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
 	/** Ends a wait of the move for another one, as a deletion of its data waits for it. */
@@ -1058,6 +1060,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				// Its commit, which may come during the wait, takes the manifest from the move.
 				const manifest = written.writes!;
 				await usage.add(await realPathOf(written.places[0]!), manifest);
+				await written.left?.add(place, lish);
 				awaited.add(written);
 				continue;
 			}
@@ -1128,6 +1131,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				endWriting = await unlessUnwanted(startWritingTo(place));
 				return () => {
 					move.writes = lish;
+					move.left = new DatasetUsage(place, lish);
 					endClaim();
 				};
 			},
@@ -1140,7 +1144,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				endClaim();
 				const removal = await startRemoval(lishID, version, lish, directory);
 				endClaim = removal.end;
-				return removal;
+				return { ...removal, isLeft: move.left?.isUsed };
 			},
 			look: (lish, directory) => lookAtUse(lishID, version, lish, directory),
 			endUnwanted: report => void (move.reportEnd = report),

@@ -217,6 +217,45 @@ for (const [found, came, written] of [
 		expect(data.getMissingChunks('other' as never).map(({ chunkID }) => chunkID as string)).toEqual(found === 'whole' ? [] : [second!]);
 	}, 20_000);
 
+for (const isDeleted of [true, false])
+	it(`a move that ends because ${isDeleted ? 'its data are deleted' : 'it fails'} takes back a file that a LISH deleted since had begun to download there`, async () => {
+		const [source, elsewhere, target] = [join(base, 'source'), join(base, 'elsewhere'), join(base, 'target')];
+		await mkdir(source);
+		await mkdir(elsewhere);
+		for (const { path } of files) {
+			await writeFile(join(source, path), CONTENT);
+			// A file with a second name is copied, for which the destination gets all its files at the start.
+			await link(join(source, path), join(base, `second-${path}`));
+		}
+		const manifest = { created: '2026-01-01T00:00:00Z', chunkSize: 1024, checksumAlgo: 'sha256', files };
+		data.addDataset({ ...manifest, id: 'moved', directory: source, chunks: [checksum] } as never, { kind: 'explicit', path: source });
+		data.addDataset({ ...manifest, id: 'other', directory: elsewhere } as never, { kind: 'explicit', path: elsewhere });
+		const { openFile } = SafeDataset.prototype;
+		let isFirst = true;
+		let deleting: Promise<unknown> | undefined;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+			if (args[0] === 'a' && args[1] === 'write' && isFirst) {
+				isFirst = false;
+				await handlers.move({ lishID: 'other', newDirectory: target, createSubdirectory: false, moveData: false });
+				for (let waited = 0; (isBusy('other') || data.isVerifyPending('other' as never)) && waited < 300; waited++) await Bun.sleep(10);
+				await writeFile(join(target, 'b'), 'begun');
+				expect(await handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: true })).toBe(true);
+				expect(await readFile(join(target, 'b'), 'utf8')).toBe('begun');
+				if (!isDeleted) throw new Error('input/output error');
+				deleting = handlers.delete({ lishID: 'moved', deleteLISH: true, deleteData: true });
+			}
+			return openFile.apply(this, args);
+		} as never);
+		try {
+			await expect(handlers.move({ lishID: 'moved', newDirectory: target, createSubdirectory: false, moveData: true })).rejects.toBeInstanceOf(Error);
+			await deleting;
+		} finally {
+			opening.mockRestore();
+		}
+		expect(await readdir(target).catch(() => [])).toEqual([]);
+		expect(await readdir(source).catch(() => [])).toEqual(isDeleted ? [] : ['a', 'b']);
+	}, 20_000);
+
 it('verifies an item that replaces another one while that is being verified', async () => {
 	const again = join(base, 'again');
 	await mkdir(join(again, 'x'), { recursive: true });

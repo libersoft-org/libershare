@@ -67,6 +67,8 @@ export type DatasetUse = (path: string) => boolean;
 /** A removal of files from a directory: what it has to leave there. Nobody new comes to use the others until `end` is called. */
 export interface DatasetRemoval {
 	readonly isUsed: DatasetUse;
+	/** Which files another item had there as well and left when its own were removed. */
+	readonly isLeft?: DatasetUse | undefined;
 	/** Settles once the item the files are removed of is not being verified. */
 	readonly unread: () => Promise<void>;
 	readonly end: () => void;
@@ -365,10 +367,14 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 	let releaseVolume = (): void => {};
 	let releaseFiles = (): void => {};
 	let removal: DatasetRemoval | undefined;
-	/** Whether a linked file still has its name in the source, so that the new one can go without the content going too. */
+	/** Whether a linked file still has its name in the source, so that the new one can go without the content going too. A look at a name that was given to another file fails. */
 	const hasBothNames = async (target: SafeDataset, path: string): Promise<boolean> => {
-		const identity = (await source.statFile(path))?.identity;
-		return identity !== undefined && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity;
+		try {
+			const identity = (await source.statFile(path))?.identity;
+			return identity !== undefined && identity === sourceIdentities.get(path) && (await target.statFile(path))?.identity === identity;
+		} catch {
+			return false;
+		}
 	};
 	/**
 	 * Give the source files of its own again where another item uses the linked ones in the destination: a file with
@@ -682,24 +688,27 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				await target.prepare({ files: [] }, { reserve: false, writable: false });
 				// Data that are being deleted need no files of their own.
 				if (removal && linkedPaths.size && isWanted?.() !== false) await separate(target, removal).catch(error => console.warn('A file another item uses stays linked to its old copy:', error));
-				const isUsed = (await findUsed?.(datasetRootPath(targetRoot)))?.isUsed;
+				const others = await findUsed?.(datasetRootPath(targetRoot));
+				const isUsed = others?.isUsed;
 				const rollbackIdentities = new Map(targetIdentities);
 				// The only name a file is left with is never removed.
 				for (const path of linkedPaths) if (!(await hasBothNames(target, path))) rollbackIdentities.delete(path);
 				// Data that are being deleted lose the old name as well, so a file that was edited meanwhile keeps the new one.
 				if (isWanted?.() === false)
 					for (const path of linkedPaths) {
-						const [current, before] = [await target.statFile(path), sourceInfos.get(path)!];
+						const [current, before] = [await target.statFile(path).catch(() => null), sourceInfos.get(path)!];
 						if (current && (current.size !== before.size || current.modified !== before.modified)) rollbackIdentities.delete(path);
 					}
-				// Nor is what somebody else has put in the place of a copy.
-				for (const file of files) {
+				/** Whether a file of the copy is as the move left it, or is gone. A look at one that was replaced fails. */
+				const isUntouched = async (target: SafeDataset, file: (typeof files)[number]): Promise<boolean> => {
 					const copy = copies.get(file.path);
-					if (copy && !(await isAsWritten(target, file, manifest, copy, () => {}).catch(() => false))) rollbackIdentities.delete(file.path);
-					const before = copy ? undefined : reserved.get(file.path);
+					if (copy) return isAsWritten(target, file, manifest, copy, () => {});
+					const before = reserved.get(file.path);
 					const current = before && (await target.statFile(file.path));
-					if (current && (current.size !== before.size || current.modified !== before.modified)) rollbackIdentities.delete(file.path);
-				}
+					return !current || (current.size === before.size && current.modified === before.modified);
+				};
+				// Nor is what somebody else has put in the place of a copy, unless it was an item that has left the file to the move.
+				for (const file of files) if (!(others?.isLeft?.(file.path) && !others.isUsed(file.path)) && !(await isUntouched(target, file).catch(() => false))) rollbackIdentities.delete(file.path);
 				// A file whose copying did not end has nothing for anybody, unless the download of another item has completed it since.
 				const unfinished = new Set<string>();
 				for (const file of files) if (rollbackIdentities.has(file.path) && !finished.has(file.path) && !(isUsed?.(file.path) && (await isWhole(target, file, manifest)))) unfinished.add(file.path);
