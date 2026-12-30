@@ -122,8 +122,8 @@ function isUnchanged(left: DatasetEntryInfo, now: DatasetEntryInfo | null): bool
 	return !now || (now.size === left.size && now.modified === left.modified);
 }
 
-/** Copy a file and read the copy back. `copied` is given the copy before that, as another program can write into it from then on. */
-async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, copied?: (copy: WrittenFile) => void): Promise<DatasetContentGuard> {
+/** Copy a file and read the copy back. `written` is called after each write, and `copied` is given the copy before it is read, as another program can write into it from then on. */
+async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, written: () => void, copied: (copy: WrittenFile) => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
 	if (info.modified === undefined || info.changed === undefined) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	const contentHash = new Bun.CryptoHasher('sha256');
@@ -142,11 +142,12 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 			const bytes = requested.subarray(0, received);
 			hasher.update(bytes);
 			contentHash.update(bytes);
-			let written = 0;
-			while (written < received) {
-				const count = await target.write(bytes.subarray(written), position + written);
+			let done = 0;
+			while (done < received) {
+				const count = await target.write(bytes.subarray(done), position + done);
 				if (count === 0) throw new CodedError(ErrorCodes.DISK_FULL, 'Copy made no write progress');
-				written += count;
+				done += count;
+				written();
 			}
 			position += received;
 			progress(position);
@@ -159,7 +160,7 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 	await target.truncate(info.size);
 	// Maybe written to by another program already, so all of it is looked at before it is removed, unless it is read back to the end.
 	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: copiedChecksums.length };
-	copied?.(copy);
+	copied(copy);
 	// Read back the new file before committing its location.
 	let offset = 0;
 	let unsure = 0;
@@ -413,7 +414,10 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
-				targetIdentities.set(file.path, (await output.stat()).identity);
+				const opened = await output.stat();
+				targetIdentities.set(file.path, opened.identity);
+				if (createTargetsIndividually) written.set(file.path, opened);
+				let isBegun = false;
 				try {
 					// Written over whatever is in it: another item added in the copy may have begun to download it.
 					const guard = await copyFile(
@@ -424,14 +428,15 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						verification,
 						fileBytes => progress({ type: 'chunk', path: file.path, totalFiles, completedFiles, totalBytes, completedBytes: completedBytes + fileBytes, fileBytes, fileSize: sizes.get(file.path)! }),
 						assertWanted,
+						() => (isBegun = true),
 						copy => copies.set(file.path, copy)
 					);
 					sourceGuards.set(file.path, guard);
 					completedBytes += guard.size;
 				} finally {
 					await output.close();
-					// Asked anew: Windows may set the time of the last write only now.
-					if (!copies.has(file.path)) await rememberWritten(target, file.path);
+					// Asked anew: Windows may set the time of the last write only now. What is in a file the move has not written to is somebody else's.
+					if (isBegun && !copies.has(file.path)) await rememberWritten(target, file.path);
 				}
 			} finally {
 				await input.close();

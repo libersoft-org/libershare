@@ -413,6 +413,32 @@ test.each(['EDITefgh', 'abcdEDIT'])('keeps %j, written by another program right 
 	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
 });
 
+test('keeps a file of the copy that another program wrote when the copying of that file fails before its first write', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const looks = withoutLinks();
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type !== 'file') return;
+					writeFileSync(join(f.base, 'target', 'later.bin'), 'written by another program');
+					writeFileSync(join(f.source, 'later.bin'), 'shorter');
+				}
+			)
+		).rejects.toThrow('Source file size changed');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(await readdir(join(f.base, 'target'))).toEqual(['later.bin']);
+	expect(await readFile(join(f.base, 'target', 'later.bin'), 'utf8')).toBe('written by another program');
+});
+
 test('looks at each file of the copy right before it is removed', async () => {
 	const f = await fixture();
 	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
