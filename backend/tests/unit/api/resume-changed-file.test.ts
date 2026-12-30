@@ -66,9 +66,12 @@ let downloaders: number;
 
 // Nobody answers a call for peers here, so its two seconds would only add up over the tests.
 const realTimeout = globalThis.setTimeout;
-beforeAll(() => {
+beforeAll(async () => {
 	globalThis.setTimeout = ((run: () => void, ms = 0, ...args: never[]) => realTimeout(run, ms === 2000 ? 20 : ms, ...args)) as never;
-});
+	// Handlers of an earlier test file resume what is on three seconds after their start, and would take the download of these tests for their own.
+	initDownloadState(new Set(), () => {});
+	await Bun.sleep(3100);
+}, 20_000);
 afterAll(() => {
 	globalThis.setTimeout = realTimeout;
 });
