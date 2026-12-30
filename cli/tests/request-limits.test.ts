@@ -84,6 +84,8 @@ interface Running {
 	/** Stop the program where it is, as Ctrl+Z does, and let it go on again. Not on Windows. */
 	suspend(): void;
 	resume(): void;
+	/** Read what it prints as output no more, as a `head` that has enough; its errors are still read. */
+	leave(): Promise<void>;
 }
 
 /** @param options.script the entry is a launch script, and Ctrl+C reaches it and what it started alike, as in a terminal. */
@@ -97,11 +99,12 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 	let output = '';
 	// Where the last awaited text ended, so that a text printed twice is awaited twice.
 	let awaited = 0;
-	const pump = async (stream: ReadableStream<Uint8Array>): Promise<void> => {
+	const pump = async (reader: { read(): Promise<{ done: boolean; value?: Uint8Array | undefined }> }): Promise<void> => {
 		const decoder = new TextDecoder();
-		for await (const chunk of stream) output += decoder.decode(chunk, { stream: true });
+		for (let part = await reader.read(); !part.done; part = await reader.read()) output += decoder.decode(part.value, { stream: true });
 	};
-	const drained = Promise.all([pump(proc.stdout), pump(proc.stderr)]);
+	const printed = proc.stdout.getReader();
+	const drained = Promise.all([pump(printed), pump(proc.stderr.getReader())]);
 	// A program that waits without a limit is ended here, and its exit code then fails the test.
 	const killer = setTimeout(() => proc.kill(), 15_000);
 	return {
@@ -133,6 +136,7 @@ function start(entry: string, args: string[], options: { cwd?: string; home?: st
 		interrupt: () => void (options.script ? process.kill(-proc.pid, 'SIGINT') : proc.kill('SIGINT')),
 		suspend: () => proc.kill('SIGSTOP'),
 		resume: () => proc.kill('SIGCONT'),
+		leave: () => printed.cancel(),
 	};
 }
 
@@ -664,6 +668,42 @@ it.skipIf(process.platform === 'win32')(
 	30_000
 );
 
+for (const how of ['goes on to the end', 'has the server stop the creation on Ctrl+C'] as const) {
+	it.skipIf(process.platform === 'win32' && how !== 'goes on to the end')(
+		`makelish: ${how} when nobody reads its output any more`,
+		async () => {
+			let creation: { ws: TestSocket; request: TestRequest } | undefined;
+			onRequest = (ws, request) => {
+				if (request.method === 'lishs.create') return void (creation = { ws, request });
+				answer(ws, request, true);
+				if (request.method === 'lishs.stopCreate') creation!.ws.send(JSON.stringify({ id: creation!.request.id, error: 'LISH_CREATE_CANCELLED' }));
+			};
+			const makelish = start(MAKELISH, makelishArgs());
+			for (let waited = 0; !creation && waited < 1_000; waited++) await Bun.sleep(10);
+			const { ws, request } = creation!;
+			await makelish.leave();
+			for (let current = 1; current <= 5; current++) {
+				ws.send(
+					JSON.stringify({
+						event: 'lishs.create:progress',
+						data: [
+							{ type: 'file-start', path: 'payload.txt', size: 12, chunks: 12 },
+							{ type: 'chunk', path: 'payload.txt', current, total: 12 },
+						],
+					})
+				);
+				await Bun.sleep(20);
+			}
+			if (how === 'goes on to the end') answer(ws, request, { lishID: 'test-item' });
+			else makelish.interrupt();
+			expect(await makelish.exit()).toBe(how === 'goes on to the end' ? 0 : 130);
+			expect(makelish.output()).not.toContain('EPIPE');
+			if (how !== 'goes on to the end') expect(makelish.output()).toContain('LISH creation cancelled.');
+		},
+		30_000
+	);
+}
+
 it('makelish: ends after the result without waiting for an answer to anything else', async () => {
 	onRequest = (ws, request) => {
 		if (request.method === 'events.subscribe') answer(ws, request, true);
@@ -826,6 +866,23 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 		expect(cli.output()).toContain(`Not imported, the console is being left: ${join(fixture, name)}`);
 		expect(cli.output()).not.toContain(`Importing: ${join(fixture, name)}`);
 	}
+}, 30_000);
+
+it('cli: has the server stop the import on Ctrl+C when nobody reads its output any more', async () => {
+	onRequest = (ws, request) => {
+		if (request.method !== 'lishs.create') answer(ws, request, true);
+		if (request.method === 'lishs.stopCreate') ws.send(JSON.stringify({ id: sent('lishs.create')[0]!.id, error: 'LISH_CREATE_CANCELLED' }));
+	};
+	const cli = start(CLI, ['--url', url]);
+	await cli.waitFor('Connected!');
+	await cli.leave();
+	cli.send(`datasets.import ${input}`);
+	for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+	cli.press('\x03');
+	for (let waited = 0; sent('lishs.stopCreate').length === 0 && waited < 300; waited++) await Bun.sleep(10);
+	expect(await cli.exit()).toBe(130);
+	expect(sent('lishs.stopCreate').length).toBe(1);
+	expect(cli.output()).not.toContain('EPIPE');
 }, 30_000);
 
 it('cli: takes no command typed after Ctrl+C, and does not warn about one', async () => {
