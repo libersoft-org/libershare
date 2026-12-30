@@ -47,25 +47,31 @@ export async function placeInTime(path: string, known: Map<string, DiskPlace> = 
 	const absolute = resolve(path);
 	const way = [absolute];
 	while (dirname(way[0]!) !== way[0]) way.unshift(dirname(way[0]!));
-	// From the root, so that all items on one silent disk meet the same directory.
-	for (const directory of way) if (!known.has(directory) && !(await answers(directory))) return { path: absolute, entry: undefined, parent: undefined };
-	return placeOf(absolute, known);
+	const look = async (): Promise<DiskPlace | 'silent'> => {
+		// From the root, so that all items on one silent disk meet the same directory.
+		for (const directory of way) if (!known.has(directory) && (await inTime(directory, () => stat(directory).catch(() => undefined))) === 'silent') return 'silent';
+		return inTime(absolute, () => placeOf(absolute, known));
+	};
+	const place = await look();
+	if (place !== 'silent') return place;
+	// The disk may have answered before. The next item on it has to meet that directory all the same.
+	for (const directory of way) known.delete(directory);
+	return { path: absolute, entry: undefined, parent: undefined };
 }
 
-/** Whether a directory is, or turns out not to be there, in time. */
-function answers(directory: string): Promise<boolean> {
-	if (silent.has(directory)) return Promise.resolve(false);
+/** What `ask` finds out about a directory, unless the disk does not answer in time. */
+function inTime<T>(directory: string, ask: () => Promise<T>): Promise<T | 'silent'> {
+	if (silent.has(directory)) return Promise.resolve('silent');
 	return new Promise(settle => {
 		const timer = setTimeout(() => {
 			silent.add(directory);
-			settle(false);
+			settle('silent');
 		}, ANSWER_TIME_MS);
-		const answered = (): void => {
+		void ask().then(answer => {
 			clearTimeout(timer);
 			silent.delete(directory);
-			settle(true);
-		};
-		stat(directory).then(answered, answered);
+			settle(answer);
+		});
 	});
 }
 

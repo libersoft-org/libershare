@@ -67,6 +67,27 @@ describe('the place of a directory on the disk', () => {
 		expect(await placeInTime(join(away, 'films'))).toEqual(await placeOf(join(away, 'films')));
 	});
 
+	// The questions about an item: the directory and its folder, then the real path of the folder, and both again by that.
+	for (const answered of [1, 2, 3, 4, 6])
+		it(`is not waited for on a disk that answers ${answered} times and then falls silent`, async () => {
+			const away = join(base, `falling-${answered}`);
+			await mkdir(join(away, 'films'), { recursive: true });
+			await mkdir(join(away, 'music'));
+			const disk = silence(away, answered);
+			const known = new Map<string, DiskPlace>();
+			const found: Record<string, DiskPlace> = {};
+			try {
+				for (const name of ['films', 'music', 'new', 'one', 'other']) found[name] = await placeInTime(join(away, name), known);
+				// Once where it fell silent, and once for the directory all of them are in.
+				expect(disk.asked()).toBeLessThanOrEqual(2);
+			} finally {
+				disk.answer();
+			}
+			for (const name of ['new', 'one', 'other']) expect(found[name]).toEqual({ path: join(away, name), entry: undefined, parent: undefined });
+			// What it was asked about before that is known.
+			expect(found['films']!.entry !== undefined).toBe(answered > 4);
+		});
+
 	it('is the same where the disk is mounted again', async () => {
 		const films = join(base, 'data', 'films');
 		const mounted = await mountAgain(join(base, 'data'), join(base, 'mounted'));
