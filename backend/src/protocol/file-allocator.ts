@@ -4,7 +4,7 @@ import { trace } from '../logger.ts';
 import { openDataset, datasetPath, validateDatasetNamespace, type DatasetRoot, type SafeDataset } from '../lish/safe-dataset-files.ts';
 import { checkDatasetSpace } from '../lish/dataset-space.ts';
 import { datasetCopyBytes } from '../lish/dataset-transfer.ts';
-import { filesBeingAllocated } from '../lish/files-being-allocated.ts';
+import { filesBeingAllocated, filesToBeFilled } from '../lish/files-being-allocated.ts';
 
 /**
  * Progress event emitted while zero-filling files.
@@ -194,6 +194,16 @@ export class FileAllocator {
 			if (this.hasData()) throw new CodedError(ErrorCodes.IO_NOT_FOUND, this.downloadDir);
 			return openDataset(this.root, true);
 		});
+		const toFill = new Map<number, string>();
+		/** Nothing in these files counts as downloaded any more, also when a verification still finds their old data. */
+		const giveUp = (files: Iterable<[number, string]>): void => {
+			const indexes: number[] = [];
+			for (const [fi, path] of files) {
+				indexes.push(fi);
+				filesToBeFilled.add(path);
+			}
+			if (indexes.length > 0) beforeFill?.(indexes);
+		};
 		try {
 			await dataset.prepare(lish, signal ? { signal } : {});
 			// Aggregate totals across the requested subset — allows per-batch progress
@@ -202,17 +212,16 @@ export class FileAllocator {
 			for (const fi of fileIndexes) totalBytes += lish.files?.[fi]?.size ?? 0;
 			await this.ensureSpaceFor(dataset, lish, fileIndexes);
 			const present = new Set<string>();
-			const toFill = new Set<number>();
 			for (const fi of fileIndexes) {
 				const file = lish.files?.[fi];
 				if (!file) continue;
 				const info = await dataset.statFile(file.path);
 				if (info) present.add(file.path);
-				if (info?.size !== file.size) toFill.add(fi);
+				if (info?.size !== file.size) toFill.set(fi, resolve(this.downloadDir, file.path));
 			}
 			await dataset.prepare(lish, signal ? { reserve: true, signal } : { reserve: true });
 			if (signal?.aborted) return { created, skipped };
-			if (toFill.size > 0) beforeFill?.([...toFill]);
+			giveUp(toFill);
 			let totalBytesWritten = 0;
 			let nextProgressAt = PROGRESS_EMIT_INTERVAL;
 			for (const fi of fileIndexes) {
@@ -231,7 +240,7 @@ export class FileAllocator {
 					}
 					if (signal?.aborted) return { created, skipped };
 					// It was whole when the others were looked at, and has lost its data while they were filled.
-					if (!toFill.has(fi)) beforeFill?.([fi]);
+					if (!toFill.has(fi)) giveUp([[fi, path]]);
 					await fd.truncate(0);
 					let remaining = file.size;
 					let fileBytesWritten = 0;
@@ -266,6 +275,7 @@ export class FileAllocator {
 					if (unfinished) await fd.truncate(0).catch(error => console.warn(`[FA] ${file.path} stays shorter than listed:`, error));
 					filesBeingAllocated.delete(path);
 					await fd.close();
+					filesToBeFilled.delete(path);
 				}
 				created++;
 				trace(`[FA] created file: ${file.path} (${file.size}B)`);
@@ -275,6 +285,7 @@ export class FileAllocator {
 			if (signal?.aborted) return { created, skipped };
 			throw error;
 		} finally {
+			for (const path of toFill.values()) filesToBeFilled.delete(path);
 			await dataset.close();
 		}
 	}

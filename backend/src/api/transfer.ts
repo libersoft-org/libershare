@@ -637,8 +637,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			await downloader.init(p.lishPath, p.acceptUnverified === true);
 			claim = await withLISHOwnership(downloader.getLISHID(), async () => {
 				await downloader.prepareLocalDownload();
-				// The chunks on record would be taken for whole, whatever the verification did not get to.
-				if (dataServer.isVerifyPending(downloader.getLISHID())) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, 'The data of the stored LISH have to be verified first, which a resume of its download does');
+				// The chunks on record would be taken for whole, whatever the verification did not get to. One that runs or is queued still will.
+				if (dataServer.isVerifyPending(downloader.getLISHID()) && getBusyReason(downloader.getLISHID()) !== 'verifying') throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, 'The data of the stored LISH have to be verified first, which a resume of its download does');
 				return claimActiveDownloader(activeDownloaders, downloader.getLISHID(), downloader);
 			});
 		} catch (error) {
