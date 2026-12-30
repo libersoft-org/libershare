@@ -390,6 +390,32 @@ describe('a download by the path of its signed file', () => {
 			expect(await transfer.download(file, null)).toEqual({ downloadDir });
 		});
 
+	for (const outcome of ['fails', 'is stopped'] as const)
+		it(`stays paused when a verification ${outcome} during its first resume`, async () => {
+			await until(downloading);
+			transfer.disableDownload({ lishID: signedID });
+			holdLookup = async path => {
+				if (path !== join(downloadDir, 'film.bin')) return;
+				holdLookup = undefined;
+				await verifyInVain(outcome, signedID);
+			};
+			try {
+				expect(await transfer.enableDownload({ lishID: signedID })).toEqual({ success: false });
+				expect(holdLookup).toBeUndefined();
+			} finally {
+				holdLookup = undefined;
+			}
+			expect(handlers.list().waitingForNetwork).not.toContain(signedID);
+			expect(await transfer.enableDownload({ lishID: signedID, unlessPaused: true })).toEqual({ success: false, paused: true });
+			await verify(signedID);
+			await until(() => !isBusy(signedID));
+			leaveNetwork();
+			joinNetwork();
+			await Bun.sleep(100);
+			expect(downloading()).toBe(false);
+			expect(await transfer.enableDownload({ lishID: signedID })).toEqual({ success: true });
+		});
+
 	it('ends the pause by the user', async () => {
 		transfer.disableDownload({ lishID: signedID });
 		await transfer.clearAll();
