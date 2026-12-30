@@ -2168,6 +2168,62 @@ describe('a verification that cannot read a file', () => {
 		expect(data.getVerifyPendingLishs()).toEqual([]);
 	});
 
+	for (const all of [false, true]) {
+		for (const isQueued of [true, false]) {
+			it(`starts a download only after the move of its data when its verification ${isQueued ? 'that waits for its turn' : 'under way'} is stopped meanwhile${all ? ' with all others' : ''}`, async () => {
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				await until(running);
+				release = holdReads();
+				if (isQueued) {
+					await verify(pair);
+					await held;
+				}
+				const [moves, goOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+				const holdChunkFiles = data.holdChunkFiles.bind(data);
+				const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async lishID => {
+					moves.resolve();
+					await goOn.promise;
+					return holdChunkFiles(lishID);
+				});
+				// The stop ends the move, and a file that was linked to its new place would keep that second name.
+				const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED));
+				const { download } = Downloader.prototype;
+				let started = 0;
+				const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+					started++;
+					return download.call(this);
+				});
+				try {
+					const moving = handlers.move({ lishID: ID, newDirectory: join(dir, 'moved'), moveData: true, createSubdirectory: false }).catch(() => {});
+					await moves.promise;
+					await verify(ID);
+					if (!isQueued) await held;
+					const stopping = all ? handlers.cancelVerifyAll() : handlers.stopVerify({ lishID: ID });
+					expect(getBusyReason(ID)).toBe('moving');
+					release();
+					await stopping;
+					await ended();
+					await Bun.sleep(50);
+					expect(getBusyReason(ID)).toBe('moving');
+					expect(started).toBe(0);
+					goOn.resolve();
+					await moving;
+					// One that has begun leaves the data in doubt, and the download to the user.
+					if (isQueued) await until(running);
+					expect(isBusy(ID)).toBe(false);
+					expect(started).toBe(isQueued ? 1 : 0);
+				} finally {
+					release();
+					goOn.resolve();
+					starting.mockRestore();
+					linking.mockRestore();
+					holding.mockRestore();
+				}
+				expect(data.listSummaries().find(({ id }) => id === ID)!.errorCode).toBe(isQueued ? undefined : 'LISH_VERIFY_STOPPED');
+			});
+		}
+	}
+
 	for (const back of [true, false]) {
 		it(`goes on with a download whose network was left during its verification${back ? ' and joined again before the end of it' : ' once it is joined again'}`, async () => {
 			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });

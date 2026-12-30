@@ -318,7 +318,8 @@ test('a verification cancellation during a move revokes recovery', async () => {
 		f.stopped.release();
 		expect(await moved).toMatchObject({ code: 'INTERNAL_ERROR', detail: 'Dataset changed while its move was in progress' });
 		await f.settled();
-		expect(f.resumes()).toBe(0);
+		// Only the verification was cancelled: the download that the move stopped goes on without it.
+		expect(f.resumes()).toBe(1);
 		expect(f.events.some(item => item.event === 'lishs:verify' && item.data.started)).toBe(false);
 	} finally {
 		await f.close();
