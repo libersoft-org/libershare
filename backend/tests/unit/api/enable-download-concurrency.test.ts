@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, jest } from 'bun:test';
+import { describe, it, expect, beforeEach, jest, spyOn } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -8,6 +8,7 @@ import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { FileAllocator } from '../../../src/protocol/file-allocator.ts';
 import { type Settings } from '../../../src/settings.ts';
 
 /**
@@ -256,6 +257,65 @@ describe('enableDownload — concurrent attempts', () => {
 			expect(dataServer.get(LISH_ID)).toMatchObject({ directory: join(dir, 'final') });
 			expect(lishs.list()).toMatchObject({ downloadEnabled: [LISH_ID], waitingForNetwork: [] });
 		} finally {
+			await lishs.stopVerifyAll();
+			initDownloadState(new Set(), () => {});
+			db.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('waits for no network when the last one is left during the final look at its files', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'left-finishing-'));
+		const db = openDatabase(dir);
+		const dataServer = new DataServer(db);
+		const lishs = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		let isJoined = true;
+		let onLeft = (_networkID: string): void => {};
+		const networks = {
+			getRunningNetwork: () => ({ onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true }),
+			getEnabled: () => [{ networkID: 'net-a' }],
+			isJoined: () => isJoined,
+			isJoinAnnounced: () => isJoined,
+			set onNetworkLeft(cb: typeof onLeft) {
+				onLeft = cb;
+			},
+			set onNetworkJoined(_cb: unknown) {},
+		} as unknown as Networks;
+		let looks = 0;
+		const findMissingFiles = FileAllocator.prototype.findMissingFiles;
+		const looking = spyOn(FileAllocator.prototype, 'findMissingFiles').mockImplementation(async function (this: FileAllocator, ...args) {
+			const missing = await findMissingFiles.apply(this, args);
+			// The first look finds the folder to make, the second one ends the download.
+			if (++looks === 2) {
+				isJoined = false;
+				onLeft('net-a');
+			}
+			return missing;
+		});
+		try {
+			await writeFile(join(dir, 'a.bin'), 'safe');
+			dataServer.add({ id: LISH_ID, created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, directories: [{ path: 'sub' }], files: [{ path: 'a.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('safe').digest('hex')] }] });
+			for (const { chunkID } of dataServer.getMissingChunks(LISH_ID)) dataServer.markChunkDownloaded(LISH_ID, chunkID);
+			const events: string[] = [];
+			const handlers = initTransferHandlers(
+				networks,
+				dataServer,
+				dir,
+				() => {},
+				event => events.push(event),
+				settings
+			);
+			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: true });
+			for (let i = 0; i < 300 && !events.includes('transfer.download:complete'); i++) await Bun.sleep(10);
+			expect(events.slice(-3)).toEqual(['transfer.download:disabled', 'transfer.download:enabled', 'transfer.download:complete']);
+			expect(lishs.list()).toMatchObject({ downloadEnabled: [LISH_ID], waitingForNetwork: [] });
+		} finally {
+			looking.mockRestore();
 			await lishs.stopVerifyAll();
 			initDownloadState(new Set(), () => {});
 			db.close();
