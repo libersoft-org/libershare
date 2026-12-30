@@ -53,6 +53,11 @@ export function diskAdvice(lishID: string, fault: DiskFault): string {
 	return `a file or a folder is missing on the disk; put it back, or get it again with "${TOOL_NAME} download resume ${lishID}"`;
 }
 
+/** What is wrong with a LISH on the disk. The folders and empty files of one without chunks that waits for a network have not been made yet. */
+export function faultOf({ id, totalChunks, diskFault }: Pick<ILISHSummary, 'id' | 'totalChunks' | 'diskFault'>, sets: ListSets): DiskFault | undefined {
+	return diskFault === 'missing' && totalChunks === 0 && sets.waitingForNetwork.has(id) ? undefined : diskFault;
+}
+
 /** Whether all data of a LISH are here, but still where they were downloaded to: their move waits or has failed. */
 export function isUnplaced(lish: ILISHSummary, sets: ListSets): boolean {
 	return isComplete(lish, sets) && lish.finalDirectory !== undefined;
@@ -109,7 +114,7 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	else if (sets.pendingVerification.has(lish.id)) parts.push('waiting to verify');
 	if (sets.moving.has(lish.id)) parts.push('moving');
 	else if (isUnplaced(lish, sets)) parts.push('waiting to move');
-	if (lish.diskFault && !running.has(lish.id)) parts.push('incomplete');
+	if (faultOf(lish, sets) && !running.has(lish.id)) parts.push('incomplete');
 	else if (!isComplete(lish, sets)) {
 		if (sets.downloadEnabled.has(lish.id) || running.has(lish.id)) parts.push('downloading');
 		// Until they are verified, nobody knows whether the data of a LISH just added are whole.

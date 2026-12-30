@@ -1,7 +1,7 @@
 import { type DiskFault, type ILISHListResult, type ILISHSummary } from '@shared';
 import { TOOL_NAME, type Command, type Connection, type Group } from '../command.ts';
 import { clean, fields, json, percent, print, printLine, size, table } from '../output.ts';
-import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, addOptions, diskAdvice, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type Added, type ListSets } from './lish.ts';
+import { busyWith, isRunningDownload, isUnproven, stoppedAtUnsafe, runningDownloads, CHECK_DISK, LISH_NOTE, PATH_NOTE, addLISH, addOptions, diskAdvice, faultOf, findLISH, isComplete, isUnplaced, mustSucceed, resumeAdvice, setsOf, type Added, type ListSets } from './lish.ts';
 
 /** One line of `transfer.getActiveTransfers`: what the backend is doing with a LISH right now. */
 export interface ActiveTransfer {
@@ -209,15 +209,10 @@ function faultAdvice(lishID: string, fault: DiskFault, state: ILISHState): strin
 	return `${advice}. The download ${risk}; "${TOOL_NAME} download pause ${lishID}" stops that`;
 }
 
-/** What is wrong with a LISH on the disk, for the user to act on. What a download that waits for a network lacks comes once the network is joined. */
-function faultOf({ id, diskFault }: ILISHSummary, { sets }: ILISHState): DiskFault | undefined {
-	return diskFault === 'missing' && sets.waitingForNetwork.has(id) ? undefined : diskFault;
-}
-
 /** Why the backend does not download a LISH that is not complete. */
 async function whyIdle({ api }: Connection, lish: ILISHSummary, state: ILISHState): Promise<string> {
 	if (lish.errorCode) return `error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}${errorAdvice(lish.id, lish.errorCode)}`;
-	const fault = faultOf(lish, state);
+	const fault = faultOf(lish, state.sets);
 	if (fault) return `incomplete: ${faultAdvice(lish.id, fault, state)}`;
 	const strands = (await withoutNetwork(api)) ?? (state.sets.waitingForNetwork.has(lish.id) ? OWN_NETWORK : undefined);
 	return strands ? `not downloading: ${strands}` : `not downloading; ${resumeAdvice(lish)}`;
@@ -694,7 +689,7 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTransfer | undefined): string {
 	const downloads = !isComplete(lish, sets) && (transfer !== undefined || sets.downloadEnabled.has(lish.id));
 	const finishing = downloads ? undefined : sets.moving.has(lish.id) ? 'moving' : sets.verifying === lish.id ? 'verifying' : isChecked(lish.id, sets) ? 'waiting to verify' : undefined;
-	const activity = finishing ?? (transfer ? transfer.type : isUnplaced(lish, sets) ? 'waiting to move' : lish.diskFault && !isChecked(lish.id, sets) ? 'incomplete' : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
+	const activity = finishing ?? (transfer ? transfer.type : isUnplaced(lish, sets) ? 'waiting to move' : faultOf(lish, sets) && !isChecked(lish.id, sets) ? 'incomplete' : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
 	return lish.errorCode ? `error ${lish.errorCode}, ${activity}` : activity;
 }
 

@@ -270,8 +270,10 @@ it('takes a LISH without chunks as not complete while it waits for a network', a
 	// Nothing is on the disk yet, which the backend tells when it is asked to look.
 	const listOf = ({ checkDisk }: Record<string, unknown>): object => (checkDisk ? { ...waiting, items: [{ ...folders, diskFault: 'missing' }] } : waiting);
 	server.answer({ 'events.subscribe': true, 'lishs.list': listOf, 'transfer.getActiveTransfers': [], 'lishnets.infoAll': [] });
-	expect((await server.run('download', 'list')).out).toMatch(/eeee6666.* paused/);
-	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.* paused/);
+	for (const looked of [[], ['--check-disk']]) {
+		expect((await server.run('download', 'list', ...looked)).out).toMatch(/eeee6666.* paused\n/);
+		expect((await server.run('lish', 'list', ...looked)).out).toMatch(/eeee6666.* paused\n/);
+	}
 	const watched = await server.run('download', 'watch', folders.id);
 	expect(watched.err.trim()).toBe(`Error: ${folders.id} is not downloading: no network is joined; join one with "libershare-cli network enable" or "libershare-cli network import"`);
 	expect(watched.code).toBe(1);
