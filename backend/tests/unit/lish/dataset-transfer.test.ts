@@ -428,7 +428,7 @@ test('does not copy over what another program wrote into a file still to be copi
 				f.target,
 				() => {},
 				event => {
-					if (event.type === 'file') writeFileSync(join(f.base, 'target', 'later.bin'), 'written by another program', { flag: 'r+' });
+					if (event.type === 'file' && event.path === 'data.bin') writeFileSync(join(f.base, 'target', 'later.bin'), 'written by another program', { flag: 'r+' });
 				}
 			)
 		).rejects.toThrow(ErrorCodes.FS_FILE_CHANGED);
