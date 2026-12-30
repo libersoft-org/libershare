@@ -879,14 +879,23 @@ export async function initDownloads(): Promise<void> {
 	api.subscribe('transfer.peers');
 }
 
-/** Reset verify state for a LISH in the downloads store (set all to 0, status to pending-verification). Skips if actively downloading. */
-export function resetVerifyState(lishID: string): void {
+/**
+ * Count the data of a LISH from 0 after a move. The backend verifies them by itself and tells so before it answers
+ * the move. It leaves out moved data whose last check the user stopped, and what is shown stays then.
+ */
+export function resetMovedState(lishID: string): void {
+	const status = get(downloads).find(d => d.id === lishID)?.status;
+	if (status === 'verifying' || status === 'pending-verification') resetVerifyState(lishID, status);
+}
+
+/** Reset verify state for a LISH in the downloads store (set all to 0, status to pending-verification unless told). Skips if actively downloading. */
+export function resetVerifyState(lishID: string, status: DownloadStatus = 'pending-verification'): void {
 	downloads.update(list =>
 		list.map(d => {
 			if (d.id !== lishID) return d;
 			if (d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'uploading' || d.status === 'allocating') return d;
 			const files = d.files.map(f => (f.type !== 'file' ? f : { ...f, verifiedChunks: 0, progress: 0, downloadedSize: '0 B' }));
-			return { ...d, verifiedChunks: 0, progress: 0, status: 'pending-verification' as DownloadStatus, files, downloadedSize: '0 B', errorCode: undefined, errorMessage: undefined };
+			return { ...d, verifiedChunks: 0, progress: 0, status, files, downloadedSize: '0 B', errorCode: undefined, errorMessage: undefined };
 		})
 	);
 }
