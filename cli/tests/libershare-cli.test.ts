@@ -290,8 +290,14 @@ it('network create is not handed the address of a backend it does not use', asyn
 
 it('names itself in the help of the programs it carries', async () => {
 	expect((await server.bare(['network', 'create', '--help'])).out).toContain('Usage: libershare-cli network create --name');
-	expect((await server.bare(['lish', 'create', '--help'])).out).toContain('Usage: libershare-cli lish create --input');
-	expect((await server.bare(['console', '--help'])).out).toContain('Usage: libershare-cli console [options]');
+	for (const [command, usage] of [
+		[['lish', 'create'], '--input'],
+		[['console'], '[options]'],
+	] as const) {
+		const { out } = await server.bare([...command, '--help']);
+		expect(out).toContain(`Usage: libershare-cli ${command.join(' ')} ${usage}`);
+		expect(out).toMatch(/--url <url> +.*\(default: ws:\/\/localhost:1158, in libershare-cli\s+LISH_URL\s+before it\)/);
+	}
 });
 
 it('lish create refuses what makelish refuses', async () => {

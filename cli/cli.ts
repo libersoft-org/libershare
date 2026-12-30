@@ -93,7 +93,8 @@ CLI - Connect to a running server
 Usage: ${program} [options]
 
 Options:
-  -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}); the API token is read from LISH_TOKEN
+  -u, --url <url>        Server WebSocket URL (default: ${DEFAULT_API_URL}, in libershare-cli LISH_URL
+                         before it); the API token is read from LISH_TOKEN
       --timeout-ms <ms>  Give up on a command the server has not answered for this long
                          (default: ${REQUEST_TIMEOUT_MS}; for datasets.import ${CREATE_TIMEOUT_MS} since its last
                          progress). The server is asked to stop an import and nothing else, so

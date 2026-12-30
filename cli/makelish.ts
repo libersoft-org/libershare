@@ -41,7 +41,8 @@ function showHelp(program: string): void {
 	console.log('                          Examples: 512K, 5M, 1G, 2T or raw bytes: 5242880');
 	console.log('  --algo <algorithm>      Hash algorithm (optional, default: sha256)');
 	console.log('  --threads <number>      Number of worker threads (optional, default: 0 = auto detect by CPU cores)');
-	console.log('  --url <url>             Backend WebSocket URL (default: ' + DEFAULT_API_URL + '); reads LISH_TOKEN');
+	console.log('  --url <url>             Backend WebSocket URL (default: ' + DEFAULT_API_URL + ', in libershare-cli');
+	console.log('                          LISH_URL before it); the token is read from LISH_TOKEN');
 	console.log('  --timeout-ms <ms>       Give up when the backend has sent neither progress nor the result for this long');
 	console.log('                          (default: ' + CREATE_TIMEOUT_MS + '). The backend is then asked to stop.');
 	console.log('  --add-to-sharing        Have the backend keep the LISH and share it (default: false)');
