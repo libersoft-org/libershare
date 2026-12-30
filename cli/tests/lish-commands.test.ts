@@ -17,14 +17,16 @@ it('lish list prints a table with the state of each LISH', async () => {
 it('lish list tells apart every state the backend reports', async () => {
 	const waiting = { ...FILM, id: 'waiting' };
 	const idle = { ...FILM, id: 'idle' };
-	server.answer({ 'lishs.list': { items: [FILM, ARCHIVE, waiting, idle], verifying: FILM.id, pendingVerification: ['waiting'], moving: [ARCHIVE.id], uploadEnabled: [], downloadEnabled: [] } });
+	const added = { ...ARCHIVE, id: 'added' };
+	const on = { ...ARCHIVE, id: 'on' };
+	server.answer({ 'lishs.list': { items: [FILM, ARCHIVE, waiting, idle, added, on], verifying: FILM.id, pendingVerification: ['waiting', 'added', 'on'], moving: [ARCHIVE.id], uploadEnabled: [], downloadEnabled: ['on'] } });
 	const { out } = await server.run('lish', 'list');
 	const states = out
 		.trimEnd()
 		.split('\n')
 		.slice(1)
 		.map(line => line.split(/ {2,}/).pop());
-	expect(states).toEqual(['verifying, not shared', 'moving, paused', 'waiting to verify, not shared', 'not shared']);
+	expect(states).toEqual(['verifying, not shared', 'moving, paused', 'waiting to verify, not shared', 'not shared', 'waiting to verify', 'waiting to verify, downloading']);
 });
 
 it('lish list says so when the backend keeps none', async () => {

@@ -106,7 +106,11 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	if (sets.moving.has(lish.id)) parts.push('moving');
 	else if (isUnplaced(lish)) parts.push('waiting to move');
 	if (lish.diskFault && !running.has(lish.id)) parts.push('incomplete');
-	else if (!isComplete(lish)) parts.push(sets.downloadEnabled.has(lish.id) || running.has(lish.id) ? 'downloading' : 'paused');
+	else if (!isComplete(lish)) {
+		if (sets.downloadEnabled.has(lish.id) || running.has(lish.id)) parts.push('downloading');
+		// Until they are verified, nobody knows whether the data of a LISH just added are whole.
+		else if (sets.verifying !== lish.id && !sets.pendingVerification.has(lish.id)) parts.push('paused');
+	}
 	if (sets.uploadEnabled.has(lish.id)) parts.push('sharing');
 	else if (isComplete(lish)) parts.push('not shared');
 	return parts.join(', ');
