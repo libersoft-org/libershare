@@ -360,21 +360,25 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
-	it('goes on in place when only an empty file is gone from the destination', async () => {
-		const lish = manifest('hollow');
-		lish.files = [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }];
-		await mkdir(join(base, 'hollow'));
-		await writeFile(join(base, 'hollow', 'a.bin'), PAYLOAD);
-		await writeFile(join(base, 'hollow', 'empty.txt'), '');
-		await handlers.importManifest(lish, base, share);
-		await rm(join(base, 'hollow', 'empty.txt'));
-		const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
-		expect(again.directory).toBe(join(base, 'hollow'));
-		expect(existsSync(join(base, 'hollow', 'empty.txt'))).toBe(true);
-		await until(() => !isBusy('hollow'));
-		await Bun.sleep(100);
-		expect(dataServer.getMissingChunks('hollow' as never)).toEqual([]);
-	});
+	for (const chunkSize of [undefined, 512]) {
+		it(`goes on in place when only an empty file is gone from the destination${chunkSize ? ', which another item lists with smaller chunks' : ''}`, async () => {
+			const lish = manifest('hollow');
+			lish.files = [...lish.files!, { path: 'empty.txt', size: 0, checksums: [] }];
+			const directory = join(base, 'hollow');
+			await mkdir(directory);
+			await writeFile(join(directory, 'a.bin'), PAYLOAD);
+			await writeFile(join(directory, 'empty.txt'), '');
+			await handlers.importManifest(lish, base, share);
+			if (chunkSize) dataServer.add({ ...lish, id: 'other', chunkSize, files: [{ path: 'empty.txt', size: 0, checksums: [] }], directory });
+			await rm(join(directory, 'empty.txt'));
+			const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(directory);
+			expect(existsSync(join(directory, 'empty.txt'))).toBe(true);
+			await until(() => !isBusy('hollow'));
+			await Bun.sleep(100);
+			expect(dataServer.getMissingChunks('hollow' as never)).toEqual([]);
+		});
+	}
 
 	it('stays in place when a missing empty file cannot be created', async () => {
 		const lish = manifest('closed');

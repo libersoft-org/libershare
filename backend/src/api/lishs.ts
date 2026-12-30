@@ -910,7 +910,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 */
 	async function spoilsOthers(dataset: Awaited<ReturnType<typeof openDataset>>, existing: IStoredLISH, lish: ILISH): Promise<boolean> {
 		type ListedFile = NonNullable<ILISH['files']>[number];
-		const contentIn = ({ chunkSize, checksumAlgo }: ILISH, { size, checksums }: ListedFile): string => JSON.stringify([chunkSize, checksumAlgo, size, checksums]);
+		const contentIn = ({ chunkSize, checksumAlgo }: ILISH, { size, checksums }: ListedFile): string => (size === 0 ? '' : JSON.stringify([chunkSize, checksumAlgo, size, checksums]));
 		const place = await placeOf(pathOf(existing));
 		const own = new Map<string, { path: string; content: string; file: ListedFile; asListed?: true }[]>();
 		for (const file of lish.files ?? []) {
