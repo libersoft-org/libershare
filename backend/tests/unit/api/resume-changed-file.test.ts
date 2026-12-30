@@ -907,6 +907,30 @@ describe('a folder that is away while something reads it', () => {
 		});
 	}
 
+	it('verifies the data in another folder that a LISH is given after its verification was stopped', async () => {
+		await place(2);
+		data.setVerifyPending(ID as never, true);
+		data.setVerifyStopped(ID as never);
+		await mkdir(away);
+		await writeFile(join(away, 'film.bin'), content);
+		await handlers.move({ lishID: ID, newDirectory: away, moveData: false, createSubdirectory: false });
+		await until(() => !isBusy(ID));
+		expect(error()).toBeUndefined();
+		expect(missing()).toBe(0);
+	});
+
+	it('names the folder in the error of a verification that cannot open it', async () => {
+		await place(2);
+		const opening = spyOn(data, 'openDataset').mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+		try {
+			await verify(ID);
+			await until(() => !isBusy(ID));
+		} finally {
+			opening.mockRestore();
+		}
+		expect(data.listSummaries()[0]).toMatchObject({ errorCode: 'LISH_VERIFY_FAILED', errorDetail: `${own}: permission denied` });
+	});
+
 	for (const what of ['folder', 'disk'] as const) {
 		it(`keeps half-downloaded data when the backend starts with a verification owed while their ${what} is away`, async () => {
 			await place(2);

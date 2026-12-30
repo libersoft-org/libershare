@@ -559,9 +559,8 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 	try {
 		dataset = await dataServer.openDataset(lishID);
 	} catch (error: any) {
-		if (error.code !== 'ENOENT') throw error;
 		// The folder may only be on a disk that is not connected now: that says nothing of the data stored as present.
-		if (dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length) throw Object.assign(error, { path: dataServer.getDataPath(lishID) });
+		if (error.code !== 'ENOENT' || dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length) throw Object.assign(error, { path: dataServer.getDataPath(lishID) });
 		for (const fileEntry of files) {
 			if (signal?.aborted || !dataServer.get(lishID)) return;
 			dataServer.markAllFileChunksFailed(fileEntry.fileInternalID);
