@@ -311,12 +311,14 @@
 				await settle();
 				assert(warning() === 'transfersUnknown', 'a failed request leaves the general warning');
 				transfersLoaded.set(true);
-				for (const [status, downloadEnabled, warns] of [
+				for (const [status, downloadEnabled, warns, verification] of [
 					['retrying', true, true],
 					['retrying', false, false],
 					['idling', true, false],
+					['error', false, true, 'pending-verification'],
+					['error', false, false],
 				]) {
-					downloads.set([{ status, downloadEnabled }]);
+					downloads.set([{ status, downloadEnabled, verification }]);
 					get(updates.updateDialog) || button('updates.review').click();
 					await settle();
 					assert(warning() === (warns ? 'transfers' : ''), 'transfer warning for ' + status);

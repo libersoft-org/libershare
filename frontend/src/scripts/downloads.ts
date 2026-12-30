@@ -51,6 +51,8 @@ export interface DownloadData {
 	rawTotalSize: number;
 	downloadedSize?: string;
 	status: DownloadStatus;
+	/** A verification that runs or waits for its turn, also while `status` shows something else. */
+	verification?: 'verifying' | 'pending-verification' | undefined;
 	downloadEnabled: boolean;
 	uploadEnabled: boolean;
 	downloadPeers: number;
@@ -224,12 +226,12 @@ function isStatusLocked(status: DownloadStatus): boolean {
 	return status === 'verifying' || status === 'pending-verification' || status === 'moving' || status === 'allocating' || status === 'error' || status === 'retrying';
 }
 
-// Helper: compute combined status from download/upload activity flags
-function computeStatus(isDown: boolean, isUp: boolean): DownloadStatus {
+// Helper: compute combined status from download/upload activity flags and the verification behind them
+function computeStatus(isDown: boolean, isUp: boolean, verification: DownloadData['verification']): DownloadStatus {
 	if (isDown && isUp) return 'downloading-uploading';
 	if (isDown) return 'downloading';
 	if (isUp) return 'uploading';
-	return 'idling';
+	return verification ?? 'idling';
 }
 
 let handlersRegistered = false;
@@ -377,6 +379,8 @@ export async function initDownloads(): Promise<void> {
 				const isActive = lastProgress && Date.now() - lastProgress < 30_000;
 				if (idx >= 0) {
 					const existing = list[idx]!;
+					entry.verification = existing.verification;
+					entry.status = existing.verification ?? 'idling';
 					if (isActive || existing.status === 'downloading') {
 						entry.status = 'downloading';
 						entry.downloadPeers = existing.downloadPeers;
@@ -415,20 +419,13 @@ export async function initDownloads(): Promise<void> {
 			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; failed?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
 				// console.log('[downloads] lishs:verify received:', data.filePath, 'verified:', data.verifiedChunks, 'done:', data.done);
 				if (data.reset) return;
-				if (data.queued) {
+				if (data.queued || data.started) {
+					const verification = data.queued ? 'pending-verification' : 'verifying';
 					downloads.update(list =>
 						list.map(d => {
-							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-							return { ...d, status: 'pending-verification' as DownloadStatus };
-						})
-					);
-					return;
-				}
-				if (data.started) {
-					downloads.update(list =>
-						list.map(d => {
-							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-							return { ...d, status: 'verifying' as DownloadStatus };
+							if (d.id !== data.lishID) return d;
+							const busy = d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating';
+							return { ...d, verification, status: busy ? d.status : verification };
 						})
 					);
 					return;
@@ -438,7 +435,13 @@ export async function initDownloads(): Promise<void> {
 					if (lish && !data.failed && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
 					// Only this event ends a verification: what it already passed counts together with the files it
 					// has not reached yet, so the progress can say 100 % long before.
-					downloads.update(list => list.map(d => (d.id === data.lishID && (d.status === 'verifying' || d.status === 'pending-verification') ? { ...d, status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id)) } : d)));
+					downloads.update(list =>
+						list.map(d => {
+							if (d.id !== data.lishID) return d;
+							const status = d.status === 'verifying' || d.status === 'pending-verification' ? computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id), undefined) : d.status;
+							return { ...d, status, verification: undefined };
+						})
+					);
 					// Refresh from backend to restore correct per-file progress after verify.
 					// Always apply fresh per-file state — a new downloader may have already started
 					// (restartDownloadIfEnabled runs after verify done) and set status=downloading,
@@ -501,7 +504,7 @@ export async function initDownloads(): Promise<void> {
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
 					// A move that failed changed nothing, so nothing else would replace its progress.
-					return data.moving ? { ...d, status: 'moving' as DownloadStatus } : { ...withoutMove(d), status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id)) };
+					return data.moving ? { ...d, status: 'moving' as DownloadStatus } : { ...withoutMove(d), status: computeStatus(activeDownloads.has(d.id), activeUploadLishs.has(d.id), d.verification) };
 				})
 			);
 		});
@@ -561,7 +564,7 @@ export async function initDownloads(): Promise<void> {
 					const progress = overallProgress(data.downloadedChunks, data.totalChunks, d.entryCount);
 					const downloadedSize = d.rawTotalSize > 0 && data.totalChunks > 0 ? formatSize(Math.round((d.rawTotalSize * data.downloadedChunks) / data.totalChunks)) : '?';
 					const downloadSpeed = data.bytesPerSecond ? formatSize(data.bytesPerSecond) + '/s' : data.peers === 0 ? '0 B/s' : d.downloadSpeed;
-					const status = computeStatus(hasPeers, activeUploadLishs.has(data.lishID));
+					const status = computeStatus(hasPeers, activeUploadLishs.has(data.lishID), d.verification);
 					let files = d.files;
 					// Leaving allocation — drop the per-file allocation overlay so rows show real progress again.
 					if (d.status === 'allocating')
@@ -605,10 +608,11 @@ export async function initDownloads(): Promise<void> {
 				data.lishID,
 				setTimeout(() => {
 					downloadStaleTimeouts.delete(data.lishID);
+					activeDownloads.delete(data.lishID);
 					downloads.update(list =>
 						list.map(d => {
 							if (d.id !== data.lishID) return d;
-							const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
+							const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID), d.verification);
 							return { ...d, downloadPeers: 0, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, status };
 						})
 					);
@@ -629,7 +633,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
+					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID), d.verification);
 					return { ...d, status, downloadEnabled: false, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
 				})
 			);
@@ -641,7 +645,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, downloadEnabled: true, ...(d.status === 'error' ? { status: 'idling' as DownloadStatus, errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
+					return { ...d, downloadEnabled: true, ...(d.status === 'error' ? { status: d.verification ?? ('idling' as DownloadStatus), errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
 		});
@@ -656,7 +660,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
+					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID), d.verification);
 					const files = d.files.map(f => (f.type !== 'file' ? f : { ...f, verifiedChunks: f.totalChunks, progress: 100, downloadedSize: formatSize(f.rawSize) }));
 					return { ...d, status, progress: 100, verifiedChunks: d.totalChunks, downloadedSize: d.size, directory: data.downloadDir, totalDownloadedBytes: data.totalDownloadedBytes, files };
 				})
@@ -700,7 +704,7 @@ export async function initDownloads(): Promise<void> {
 					if (off) return { ...d, totalUploadedBytes };
 					const uploadSpeed = formatSize(data.bytesPerSecond) + '/s';
 					const isDown = d.status === 'downloading' || d.status === 'downloading-uploading' || activeDownloads.has(data.lishID);
-					const status = isStatusLocked(d.status) ? d.status : computeStatus(isDown, true);
+					const status = isStatusLocked(d.status) ? d.status : computeStatus(isDown, true, d.verification);
 					return { ...d, status, uploadPeers: data.peers, uploadSpeed, rawUploadSpeed: data.bytesPerSecond, totalUploadedBytes };
 				})
 			);
@@ -723,7 +727,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					const status = isStatusLocked(d.status) ? d.status : computeStatus(activeDownloads.has(data.lishID), false);
+					const status = isStatusLocked(d.status) ? d.status : computeStatus(activeDownloads.has(data.lishID), false, d.verification);
 					return { ...d, status, uploadEnabled: false, uploadSpeed: '0 B/s', rawUploadSpeed: 0, uploadPeers: 0 };
 				})
 			);
@@ -739,7 +743,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, uploadEnabled: true, ...(d.status === 'error' ? { status: 'idling' as DownloadStatus, errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
+					return { ...d, uploadEnabled: true, ...(d.status === 'error' ? { status: d.verification ?? ('idling' as DownloadStatus), errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
 		});
@@ -813,7 +817,7 @@ export async function initDownloads(): Promise<void> {
 				downloads.update(list =>
 					list.map(d => {
 						if (d.id !== data.lishID) return d;
-						return { ...d, ...fresh, status: d.downloadEnabled ? ('downloading' as DownloadStatus) : ('idling' as DownloadStatus), retryErrorCode: undefined, retryCount: undefined, retryMaxRetries: undefined, downloadEnabled: d.downloadEnabled, uploadEnabled: d.uploadEnabled };
+						return { ...d, ...fresh, status: d.downloadEnabled ? ('downloading' as DownloadStatus) : (d.verification ?? ('idling' as DownloadStatus)), retryErrorCode: undefined, retryCount: undefined, retryMaxRetries: undefined, downloadEnabled: d.downloadEnabled, uploadEnabled: d.uploadEnabled };
 					})
 				);
 			});
@@ -833,7 +837,7 @@ export async function initDownloads(): Promise<void> {
 					downloads.update(list =>
 						list.map(d => {
 							if (d.id !== data.lishID) return d;
-							const status = isStatusLocked(d.status) ? d.status : computeStatus(activeDownloads.has(data.lishID), false);
+							const status = isStatusLocked(d.status) ? d.status : computeStatus(activeDownloads.has(data.lishID), false, d.verification);
 							return { ...d, uploadSpeed: '0 B/s', rawUploadSpeed: 0, uploadPeers: 0, status };
 						})
 					);
@@ -892,11 +896,11 @@ export async function initDownloads(): Promise<void> {
 				let entry = summaryToDownload(summary, known.get(summary.id));
 				entry.uploadEnabled = ulSet.has(summary.id);
 				entry.downloadEnabled = dlSet.has(summary.id);
+				entry.verification = summary.id === verifying ? 'verifying' : pendingVerification.includes(summary.id) ? 'pending-verification' : undefined;
 				if (moving.includes(summary.id)) {
 					entry = withMove(entry, moves.get(summary.id) ?? NOTHING_MOVED);
 					entry.status = 'moving';
-				} else if (summary.id === verifying) entry.status = 'verifying';
-				else if (pendingVerification.includes(summary.id)) entry.status = 'pending-verification';
+				} else if (entry.verification) entry.status = entry.verification;
 				else if (allocations.has(summary.id)) entry = withAllocation(entry, allocations.get(summary.id)!);
 				if (summary.errorCode) {
 					// It stays stored while the LISH is moved or verified, and must not hide that.
@@ -948,7 +952,7 @@ export async function initDownloads(): Promise<void> {
 					// Only show as active when peers are actually connected
 					const isActiveDown = !!dl && dl.peers > 0;
 					const isActiveUp = !!ul && ul.peers > 0;
-					const status: DownloadStatus = isAllocating ? 'allocating' : computeStatus(isActiveDown, isActiveUp);
+					const status: DownloadStatus = isAllocating ? 'allocating' : computeStatus(isActiveDown, isActiveUp, d.verification);
 					return {
 						...d,
 						...(status !== 'idling' && (!isStatusLocked(d.status) || (isAllocating && d.status === 'error')) ? { status } : {}),
@@ -980,7 +984,7 @@ export function clearError(lishID: string): void {
 	downloads.update(list =>
 		list.map(d => {
 			if (d.id !== lishID || d.status !== 'error') return d;
-			return { ...d, status: 'idling' as DownloadStatus, errorCode: undefined, errorMessage: undefined };
+			return { ...d, status: d.verification ?? ('idling' as DownloadStatus), errorCode: undefined, errorMessage: undefined };
 		})
 	);
 }

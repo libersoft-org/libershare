@@ -773,6 +773,65 @@ test('a verification that failed ends without being announced as finished', asyn
 	}
 });
 
+for (const [reason, end] of [
+	['the pause of the download', () => handlers.get('transfer.download:disabled')!({ lishID: detail.id })],
+	['the last peer of the download', () => handlers.get('transfer.download:progress')!({ ...progress, peers: 0 })],
+	['a silent download', () => jest.advanceTimersByTime(10_000)],
+	['a finished download', () => handlers.get('transfer.download:complete')!({ lishID: detail.id, downloadDir: detail.directory, totalDownloadedBytes: 0 })],
+] as const) {
+	for (const status of ['verifying', 'pending-verification'] as const) {
+		test(`a row that is ${status} during a download shows it after ${reason}`, async () => {
+			jest.useFakeTimers();
+			try {
+				await initDownloads();
+				handlers.get('transfer.download:progress')!(progress);
+				verify({ started: true });
+				if (status === 'pending-verification') verify({ queued: true });
+				expect(row(detail.id).status).toBe('downloading');
+				end();
+				expect(row(detail.id)).toMatchObject({ status, verification: status });
+				verify({ done: true });
+				expect(row(detail.id)).toMatchObject({ status: 'idling', verification: undefined });
+			} finally {
+				jest.useRealTimers();
+				forgetTransfers();
+			}
+		});
+	}
+}
+
+test('a verification that waits is shown after an upload, a move and an error, also after a reconnect', async () => {
+	jest.useFakeTimers();
+	const list = fakeApi.lishs.list;
+	try {
+		await initDownloads();
+		verify({ queued: true });
+		// The LISH is added again, and its verification goes on.
+		handlers.get('lishs:add')!(detail);
+		expect(row(detail.id).status).toBe('pending-verification');
+		fakeApi.lishs.list = async () => ({ ...(await list()), pendingVerification: [detail.id] as any, moving: [detail.id] as any });
+		forgetTransfers();
+		await initDownloads();
+		expect(row(detail.id)).toMatchObject({ status: 'moving', verification: 'pending-verification' });
+		handlers.get('lishs:move:status')!({ lishID: detail.id, moving: false });
+		expect(row(detail.id).status).toBe('pending-verification');
+		handlers.get('transfer.download:error')!({ lishID: detail.id, error: 'IO_NOT_FOUND' });
+		// The update dialog must know about it even while the row shows the error.
+		expect(row(detail.id)).toMatchObject({ status: 'error', verification: 'pending-verification' });
+		handlers.get('transfer.download:enabled')!({ lishID: detail.id });
+		expect(row(detail.id).status).toBe('pending-verification');
+		// A verification that is over leaves nothing behind for the next connection.
+		fakeApi.lishs.list = list;
+		forgetTransfers();
+		await initDownloads();
+		expect(row(detail.id)).toMatchObject({ status: 'idling', verification: undefined });
+	} finally {
+		fakeApi.lishs.list = list;
+		jest.useRealTimers();
+		forgetTransfers();
+	}
+});
+
 test('the result of a verification does not end the next one', async () => {
 	await initDownloads();
 	verify({ started: true });
