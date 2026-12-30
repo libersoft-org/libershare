@@ -37,11 +37,12 @@ export function outputFile(invocation: Invocation, helpOf: string): { file: stri
 /**
  * Whether every chunk of the LISH is here and verified, and its files and folders are on the disk as it lists them.
  * Without chunks it is complete when it lists a file or a folder; one that lists nothing is a placeholder
- * whose manifest has not come yet.
+ * whose manifest has not come yet. One that waits for a network, which `sets` tell, still has something to be
+ * made on the disk: whole data need no network.
  */
-export function isComplete(lish: Pick<ILISHSummary, 'verifiedChunks' | 'totalChunks' | 'fileCount' | 'directoryCount' | 'diskFault'>): boolean {
+export function isComplete(lish: Pick<ILISHSummary, 'id' | 'verifiedChunks' | 'totalChunks' | 'fileCount' | 'directoryCount' | 'diskFault'>, sets?: ListSets): boolean {
 	if (lish.diskFault) return false;
-	if (lish.totalChunks === 0) return lish.fileCount + lish.directoryCount > 0;
+	if (lish.totalChunks === 0) return lish.fileCount + lish.directoryCount > 0 && !sets?.waitingForNetwork.has(lish.id);
 	return lish.verifiedChunks >= lish.totalChunks;
 }
 
@@ -53,8 +54,8 @@ export function diskAdvice(lishID: string, fault: DiskFault): string {
 }
 
 /** Whether all data of a LISH are here, but still where they were downloaded to: their move waits or has failed. */
-export function isUnplaced(lish: ILISHSummary): boolean {
-	return isComplete(lish) && lish.finalDirectory !== undefined;
+export function isUnplaced(lish: ILISHSummary, sets: ListSets): boolean {
+	return isComplete(lish, sets) && lish.finalDirectory !== undefined;
 }
 
 /** Whether the last check of the data did not come to its end, so that what is stored about them may be wrong. */
@@ -107,15 +108,15 @@ export function stateOf(lish: ILISHSummary, sets: ListSets, running: ReadonlySet
 	if (sets.verifying === lish.id) parts.push('verifying');
 	else if (sets.pendingVerification.has(lish.id)) parts.push('waiting to verify');
 	if (sets.moving.has(lish.id)) parts.push('moving');
-	else if (isUnplaced(lish)) parts.push('waiting to move');
+	else if (isUnplaced(lish, sets)) parts.push('waiting to move');
 	if (lish.diskFault && !running.has(lish.id)) parts.push('incomplete');
-	else if (!isComplete(lish)) {
+	else if (!isComplete(lish, sets)) {
 		if (sets.downloadEnabled.has(lish.id) || running.has(lish.id)) parts.push('downloading');
 		// Until they are verified, nobody knows whether the data of a LISH just added are whole.
 		else if (sets.verifying !== lish.id && !sets.pendingVerification.has(lish.id)) parts.push('paused');
 	}
 	if (sets.uploadEnabled.has(lish.id)) parts.push('sharing');
-	else if (isComplete(lish)) parts.push('not shared');
+	else if (isComplete(lish, sets)) parts.push('not shared');
 	return parts.join(', ');
 }
 

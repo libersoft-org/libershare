@@ -264,6 +264,27 @@ it('takes a LISH without chunks as not complete while its folders are not on the
 	expect((await server.run('lish', 'list', '--check-disk')).out).toMatch(/eeee6666.*incomplete/);
 });
 
+it('takes a LISH without chunks as not complete while it waits for a network', async () => {
+	const folders = { ...ARCHIVE, id: 'eeee6666-0000-4000-8000-000000000006', totalSize: 0, fileCount: 0, directoryCount: 2, verifiedChunks: 0, totalChunks: 0, finalDirectory: '/data/finished/Archive' };
+	const waiting = { ...LIST, items: [folders], uploadEnabled: [], downloadEnabled: [] as string[], waitingForNetwork: [folders.id] };
+	// Nothing is on the disk yet, which the backend tells when it is asked to look.
+	const listOf = ({ checkDisk }: Record<string, unknown>): object => (checkDisk ? { ...waiting, items: [{ ...folders, diskFault: 'missing' }] } : waiting);
+	server.answer({ 'events.subscribe': true, 'lishs.list': listOf, 'transfer.getActiveTransfers': [], 'lishnets.infoAll': [] });
+	expect((await server.run('download', 'list')).out).toMatch(/eeee6666.* paused/);
+	expect((await server.run('lish', 'list')).out).toMatch(/eeee6666.* paused/);
+	const watched = await server.run('download', 'watch', folders.id);
+	expect(watched.err.trim()).toBe(`Error: ${folders.id} is not downloading: no network is joined; join one with "libershare-cli network enable" or "libershare-cli network import"`);
+	expect(watched.code).toBe(1);
+
+	// The last network is left during the watch.
+	let asked = 0;
+	server.answer({ 'lishs.list': (params: Record<string, unknown>) => (asked++ === 0 ? { ...waiting, downloadEnabled: [folders.id], waitingForNetwork: [] } : listOf(params)) });
+	emitAfterList(['transfer.download:disabled', { lishID: folders.id, waitsForNetwork: true }]);
+	const left = await server.run('download', 'watch', folders.id);
+	expect(left.out.trim()).toBe('Archive (eeee6666): waiting for a network');
+	expect(left.code).toBe(1);
+}, 20_000);
+
 it('lists a LISH with all its data that lacks a folder on the disk, as a watch of it tells', async () => {
 	server.answer({ 'lishs.list': { ...LIST, items: [{ ...WHOLE, diskFault: 'missing' }], uploadEnabled: [], downloadEnabled: [] }, 'transfer.getActiveTransfers': [] });
 	expect((await server.run('download', 'list', '--check-disk')).out).toMatch(/bbbb2222.*incomplete/);

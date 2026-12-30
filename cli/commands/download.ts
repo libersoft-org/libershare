@@ -172,7 +172,7 @@ function stateFrom(running: ReadonlySet<string>, list: ILISHListResult): ILISHSt
 
 /** Whether the backend still works on the download of a LISH. One started in the console runs without being on. That of complete data has not ended while they are moved to their place or checked, or while a missing empty file is made, and one that is on not before they are moved, nor while the check of the data is owed. A check goes on when the last network is left, and may find that none is needed. */
 function goesOn(lish: ILISHSummary, state: ILISHState): boolean {
-	return isComplete(lish) ? isWorkedOn(lish.id, state) || ((isUnplaced(lish) || isUnproven(lish)) && state.sets.downloadEnabled.has(lish.id)) : state.sets.downloadEnabled.has(lish.id) || state.running.has(lish.id) || (state.sets.waitingForNetwork.has(lish.id) && isChecked(lish.id, state.sets));
+	return isComplete(lish, state.sets) ? isWorkedOn(lish.id, state) || ((isUnplaced(lish, state.sets) || isUnproven(lish)) && state.sets.downloadEnabled.has(lish.id)) : state.sets.downloadEnabled.has(lish.id) || state.running.has(lish.id) || (state.sets.waitingForNetwork.has(lish.id) && isChecked(lish.id, state.sets));
 }
 
 /** Whether the download of a LISH is on, also when it cannot run now. */
@@ -187,7 +187,7 @@ function isWorkedOn(lishID: string, { running, sets }: ILISHState): boolean {
 
 /** Whether the backend has nothing left to do with a LISH: whole, checked, and its data where it stays. The state is one the disk was looked at for. A report that waits to be read may say otherwise. */
 async function isSettled(connection: Connection, reports: Reports, lishID: string, { running, items, sets }: ILISHState): Promise<boolean> {
-	if (!items.some(lish => lish.id === lishID && isComplete(lish)) || sets.moving.has(lishID) || isChecked(lishID, sets) || running.has(lishID)) return false;
+	if (!items.some(lish => lish.id === lishID && isComplete(lish, sets)) || sets.moving.has(lishID) || isChecked(lishID, sets) || running.has(lishID)) return false;
 	return (await whereIs(connection, lishID, false)) === 'place' && !reports.has(lishID);
 }
 
@@ -209,10 +209,16 @@ function faultAdvice(lishID: string, fault: DiskFault, state: ILISHState): strin
 	return `${advice}. The download ${risk}; "${TOOL_NAME} download pause ${lishID}" stops that`;
 }
 
+/** What is wrong with a LISH on the disk, for the user to act on. What a download that waits for a network lacks comes once the network is joined. */
+function faultOf({ id, diskFault }: ILISHSummary, { sets }: ILISHState): DiskFault | undefined {
+	return diskFault === 'missing' && sets.waitingForNetwork.has(id) ? undefined : diskFault;
+}
+
 /** Why the backend does not download a LISH that is not complete. */
 async function whyIdle({ api }: Connection, lish: ILISHSummary, state: ILISHState): Promise<string> {
 	if (lish.errorCode) return `error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}${errorAdvice(lish.id, lish.errorCode)}`;
-	if (lish.diskFault) return `incomplete: ${faultAdvice(lish.id, lish.diskFault, state)}`;
+	const fault = faultOf(lish, state);
+	if (fault) return `incomplete: ${faultAdvice(lish.id, fault, state)}`;
 	const strands = (await withoutNetwork(api)) ?? (state.sets.waitingForNetwork.has(lish.id) ? OWN_NETWORK : undefined);
 	return strands ? `not downloading: ${strands}` : `not downloading; ${resumeAdvice(lish)}`;
 }
@@ -349,7 +355,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 				continue;
 			}
 			const lish = byID.get(lishID);
-			const where = lish && isComplete(lish) ? await whereIs(connection, lishID, false) : undefined;
+			const where = lish && isComplete(lish, sets) ? await whereIs(connection, lishID, false) : undefined;
 			// One that came while the tool asked.
 			if (reports.has(lishID)) continue;
 			if (lish && where === 'place') {
@@ -447,7 +453,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			}
 			// Enabled with every chunk here: the backend checked data it already had and downloads
 			// nothing, so it never reports this download as complete.
-			const whole = kind === 'enabled' && isComplete(lish) ? lish : undefined;
+			const whole = kind === 'enabled' && isComplete(lish, sets) ? lish : undefined;
 			// Not over yet, or over with an error: the report of its end follows, or the check of the state tells.
 			if (whole && (running.has(lishID) || isChecked(lishID, sets) || whole.errorCode)) continue;
 			// Whole but in the temporary directory, it is about to be moved, or stays there: the check of the state tells. So it does of one deleted since.
@@ -475,7 +481,7 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		} else if (kind === 'disabled' && report.data['waitsForNetwork'] === true) {
 			// The check of its data goes on without a network, and may find them whole. The check of the state tells.
 			const { items, sets } = await stateNow(connection, []);
-			if (isChecked(lishID, sets) || items.some(lish => lish.id === lishID && isComplete(lish))) continue;
+			if (isChecked(lishID, sets) || items.some(lish => lish.id === lishID && isComplete(lish, sets))) continue;
 			complete = false;
 		} else if (kind === 'error' || kind === 'disabled' || kind === 'finalize:error' || kind === 'remove') complete = false;
 		// A move that is over without a report of its own was not the move of a download: the data was complete before it.
@@ -686,9 +692,9 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 
 /** What the backend is doing about the download of a LISH, or about its data once they are all here or while it does not download them. */
 function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTransfer | undefined): string {
-	const downloads = !isComplete(lish) && (transfer !== undefined || sets.downloadEnabled.has(lish.id));
+	const downloads = !isComplete(lish, sets) && (transfer !== undefined || sets.downloadEnabled.has(lish.id));
 	const finishing = downloads ? undefined : sets.moving.has(lish.id) ? 'moving' : sets.verifying === lish.id ? 'verifying' : isChecked(lish.id, sets) ? 'waiting to verify' : undefined;
-	const activity = finishing ?? (transfer ? transfer.type : isUnplaced(lish) ? 'waiting to move' : lish.diskFault && !isChecked(lish.id, sets) ? 'incomplete' : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
+	const activity = finishing ?? (transfer ? transfer.type : isUnplaced(lish, sets) ? 'waiting to move' : lish.diskFault && !isChecked(lish.id, sets) ? 'incomplete' : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
 	return lish.errorCode ? `error ${lish.errorCode}, ${activity}` : activity;
 }
 
@@ -705,7 +711,7 @@ const listDownloads: Command = {
 		const running = new Map(transfers.filter(isRunningDownload).map(transfer => [transfer.lishID, transfer]));
 		const sets = setsOf(list);
 		const state = { running: new Set(running.keys()), items: list.items, sets };
-		const rows = list.items.filter(lish => !isComplete(lish) || isUnplaced(lish) || isUnproven(lish) || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
+		const rows = list.items.filter(lish => !isComplete(lish, sets) || isUnplaced(lish, sets) || isUnproven(lish) || goesOn(lish, state)).map(lish => ({ ...lish, state: downloadState(lish, sets, running.get(lish.id)) }));
 		invocation.show(rows, rows => {
 			if (rows.length === 0) return 'No unfinished downloads.';
 			return table(
@@ -731,7 +737,7 @@ const watch: Command = {
 		// What the disk has matters only for a LISH the backend does nothing with.
 		if (!goesOn(lish, stateFrom(running, list))) ({ lish, list } = await findLISH(connection.api, lish.id, { checkDisk: true }));
 		const state = stateFrom(running, list);
-		if (isComplete(lish)) {
+		if (isComplete(lish, state.sets)) {
 			const settled = await isSettled(connection, reports, lish.id, state);
 			if (!list.moving.includes(lish.id) && tellKeptError(lish, invocation.json, connection)) return 1;
 			if (settled || (list.moving.includes(lish.id) && !isUnproven(lish))) tellComplete(lish, invocation.json, connection);
@@ -740,8 +746,7 @@ const watch: Command = {
 			// Only the end of the check tells how much of the data is here: a LISH just added over whole data counts as empty until then.
 			console.error(connection.redact(`Verifying the data: ${clean(lish.id)}`));
 		} else if (!goesOn(lish, state) && !reports.has(lish.id)) {
-			if (!lish.errorCode && lish.diskFault) throw new Error(`${lish.id} is incomplete: ${faultAdvice(lish.id, lish.diskFault, state)}`);
-			if (!lish.errorCode && state.sets.waitingForNetwork.has(lish.id)) throw new Error(`${lish.id} is ${await whyIdle(connection, lish, state)}`);
+			if (!lish.errorCode && (lish.diskFault || state.sets.waitingForNetwork.has(lish.id))) throw new Error(`${lish.id} is ${await whyIdle(connection, lish, state)}`);
 			throw new Error(`${lish.id} ${lish.errorCode ? `stopped on the ${connection.redact(clean(`error ${failureOf({ error: lish.errorCode, errorDetail: lish.errorDetail })}`))}` : 'is paused'}; ${lish.diskFault ? faultAdvice(lish.id, lish.diskFault, state) : resumeAdvice(lish)}`);
 		}
 		return await follow(connection, reports, state, [lish.id], invocation.json);
