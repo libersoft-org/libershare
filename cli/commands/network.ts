@@ -5,7 +5,7 @@ import { MAKENET_VALUED, runMakenet } from '../makenet.ts';
 import { failureText } from '../api-client.ts';
 import { matchID } from '../match.ts';
 import { fields, table } from '../output.ts';
-import { outputFile, PATH_NOTE, mustSucceed } from './lish.ts';
+import { COMPRESS_SUMMARY, outputFile, PATH_NOTE, mustSucceed } from './lish.ts';
 
 /** What the help of a command says about naming a network. */
 const NETWORK_NOTE = 'A network is named by its ID, or by the start of the ID when no other network begins the same way.';
@@ -134,7 +134,7 @@ const exportNetwork: Command = {
 	args: ['<network>', '<file>'],
 	options: [
 		{ name: '--minify', summary: 'Write the JSON without line breaks and indentation' },
-		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz, and a name with that ending asks for it' },
+		{ name: '--compress', summary: COMPRESS_SUMMARY },
 	],
 	notes: [NETWORK_NOTE, PATH_NOTE],
 	run: async invocation => {

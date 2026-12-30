@@ -21,6 +21,9 @@ export const PATH_NOTE = 'The backend reads a path on its own machine; a relativ
 /** What the help of a command says about naming a LISH. */
 export const LISH_NOTE = 'A LISH is named by its ID, or by the start of the ID when no other LISH begins the same way.';
 
+/** What the help of an export says about compressing the file. */
+export const COMPRESS_SUMMARY = 'Compress the file with gzip; its name gets the ending .gz (a name that ends with .gz, .br or .zst gets a compressed file anyway)';
+
 /** The file an export writes and whether it is compressed. The backend knows a compressed file by its ending only, so the two always agree. */
 export function outputFile(invocation: Invocation, helpOf: string): { file: string; compress: boolean } {
 	const file = invocation.args[1]!;
@@ -305,7 +308,7 @@ const exportLISH: Command = {
 	args: ['<lish>', '<file>'],
 	options: [
 		{ name: '--minify', summary: 'Write the JSON without line breaks and indentation' },
-		{ name: '--compress', summary: 'Compress the file with gzip; its name gets the ending .gz, and a name with that ending asks for it' },
+		{ name: '--compress', summary: COMPRESS_SUMMARY },
 	],
 	notes: [LISH_NOTE, PATH_NOTE],
 	run: async invocation => {
