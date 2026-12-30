@@ -241,9 +241,10 @@ for (const isDeleted of [true, false])
 				isFirst = false;
 				await handlers.move({ lishID: 'other', newDirectory: target, createSubdirectory: false, moveData: false });
 				for (let waited = 0; (isBusy('other') || data.isVerifyPending('other' as never)) && waited < 300; waited++) await Bun.sleep(10);
-				await writeFile(join(target, 'b'), 'begun');
+				// A download fills its files with zeros first.
+				await writeFile(join(target, 'b'), Buffer.alloc(CONTENT.length));
 				expect(await handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: true })).toBe(true);
-				expect(await readFile(join(target, 'b'), 'utf8')).toBe('begun');
+				expect(await readFile(join(target, 'b'))).toEqual(Buffer.alloc(CONTENT.length));
 				if (!isDeleted) throw new Error('input/output error');
 				deleting = handlers.delete({ lishID: 'moved', deleteLISH: true, deleteData: true });
 			}
