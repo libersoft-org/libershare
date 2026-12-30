@@ -550,7 +550,7 @@ const start: Command = {
 		}
 		const state = await asked;
 		const lish = added.lishIDs.length > 1 ? undefined : state.items.find(item => item.id === added.lishID);
-		// What is already here needs no download: the backend found the data in place.
+		// Whole by now, as one of empty files or folders alone: no report of it is going to come.
 		if (lish && (await isSettled(connection, reports, lish.id, state))) {
 			if (tellKeptError(lish, invocation.json, connection)) return 1;
 			tellComplete(lish, invocation.json, connection);
@@ -694,7 +694,7 @@ const listDownloads: Command = {
 	name: 'list',
 	summary: 'List the downloads that have not ended, and what each is doing',
 	options: [CHECK_DISK],
-	// The backend answers with no speed and no peer count for a download; its progress reports carry them.
+	// The backend answers with the speed 0 for every download; its progress reports carry the real one.
 	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified, or after a check of its data that did not come to its end, which shows an error. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete", told only with --check-disk, is one with a file or a folder on the disk that is not as listed or cannot be looked at, or one whose data were all here and now lack a file or a folder; "${TOOL_NAME} download watch" with its ID tells what it is and what to do.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
