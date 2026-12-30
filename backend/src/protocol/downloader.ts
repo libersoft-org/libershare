@@ -1223,7 +1223,7 @@ export class Downloader {
 		}
 		recent.push(now);
 		this.reconnectAttempts.set(peerID, recent);
-		// Not after a dial that failed or a connection that brought nothing: a peer that waits may do better.
+		// Not after a dial that failed or a second connection in a row that brought nothing: a peer that waits may do better.
 		if (failedDials === 0 && recent.length === 1) this.returning.add(peerID);
 		const timer = setTimeout(() => {
 			this.reconnectTimers.delete(timer);
