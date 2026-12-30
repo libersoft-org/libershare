@@ -253,7 +253,7 @@ for (const isDeleted of [true, false])
 			opening.mockRestore();
 		}
 		expect(await readdir(target).catch(() => [])).toEqual([]);
-		expect(await readdir(source).catch(() => [])).toEqual(isDeleted ? [] : ['a', 'b']);
+		expect((await readdir(source).catch(() => [])).sort()).toEqual(isDeleted ? [] : ['a', 'b']);
 	}, 20_000);
 
 it('verifies an item that replaces another one while that is being verified', async () => {
