@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initSettingsHandlers } from '../../../src/api/settings.ts';
+import { downloadLimiter } from '../../../src/protocol/speed-limiter.ts';
 import { Settings } from '../../../src/settings.ts';
 
 let dir: string;
@@ -14,6 +15,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+	// The imports set the limit of the whole process.
+	downloadLimiter.setLimit(0);
 	await settings.flush();
 	await rm(dir, { recursive: true, force: true });
 });
