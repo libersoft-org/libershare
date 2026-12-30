@@ -363,7 +363,7 @@ it('lish export compresses a file whose name says so', async () => {
 
 it('an export refuses a path that names a directory, before it connects', async () => {
 	for (const command of ['lish export', 'network export'])
-		for (const path of ['/exports/', 'C:\\exports\\', '/exports/..', '.', '~', '']) {
+		for (const path of ['/exports/', 'C:\\exports\\', '/exports/..', 'C:', 'C:..', '.', '~', '']) {
 			const { code, out, err } = await server.run(...command.split(' '), 'aaaa', path, '--compress');
 			expect(err.trim().split('\n')).toEqual([`Error: "${path}" names no file to write; give the path with the name of the file`, `See "libershare-cli ${command} --help".`]);
 			expect(out).toBe('');

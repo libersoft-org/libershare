@@ -24,7 +24,7 @@ export const LISH_NOTE = 'A LISH is named by its ID, or by the start of the ID w
 export function outputFile(invocation: Invocation, helpOf: string): { file: string; compress: boolean } {
 	const file = invocation.args[1]!;
 	// With the ending added, it would be a hidden file in that directory, the same one for every export.
-	if (/(^|[\\/])\.{0,2}$|^~$/.test(file)) throw new Refusal(`"${file}" names no file to write; give the path with the name of the file`, helpOf);
+	if (/(^([A-Za-z]:)?|[\\/])\.{0,2}$|^~$/.test(file)) throw new Refusal(`"${file}" names no file to write; give the path with the name of the file`, helpOf);
 	const named = /\.gz$/i.test(file);
 	const compress = named || invocation.has('--compress');
 	return { file: compress && !named ? `${file}.gz` : file, compress };
