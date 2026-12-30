@@ -40,7 +40,7 @@ for (const [script, usage] of scripts) {
 }
 
 const gitShell = join(process.env['ProgramFiles'] ?? '', 'Git', 'bin', 'sh.exe');
-for (const script of ['makelish', 'makenet', 'cli']) {
+for (const script of ['makelish', 'makenet', 'cli', 'libershare-cli']) {
 	it.if(windows && existsSync(gitShell))(
 		`${script}: its shell script starts the program in Git Bash with the path conversion turned off`,
 		async () => {
@@ -54,9 +54,12 @@ for (const script of ['makelish', 'makenet', 'cli']) {
 	);
 }
 
-it.if(windows && existsSync(gitShell))(
-	'makenet: its shell script keeps Git Bash from rewriting a peer address',
-	async () => {
+it.if(windows && existsSync(gitShell)).each([
+	['makenet', ''],
+	['libershare-cli', ' network create'],
+])(
+	'%s: its shell script keeps Git Bash from rewriting a peer address',
+	async (name, action) => {
 		const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
 		try {
 			const id = 'QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
@@ -65,9 +68,9 @@ it.if(windows && existsSync(gitShell))(
 			const env: Record<string, string> = { ...environment(), TEMP: dir, TMP: dir };
 			delete env['MSYS_NO_PATHCONV'];
 			delete env['MSYS2_ARG_CONV_EXCL'];
-			const script = join(BACKEND, 'makenet.sh').replaceAll('\\', '/');
+			const script = join(BACKEND, `${name}.sh`).replaceAll('\\', '/');
 			// Called from a command line of the shell, as typed: only there would the addresses be rewritten.
-			const command = `"${script}" --name Lab ${peers.map(peer => `--bootstrap ${peer}`).join(' ')} --output net.lishnet`;
+			const command = `"${script}"${action} --name Lab ${peers.map(peer => `--bootstrap ${peer}`).join(' ')} --output net.lishnet`;
 			const proc = Bun.spawn([gitShell, '-c', command], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 			const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 			expect(out + err).toContain('created successfully');
