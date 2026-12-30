@@ -238,7 +238,7 @@ export interface IFileEntry {
 // Summary for the download list table (lightweight, no files/chunks)
 export type LISHSortField = 'created' | 'name' | 'totalSize' | 'fileCount';
 export type SortOrder = 'asc' | 'desc';
-/** What is wrong with the data of a LISH on the disk: something is gone, something else is there, such as a file with another size, which a download would write over, or something cannot be looked at. */
+/** What is wrong with the data of a LISH on the disk: something is gone, something else is there, such as a file with another size, which a download would write over, or a link in the place of a folder, which the backend does not follow, or something cannot be looked at. */
 export type DiskFault = 'missing' | 'changed' | 'unreadable';
 
 export interface ILISHSummary {
