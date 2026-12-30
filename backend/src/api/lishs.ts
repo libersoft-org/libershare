@@ -479,8 +479,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				restoreDownload();
 				if (dataServer.getUploadEnabledLishs().has(p.lishID)) enableUpload(p.lishID);
 				resumeRecovery?.();
-				dataServer.setVerifyUnsettled(p.lishID);
 				verifyAgain(p.lishID);
+				// Not before: a doubt without a pending verification is how a stopped one is stored.
+				dataServer.setVerifyUnsettled(p.lishID);
 			}
 			throw error;
 		} finally {
