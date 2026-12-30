@@ -36,16 +36,18 @@ export function writePlaceOf(typed: string): Promise<string> {
 	return writePlace(process.platform === 'win32' ? windowsPath(typed) : typed);
 }
 
-/** The folders in the path of a file that are not there, so that a write of the file has to make them, the deepest first. */
+/** The folders that a write of the file has to make, because they are not there: each one before the one it is in. */
 export async function missingFolders(path: string): Promise<string[]> {
-	const missing: string[] = [];
-	for (let folder = dirname(path); folder !== dirname(folder); folder = dirname(folder)) {
-		const error = await stat(folder).then(
-			() => undefined,
-			failure => failure
+	const isMissing = (folder: string): Promise<boolean> =>
+		stat(folder).then(
+			() => false,
+			error => error.code === 'ENOENT'
 		);
-		if (error?.code !== 'ENOENT') break;
-		missing.push(folder);
+	const missing: string[] = [];
+	for (let folder = dirname(path); folder !== dirname(folder) && (await isMissing(folder)); folder = dirname(folder)) {
+		// A `..` after a folder that is still to be made may lead back to one that is there.
+		const place = process.platform === 'win32' ? folder : await writePlace(folder);
+		if (await isMissing(place)) missing.push(place);
 	}
 	return missing;
 }

@@ -297,7 +297,9 @@ for (const when of ['before its file is written', 'during the last look at the d
 	for (const [typed, left] of [
 		['new/deeper/out.lish', []],
 		['new/../out.lish', []],
+		['new/one/../../new/two/out.lish', []],
 		['there/new/out.lish', ['there']],
+		['new/../there/out.lish', ['there']],
 		['new/deeper/out.lish', ['new', 'new/deeper', 'new/deeper/other.txt']],
 	] as [string, string[]][]) {
 		const last = left[left.length - 1];

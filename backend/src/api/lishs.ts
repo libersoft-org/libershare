@@ -296,7 +296,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** What tells one written version of a file from the next; nothing for a file that is not there. */
 	async function fileVersion(path: string): Promise<string | undefined> {
 		const info = await stat(path, { bigint: true }).catch(() => undefined);
-		return info && `${info.ino} ${info.size} ${info.mtimeNs}`;
+		return info?.isFile() ? `${info.ino} ${info.size} ${info.mtimeNs}` : undefined;
 	}
 
 	async function createWithController(p: CreateLISHParams, client: any, ac: AbortController): Promise<CreateLISHResponse> {
