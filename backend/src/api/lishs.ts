@@ -839,6 +839,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return move !== undefined && move.version === itemVersions.get(lishID);
 	}
 
+	function isMoveToFollow(lishID: string): boolean {
+		return [...movesToFollow].some(move => move.lishID === lishID && move.version === itemVersions.get(lishID));
+	}
+
 	/** Refuse to replace an item whose data are being moved, or were since it was read. */
 	function refuseDuringMove({ id, directory }: IStoredLISH): void {
 		const now = dataServer.get(id);
@@ -1013,15 +1017,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			await untilBatchesStored();
 			const running = [...requests].filter(([, id]) => id === lishID).map(([run]) => run);
 			if (running.length > 0) await Promise.allSettled(running);
-			// Looked at now and then: a shutdown waits for this and stops the verification only after that.
-			else if (isVerifying(lishID) && !mutationAdmission.isClosed) await Bun.sleep(50);
+			else if (isVerifying(lishID)) await Bun.sleep(50);
 			else return;
 		}
 	}
 
-	/** Whether the item is being verified or waits for its turn. */
+	/**
+	 * Whether the item is being verified or waits for its turn. Before a restart or the end of the backend the one
+	 * that runs is stopped and none has its turn: that comes after it, and reads the data where they are then.
+	 */
 	function isVerifying(lishID: string): boolean {
-		return currentVerification?.lishID === lishID || verificationQueue.includes(lishID);
+		return [...activeVerificationRuns].some(run => run.lishID === lishID) || (!mutationAdmission.isClosed && verificationQueue.includes(lishID));
 	}
 
 	/** Go on to the next item of a batch. From its first one on, a move or a delete that begins waits for the last. */
@@ -1217,6 +1223,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const movingLISHs = new Map<string, DatasetMove>();
 	/** Items whose final move waits for an import, a deletion or another move to end; `unwanted` once their data are deleted. */
 	const waitingMoves = new Set<{ readonly lishID: string; readonly version: object | undefined; unwanted?: boolean }>();
+	/** Final moves that begin once the batches, requests and verifications under way have ended. */
+	const movesToFollow = new Set<{ readonly lishID: string; readonly version: object | undefined }>();
 	/** Deletions of data in progress per LISH; a final move waits for them, as only a deletion that fails leaves it something to move. */
 	const dataDeletions = new Map<string, Promise<void>>();
 	/** Deletions from the request on; one that `takesData` is not only of the item. One that `waits` begins only once every batch is stored. */
@@ -1361,7 +1369,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					currentVerification = null;
 				}
 				// One asked for during a deletion or a move ends before that. A move of what is not whole leaves the download to go on.
-				if (isOwner && (dataDeletions.has(lishID) || (isMoving(lishID) && dataServer.getMissingChunks(lishID as LISHid).length === 0))) markTaken(lishID);
+				if (isOwner && (dataDeletions.has(lishID) || ((isMoving(lishID) || isMoveToFollow(lishID)) && dataServer.getMissingChunks(lishID as LISHid).length === 0))) markTaken(lishID);
 				// Resume download if enabled — no-op if download not enabled or LISH deleted.
 				if (isOwner && !unsafe && !failed && !ac.signal.aborted && !mutationAdmission.isClosed) restartDownloadIfEnabled(lishID);
 				if (!mutationAdmission.isClosed) processVerificationQueue();
@@ -1505,7 +1513,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function markTaken(lishID: string): void {
 		if (getBusyReason(lishID)) return;
 		if (dataDeletions.has(lishID)) setBusy(lishID, 'deleting');
-		else if (isMoving(lishID) && !movingLISHs.get(lishID)!.unwanted) setBusy(lishID, 'moving');
+		else if (isMoving(lishID) ? !movingLISHs.get(lishID)!.unwanted : isMoveToFollow(lishID)) setBusy(lishID, 'moving');
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {
@@ -1666,11 +1674,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if (movingLISHs.has(lishID)) return { success: false };
 		// A verification would take the files that were moved from under it for missing.
 		if (waitsAgain) {
+			movesToFollow.add(waiting);
 			await untilRequestsEnded(lishID);
+			movesToFollow.delete(waiting);
+			// Marked by the end of a verification, so that this move and not a new start of the download goes on.
+			if (getBusyReason(lishID) === 'moving' && !isMoving(lishID)) clearBusy(lishID);
 			// An item stored again meanwhile and not whole yet brings a download of its own, which ends with this move.
 			// So does one whose data were deleted or could not be moved.
 			const now = dataServer.get(lishID);
-			if (!now || isVerifying(lishID) || !dataServer.isCompleteLISH(now)) return { success: false };
+			if (!now || !dataServer.isCompleteLISH(now)) return { success: false };
 			return finalizeDownloadAdmitted(lishID);
 		}
 		const targetRoot = storedRoot(lish, true);
@@ -1721,8 +1733,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			return { success: false };
 		} finally {
 			currentMove.end();
-			// An item added meanwhile may be busy with work of its own.
-			if (getBusyReason(lishID) === 'moving') clearBusy(lishID);
+			// An item added meanwhile may be busy with work of its own. A verification can wait for the end of a network restart.
+			if (getBusyReason(lishID) === 'moving') verificationQueue.includes(lishID) ? setBusy(lishID, 'verifying') : clearBusy(lishID);
 			if (currentMove.isCurrent()) broadcast('lishs:move:status', { lishID, moving: false });
 		}
 	}

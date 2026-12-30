@@ -10,6 +10,7 @@ import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { isBusy } from '../../../src/api/busy.ts';
+import { Downloader } from '../../../src/protocol/downloader.ts';
 import type { ILISH } from '@shared';
 
 /**
@@ -1194,6 +1195,91 @@ describe('overwrite import that downloads', () => {
 		expect(await moving).toEqual({ success: true });
 		expect(await readFile(join(base, lish.id, 'a.bin'))).toEqual(PAYLOAD);
 		expect(existsSync(join(temp, lish.id))).toBe(false);
+	});
+
+	describe('a download that ends while its data are verified', () => {
+		/** Let the download of a new item end behind its verification, which waits for its turn or holds until `go` is resolved. */
+		async function endVerified(id: string, isQueued = false): Promise<{ from: number; go: () => void; isMoved: () => boolean }> {
+			const lish = manifest(id);
+			const other = manifest(`${id}-other`);
+			await mkdir(join(temp, id));
+			waiting(lish);
+			if (isQueued) dataServer.add({ ...other, directory: join(base, other.id) });
+			const [ended, running, begun, go] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const downloading = spyOn(Downloader.prototype, 'download').mockImplementationOnce(() => {
+				running.resolve();
+				return ended.promise;
+			});
+			const open = dataServer.openDataset.bind(dataServer);
+			const opening = spyOn(dataServer, 'openDataset').mockImplementationOnce(async asked => {
+				begun.resolve();
+				await go.promise;
+				return open(asked);
+			});
+			const from = events.length;
+			try {
+				await transfer.enableDownload({ lishID: id });
+				await running.promise;
+				if (isQueued) await handlers.verify({ lishID: other.id });
+				await handlers.verify({ lishID: id });
+				await begun.promise;
+				await writeFile(join(temp, id, 'a.bin'), PAYLOAD);
+				dataServer.markChunkDownloaded(id as never, lish.files![0]!.checksums[0] as never);
+				ended.resolve();
+				await until(() => events.slice(from).includes('transfer.download:complete'));
+				await Bun.sleep(60);
+			} finally {
+				downloading.mockRestore();
+				opening.mockRestore();
+			}
+			const isMoved = (): boolean => dataServer.get(id as never)?.directory === join(base, id);
+			expect(isMoved()).toBe(false);
+			return { from, go: go.resolve, isMoved };
+		}
+
+		for (const isQueued of [false, true])
+			it(`is told of once and moved when the verification ${isQueued ? 'had its turn' : 'is over'}`, async () => {
+				const id = `verified-once-${isQueued}`;
+				const { from, go, isMoved } = await endVerified(id, isQueued);
+				go();
+				await until(() => isMoved() && !isBusy(id));
+				await Bun.sleep(60);
+				const seen = events.slice(from);
+				expect(['transfer.download:complete', 'lishs:finalize'].map(event => seen.filter(name => name === event).length)).toEqual([1, 1]);
+				expect(dataServer.getMissingChunks(id as never)).toEqual([]);
+			});
+
+		for (const paused of [false, true])
+			for (const end of ['the backend ends', 'the network restarts'] as const)
+				it(`is moved when ${end} before the verification does, with the download ${paused ? 'paused' : 'on'}`, async () => {
+					const id = `verified-late-${paused}-${end.length}`;
+					const { go, isMoved } = await endVerified(id);
+					if (paused) transfer.disableDownload({ lishID: id });
+					if (end === 'the backend ends') {
+						await Promise.all([transfer.pauseAll(), handlers.pauseMutations()]);
+						// Longer than the move looks at the verification apart.
+						await Bun.sleep(120);
+						const stopped = handlers.stopVerifyAll();
+						go();
+						await stopped;
+						await transfer.clearAll();
+						start();
+						await transfer.restoreAll(dataServer.getDownloadEnabledLishs() as never);
+						handlers.resumePendingVerifications();
+					} else {
+						const closed = Promise.all([transfer.pauseAll(), handlers.pauseForNetworkRestart()]);
+						go();
+						await closed;
+						const snapshot = await transfer.clearAll({ preserveRecovery: true });
+						await transfer.restoreAll(dataServer.getDownloadEnabledLishs() as never, snapshot);
+						transfer.resumeAll();
+						handlers.resumeMutations();
+					}
+					await until(() => isMoved() && !isBusy(id) && !dataServer.isVerifyPending(id as never));
+					expect(dataServer.getMissingChunks(id as never)).toEqual([]);
+					expect(await readFile(join(base, id, 'a.bin'))).toEqual(PAYLOAD);
+					expect(existsSync(join(temp, id))).toBe(false);
+				});
 	});
 
 	it('leaves the final move to the download of an item that a batch added again meanwhile', async () => {
