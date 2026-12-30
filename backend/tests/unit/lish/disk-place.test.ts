@@ -104,6 +104,20 @@ describe('the place of a directory on the disk', () => {
 		}
 	});
 
+	it('is asked about once on a silent disk when several items on it are looked up together', async () => {
+		const away = join(base, 'together');
+		await mkdir(away);
+		const disk = silence(away);
+		try {
+			const names = ['films', 'music', 'series'];
+			const found = await Promise.all(names.map(name => placeInTime(join(away, name))));
+			expect(found.map(({ path }) => path)).toEqual(names.map(name => join(away, name)));
+			expect(disk.asked()).toBe(1);
+		} finally {
+			disk.answer();
+		}
+	});
+
 	it('is waited for once on a silent disk that several links lead to', async () => {
 		const away = join(base, 'linked');
 		const links = ['films', 'music', 'series'];

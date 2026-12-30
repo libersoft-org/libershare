@@ -45,6 +45,9 @@ const MAX_LINKS = 40;
 /** Directories on disks that have not answered in that time, until they do. */
 const silent = new Set<string>();
 
+/** The questions about entries that wait for their answer. */
+const asked = new Map<string, ReturnType<typeof lookAt>>();
+
 /**
  * Find where the data of another item are, as {@link placeOf} does, when they need not be reachable
  * for the work at hand. What is on a disk that does not answer has the path it is stored under.
@@ -78,7 +81,7 @@ export async function placeInTime(path: string, known: Map<string, DiskPlace> = 
 			const entry = known.get(directory)?.entry;
 			if (entry) disks.set(directory, entry.split(':')[0]!);
 			if (!disks.has(directory)) {
-				const found = await inTime(directory, lookAt(directory, disks.get(dirname(directory))));
+				const found = await inTime(directory, askAbout(directory, disks.get(dirname(directory))));
 				if (found === 'silent') return 'silent';
 				if (found?.target !== undefined && links++ < MAX_LINKS) {
 					directory = parse(found.target).root;
@@ -101,6 +104,16 @@ export async function placeInTime(path: string, known: Map<string, DiskPlace> = 
 
 function namesIn(path: string): string[] {
 	return path.slice(parse(path).root.length).split(sep).filter(Boolean);
+}
+
+/** Ask about an entry as {@link lookAt} does, once for all who wait: every question a silent disk is asked keeps one of the few threads of the runtime. */
+function askAbout(path: string, diskAbove: string | undefined): ReturnType<typeof lookAt> {
+	let answer = asked.get(path);
+	if (!answer) {
+		answer = lookAt(path, diskAbove).finally(() => asked.delete(path));
+		asked.set(path, answer);
+	}
+	return answer;
 }
 
 /** The disk an entry is on and, of a link, the path it leads to. A disk that the way comes to has to answer itself. */
