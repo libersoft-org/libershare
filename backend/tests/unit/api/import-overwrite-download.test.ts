@@ -399,6 +399,23 @@ describe('overwrite import that downloads', () => {
 		expect(readdirSync(temp)).toEqual(['room']);
 	});
 
+	for (const size of [0, 512, 1024])
+		it(`downloads aside when another item has a file of ${size} zeros where the unfinished download was still making room`, async () => {
+			const lish = manifest('mine');
+			lish.files = [{ path: 'a.bin', size: 2048, checksums: [sha256(PAYLOAD), sha256(OTHER)] }];
+			const zeros = Buffer.alloc(size);
+			const theirs = manifest('theirs');
+			theirs.files = [{ path: 'a.bin', size, checksums: size === 0 ? [] : [sha256(zeros)] }];
+			await mkdir(join(temp, 'mine'));
+			await writeFile(join(temp, 'mine', 'a.bin'), zeros);
+			waiting(lish);
+			dataServer.add({ ...theirs, directory: join(temp, 'mine'), chunks: theirs.files[0]!.checksums });
+			const again = await handlers.importManifest(lish, base, { ...download, overwrite: true });
+			expect(again.directory).toBe(join(temp, 'mine (1)'));
+			await until(() => !isBusy('mine'));
+			expect(await readFile(join(temp, 'mine', 'a.bin'))).toEqual(zeros);
+		});
+
 	it('repairs a shared LISH that lost one file in place, downloading only the chunks of that file', async () => {
 		const lish = manifest('shared');
 		lish.files = Array.from({ length: 20 }, (_, i) => ({ path: `${i}.bin`, size: 1024, checksums: [sha256(Buffer.alloc(1024, i))] }));

@@ -877,10 +877,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const dataset = await openDataset(root);
 			try {
 				await dataset.prepare(lish, { reserve: false, writable: true });
+				let found = false;
 				let present = false;
 				let missing = false;
 				for (const file of lish.files ?? []) {
 					const size = (await dataset.statFile(file.path))?.size;
+					if (size !== undefined) found = true;
 					// One the download was still making room for holds nothing yet, and is made anew by it.
 					if (size !== undefined && size !== file.size && (inPlace || size > file.size || !(await isBlank(dataset, file.path, size)))) return undefined;
 					if (file.size === 0) continue;
@@ -889,7 +891,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				}
 				// With none of them there, as before the first allocation, the whole download goes there.
 				if (inPlace && present && missing) return undefined;
-				if (present && (await spoilsOthers(dataset, existing, lish))) return undefined;
+				// What looks like room for a download may be the empty file of another item.
+				if (found && (await spoilsOthers(dataset, existing, lish))) return undefined;
 				// Made here where it can be: the start of the download makes it too, but takes a network for that.
 				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
 			} finally {
