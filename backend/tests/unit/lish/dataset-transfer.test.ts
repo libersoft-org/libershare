@@ -1,11 +1,12 @@
 import { afterEach, expect, test, spyOn } from 'bun:test';
 import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link } from 'node:fs/promises';
-import { renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodedError, ErrorCodes, type ILISH } from '@shared';
 import { deleteDatasetData, moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
+import type { DatasetEntryInfo } from '../../../src/lish/safe-dataset-types.ts';
 
 const scratch: string[] = [];
 afterEach(async () => {
@@ -282,14 +283,14 @@ test('a precommit native error remains the result when closing also fails', asyn
 	}
 });
 
-/** Have moves copy as between two disks, where every file is made before the first one is copied. */
-function withoutLinks(): { mockRestore: () => void } {
+/** Have moves copy as between two disks, where every file is made before the first one is copied. `seen` may change what a look at a file gives. */
+function withoutLinks(seen: (path: string, info: DatasetEntryInfo) => DatasetEntryInfo = (_path, info) => info): { mockRestore: () => void } {
 	const statFile = SafeDataset.prototype.statFile;
 	return spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
 		const info = await statFile.call(this, path);
 		if (!info) return info;
 		const { device, ...rest } = info;
-		return rest;
+		return seen(path, rest);
 	});
 }
 
@@ -341,6 +342,130 @@ for (const [how, content] of [
 			expect(await readFile(copy, 'utf8')).toBe(content);
 			expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
 		});
+
+test('keeps a file of the copy whose change is found only when it is read back', async () => {
+	const f = await fixture();
+	const copy = join(f.base, 'target', 'data.bin');
+	let left: { modified?: string; changed?: string } | undefined;
+	const looks = withoutLinks((_path, info) => ({ ...info, ...left }));
+	const openFile = SafeDataset.prototype.openFile;
+	const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+		const file = await openFile.call(this, path, mode);
+		const stat = file.stat.bind(file);
+		// As on a disk whose times are too coarse to tell.
+		file.stat = async () => ({ ...(await stat()), ...left });
+		if (mode === 'read') return file;
+		const read = file.read.bind(file);
+		file.read = async (...args) => {
+			file.read = read;
+			const { modified, changed } = await stat();
+			left = { modified: modified!, changed: changed! };
+			writeFileSync(copy, 'abcdEDIT', { flag: 'r+' });
+			await Bun.sleep(60);
+			return read(...args);
+		};
+		return file;
+	});
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				() => {}
+			)
+		).rejects.toThrow('Copied file verification failed');
+	} finally {
+		opening.mockRestore();
+		looks.mockRestore();
+	}
+	expect(await readFile(copy, 'utf8')).toBe('abcdEDIT');
+});
+
+test('looks at each file of the copy right before it is removed', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const copy = join(f.base, 'target', 'data.bin');
+	let copied = 0;
+	let edited = false;
+	const looks = withoutLinks((path, info) => {
+		if (copied === 2 && path === 'later.bin' && existsSync(copy)) {
+			writeFileSync(copy, 'EDITED by another program', { flag: 'r+' });
+			edited = true;
+		}
+		return info;
+	});
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type === 'file' && ++copied === 2) throw new Error('the disk is gone');
+				}
+			)
+		).rejects.toThrow('the disk is gone');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(existsSync(copy)).toBe(edited);
+});
+
+test('does not copy over what another program wrote into a file still to be copied', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const looks = withoutLinks();
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type === 'file' && event.path === 'data.bin') writeFileSync(join(f.base, 'target', 'later.bin'), 'written by another program', { flag: 'r+' });
+				}
+			)
+		).rejects.toThrow(ErrorCodes.FS_FILE_CHANGED);
+	} finally {
+		looks.mockRestore();
+	}
+	expect(await readFile(join(f.base, 'target', 'later.bin'), 'utf8')).toBe('written by another program');
+	expect(await readdir(join(f.base, 'target'))).toEqual(['later.bin']);
+	for (const { path } of f.manifest.files!) expect(await readFile(join(f.source, path), 'utf8')).toBe('abcdefgh');
+});
+
+test('keeps an empty directory of the source with a file that stays there', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const fail = (): void => {
+		throw new Error('the item was deleted');
+	};
+	const isCopy = async (directory: string): Promise<boolean> => directory === join(f.base, 'target');
+	await expect(
+		moveDatasetData(
+			f.manifest,
+			f.root,
+			f.target,
+			() => {},
+			() => {},
+			'manifest',
+			fail,
+			isCopy,
+			() => true,
+			() => {},
+			async () => new Set(['data.bin'])
+		)
+	).rejects.toThrow('the item was deleted');
+	expect(await readFile(join(f.source, 'later.bin'), 'utf8')).toBe('abcdefgh');
+	expect(existsSync(join(f.source, 'empty'))).toBe(true);
+});
 
 test('removes a copy that another program gave new times but no other content', async () => {
 	const f = await fixture();
