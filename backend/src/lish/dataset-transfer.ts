@@ -157,12 +157,14 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 		copiedChecksums.push(copiedChecksum === checksum ? checksum : copiedChecksum);
 	}
 	await target.truncate(info.size);
-	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: 0 };
+	// Maybe written to by another program already, so all of it is looked at before it is removed, unless it is read back to the end.
+	const copy: WrittenFile = { info: await target.stat(), checksums: copiedChecksums, at: performance.now(), unsure: copiedChecksums.length };
 	copied?.(copy);
 	// Read back the new file before committing its location.
 	let offset = 0;
+	let unsure = 0;
 	for (const checksum of copiedChecksums) {
-		if (!showsChanges(copy)) copy.unsure++;
+		if (!showsChanges(copy)) unsure++;
 		const end = Math.min(offset + manifest.chunkSize, info.size);
 		const hasher = new Bun.CryptoHasher(manifest.checksumAlgo as any);
 		while (offset < end) {
@@ -172,12 +174,9 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 			hasher.update(buffer.subarray(0, received));
 			offset += received;
 		}
-		if (hasher.digest('hex') !== checksum) {
-			// Maybe written to by another program, so all of it is looked at before it is removed.
-			copy.unsure = copiedChecksums.length;
-			throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
-		}
+		if (hasher.digest('hex') !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
 	}
+	copy.unsure = unsure;
 	const current = await source.stat();
 	if (current.size !== info.size || current.modified !== info.modified || current.changed !== info.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
 	return { size: info.size, modified: info.modified, changed: info.changed, checksum: contentHash.digest('hex') };

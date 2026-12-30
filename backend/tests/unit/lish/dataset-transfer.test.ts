@@ -383,6 +383,36 @@ test('keeps a file of the copy whose change is found only when it is read back',
 	expect(await readFile(copy, 'utf8')).toBe('abcdEDIT');
 });
 
+test.each(['EDITefgh', 'abcdEDIT'])('keeps %j, written by another program right after the last byte, when the move ends before that is read back', async content => {
+	const f = await fixture();
+	const copy = join(f.base, 'target', 'data.bin');
+	const looks = withoutLinks();
+	let isWanted = true;
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type !== 'chunk' || event.fileBytes !== 8) return;
+					writeFileSync(copy, content, { flag: 'r+' });
+					isWanted = false;
+				},
+				'manifest',
+				undefined,
+				undefined,
+				() => isWanted
+			)
+		).rejects.toThrow('Dataset was deleted while its move was in progress');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(await readFile(copy, 'utf8')).toBe(content);
+	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+});
+
 test('looks at each file of the copy right before it is removed', async () => {
 	const f = await fixture();
 	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
