@@ -264,6 +264,8 @@ docker compose exec backend libershare-cli --help
 ```
 
 A path given to it is read by the backend, that is inside the container.
+`network create` writes its file to the current directory, where it may not write in
+the container, so name another one, such as `--output /app/data/my.lishnet`.
 
 ### Access from other machines
 
