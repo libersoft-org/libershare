@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -12,6 +12,7 @@ import { initDownloadState, initTransferHandlers, markDownloadEnabled, restartDo
 import { isBusy } from '../../../src/api/busy.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import type { ILISH } from '@shared';
+import { mountAgain, overNetwork } from '../helpers/second-path.ts';
 
 /**
  * An overwrite that downloads goes on in the dataset the item already has when the manifest
@@ -149,6 +150,59 @@ describe('overwrite import that downloads', () => {
 			await until(() => !isBusy('mine'));
 			expect(dataServer.getMissingChunks('mine' as never)).toHaveLength(kept ? 0 : 1);
 			expect(await readFile(join(directory, 'a.bin'))).toEqual(there);
+		});
+	}
+
+	for (const where of ['over the network', 'where its disk is mounted again'] as const) {
+		const isMissing = where === 'over the network' && !existsSync(overNetwork(tmpdir()));
+		/** Have `directory`, a folder of `base`, under another path. */
+		const secondPath = async (directory: string): Promise<{ path: string; end: () => void }> => {
+			if (where === 'over the network') return { path: overNetwork(directory), end: () => {} };
+			const mounted = await mountAgain(base, join(dataDir, 'mounted'));
+			return {
+				path: join(dataDir, 'mounted', basename(directory)),
+				end: () => {
+					mounted.mockRestore();
+					rmSync(join(dataDir, 'mounted'));
+				},
+			};
+		};
+
+		it.skipIf(isMissing)(`downloads into a new directory when another item has its file under its path ${where}`, async () => {
+			const directory = join(base, 'shared');
+			await mkdir(directory);
+			await writeFile(join(directory, 'a.bin'), OTHER);
+			const theirs = { ...manifest('theirs'), name: 'shared' };
+			theirs.files = [{ ...theirs.files![0]!, checksums: [sha256(OTHER)] }];
+			const { path, end } = await secondPath(directory);
+			try {
+				dataServer.add({ ...theirs, directory: path, chunks: theirs.files[0]!.checksums });
+				const mine = { ...manifest('mine'), name: 'shared' };
+				dataServer.add({ ...mine, directory });
+				const again = await handlers.importManifest(mine, base, { ...download, overwrite: true });
+				expect(again.directory).toBe(join(temp, 'shared'));
+				await until(() => !isBusy('mine'));
+			} finally {
+				end();
+			}
+		});
+
+		it.skipIf(isMissing)(`is refused while an item with the same files under their path ${where} is moved`, async () => {
+			const { a, b, source, target } = await sharing(`shared-second-${where.length}`);
+			const { path, end } = await secondPath(source);
+			dataServer.delete(a.id as never);
+			dataServer.add({ ...a, directory: join(path, basename(dataServer.get(b.id as never)!.directory!)), chunks: a.files![0]!.checksums });
+			const { reached, release } = holdMove();
+			const moving = handlers.move({ lishID: a.id, newDirectory: target, moveData: true });
+			try {
+				await reached;
+				expect(await outcomeOf(handlers.importManifest(b, source, { ...download, overwrite: true }))).toBe(refused(a.id));
+				expect(readdirSync(temp)).toEqual([]);
+			} finally {
+				release();
+				await moving.catch(() => {});
+				end();
+			}
 		});
 	}
 

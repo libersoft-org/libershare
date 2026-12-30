@@ -14,12 +14,12 @@ import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot 
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, directoriesOf as foldersOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { basename as nameOf } from 'path';
-import { lstat, realpath as followLinks } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { readDatasetRange } from '../lish/dataset-chunk-io.ts';
 import { ManifestAdmission, type ExpectedPublisher } from '../lish/manifest-admission.ts';
 import { lishOwnershipUsers, withLISHOwnership } from '../lish/lish-ownership.ts';
 import { coalesceProgress, withProgress } from './progress-events.ts';
-import { pathFrom, placeOf } from '../lish/disk-place.ts';
+import { pathFrom, placeOf, type DiskPlace } from '../lish/disk-place.ts';
 const assert = Utils.assertParams;
 type EmitFn = (client: any, event: string, data: any) => void;
 type BroadcastFn = (event: string, data: any) => void;
@@ -44,7 +44,9 @@ interface TakenFiles {
 	readonly id: LISHid;
 	/** Whether they still go: a move that lost its item or its data before its commit takes nothing. */
 	readonly isGoing: () => boolean;
-	readonly files: () => Promise<string[]>;
+	/** The item and where its data were when it began: it may be stored with others, or its directory be gone, once somebody asks. */
+	readonly lish: IStoredLISH;
+	readonly place: Promise<DiskPlace>;
 }
 
 /** What an import that replaces a stored item goes on in, held in place until the item is stored. */
@@ -750,12 +752,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return !!existing.directory && !isMetadataOnly(lish) && contentOf(existing) === contentOf(lish);
 	}
 
-	/** Where the files of an item are. */
-	async function filesOf({ files = [] }: IStoredLISH, place: Promise<string>): Promise<string[]> {
-		const directory = await place;
-		return files.map(({ path }) => join(directory, path));
-	}
-
 	/** A path in the form that two names of one entry share on a disk that ignores case or Unicode form. */
 	function foldedPath(path: string): string {
 		return path.normalize('NFC').toLowerCase();
@@ -789,11 +785,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return isGone && (await readdir(dirname(there)).catch(() => [] as string[])).includes(nameOf(there));
 	}
 
-	/** Where the data of an item really are, or its path when there is nothing. */
-	async function placeOf(directory: string): Promise<string> {
-		return followLinks(directory).catch(() => directory);
-	}
-
 	/** The path of the data of an item. Its `directory` may be relative to where the backend ran when the item was added. */
 	function pathOf({ id, directory }: IStoredLISH): string {
 		const root = dataServer.getDatasetRoot(id);
@@ -801,15 +792,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Refuse to replace an item while it is moved, or another one that has some of its files and is among `taken` or being moved or deleted now. `begins` is an import no deletion waits for yet. */
-	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Pick<TakenFiles, 'id' | 'files'>>, begins = false): Promise<void> {
+	async function refuseDuringMoves(existing: IStoredLISH, taken: Iterable<Omit<TakenFiles, 'isGoing'>>, begins = false): Promise<void> {
 		refuseDuringMove(existing);
 		// Those that take no files yet, as they first have the work on them stopped or wait for their turn.
 		const deleting = new Set([...askedDeletions].filter(({ takesData, waits }) => takesData && (begins || !waits)).map(({ lishID }) => lishID));
 		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...deleting])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
-		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, files: () => filesOf(lish!, placeOf(pathOf(lish!))) }))].filter(({ id }) => id !== existing.id);
+		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, lish: lish!, place: placeOf(pathOf(lish!)) }))].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
+		const place = await placeOf(pathOf(existing));
 		const own = new Map<string, string[]>();
-		for (const file of await filesOf(existing, placeOf(pathOf(existing)))) {
+		for (const { path } of existing.files ?? []) {
+			const file = join(place.path, path);
 			const key = foldedPath(file);
 			const same = own.get(key);
 			if (same) same.push(file);
@@ -818,7 +811,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const known = new Map<string, boolean>();
 		for (const other of others) {
 			const { id } = other;
-			for (const file of await other.files()) {
+			const from = pathFrom(place, await other.place);
+			for (const { path } of other.lish.files ?? []) {
+				const file = join(from, path);
 				for (const mine of own.get(foldedPath(file)) ?? []) {
 					if (await isSameEntry(mine, file, known)) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, deleting.has(id) ? `Another dataset with some of the files is being deleted: ${id}` : `A dataset move is already running: ${id}`);
 				}
@@ -915,15 +910,18 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const place = await placeOf(pathOf(existing));
 		const own = new Map<string, { path: string; content: string; file: ListedFile; asListed?: true }[]>();
 		for (const file of lish.files ?? []) {
-			const path = join(place, file.path);
+			const path = join(place.path, file.path);
 			const key = foldedPath(path);
 			own.set(key, [...(own.get(key) ?? []), { path, content: contentIn(lish, file), file }]);
 		}
 		const known = new Map<string, boolean>();
-		const folder = foldedPath(join(place, '/'));
+		const folder = foldedPath(join(place.path, '/'));
+		const above = batches.size > 0 ? placesAbove : new Map<string, DiskPlace>();
 		for (const { lishID, directory } of dataServer.getDatasetDirectories()) {
 			if (lishID === lish.id) continue;
-			const { root, folder: otherFolder } = places.get(directory) ?? (await findPlace(directory));
+			const found = places.get(directory) ?? (await findPlace(directory, above));
+			const root = pathFrom(place, found.place);
+			const otherFolder = root === found.place.path ? found.folder : foldedPath(join(root, '/'));
 			// Before the whole manifest is read.
 			if (!folder.startsWith(otherFolder) && !otherFolder.startsWith(folder)) continue;
 			const other = dataServer.get(lishID);
@@ -955,16 +953,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	/** Whether two roots are one place on the disk, whatever case or links their paths are written with. */
+	/** Whether two roots are one place on the disk, whatever case or links their paths are written with. A destination nothing was moved to yet is known by the directory it will be made in. */
 	async function isSamePlace(a: DatasetRoot, b: DatasetRoot): Promise<boolean> {
-		const paths = [datasetRootPath(a), datasetRootPath(b)] as const;
-		if (paths[0] === paths[1]) return true;
-		const [one, other] = await Promise.all(paths.map(path => stat(path, { bigint: true }).catch(() => undefined)));
-		// Some network disks number no entry.
-		if (one && other) return one.ino !== 0n && one.dev === other.dev && one.ino === other.ino;
-		// A destination nothing was moved to yet is known by the directory it will be made in.
-		if (one || other || nameOf(paths[0]) !== nameOf(paths[1]) || paths.some(path => dirname(path) === path)) return false;
-		return isSamePlace({ kind: 'explicit', path: dirname(paths[0]) }, { kind: 'explicit', path: dirname(paths[1]) });
+		const [one, other] = [await placeOf(datasetRootPath(a)), await placeOf(datasetRootPath(b))];
+		return pathFrom(one, other) === one.path;
 	}
 
 	/** What a manifest says is on the disk, in a form two manifests can be compared by, whatever order they list it in and whether or not they list the folders of their files. */
@@ -978,21 +970,25 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	const batches = new Map<readonly ILISH[], ReturnType<typeof Promise.withResolvers<void>>>();
 
 	/** Where the data of the other items really are, kept while a batch is stored: every item of it asks about all of them. */
-	const places = new Map<string, { root: string; folder: string }>();
+	const places = new Map<string, { place: DiskPlace; folder: string }>();
+	/** The directories above them, for as long. */
+	let placesAbove = new Map<string, DiskPlace>();
 
-	async function findPlace(directory: string): Promise<{ root: string; folder: string }> {
-		const found = await followLinks(directory).catch(() => undefined);
-		const root = found ?? directory;
-		const place = { root, folder: foldedPath(join(root, '/')) };
+	async function findPlace(directory: string, above: Map<string, DiskPlace>): Promise<{ place: DiskPlace; folder: string }> {
+		const place = await placeOf(directory, above);
+		const found = { place, folder: foldedPath(join(place.path, '/')) };
 		// A directory that is not there may be made meanwhile.
-		if (found !== undefined && batches.size > 0) places.set(directory, place);
-		return place;
+		if (place.entry !== undefined && batches.size > 0) places.set(directory, found);
+		return found;
 	}
 
 	function releaseBatch(lishs: readonly ILISH[]): void {
 		const batch = batches.get(lishs);
 		batches.delete(lishs);
-		if (batches.size === 0) places.clear();
+		if (batches.size === 0) {
+			places.clear();
+			placesAbove = new Map();
+		}
 		batch?.resolve();
 	}
 
@@ -1555,10 +1551,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. `isGoing` is that of {@link TakenFiles}. */
 	async function withChunkFilesClosed<T>(lish: IStoredLISH, operation: () => Promise<T>, isGoing: () => boolean = () => true): Promise<T> {
 		const release = await dataServer.holdChunkFiles(lish.id);
-		// Taken now: the directory may be gone, or the item stored with another one, once somebody asks.
 		const place = placeOf(pathOf(lish));
-		let files: Promise<string[]> | undefined;
-		const taken = { id: lish.id, isGoing, files: () => (files ??= filesOf(lish, place)) };
+		const taken = { id: lish.id, isGoing, lish, place };
 		takenFiles.add(taken);
 		for (const look of looks) look.add(taken);
 		try {
