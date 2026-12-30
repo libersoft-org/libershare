@@ -116,7 +116,13 @@ it('says in the help of a command that the options of the tool apply to it', asy
 
 it('refuses --json for the programs it carries, which print text only, and says so in its help', async () => {
 	expect((await server.run('--help')).out).toContain('not for console, lish create and network create');
-	for (const [path, words] of ['console', 'lish create', 'network create'].flatMap(path => [[path, ['--json', ...path.split(' ')]], [path, [...path.split(' '), '--json']]] as const)) {
+	for (const [path, words] of ['console', 'lish create', 'network create'].flatMap(
+		path =>
+			[
+				[path, ['--json', ...path.split(' ')]],
+				[path, [...path.split(' '), '--json']],
+			] as const
+	)) {
 		const { code, out, err } = await server.run(...words);
 		expect(err.trim().split('\n')).toEqual([`Error: --json is not available for ${path}`, `See "libershare-cli ${path} --help".`]);
 		expect(out).toBe('');
