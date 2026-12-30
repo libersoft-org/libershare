@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -59,6 +59,15 @@ let joinNetwork: () => void;
 let joinOther: () => void;
 /** How many downloaders listened for lost peers: a new one knows no peer of the one before. */
 let downloaders: number;
+
+// Nobody answers a call for peers here, so its two seconds would only add up over the tests.
+const realTimeout = globalThis.setTimeout;
+beforeAll(() => {
+	globalThis.setTimeout = ((run: () => void, ms = 0, ...args: never[]) => realTimeout(run, ms === 2000 ? 20 : ms, ...args)) as never;
+});
+afterAll(() => {
+	globalThis.setTimeout = realTimeout;
+});
 
 /** The first half of the only file is here, and the download is paused with its downloader kept. */
 beforeEach(async () => {
