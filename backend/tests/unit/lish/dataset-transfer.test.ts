@@ -1,6 +1,6 @@
 import { afterEach, expect, test, spyOn } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link } from 'node:fs/promises';
-import { renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link, utimes } from 'node:fs/promises';
+import { existsSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodedError, ErrorCodes, type ILISH } from '@shared';
@@ -341,6 +341,41 @@ for (const [how, content] of [
 			expect(await readFile(copy, 'utf8')).toBe(content);
 			expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
 		});
+
+test.skipIf(process.platform === 'win32')('keeps what another program writes to the source while a failed move waits to give it a file of its own', async () => {
+	const f = await fixture();
+	const file = join(f.source, 'data.bin');
+	await utimes(file, new Date(0), new Date(0));
+	const [target, waited] = [join(f.base, 'target'), { times: 0 }];
+	await expect(
+		moveDatasetData(
+			f.manifest,
+			f.root,
+			f.target,
+			() => {},
+			() => {},
+			'source',
+			() => {
+				if (existsSync(target)) throw new Error('replaced meanwhile');
+			},
+			async directory => ({
+				isUsed: path => directory === target && path === 'data.bin',
+				unread: async () => {
+					if (waited.times++ === 0) writeFileSync(file, 'EDITEDgh', { flag: 'r+' });
+				},
+				end: () => {},
+			}),
+			undefined,
+			undefined,
+			undefined,
+			async directory => path => directory === target && path === 'data.bin'
+		)
+	).rejects.toThrow('replaced meanwhile');
+	expect(waited.times).toBe(2);
+	expect(await readFile(file, 'utf8')).toBe('EDITEDgh');
+	expect((await stat(file)).nlink).toBe(1);
+	expect((await readdir(f.source)).sort()).toEqual(['data.bin', 'empty']);
+});
 
 test('removes a copy that another program gave new times but no other content', async () => {
 	const f = await fixture();

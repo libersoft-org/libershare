@@ -389,22 +389,31 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			for (const file of shared) {
 				const copy = [...file.path.split('/').slice(0, -1), `.lish-copy-${crypto.randomUUID()}`].join('/');
 				let created: string | undefined;
+				let isAsCopied: boolean;
 				try {
 					await source.prepare({ files: [{ path: copy }] }, { reserve: false, writable: true });
 					const input = await source.openFile(file.path, 'read');
 					try {
 						const output = await source.openFile(copy, 'create');
+						let guard: DatasetContentGuard;
 						try {
 							created = (await output.stat()).identity;
-							await copyFile(input, output, file, manifest, verification, assertWanted, assertWanted);
+							guard = await copyFile(input, output, file, manifest, verification, assertWanted, assertWanted);
 						} finally {
 							await output.close();
 						}
+						// A verification takes a file that is replaced under its hands for an unsafe one.
+						await unread();
+						const current = await input.stat();
+						isAsCopied = current.size === guard.size && current.modified === guard.modified && current.changed === guard.changed;
 					} finally {
 						await input.close();
 					}
-					// A verification takes a file that is replaced under its hands for an unsafe one.
-					await unread();
+					if (!isAsCopied) {
+						// Another program has written to the file during the wait: it is copied again.
+						await source.removeFile(copy, created);
+						continue;
+					}
 					await source.replaceFile(file.path, copy, sourceIdentities.get(file.path)!);
 					linkedPaths.delete(file.path);
 				} catch (error) {
