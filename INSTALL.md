@@ -248,7 +248,7 @@ bun --bun run dev --host 127.0.0.1 --port 6003
 
 Open `http://localhost:6003`, paste the token into the login form and clear the clipboard. The development server forwards `/ws` and `/status` to the backend on port 1158. After a backend restart with a new token, enter the new value in the same form; no page reload is needed.
 
-The command-line client reads the token from `LISH_TOKEN` and never prints it (see _Command-line client_ below):
+The command-line client reads the token from `LISH_TOKEN` and leaves it out of what it prints (see _Command-line client_ below):
 
 ```sh
 LISH_TOKEN=... backend/libershare-cli.sh --url ws://localhost:1158 lish list

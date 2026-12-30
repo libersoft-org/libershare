@@ -48,7 +48,7 @@ export LISH_TOKEN=...                    # the token the backend was started wit
 libershare-cli --url ws://localhost:1158 node info
 ```
 
-The token is replaced by `***` wherever the output would contain it. A token in `--url` stays in the history of the shell, `LISH_TOKEN` read from a file does not. A `.env` file in the current directory is not read.
+The token is replaced by `***` wherever the output would contain it. In the answers of the backend, one shorter than 8 characters is replaced only where it stands as `token=` in an address, because the same characters occur in IDs and paths. A token in `--url` stays in the history of the shell, `LISH_TOKEN` read from a file does not. A `.env` file in the current directory is not read.
 
 ## From a directory to a download
 
