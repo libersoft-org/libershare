@@ -143,7 +143,7 @@ export async function main(argv: readonly string[]): Promise<number | undefined>
 			return words.slice(at);
 		};
 		let words = afterOptions(argv, 0);
-		if (!tool.version && words[0] === 'help') {
+		while (!tool.version && words[0] === 'help') {
 			tool.help = true;
 			words = afterOptions(words, 1);
 		}
