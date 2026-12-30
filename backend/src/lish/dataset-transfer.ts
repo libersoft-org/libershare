@@ -67,8 +67,8 @@ export type DatasetUse = (path: string) => boolean;
 /** A removal of files from a directory: what it has to leave there. Nobody new comes to use the others until `end` is called. */
 export interface DatasetRemoval {
 	readonly isUsed: DatasetUse;
-	/** Which files another item had there as well and left when its own were removed. */
-	readonly isLeft?: DatasetUse | undefined;
+	/** The files another item had there as well and left when its own were removed, each as it was then. */
+	readonly left?: ReadonlyMap<string, DatasetEntryInfo> | undefined;
 	/** Settles once the item the files are removed of is not being verified. */
 	readonly unread: () => Promise<void>;
 	readonly end: () => void;
@@ -333,7 +333,7 @@ export async function holdDatasetFiles(manifest: ILISH, root: DatasetRoot): Prom
  * `assertCurrent` runs right before `commit`; what it throws ends the move with the copy taken back,
  * while a `commit` that fails leaves both copies, since its outcome is not known. `findUsed` is asked
  * about the directory whose files are to be removed: the source before its files are linked or after
- * they were copied, or the copy when the move fails. What other items use there stays. Once `isWanted`
+ * they were copied, or the copy, with `isCopy`, when the move fails. What other items use there stays. Once `isWanted`
  * says no, the move ends at the next block it reads or before the commit, whichever comes first, with the
  * copy taken back. `beforeWrite` runs before anything is made in the destination, what it returns once the
  * directory there belongs to the move, before the first file, and `released` once a committed move holds
@@ -341,7 +341,7 @@ export async function holdDatasetFiles(manifest: ILISH, root: DatasetRoot): Prom
  * directory that is open. `look` tells what other items use in a
  * directory right now and waits for none of them.
  */
-export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string) => Promise<DatasetRemoval>, isWanted?: () => boolean, beforeWrite?: () => Promise<() => void>, released?: (looked?: Promise<unknown>) => void, look?: (directory: string) => Promise<DatasetUse>): Promise<DatasetMoveResult> {
+export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, commit: () => void, report: (event: DatasetMoveProgress) => void, verification: 'manifest' | 'source' = 'manifest', assertCurrent?: () => void, findUsed?: (directory: string, isCopy?: boolean) => Promise<DatasetRemoval>, isWanted?: () => boolean, beforeWrite?: () => Promise<() => void>, released?: (looked?: Promise<unknown>) => void, look?: (directory: string) => Promise<DatasetUse>): Promise<DatasetMoveResult> {
 	validateLISHStructure(manifest, Number.MAX_SAFE_INTEGER);
 	const assertWanted = (): void => {
 		if (isWanted?.() === false) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset was deleted while its move was in progress');
@@ -703,7 +703,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				await target.prepare({ files: [] }, { reserve: false, writable: false });
 				// Data that are being deleted need no files of their own.
 				if (removal && linkedPaths.size && isWanted?.() !== false) await separate(target, removal).catch(error => console.warn('A file another item uses stays linked to its old copy:', error));
-				const others = await findUsed?.(datasetRootPath(targetRoot));
+				const others = await findUsed?.(datasetRootPath(targetRoot), true);
 				const isUsed = others?.isUsed;
 				const rollbackIdentities = new Map(targetIdentities);
 				// The only name a file is left with is never removed.
@@ -714,8 +714,10 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						const [current, before] = [await target.statFile(path).catch(() => null), sourceInfos.get(path)!];
 						if (current && (current.size !== before.size || current.modified !== before.modified)) rollbackIdentities.delete(path);
 					}
-				/** Whether a file of the copy is as the move left it, or is gone. A look at one that was replaced fails. */
+				/** Whether a file of the copy is as the move left it, or an item that has left it to the move, or is gone. A look at one that was replaced fails. */
 				const isUntouched = async (target: SafeDataset, file: (typeof files)[number]): Promise<boolean> => {
+					const left = isUsed?.(file.path) ? undefined : others?.left?.get(file.path);
+					if (left && isUnchanged(left, await target.statFile(file.path))) return true;
 					const copy = copies.get(file.path);
 					if (copy) return isAsWritten(target, file, manifest, copy, () => {});
 					const before = reserved.get(file.path);
@@ -725,8 +727,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					const identity = rollbackIdentities.get(file.path);
 					rollbackIdentities.delete(file.path);
 					if (!identity) continue;
-					// Nor is what somebody else has put in the place of a copy, unless it was an item that has left the file to the move.
-					if (!(others?.isLeft?.(file.path) && !others.isUsed(file.path)) && !(await isUntouched(target, file).catch(() => false))) continue;
+					// Nor is what somebody else has put in the place of a copy.
+					if (!(await isUntouched(target, file).catch(() => false))) continue;
 					// A file whose copying did not end has nothing for anybody, unless the download of another item has completed it since.
 					if (isUsed?.(file.path) && (finished.has(file.path) || (await isWhole(target, file, manifest)))) continue;
 					await target.removeFile(file.path, identity);

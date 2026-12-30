@@ -6,8 +6,9 @@ import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
 import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
-import { holdDatasetFiles, type DatasetRemoval, type DatasetUse } from '../lish/dataset-transfer.ts';
+import { directoriesOf, holdDatasetFiles, type DatasetRemoval, type DatasetUse } from '../lish/dataset-transfer.ts';
 import { DatasetUsage, mayOverlap, realPathOf } from '../lish/dataset-usage.ts';
+import type { DatasetEntryInfo } from '../lish/safe-dataset-types.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
@@ -190,8 +191,8 @@ interface DatasetMove extends Arrival {
 	readonly arrived: Set<string>;
 	/** The dataset whose files it puts in its destination, from the moment that is its own until its commit. From then on the stored item tells what it uses, for as long as it is stored. */
 	writes?: ILISH;
-	/** Which of those files another item had as well when its own were removed there. They were left to the move, so nobody else takes them away. */
-	left?: DatasetUsage;
+	/** Those of its files that another item had as well when its own were removed there, each as it was then. They were left to the move, so nobody else takes them away. */
+	readonly left: Map<string, DatasetEntryInfo>;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
 	/** Ends a wait of the move for another one, as a deletion of its data waits for it. */
@@ -983,16 +984,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * meanwhile may have found its data in them, and those stay. One that is to be given the
 	 * directory later waits from here on until the others are gone. Another removal that overlaps
 	 * this one waits until the end too: two items with the same files, removed at once, would each
-	 * leave them to the other.
+	 * leave them to the other. The files of a failed `isCopy` are none of another move's, which makes its own.
 	 */
-	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<DatasetRemoval> {
+	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string, isCopy = false): Promise<DatasetRemoval> {
 		const place = await realPathOf(directory);
 		const release = await claim(place);
 		try {
 			// A directory the user chose is never removed itself.
 			const stored = dataServer.getDatasetRoot(lishID);
 			const withRoot = stored?.kind !== 'explicit' || datasetRootPath(stored) !== directory;
-			const { isUsed, over } = await registerRemoval(lishID, version, lish, place, withRoot);
+			const { isUsed, over } = await registerRemoval(lishID, version, lish, place, withRoot, isCopy);
 			return {
 				isUsed,
 				unread: async () => {
@@ -1041,8 +1042,26 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		return usage.isUsed;
 	}
 
+	/** Note how the files are now that are left to a running move which puts `manifest` in `root`, when those of `lish` in `place` are removed. */
+	async function leaveTo(move: DatasetMove, root: string, manifest: ILISH, place: string, lish: ILISH): Promise<void> {
+		const usage = new DatasetUsage(root, manifest);
+		await usage.add(place, lish);
+		const files = manifest.files?.filter(({ path }) => usage.isUsed(path));
+		if (!files?.length) return;
+		const dataset = await openDataset({ kind: 'explicit', path: root });
+		try {
+			await dataset.prepare({ files }, { reserve: false, writable: false });
+			for (const { path } of files) {
+				const info = await dataset.statFile(path);
+				if (info) move.left.set(path, info);
+			}
+		} finally {
+			await dataset.close();
+		}
+	}
+
 	/** Ask everybody who may use the files, and register the removal in the same step in which nobody is left to ask. */
-	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: string, withRoot: boolean): Promise<{ isUsed: DatasetUse; over: () => void }> {
+	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: string, withRoot: boolean, isCopy: boolean): Promise<{ isUsed: DatasetUse; over: () => void }> {
 		const usage = new DatasetUsage(place, lish);
 		// What was looked at. Every look takes time in which another one can come.
 		const awaited = new Set<Arrival>();
@@ -1059,8 +1078,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (written) {
 				// Its commit, which may come during the wait, takes the manifest from the move.
 				const manifest = written.writes!;
-				await usage.add(await realPathOf(written.places[0]!), manifest);
-				await written.left?.add(place, lish);
+				const root = await realPathOf(written.places[0]!);
+				await usage.add(root, isCopy ? { ...manifest, files: [], directories: directoriesOf(manifest).map(path => ({ path })) } : manifest);
+				// A file that cannot be looked at stays when the move fails.
+				if (!isCopy) await leaveTo(written, root, manifest, place, lish).catch(error => console.warn('Files left to a running move could not be looked at:', error));
 				awaited.add(written);
 				continue;
 			}
@@ -1103,12 +1124,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register a move of the item stored now to `destination`, until its `end` is called. */
-	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { waitFor: (other: Promise<void>) => Promise<void>; isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string) => Promise<DatasetRemoval>; look: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: (looked?: Promise<unknown>) => void; end: () => void } {
+	function startMove(lishID: string, kind: DatasetMove['kind'], destination: string): { waitFor: (other: Promise<void>) => Promise<void>; isCurrent: () => boolean; isWanted: () => boolean; startWriting: (lish: ILISH) => Promise<() => void>; committed: () => void; findUsed: (lish: ILISH, directory: string, isCopy?: boolean) => Promise<DatasetRemoval>; look: (lish: ILISH, directory: string) => Promise<DatasetUse>; endUnwanted: (report: () => void) => void; release: (looked?: Promise<unknown>) => void; end: () => void } {
 		const version = itemVersions.get(lishID);
 		const { promise, resolve: ended } = Promise.withResolvers<void>();
 		const { promise: released, resolve: release } = Promise.withResolvers<void>();
 		const { promise: stopped, resolve: stopWaiting } = Promise.withResolvers<void>();
-		const move: DatasetMove = { kind, version, places: [destination], ended: promise, released, arrived: new Set(), stopWaiting };
+		const move: DatasetMove = { kind, version, places: [destination], ended: promise, released, arrived: new Set(), left: new Map(), stopWaiting };
 		let endClaim = (): void => {};
 		let endWriting = (): void => {};
 		movingLISHs.set(lishID, move);
@@ -1131,7 +1152,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				endWriting = await unlessUnwanted(startWritingTo(place));
 				return () => {
 					move.writes = lish;
-					move.left = new DatasetUsage(place, lish);
 					endClaim();
 				};
 			},
@@ -1139,12 +1159,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				delete move.writes;
 				endWriting();
 			},
-			findUsed: async (lish, directory) => {
+			findUsed: async (lish, directory, isCopy) => {
 				// A move that failed goes on to its copy; what waited for its last claim may be what it now waits for.
 				endClaim();
-				const removal = await startRemoval(lishID, version, lish, directory);
+				const removal = await startRemoval(lishID, version, lish, directory, isCopy);
 				endClaim = removal.end;
-				return { ...removal, isLeft: move.left?.isUsed };
+				return { ...removal, left: move.left };
 			},
 			look: (lish, directory) => lookAtUse(lishID, version, lish, directory),
 			endUnwanted: report => void (move.reportEnd = report),
@@ -1436,7 +1456,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 							progress,
 							'source',
 							assertOwner,
-							directory => currentMove.findUsed(lish, directory),
+							(directory, isCopy) => currentMove.findUsed(lish, directory, isCopy),
 							currentMove.isWanted,
 							() => currentMove.startWriting(lish),
 							currentMove.release,
@@ -1536,7 +1556,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						() => {
 							if (!isDownloaded() || !currentMove.isWanted()) throw new CodedError(ErrorCodes.INTERNAL_ERROR, 'Dataset changed while its move was in progress');
 						},
-						place => currentMove.findUsed(lish, place),
+						(place, isCopy) => currentMove.findUsed(lish, place, isCopy),
 						currentMove.isWanted,
 						() => currentMove.startWriting(lish),
 						currentMove.release,

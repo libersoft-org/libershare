@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -1607,6 +1607,75 @@ describe('overwrite import of a download that is being moved to its place', () =
 			for (const { path } of files!) expect(await readFile(join(directory, path), 'utf8')).toBe(PAYLOAD);
 		}
 	});
+
+	it.skipIf(process.platform === 'win32')('a move that fails leaves none of its files to another one that is to make the same', async () => {
+		const place = join(base, 'asked');
+		const files = ['a.bin', 'b.bin'].map(path => ({ ...manifest.files![0]!, path }));
+		for (const id of ['moving', 'other']) {
+			await mkdir(join(temp, id));
+			for (const { path } of files) await writeFile(join(temp, id, path), PAYLOAD);
+			dataServer.add({ ...manifest, id, name: id, files, directory: join(temp, id), chunks: files[0]!.checksums });
+		}
+		const [met, failed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const sources: SafeDataset[] = [];
+		const linkFileTo = SafeDataset.prototype.linkFileTo;
+		// Both see the directory empty. The first one puts one file there and fails, and only then the other one goes on.
+		const linking = spyOn(SafeDataset.prototype, 'linkFileTo').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['linkFileTo']>) {
+			if (!sources.includes(this)) sources.push(this);
+			if (this !== sources[0]) {
+				met.resolve();
+				await failed.promise;
+			} else if (args[0] === 'b.bin') throw new Error('input/output error');
+			else await Promise.race([met.promise, Bun.sleep(1000)]);
+			return linkFileTo.apply(this, args);
+		});
+		const moves = ['moving', 'other'].map(lishID => handlers.move({ lishID, newDirectory: place, moveData: true, createSubdirectory: false }).catch(error => error));
+		try {
+			expect(await Promise.race(moves)).toMatchObject({ message: 'input/output error' });
+			failed.resolve();
+			expect(await Promise.all(moves)).toContainEqual({ success: true });
+		} finally {
+			failed.resolve();
+			await Promise.all(moves);
+			linking.mockRestore();
+		}
+	});
+
+	for (const [what, then, content] of [
+		['the user puts in the place of one that an item has left to it', 'replaced', 'text of the user'],
+		['the user writes over one that an item has left to it', 'written', 'text of the user'],
+		['an item that is taken off the list with its data kept has downloaded', 'downloaded', PAYLOAD],
+	] as const)
+		it(`a move that fails before it has copied anything leaves only the file ${what}`, async () => {
+			const [source, elsewhere, place] = [join(temp, 'moving'), join(temp, 'other'), join(base, 'asked')];
+			for (const directory of [source, elsewhere]) await mkdir(directory);
+			const files = ['a.bin', 'b.bin', 'c.bin'].map(path => ({ ...manifest.files![0]!, path }));
+			for (const { path } of files) {
+				await writeFile(join(source, path), PAYLOAD);
+				// A file with a second name is copied.
+				await link(join(source, path), join(temp, `second-${path}`));
+			}
+			dataServer.add({ ...manifest, files, directory: source, chunks: files[0]!.checksums });
+			dataServer.add({ ...manifest, id: 'other', name: 'other', files, directory: elsewhere });
+			const openFile = SafeDataset.prototype.openFile;
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+				if (args[0] !== 'a.bin' || args[1] !== 'write') return openFile.apply(this, args);
+				await handlers.move({ lishID: 'other', newDirectory: place, createSubdirectory: false, moveData: false });
+				for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
+				expect(await handlers.delete({ lishID: 'other', deleteLISH: then !== 'downloaded', deleteData: true })).toBe(true);
+				await writeFile(join(then === 'replaced' ? temp : place, 'b.bin'), content);
+				if (then === 'replaced') await rename(join(temp, 'b.bin'), join(place, 'b.bin'));
+				if (then === 'downloaded') expect(await handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: false })).toBe(true);
+				throw new Error('input/output error');
+			});
+			try {
+				await expect(handlers.move({ lishID: 'moving', newDirectory: place, moveData: true, createSubdirectory: false })).rejects.toThrow('input/output error');
+			} finally {
+				opening.mockRestore();
+			}
+			expect(await readdir(place)).toEqual(['b.bin']);
+			expect(await readFile(join(place, 'b.bin'), 'utf8')).toBe(content);
+		});
 
 	for (const then of ['its own move fails', 'an old move of its ID ends', 'it is deleted'] as const)
 		it(`an item imported to the destination of a running move is settled when ${then}`, async () => {
