@@ -123,7 +123,7 @@ function tellComplete(lish: Pick<ILISHSummary, 'id' | 'name'>, asJSON: boolean, 
 function tellKeptError(lish: Pick<ILISHSummary, 'id' | 'name' | 'errorCode' | 'errorDetail'>, asJSON: boolean, { redact }: Connection): boolean {
 	if (!lish.errorCode) return false;
 	const data = { lishID: lish.id, error: lish.errorCode, ...(lish.errorDetail ? { errorDetail: lish.errorDetail } : {}) };
-	printLine(asJSON ? json({ event: 'transfer.download:error', data }, undefined, redact) : redact(`${labelOf(lish)}: ${clean(`error ${failureOf(data)}`)}`));
+	printLine(asJSON ? json({ event: 'transfer.download:error', data }, undefined, redact) : redact(`${labelOf(lish)}: ${clean(`error ${failureOf(data)}${placeAdvice(lish.id, lish.errorCode)}`)}`));
 	return true;
 }
 
@@ -499,6 +499,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 			placing.delete(lishID);
 			continue;
 		}
+		// Data that were complete before the run and only moved at a request: nothing else has told of them.
+		if (complete === true && kind === 'move:status' && !only && !told.has(lishID) && !asJSON) tell(lishID, 'complete', lineOf('transfer.download:complete', {}));
 		if (complete !== undefined) end(lishID, complete);
 	}
 	if (ended.size === 0 && !asJSON) print('Nothing is downloading.');
