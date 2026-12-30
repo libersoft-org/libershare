@@ -117,9 +117,9 @@ function hasSameTimes(one: DatasetEntryInfo, other: DatasetEntryInfo): boolean {
 	return one.modified === other.modified && one.changed === other.changed;
 }
 
-/** Whether a file made for a copy is still as the move left it, or gone. */
+/** Whether a file made for a copy is still as the move left it, or gone. A write that fails for lack of space sets the time of an empty one, too. */
 function isUnchanged(left: DatasetEntryInfo, now: DatasetEntryInfo | null): boolean {
-	return !now || (now.size === left.size && now.modified === left.modified);
+	return !now || (now.size === left.size && (now.size === 0 || now.modified === left.modified));
 }
 
 /** Copy a file and read the copy back. `written` is called after each write, and `copied` is given the copy before it is read, as another program can write into it from then on. */

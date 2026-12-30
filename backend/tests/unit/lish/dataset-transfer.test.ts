@@ -439,6 +439,38 @@ test('keeps a file of the copy that another program wrote when the copying of th
 	expect(await readFile(join(f.base, 'target', 'later.bin'), 'utf8')).toBe('written by another program');
 });
 
+test('leaves nothing of the copy when there is no space for the first write of a file', async () => {
+	const f = await fixture();
+	const looks = withoutLinks();
+	const openFile = SafeDataset.prototype.openFile;
+	const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+		const file = await openFile.call(this, path, mode);
+		if (mode !== 'read')
+			file.write = async () => {
+				// The system sets the time of the file though nothing was written.
+				utimesSync(join(f.base, 'target', path), new Date(0), new Date(0));
+				throw new Error('no space left on device');
+			};
+		return file;
+	});
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				() => {}
+			)
+		).rejects.toThrow('no space left on device');
+	} finally {
+		opening.mockRestore();
+		looks.mockRestore();
+	}
+	expect(existsSync(join(f.base, 'target'))).toBe(false);
+	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+});
+
 test('looks at each file of the copy right before it is removed', async () => {
 	const f = await fixture();
 	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
