@@ -96,6 +96,7 @@ describe('restoreAll through the real transfer handlers', () => {
 		// A is an ordinary unfinished download; B's LISH is gone.
 		const dataServer = {
 			clearError: () => {},
+			getDownloadEnabledLishs: () => new Set([A, B]),
 			isVerifyPending: () => false,
 			setError: () => {},
 			getTransferStats: () => ({ downloadedBytes: 0, uploadedBytes: 0 }),
