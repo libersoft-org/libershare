@@ -10,7 +10,7 @@ import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, rm, stat, access, writeFile } from 'fs/promises';
-import { join, dirname, resolve } from 'path';
+import { basename, join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
@@ -296,7 +296,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** What tells one written version of a file from the next; nothing for a file that is not there. */
 	async function fileVersion(path: string): Promise<string | undefined> {
 		const info = await stat(path, { bigint: true }).catch(() => undefined);
-		return info && `${info.ino} ${info.size} ${info.mtimeNs}`;
+		return info?.isFile() ? `${info.ino} ${info.size} ${info.mtimeNs}` : undefined;
 	}
 
 	async function createWithController(p: CreateLISHParams, client: any, ac: AbortController): Promise<CreateLISHResponse> {
@@ -317,6 +317,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const minifyJSON = p.minifyJSON ?? false;
 		const compress = p.compress ?? false;
 		const compressionAlgorithm = p.compressionAlgorithm ?? 'gzip';
+		// Windows writes to a hidden part of the file named before the colon, and leaves that file empty.
+		if (process.platform === 'win32' && basename(p.lishFile ?? '').includes(':')) throw new CodedError(ErrorCodes.FS_INVALID, p.lishFile);
 		// TODO: check that dataPath is not already in datasets.
 		const typedPath = Utils.expandHome(p.dataPath);
 		// Check that the path exists and is not an empty directory
