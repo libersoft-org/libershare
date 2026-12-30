@@ -890,7 +890,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		activeVerificationRuns.add(run);
 	}
 
-	function isVerifying(lishID: string): boolean {
+	function hasVerification(lishID: string): boolean {
 		return currentVerification?.lishID === lishID || verificationQueue.includes(lishID);
 	}
 
@@ -1089,7 +1089,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const recoveryToken = {};
 		const wasDownloading = getDownloadEnabledLishs().has(p.lishID);
 		const wasUploading = getEnabledUploads().has(p.lishID);
-		let wasVerifying = isVerifying(p.lishID);
+		let wasVerifying = hasVerification(p.lishID);
 		let stopped = false;
 		let committed = false;
 		let recover = false;
@@ -1106,7 +1106,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			setBusy(p.lishID, 'moving');
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: true });
 			// What started just before the LISH was busy.
-			wasVerifying ||= isVerifying(p.lishID);
+			wasVerifying ||= hasVerification(p.lishID);
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'moving');
 			const commit = (): void => {
@@ -1199,7 +1199,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			movingLISHs.delete(lishID);
 			// A verification that began before a move that failed goes on, and the user may still stop it.
-			if (getBusyReason(lishID) === 'moving') isVerifying(lishID) ? setBusy(lishID, 'verifying') : clearBusy(lishID);
+			if (getBusyReason(lishID) === 'moving') hasVerification(lishID) ? setBusy(lishID, 'verifying') : clearBusy(lishID);
 			broadcast('lishs:move:status', { lishID, moving: false });
 			// A verification that ended meanwhile and missed a chunk left the start of the download to this move.
 			if (!mutationAdmission.isClosed && dataServer.getMissingChunks(lishID as LISHid).length > 0) restartDownloadIfEnabled(lishID);
