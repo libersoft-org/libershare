@@ -205,7 +205,8 @@ async function makeLISH(args: IArgs): Promise<void> {
 	const algo = (args.algo || DEFAULT_ALGO) as HashAlgorithm;
 	const description = args.description;
 	const threads = args.threads !== undefined ? args.threads : 0;
-	const serverURL = args.url || DEFAULT_API_URL;
+	// An empty one, as from a variable that is not set, is refused: the LISH would go to another backend than meant.
+	const serverURL = args.url ?? DEFAULT_API_URL;
 	const client = new APIClient(serverURL, { requestTimeoutMs: args.timeoutMs });
 	/** Text fit for the terminal: the paths and names in it may come from somebody else, and the backend can give the token back within them. */
 	const shown = (text: string): string => redactAnswer(clean(text), serverURL, process.env['LISH_TOKEN']);

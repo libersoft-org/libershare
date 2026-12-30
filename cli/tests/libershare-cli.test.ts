@@ -209,6 +209,20 @@ for (const command of [['lish', 'list'], ['lish', 'create', '--input', '/data/fi
 		expect(code).toBe(1);
 	});
 
+it('refuses an empty address, as from a variable that is not set, instead of taking another one', async () => {
+	for (const words of [
+		['--url', '', 'lish', 'list'],
+		['--url', '', 'lish', 'create', '--input', '/data/film', '--add-to-sharing'],
+		['lish', 'create', '--input', '/data/film', '--add-to-sharing', '--url', ''],
+		['--url', '', 'console'],
+	]) {
+		const { code, err } = await server.bare(words, { env: { LISH_URL: server.url } });
+		expect(err).toContain('Invalid --url: the URL cannot be parsed');
+		expect(code).toBe(1);
+	}
+	expect(server.handshakes).toHaveLength(0);
+});
+
 it('needs no address from LISH_URL for the help of an older program or when one is given to it', async () => {
 	const env = { LISH_URL: 'not an address' };
 	for (const words of [
