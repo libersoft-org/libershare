@@ -1,6 +1,6 @@
 import { acquireMoveLease } from './dataset-move-lease.ts';
 import { dlopen, FFIType, ptr, read } from 'bun:ffi';
-import { close, constants, fstat, fstatSync, ftruncate, read as readFile, write } from 'node:fs';
+import { close, constants, fchmod, fstat, fstatSync, ftruncate, read as readFile, write } from 'node:fs';
 import { getSystemErrorName } from 'node:util';
 import type { DatasetDirectoryHandle, DatasetEntryInfo, DatasetFileHandle, DatasetContentGuard } from './safe-dataset-types';
 
@@ -201,6 +201,13 @@ class FileHandle extends Descriptor implements DatasetFileHandle {
 	truncate(size: number): Promise<void> {
 		offset(size);
 		return this.use(fd => new Promise((resolve, reject) => ftruncate(fd, size, error => (error ? reject(error) : resolve()))));
+	}
+
+	async copyPermissionsTo(target: DatasetFileHandle): Promise<void> {
+		if (!(target instanceof FileHandle)) return;
+		const mode = await this.use(fd => new Promise<number>((resolve, reject) => fstat(fd, (error, info) => (error ? reject(error) : resolve(info.mode & 0o777)))));
+		// A disk that refuses them leaves the file with those it was made with, which its owner can read and write.
+		await target.use(fd => new Promise<void>(resolve => fchmod(fd, mode, () => resolve())));
 	}
 }
 

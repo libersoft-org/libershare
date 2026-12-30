@@ -22,6 +22,8 @@ export interface DatasetFileHandle {
 	read(buffer: Uint8Array, position: number): Promise<number>;
 	write(buffer: Uint8Array, position: number): Promise<number>;
 	truncate(size: number): Promise<void>;
+	/** Give another file the permissions of this one, where the system has such and the disk takes them. */
+	copyPermissionsTo?(target: DatasetFileHandle): Promise<void>;
 	close(): Promise<void>;
 }
 

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
@@ -100,6 +100,52 @@ for (const collision of [false, true])
 			}
 		} finally {
 			linking.mockRestore();
+			await rm(base, { recursive: true, force: true });
+		}
+	});
+
+for (const fails of [false, true])
+	test.skipIf(process.platform === 'win32')(`a copy made as another item uses the file ${fails ? 'in the destination of a move that fails' : 'in the source'} keeps its permissions`, async () => {
+		const base = await mkdtemp(join(tmpdir(), 'lish-linked-rights-'));
+		const [source, target] = [join(base, 'source'), join(base, 'target')];
+		await mkdir(source);
+		const paths = ['own.sh', 'shared.sh'];
+		for (const path of paths) {
+			await writeFile(join(source, path), 'abcd');
+			await chmod(join(source, path), 0o754);
+		}
+		const original = (await stat(join(source, 'shared.sh'))).ino;
+		const checksums = [new Bun.CryptoHasher('sha256').update('abcd').digest('hex')];
+		const manifest: ILISH = { id: 'rights', created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', files: paths.map(path => ({ path, size: 4, checksums })) };
+		const usedIn = fails ? target : source;
+		const isUsedIn = (directory: string) => (entry: string) => directory === usedIn && (entry === 'shared.sh' || entry === '');
+		let checks = 0;
+		try {
+			const moving = moveDatasetData(
+				manifest,
+				{ kind: 'derived', base, component: 'source' },
+				{ kind: 'derived', base, component: 'target' },
+				() => {},
+				() => {},
+				'manifest',
+				() => {
+					// Asked at the beginning, and again once everything is in the destination.
+					if (fails && ++checks === 2) throw new Error('replaced');
+				},
+				async directory => ({ isUsed: isUsedIn(directory), unread: async () => {}, end: () => {} }),
+				undefined,
+				undefined,
+				undefined,
+				async directory => isUsedIn(directory)
+			);
+			if (fails) await expect(moving).rejects.toThrow('replaced');
+			else await moving;
+			const [here, there] = await Promise.all([source, target].map(directory => stat(join(directory, 'shared.sh'))));
+			// The other item keeps the file it had, and the moved one gets the copy.
+			expect([here!.ino === original, there!.ino === original]).toEqual([!fails, fails]);
+			expect([here!.mode & 0o777, there!.mode & 0o777]).toEqual([0o754, 0o754]);
+			expect((await stat(join(fails ? source : target, 'own.sh'))).mode & 0o777).toBe(0o754);
+		} finally {
 			await rm(base, { recursive: true, force: true });
 		}
 	});

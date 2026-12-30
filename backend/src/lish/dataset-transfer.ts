@@ -450,6 +450,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 						let guard: DatasetContentGuard;
 						try {
 							created = (await output.stat()).identity;
+							await input.copyPermissionsTo?.(output);
 							guard = await copyFile(input, output, file, manifest, verification, assertWanted, assertWanted);
 						} finally {
 							await output.close();
@@ -646,6 +647,8 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
+				// It stands beside linked files, which keep theirs. Before the look at it, as this changes its times.
+				if (linkedMove) await input.copyPermissionsTo?.(output);
 				const opened = await output.stat();
 				targetIdentities.set(file.path, opened.identity);
 				if (createTargetsIndividually) reserved.set(file.path, opened);
