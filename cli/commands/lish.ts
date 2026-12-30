@@ -1,4 +1,5 @@
 import { isVerifiedLISH, unverifiedLISHFromError, type API, type ILISHDetail, type ILISHListResult, type DiskFault, type ILISHSummary, type ImportLISHResponse, type LISHSortField } from '@shared';
+import { failureText } from '../api-client.ts';
 import { Advised, Refusal, TOOL_NAME, type Command, type Group, type Invocation, type OptionSpec } from '../command.ts';
 import { unverifiedReason } from '../describe.ts';
 import { MAKELISH_VALUED, runMakelish } from '../makelish.ts';
@@ -263,6 +264,11 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 		if (unverified.token) await api.lishs.answerUnverified(unverified.token, false).catch(() => {});
 		throw new Advised(`Not added: ${unverifiedReason(unverified)}`, 'To add it anyway, repeat the command with --accept-unverified.');
 	}
+		const { code, detail } = (error ?? {}) as { code?: unknown; detail?: unknown };
+		// With anything else than an ID the backend says that it moves or deletes the LISH just now.
+		if (code === 'LISH_ALREADY_EXISTS' && !invocation.has('--overwrite') && typeof detail === 'string' && !/\s/.test(detail)) {
+			throw new Advised(failureText(error), download ? `To go on with its download, run "${TOOL_NAME} download resume" with this ID; to add it anew, repeat the command with --overwrite.` : 'To replace it with what the file holds, repeat the command with --overwrite.');
+		}
 }
 
 const importLISH: Command = {

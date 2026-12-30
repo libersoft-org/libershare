@@ -188,12 +188,29 @@ it('lish import fails when the settings name no directory and none was given', a
 });
 
 it('lish import reports an error of the backend that is not about the signature as it came', async () => {
-	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('LISH_ALREADY_EXISTS', ARCHIVE.id) });
+	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('IO_NOT_FOUND', 'archive.lish') });
 	const { code, err } = await server.run('lish', 'import', 'archive.lish');
-	expect(err.trim()).toBe(`Error: LISH_ALREADY_EXISTS: ${ARCHIVE.id}`);
+	expect(err.trim()).toBe('Error: IO_NOT_FOUND: archive.lish');
 	expect(code).toBe(1);
 	expect(server.sent('lishs.answerUnverified')).toHaveLength(0);
 });
+
+for (const [command, advice] of [
+	['lish import', 'To replace it with what the file holds, repeat the command with --overwrite.'],
+	['download start', 'To go on with its download, run "libershare-cli download resume" with this ID; to add it anew, repeat the command with --overwrite.'],
+] as const) {
+	it(`${command} says what to do about a LISH that the backend keeps already`, async () => {
+		server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('LISH_ALREADY_EXISTS', ARCHIVE.id) });
+		const kept = await server.run(...command.split(' '), 'archive.lish');
+		expect(kept.err.trimEnd().split('\n')).toEqual([`Error: LISH_ALREADY_EXISTS: ${ARCHIVE.id}`, advice]);
+		expect(kept.code).toBe(1);
+		// Told to replace it, the backend refuses only one that it works on.
+		for (const [detail, ...options] of [[ARCHIVE.id, '--overwrite'], [`Waits to be deleted: ${ARCHIVE.id}`]]) {
+			server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('LISH_ALREADY_EXISTS', detail) });
+			expect((await server.run(...command.split(' '), 'archive.lish', ...options)).err.trim()).toBe(`Error: LISH_ALREADY_EXISTS: ${detail}`);
+		}
+	});
+}
 
 it('lish import says why a LISH that is not verified was not added, and lets the backend drop it', async () => {
 	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('LISH_UNSIGNED', UNSIGNED_DETAIL), 'lishs.answerUnverified': null });
