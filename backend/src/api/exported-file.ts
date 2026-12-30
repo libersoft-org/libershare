@@ -26,6 +26,12 @@ export function writePlaceOf(typed: string): Promise<string> {
 	return writePlace(process.platform === 'win32' ? resolve(typed) : typed);
 }
 
+/** The whole path of what the user typed, with the links in it, except those before a `..`: it goes back from the folder they lead to, as in {@link writePlaceOf}. */
+export async function wholePathOf(typed: string): Promise<string> {
+	const back = process.platform === 'win32' ? undefined : /^(?:.*\/)?\.\.(?=\/|$)/s.exec(typed)?.[0];
+	return back === undefined ? resolve(typed) : resolve(await writePlace(back), `.${typed.slice(back.length)}`);
+}
+
 /**
  * Run `action` as the only one that writes the exported file `path`. A creation holds it until it is
  * over, so that it can give back what it wrote over. A stop of the creation by `signal` ends the wait.

@@ -4,7 +4,7 @@ import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../li
 import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
 import { Utils } from '../utils.ts';
-import { exportToJSONFile, withExportedFile, writePlaceOf } from './exported-file.ts';
+import { exportToJSONFile, wholePathOf, withExportedFile, writePlaceOf } from './exported-file.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
@@ -321,13 +321,15 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const compress = p.compress ?? false;
 		const compressionAlgorithm = p.compressionAlgorithm ?? detectCompression(p.lishFile ?? '') ?? 'gzip';
 		// TODO: check that dataPath is not already in datasets.
-		const dataPath = Utils.expandHome(p.dataPath);
+		const typedPath = Utils.expandHome(p.dataPath);
 		// Check that the path exists and is not an empty directory
-		const dataPathStat = await stat(dataPath);
+		const dataPathStat = await stat(typedPath);
 		// A stop arriving during that stat used to be noticed only further down, after this
 		// function had read the directory anyway — a pointless pass over a large or slow one
 		// that the factory reset, waiting for the mutation gate to drain, waited for.
 		if (ac.signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
+		// Whole, so that what is read here is also what is stored, wherever the backend starts next.
+		const dataPath = await wholePathOf(typedPath);
 		if (dataPathStat.isDirectory()) {
 			const entries = await readdir(dataPath);
 			if (entries.length === 0) throw new CodedError(ErrorCodes.DIRECTORY_EMPTY);
@@ -358,8 +360,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		let kept = false;
 		const store = async (): Promise<void> => {
 			if (!addToSharing && !addToDownloading) return;
-			// Stored whole: a path typed as relative would name another place once the backend starts elsewhere.
-			lish.directory = resolve(dataPathStat.isFile() ? dirname(dataPath) : dataPath);
+			lish.directory = dataPathStat.isFile() ? dirname(dataPath) : dataPath;
 			const stored = lish;
 			await withLISHOwnership(stored.id, () => addLISH(stored, { root: { kind: 'explicit', path: stored.directory! }, enableSharing: addToSharing, enableDownloading: addToDownloading, requireNew: true, signal: ac.signal, onStored: () => (kept = true) }));
 		};
