@@ -151,6 +151,11 @@ function isCheckError(code: string | undefined): boolean {
 	return code === ErrorCodes.LISH_VERIFY_FAILED || code === ErrorCodes.LISH_VERIFY_STOPPED;
 }
 
+/** What is shown of a LISH once a new check of its data is asked for: how the last one ended is over, as in the backend. */
+function withoutCheckError(d: DownloadData): DownloadData {
+	return isCheckError(d.errorCode) ? { ...d, errorCode: undefined, errorMessage: undefined } : d;
+}
+
 // Helper: compute combined status from download/upload activity flags
 function computeStatus(isDown: boolean, isUp: boolean): DownloadStatus {
 	if (isDown && isUp) return 'downloading-uploading';
@@ -331,8 +336,10 @@ export async function initDownloads(): Promise<void> {
 				if (data.queued) {
 					downloads.update(list =>
 						list.map(d => {
-							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-							return { ...d, status: 'pending-verification' as DownloadStatus };
+							if (d.id !== data.lishID) return d;
+							const fresh = withoutCheckError(d);
+							if (d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return fresh;
+							return { ...fresh, status: 'pending-verification' as DownloadStatus };
 						})
 					);
 					return;
@@ -340,8 +347,10 @@ export async function initDownloads(): Promise<void> {
 				if (data.started) {
 					downloads.update(list =>
 						list.map(d => {
-							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-							return { ...d, status: 'verifying' as DownloadStatus };
+							if (d.id !== data.lishID) return d;
+							const fresh = withoutCheckError(d);
+							if (d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return fresh;
+							return { ...fresh, status: 'verifying' as DownloadStatus };
 						})
 					);
 					return;
@@ -422,7 +431,9 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: data.moving ? ('moving' as DownloadStatus) : ('idling' as DownloadStatus) };
+					// A move settles nothing about a check that did not come to its end.
+					const status: DownloadStatus = data.moving ? 'moving' : isCheckError(d.errorCode) ? 'error' : 'idling';
+					return { ...d, status };
 				})
 			);
 		});
@@ -720,7 +731,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, ...(d.status === 'error' && isCheckError(d.errorCode) ? {} : { errorCode: data.error, errorMessage: data.errorDetail || data.error }) };
+					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, ...(isCheckError(d.errorCode) ? {} : { errorCode: data.error, errorMessage: data.errorDetail || data.error }) };
 				})
 			);
 			peerDetails.update(map => {
