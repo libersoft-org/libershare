@@ -46,6 +46,15 @@ describe('local dataset roots', () => {
 		expect(found.map(({ directory }) => directory).sort()).toEqual([root.path, root.path, root.path, resolve('rootless')].sort());
 	});
 
+	it('finds the directories of the others when one is of another system', () => {
+		const db = fixture();
+		const root = { kind: 'explicit' as const, path: resolve('kept') };
+		for (const id of ['here', 'foreign']) addDataset(db, { ...createTestLISH(id as never), directory: root.path }, root);
+		db.run('UPDATE lishs_roots SET root = ? WHERE lish_id = ?', [JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'data/kept' : 'C:\\data\\kept' }), 'foreign']);
+		expect(getDatasetDirectories(db).filter(({ lishID }) => lishID !== TEST_LISH_ID)).toEqual([{ lishID: 'here' as never, directory: root.path }]);
+		expect(() => getDatasetRoot(db, 'foreign')).toThrow('Invalid stored dataset root');
+	});
+
 	it('rejects unsafe local roots and corrupt persisted choices', () => {
 		const db = fixture();
 		for (const component of ['..', 'a/b', 'a\\b', 'a:b', '']) {
