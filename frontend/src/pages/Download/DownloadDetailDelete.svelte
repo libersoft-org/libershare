@@ -34,14 +34,15 @@
 		deleting = true;
 		const name = lishName || lishID;
 		if (option.deleteLISH) setCurrentDetailLISHID(null);
-		const success = await deleteDownload(lishID, option.deleteLISH, option.deleteData);
+		const { success, filesKept } = await deleteDownload(lishID, option.deleteLISH, option.deleteData);
 		deleting = false;
 		// Data-only delete leaves the LISH entry but wipes its files. The backend resets
 		// verification and re-verifies, but until those events arrive the store still shows
 		// the stale per-file progress (100%). Optimistically reset to 0 to match disk state.
 		if (success && !option.deleteLISH && option.deleteData) resetVerifyState(lishID);
 		if (success) {
-			if (option.deleteLISH && option.deleteData) addNotification(tt('downloads.lishAndDataDeleted', { name }), 'warning');
+			if (filesKept) addNotification(tt(option.deleteLISH ? 'downloads.lishDeletedFilesKept' : 'downloads.dataDeletedFilesKept', { name }), 'warning');
+			else if (option.deleteLISH && option.deleteData) addNotification(tt('downloads.lishAndDataDeleted', { name }), 'warning');
 			else if (option.deleteLISH) addNotification(tt('downloads.lishDeleted', { name }), 'warning');
 			else addNotification(tt('downloads.dataDeleted', { name }), 'warning');
 		}

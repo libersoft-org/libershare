@@ -116,13 +116,13 @@ async function removeContents(dataset: SafeDataset, manifest: ILISH, identities:
 	return retained && !told;
 }
 
-/** Remove the files and folders of a dataset but those used by others. */
-export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot, isUsed?: DatasetUse): Promise<void> {
+/** Remove the files and folders of a dataset but those used by others. Tells whether a file stays for that. */
+export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot, isUsed: DatasetUse = () => false): Promise<boolean> {
 	let dataset: SafeDataset;
 	try {
 		dataset = await openDataset(root);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
 		throw error;
 	}
 	try {
@@ -130,6 +130,7 @@ export async function deleteDatasetData(manifest: ILISH, root: DatasetRoot, isUs
 		const identities = await snapshot(dataset, manifest);
 		await dataset.assertPathBinding();
 		await removeContents(dataset, manifest, identities, root.kind === 'derived', undefined, isUsed);
+		return (manifest.files ?? []).some(file => identities.has(file.path) && isUsed(file.path));
 	} finally {
 		await dataset.close();
 	}

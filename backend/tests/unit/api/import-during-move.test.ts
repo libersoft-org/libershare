@@ -2300,6 +2300,12 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 			expect(existsSync(join(place, 'own'))).toBe(false);
 			expect(dataServer.get('leaving' as never) === null).toBe(deleteLISH);
+			const isTold = (): boolean => events.some(event => event.startsWith('lishs:delete:kept'));
+			expect(isTold()).toBe(true);
+			events.length = 0;
+			await handlers.delete({ lishID: 'staying', deleteLISH, deleteData: true });
+			expect(existsSync(join(place, 'payload.bin'))).toBe(!deleteLISH);
+			expect(isTold()).toBe(!deleteLISH);
 		});
 	}
 

@@ -1113,7 +1113,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	/** Remove the files of an item but those another one uses, and then run `forget`. */
+	/** Remove the files of an item but those another one uses, which `lishs:delete:kept` then tells of, and run `forget`. */
 	async function removeData(lishID: string, forget: () => void): Promise<void> {
 		for (let removed = false; !removed;) {
 			const lish = dataServer.get(lishID);
@@ -1126,7 +1126,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				try {
 					// A move of the item that was past its last check has taken the data elsewhere meanwhile.
 					if (dataServer.getDirectory(lishID) !== lish.directory) continue;
-					await deleteDatasetData(lish, root, isUsed);
+					if (await deleteDatasetData(lish, root, isUsed)) broadcast('lishs:delete:kept', { lishID });
 					forget();
 					removed = true;
 				} finally {

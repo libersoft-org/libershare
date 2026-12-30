@@ -836,6 +836,7 @@ export async function initDownloads(): Promise<void> {
 	// Subscribe on every connect (backend has fresh subscribedEvents after reconnect)
 	api.subscribe('lishs:add');
 	api.subscribe('lishs:remove');
+	api.subscribe('lishs:delete:kept');
 	api.subscribe('lishs:verify');
 	api.subscribe('lishs:move');
 	api.subscribe('lishs:move:cleanup');
@@ -990,15 +991,23 @@ export function handleDownloadToolbarAction(actionID: DownloadToolbarActionID): 
  * @param lishID - The LISH ID to delete
  * @param deleteLISH - Whether to delete the LISH entry from storage
  * @param deleteData - Whether to also delete the associated data directory
- * @returns true if deletion succeeded
+ * @returns whether the deletion succeeded, and whether files stay because another LISH uses them
  */
-export async function deleteDownload(lishID: string, deleteLISH: boolean, deleteData: boolean): Promise<boolean> {
+export async function deleteDownload(lishID: string, deleteLISH: boolean, deleteData: boolean): Promise<{ success: boolean; filesKept: boolean }> {
+	let filesKept = false;
+	// Comes before the answer to the deletion.
+	const onKept = (data: { lishID: string }): void => {
+		if (data.lishID === lishID) filesKept = true;
+	};
+	api.on('lishs:delete:kept', onKept);
 	try {
-		const result = await api.lishs.delete(lishID, deleteLISH, deleteData);
-		return result;
+		const success = await api.lishs.delete(lishID, deleteLISH, deleteData);
+		return { success, filesKept };
 	} catch (err) {
 		console.error('Failed to delete LISH:', err);
-		return false;
+		return { success: false, filesKept };
+	} finally {
+		api.off('lishs:delete:kept', onKept);
 	}
 }
 

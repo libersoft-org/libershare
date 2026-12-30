@@ -250,6 +250,8 @@
 		"lishDeleted": "LISH \"{name}\" byl smazán",
 		"dataDeleted": "Data pro LISH \"{name}\" byla smazána",
 		"lishAndDataDeleted": "LISH \"{name}\" včetně jeho dat na úložišti byl smazán",
+		"lishDeletedFilesKept": "LISH \"{name}\" byl smazán. Soubory, které používá i jiný LISH, zůstaly na úložišti.",
+		"dataDeletedFilesKept": "Data pro LISH \"{name}\" byla smazána kromě souborů, které používá i jiný LISH.",
 		"lishExported": "LISH \"{name}\" byl exportován",
 		"allLishsExported": "Všechny LISHe byly exportovány"
 	},
