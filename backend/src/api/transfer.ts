@@ -831,6 +831,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (owed && (!byUser || p.unlessPaused === true)) return { success: false };
 		const leave = transferAdmission.tryEnter();
 		if (!leave) return { success: false };
+		if (byUser) recovery.renewAttempts(p.lishID);
 		forgetDeletedNetworks(p.lishID);
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
@@ -1193,7 +1194,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				}
 				const send = broadcast ?? (() => {});
 				networkSuspended.delete(p.lishID);
-				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download', p.byUser);
+				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
 				send('transfer.download:enabled', { lishID: p.lishID });
 				return { success: true };
 			}
@@ -1329,7 +1330,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: false };
 			}
 			networkSuspended.delete(p.lishID);
-			if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download', p.byUser);
+			if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
 			const send = broadcast ?? (() => {});
 			send('transfer.download:enabled', { lishID: p.lishID });
 			return { success: true };

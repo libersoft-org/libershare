@@ -124,9 +124,15 @@ export class ErrorRecovery {
 		};
 	}
 
-	/** Completing one direction must not discard the other direction's pending retry. What the user starts gets all attempts anew. */
-	completeDirection(lishID: string, direction: 'download' | 'upload', byUser = false): void {
-		if (byUser) this.cumulativeRetries.delete(lishID);
+	/** Give all attempts anew to what the user starts, whether or not that start succeeds. */
+	renewAttempts(lishID: string): void {
+		this.cumulativeRetries.delete(lishID);
+		const pending = this.entries.get(lishID);
+		if (pending) pending.retryCount = 0;
+	}
+
+	/** Completing one direction must not discard the other direction's pending retry. */
+	completeDirection(lishID: string, direction: 'download' | 'upload'): void {
 		const pending = this.entries.get(lishID);
 		if (!pending) return;
 		if (direction === 'download') pending.downloadWasEnabled = false;

@@ -177,7 +177,8 @@ for (const between of ['nothing', 'a chunk', 'ten minutes', 'two hours', 'a resu
 				if (between === 'a chunk') f.data.missing--;
 				if (between === 'ten minutes') later += 600_000;
 				if (between === 'two hours') later += 7_200_000;
-				if (between === 'a resume by the user' || between === 'a start by the backend') f.recovery.completeDirection(f.id, 'download', between === 'a resume by the user');
+				if (between === 'a resume by the user') f.recovery.renewAttempts(f.id);
+				if (between === 'a start by the backend') f.recovery.completeDirection(f.id, 'download');
 				f.recovery.start(f.id, ErrorCodes.DISK_FULL, { downloadEnabled: true, uploadEnabled: true });
 				expect(f.recovery.getState(f.id)?.retryCount).toBe(again ? round : 0);
 			}

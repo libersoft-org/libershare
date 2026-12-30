@@ -558,8 +558,12 @@ for (const back of [true, false]) {
 			await until(() => recoveries.includes(back ? 'recovered' : 'exhausted'));
 			expect(recoveries.includes('recovered')).toBe(back);
 			if (!back) {
+				recoveries.length = 0;
+				const starting = spyOn(Downloader.prototype, 'initFromManifest').mockRejectedValueOnce(new CodedError(ErrorCodes.DIRECTORY_ACCESS_DENIED, film));
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false });
+				starting.mockRestore();
 				denied = false;
-				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+				await until(() => recoveries.includes('recovered'));
 			}
 			await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
 			expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
