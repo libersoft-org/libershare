@@ -56,7 +56,7 @@ On the machine that has the data, make a network file with the address of a node
 
 ```sh
 libershare-cli node info                 # the peer ID and the addresses of this node
-libershare-cli network create --name Films --bootstrap /ip4/192.0.2.10/tcp/9090/p2p/<peer-id> --output films.lishnet
+libershare-cli network create --name Films --bootstrap /ip4/192.0.2.10/tcp/9090/p2p/<peer-id> --output /srv/films.lishnet
 libershare-cli network import /srv/films.lishnet
 libershare-cli lish create --input /srv/film --name Film --output /srv/film.lish --add-to-sharing --sign
 libershare-cli share list
