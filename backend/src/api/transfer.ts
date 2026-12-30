@@ -610,6 +610,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 
 	/** How many starts of a download came past the check whether its LISH is busy. A resume during which none did was refused. */
 	const startsBegun = new Map<string, number>();
+	const startsOf = (lishID: string): number => startsBegun.get(lishID) ?? 0;
 
 	/** A download that ended with an error waits for its recovery or the user, not for the join of a lishnet. */
 	function dropClaim(lishID: string): void {
@@ -843,12 +844,12 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
 		let claim: Set<string> | undefined;
-		let pause: { readonly bound: ReadonlySet<string> | undefined; readonly epoch: number; readonly begun: number | undefined } | undefined;
+		let pause: { readonly bound: ReadonlySet<string> | undefined; readonly epoch: number; readonly begun: number } | undefined;
 		if (manual) {
 			lastManualIntent.set(p.lishID, true);
 			const bound = pausedByUser.get(p.lishID);
 			if (pausedByUser.has(p.lishID)) {
-				pause = { bound, epoch: requestEpoch.get(p.lishID) ?? 0, begun: startsBegun.get(p.lishID) };
+				pause = { bound, epoch: requestEpoch.get(p.lishID) ?? 0, begun: startsOf(p.lishID) };
 				resumedPauses.add(p.lishID);
 			}
 			if (bound && !networkSuspended.has(p.lishID)) networkSuspended.set(p.lishID, (claim = new Set(bound)));
@@ -856,7 +857,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		}
 		// Refused, as during a move: the download stays paused, and the join of its lishnet must not start it later.
 		const takeBack = (): boolean => {
-			if (!pause || pause.begun !== startsBegun.get(p.lishID) || pause.epoch !== (requestEpoch.get(p.lishID) ?? 0) || networkSuspended.get(p.lishID) !== claim || _isStoredOn(p.lishID)) return false;
+			if (!pause || pause.begun !== startsOf(p.lishID) || pause.epoch !== (requestEpoch.get(p.lishID) ?? 0) || networkSuspended.get(p.lishID) !== claim || _isStoredOn(p.lishID)) return false;
 			networkSuspended.delete(p.lishID);
 			pausedByUser.set(p.lishID, pause.bound);
 			pause = undefined;
@@ -973,18 +974,18 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const attempt = Promise.resolve().then(async () => {
 			const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
 			if (withdrawn()) return { success: false };
-			const begun = startsBegun.get(p.lishID);
+			const begun = startsOf(p.lishID);
 			const wasOn = downloadEnabledLishs.has(p.lishID) || _isStoredOn(p.lishID);
 			const result = await startEnableDownload(p, client, scheduledAt, recoveryAttempt);
 			if (!result.success && !wasOn && !withdrawn() && !isBusy(p.lishID) && dataServer.isVerifyPending(p.lishID)) {
 				// Refused for a verification that failed or was stopped meanwhile, so the download is left as it was before.
 				downloadEnabledLishs.delete(p.lishID);
 				persistDownloadEnabled?.(p.lishID, false);
-				startsBegun.set(p.lishID, begun ?? 0);
+				startsBegun.set(p.lishID, begun);
 				return result;
 			}
 			if (result.success || !p.byUser || withdrawn() || getBusyReason(p.lishID) !== 'verifying') return result;
-			if (startsBegun.get(p.lishID) === begun) {
+			if (startsOf(p.lishID) === begun) {
 				// Overtaken while it waited for an earlier start, so nothing has turned the download on.
 				if (p.unlessPaused) return result;
 				turnOnUntilVerified(p.lishID);
