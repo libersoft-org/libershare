@@ -1069,6 +1069,46 @@ for (const [what, isBad, runsOn] of [
 		expect(completed).toBe(1);
 	});
 
+for (const isQueued of [false, true])
+	it(`a verification ${isQueued ? 'that waits for its turn' : 'under way'} can still be stopped once the final move of the data has failed`, async () => {
+		const stored = data.get(ID as never)!;
+		const [from, to, other] = [join(dir, 'from'), join(dir, 'to'), join(dir, 'other')];
+		await removeDownloadState(ID);
+		for (const path of [from, to, other]) await mkdir(path);
+		await writeFile(join(from, 'film.bin'), content);
+		data.addDataset({ ...stored, directory: from, finalDirectory: to }, { kind: 'explicit', path: from }, { kind: 'explicit', path: to });
+		for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+		// Something else is in the final place, so the move is refused.
+		await writeFile(join(to, 'film.bin'), 'in the way');
+		await writeFile(join(other, 'film.bin'), content);
+		data.add({ ...stored, id: 'other', directory: other });
+		const [reading, readOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const { openFile } = SafeDataset.prototype;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+			reading.resolve();
+			await readOn.promise;
+			return openFile.apply(this, args);
+		});
+		try {
+			if (isQueued) await verify('other');
+			await verify(ID);
+			await reading.promise;
+			expect(await handlers.finalizeDownload(ID)).toEqual({ success: false });
+			expect(getBusyReason(ID)).toBe('verifying');
+			const stopping = handlers.stopVerify({ lishID: ID });
+			readOn.resolve();
+			await stopping;
+			await until(() => !isBusy(ID) && !isBusy('other'));
+		} finally {
+			readOn.resolve();
+			opening.mockRestore();
+		}
+		// The next start does not go on with it.
+		expect(data.getVerifyPendingLishs()).toEqual([]);
+		// One that has begun leaves the data in doubt.
+		expect(data.listSummaries().find(({ id }) => id === ID)!.errorCode).toBe(isQueued ? 'LISH_ALREADY_EXISTS' : 'LISH_VERIFY_STOPPED');
+	});
+
 for (const moveData of [true, false])
 	it(`goes on in the new folder when a paused download is moved ${moveData ? 'with' : 'without'} its data while its files are looked at`, async () => {
 		const to = join(dir, 'to');
