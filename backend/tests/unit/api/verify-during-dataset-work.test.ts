@@ -155,13 +155,14 @@ for (const work of ['verification', 'download'] as const)
 		}
 	}, 20_000);
 
-for (const [found, came] of [
-	['whole', 'meanwhile'],
-	['damaged', 'meanwhile'],
-	['whole', 'before'],
-	['damaged', 'before'],
+for (const [found, came, written] of [
+	['whole', 'meanwhile', 'while it was copied'],
+	['damaged', 'meanwhile', 'while it was copied'],
+	['whole', 'before', 'while it was copied'],
+	['damaged', 'before', 'while it was copied'],
+	['damaged', 'meanwhile', 'before it was copied'],
 ] as const)
-	it(`a move that fails leaves another LISH that came to its destination ${came} with a file it completed itself, found ${found}`, async () => {
+	it(`a move that fails leaves another LISH that came to its destination ${came} with a file it wrote ${written}, found ${found}`, async () => {
 		const [source, elsewhere, target] = [join(base, 'source'), join(base, 'elsewhere'), join(base, 'target')];
 		const own = ['a', 'b'].map(path => ({ path, content: `content of ${path}` })).map(({ path, content }) => ({ path, content, size: content.length, checksums: [new Bun.CryptoHasher('sha256').update(content).digest('hex')] }));
 		await mkdir(source);
@@ -182,16 +183,20 @@ for (const [found, came] of [
 		const { openFile } = SafeDataset.prototype;
 		let copied = 0;
 		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
-			// The second file is about to be copied: the other LISH comes, and its download gets that file.
-			if (args[0] === 'b' && args[1] === 'write' && copied++ === 0) {
+			// The other LISH comes, and its download gets the second file.
+			const interfere = async (): Promise<never> => {
 				if (came === 'meanwhile') await point();
 				await settled();
 				await writeFile(join(target, 'b'), found === 'whole' ? own[1]!.content : 'x'.repeat(own[1]!.size));
 				data.markChunkDownloaded('other' as never, second as never);
 				expect(data.getMissingChunks('other' as never).length).toBe(came === 'meanwhile' ? 0 : 1);
 				throw new Error('input/output error');
-			}
-			return openFile.apply(this, args);
+			};
+			const isCopied = args[0] === 'b' && args[1] === 'write' && copied++ === 0;
+			if (isCopied && written === 'before it was copied') await interfere();
+			const file = await openFile.apply(this, args);
+			if (isCopied) file.write = interfere;
+			return file;
 		} as never);
 		if (came === 'before') {
 			await mkdir(target);
@@ -205,7 +210,9 @@ for (const [found, came] of [
 		}
 		await Bun.sleep(100);
 		await settled();
-		expect((await readdir(target)).sort()).toEqual(found === 'whole' ? ['a', 'b'] : ['a']);
+		// What two have written at once is of no use to either.
+		const isLeft = found === 'whole' || written === 'before it was copied';
+		expect((await readdir(target)).sort()).toEqual(isLeft ? ['a', 'b'] : ['a']);
 		if (found === 'whole') expect(await readFile(join(target, 'b'), 'utf8')).toBe(own[1]!.content);
 		expect(data.getMissingChunks('other' as never).map(({ chunkID }) => chunkID as string)).toEqual(found === 'whole' ? [] : [second!]);
 	}, 20_000);
