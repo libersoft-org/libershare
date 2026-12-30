@@ -2522,6 +2522,8 @@ describe('overwrite import of a download that is being moved to its place', () =
 				await Bun.sleep(300);
 				expect(ended).toBe(!waits);
 				expect(existsSync(join(place, 'payload.bin'))).toBe(waits);
+				// No download may be turned on until then.
+				expect(getBusyReason('small')).toBe(waits ? 'deleting' : undefined);
 			} finally {
 				gate.resolve();
 				await creating;
@@ -2530,6 +2532,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 			expect(await readFile(join(place, 'big.bin'), 'utf8')).toBe(PAYLOAD);
 			expect(existsSync(join(place, 'payload.bin'))).toBe(false);
+			expect(isBusy('small')).toBe(false);
 		});
 	}
 

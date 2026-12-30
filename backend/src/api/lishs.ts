@@ -457,6 +457,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		} finally {
 			dataDeletions.delete(p.lishID);
 			end();
+			if (getBusyReason(p.lishID) === 'deleting') clearBusy(p.lishID);
 		}
 	}
 
@@ -473,7 +474,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			removeUploadState(p.lishID);
 			await removeDownloadState(p.lishID);
 			await stopDatasetWork(p.lishID);
-			clearBusy(p.lishID);
+			// A download turned on meanwhile must not take the data for whole ones.
+			if (p.deleteData) setBusy(p.lishID, 'deleting');
+			else clearBusy(p.lishID);
 			let deleted = false;
 			const forget = (): void => void (deleted = dataServer.delete(p.lishID));
 			if (p.deleteData && lish.directory) await deleteData(forget);
