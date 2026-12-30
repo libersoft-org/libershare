@@ -122,6 +122,8 @@ let _activeDownloaders: Map<string, any> | null = null;
 // Same indirection for the suspended-by-leave map: it lives in the handler closure,
 // but LISH deletion happens outside it and must be able to forget the LISH.
 let _networkSuspended: Map<string, Set<string>> | null = null;
+/** Whether the user still has a download on that does not run. */
+let _isStoredOn: (lishID: string) => boolean = () => true;
 let _waitsForNetwork = (_lishID: string, _bound: ReadonlySet<string>): boolean => true;
 let _waitsToResume = (_lishID: string): boolean => false;
 /**
@@ -142,8 +144,9 @@ let _requestEpoch: Map<string, number> | null = null;
 export function setActiveDownloadersRef(ref: Map<string, any>): void {
 	_activeDownloaders = ref;
 }
-export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typeof _waitsForNetwork = () => true, waitsToResume: typeof _waitsToResume = () => false): void {
+export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typeof _waitsForNetwork = () => true, waitsToResume: typeof _waitsToResume = () => false, isOn: typeof _isStoredOn = () => true): void {
 	_networkSuspended = ref;
+	_isStoredOn = isOn;
 	_waitsForNetwork = waits;
 	_waitsToResume = waitsToResume;
 }
@@ -267,13 +270,13 @@ export function stopRecoveryForLISH(lishID: string): void {
 	_stopRecoveryFn?.(lishID);
 }
 
-/** Restart download for a LISH if it was enabled. Called after busy state clears. */
+/** Restart download for a LISH if it was enabled, also one that waits for a lishnet: its data may be whole by now. Called after busy state clears. */
 let _enableDownloadFn: ((p: { lishID: string }) => Promise<{ success: boolean }>) | null = null;
 export function setEnableDownloadFn(fn: (p: { lishID: string }) => Promise<{ success: boolean }>): void {
 	_enableDownloadFn = fn;
 }
 export function restartDownloadIfEnabled(lishID: string): void {
-	if (downloadEnabledLishs.has(lishID) && _enableDownloadFn) {
+	if ((downloadEnabledLishs.has(lishID) || (_networkSuspended?.has(lishID) && _isStoredOn(lishID))) && _enableDownloadFn) {
 		_enableDownloadFn({ lishID }).catch((err: any) => {
 			console.error(`[Transfer] restartDownloadIfEnabled(${lishID.slice(0, 8)}) failed:`, err?.message ?? err);
 		});
@@ -388,7 +391,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	setNetworkSuspendedRef(
 		networkSuspended,
 		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID),
-		lishID => !resumed && !isAnyJoined(undefined) && !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID)
+		lishID => !resumed && !isAnyJoined(undefined) && !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID),
+		lishID => dataServer.getDownloadEnabledLishs().has(lishID)
 	);
 
 	// When a lishnet is left, stop any download bound EXCLUSIVELY to it: a
@@ -896,11 +900,13 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 					} else {
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
+						networkSuspended.delete(p.lishID);
 						return { success: true };
 					}
 				} else {
 					const send = broadcast ?? (() => {});
 					send('transfer.download:enabled', { lishID: p.lishID });
+					networkSuspended.delete(p.lishID);
 					return { success: true };
 				}
 			}

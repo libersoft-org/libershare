@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeEach, jest } from 'bun:test';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
+import { openDatabase } from '../../../src/db/database.ts';
 import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs } from '../../../src/api/transfer.ts';
 import { clearBusy, setBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
-import { type DataServer } from '../../../src/lish/data-server.ts';
+import { DataServer } from '../../../src/lish/data-server.ts';
 import { type Settings } from '../../../src/settings.ts';
 
 /**
@@ -140,4 +142,40 @@ describe('enableDownload — concurrent attempts', () => {
 			clearBusy(CHECKED);
 		}
 	});
+
+	for (const whole of [true, false]) {
+		it(`waits for ${whole ? 'no' : 'its'} network after a verification that found its data ${whole ? 'whole' : 'damaged'}`, async () => {
+			const dir = await mkdtemp(join(tmpdir(), 'waiting-verified-'));
+			const db = openDatabase(dir);
+			const dataServer = new DataServer(db);
+			const lishs = initLISHsHandlers(
+				dataServer,
+				() => {},
+				() => {},
+				settings
+			);
+			try {
+				await writeFile(join(dir, 'a.bin'), whole ? 'safe' : 'evil');
+				dataServer.add({ id: LISH_ID, created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'a.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('safe').digest('hex')] }] });
+				dataServer.setDatasetRoot(LISH_ID, { kind: 'explicit', path: dir });
+				initDownloadState(new Set(), (lishID, on) => dataServer.setDownloadEnabled(lishID, on));
+				const networks = Object.assign(makeNetworks(), { getEnabled: () => [], isJoined: () => false, isJoinAnnounced: () => false });
+				const handlers = initTransferHandlers(networks, dataServer, dir, () => {}, undefined, settings);
+				const shown = (): string[][] => [lishs.list().downloadEnabled, lishs.list().waitingForNetwork];
+				expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
+				expect(shown()).toEqual([[], [LISH_ID]]);
+
+				await lishs.verify({ lishID: LISH_ID });
+				const settled = (): boolean => !lishs.list().verifying && (!whole || shown()[1]!.length === 0);
+				for (let i = 0; i < 200 && !settled(); i++) await Bun.sleep(10);
+				await Bun.sleep(20);
+				expect(dataServer.getMissingChunks(LISH_ID)).toHaveLength(whole ? 0 : 1);
+				expect(shown()).toEqual(whole ? [[LISH_ID], []] : [[], [LISH_ID]]);
+			} finally {
+				await lishs.stopVerifyAll();
+				db.close();
+				await rm(dir, { recursive: true, force: true });
+			}
+		});
+	}
 });
