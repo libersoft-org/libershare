@@ -54,6 +54,8 @@ function showHelp(): void {
 	console.log('The backend reads both paths on its own machine; a relative one starts in its working directory.');
 	console.log('Ctrl+C asks the backend to stop the creation; pressed again, it leaves without waiting for that.');
 	console.log('');
+	console.log('The backend reads both paths on its own machine; a relative one starts in its working directory.');
+	console.log('');
 	console.log('Supported hash algorithms:');
 	console.log('  ' + SUPPORTED_ALGOS.join(', '));
 	console.log('');
