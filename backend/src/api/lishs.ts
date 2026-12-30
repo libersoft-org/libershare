@@ -4,13 +4,13 @@ import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../li
 import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
 import { Utils } from '../utils.ts';
-import { exportToJSONFile, missingFolders, wholePathOf, withExportedFile, writePlaceOf } from './exported-file.ts';
+import { exportToJSONFile, wholePathOf, withExportedFile, writePlaceOf } from './exported-file.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
-import { readdir, readFile, rm, rmdir, stat, access, writeFile } from 'fs/promises';
-import { join, dirname, resolve } from 'path';
+import { readdir, readFile, rm, stat, access, writeFile } from 'fs/promises';
+import { basename, join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
 import { deleteDatasetData, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
@@ -296,7 +296,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** What tells one written version of a file from the next; nothing for a file that is not there. */
 	async function fileVersion(path: string): Promise<string | undefined> {
 		const info = await stat(path, { bigint: true }).catch(() => undefined);
-		return info && `${info.ino} ${info.size} ${info.mtimeNs}`;
+		return info?.isFile() ? `${info.ino} ${info.size} ${info.mtimeNs}` : undefined;
 	}
 
 	async function createWithController(p: CreateLISHParams, client: any, ac: AbortController): Promise<CreateLISHResponse> {
@@ -317,6 +317,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const minifyJSON = p.minifyJSON ?? false;
 		const compress = p.compress ?? false;
 		const compressionAlgorithm = p.compressionAlgorithm ?? 'gzip';
+		// Windows writes to a hidden part of the file named before the colon, and leaves that file empty.
+		if (process.platform === 'win32' && basename(p.lishFile ?? '').includes(':')) throw new CodedError(ErrorCodes.FS_INVALID, p.lishFile);
 		// TODO: check that dataPath is not already in datasets.
 		const typedPath = Utils.expandHome(p.dataPath);
 		// Check that the path exists and is not an empty directory
@@ -389,7 +391,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const write = async (): Promise<void> => {
 				// Everything but the write itself goes by this place: the typed path may lead elsewhere once its folders are made.
 				const place = await writePlaceOf(lishFilePath);
-				const madeFolders = await missingFolders(lishFilePath);
 				const info = await stat(place).catch(() => undefined);
 				const old = await fileVersion(place);
 				// One that cannot be read, or is too large for that, is written over all the same and stays as written.
@@ -410,8 +411,6 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					const ours = began && (!info || before) && !kept && (written === undefined ? now !== old : now === written);
 					const takeBack = (): Promise<void> => (before ? writeFile(place, before) : rm(place, { force: true }));
 					if (ours) await takeBack().catch(failure => failure.code === 'ENOENT' || console.error(`Could not take back ${lishFilePath}:`, failure));
-					// One that has something in it by now stays.
-					if (!kept) for (const folder of madeFolders) await rmdir(folder).catch(() => {});
 					throw error;
 				}
 			};
