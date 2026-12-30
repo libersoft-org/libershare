@@ -173,6 +173,7 @@ describe('enableDownload — concurrent attempts', () => {
 				expect(shown()).toEqual(whole ? [[LISH_ID], []] : [[], [LISH_ID]]);
 			} finally {
 				await lishs.stopVerifyAll();
+				initDownloadState(new Set(), () => {});
 				db.close();
 				await rm(dir, { recursive: true, force: true });
 			}
