@@ -6,4 +6,4 @@ program="$(dirname "$(readlink -f "$0")")/../cli/libershare-cli.ts"
 nothing=/dev/null
 command -v cygpath >/dev/null && program="$(cygpath -m "$program")" && nothing=NUL
 # Neither the .env nor the bunfig.toml of the current directory reaches the tool; see cli/build.sh.
-bun --no-env-file --config=$nothing run "$program" "$@"
+exec bun --no-env-file --config=$nothing run "$program" "$@"

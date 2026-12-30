@@ -646,20 +646,23 @@ it.skipIf(process.platform === 'win32')(
 	30_000
 );
 
-it.skipIf(process.platform === 'win32')(
-	'makelish: its launch script passes on that a creation finished in spite of the interrupt',
-	async () => {
+it.skipIf(process.platform === 'win32').each([
+	['makelish', []],
+	['libershare-cli', ['lish', 'create']],
+] as Array<[string, string[]]>)(
+	'%s: its launch script passes on that a creation finished in spite of the interrupt',
+	async (script, action) => {
 		let creation: { ws: TestSocket; request: TestRequest } | undefined;
 		onRequest = (ws, request) => {
 			if (request.method === 'events.subscribe') return answer(ws, request, true);
 			if (request.method === 'lishs.create') return void (creation = { ws, request });
 			if (request.method === 'lishs.stopCreate' && creation) answer(creation.ws, creation.request, { lishID: 'test-item' });
 		};
-		const makelish = start(join(import.meta.dir, '..', '..', 'backend', 'makelish.sh'), makelishArgs(), { script: true });
+		const program = start(join(import.meta.dir, '..', '..', 'backend', `${script}.sh`), [...action, ...makelishArgs()], { script: true });
 		for (let waited = 0; sent('lishs.create').length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
-		makelish.interrupt();
-		expect(await makelish.exit()).toBe(0);
-		expect(makelish.output()).toContain('LISH created successfully');
+		program.interrupt();
+		expect(await program.exit()).toBe(0);
+		expect(program.output()).toContain('LISH created successfully');
 	},
 	30_000
 );
