@@ -742,7 +742,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					if (!verificationQueue.includes(lishID)) {
 						clearBusy(lishID);
 						// Only a run that got through every file has said "done" by itself.
-						if (ac.signal.aborted || failed) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true, ...(failed ? { failed } : {}) });
+						if (ac.signal.aborted || failed || unsafe) broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true, ...(failed || unsafe ? { failed: true } : {}) });
 					}
 					currentVerification = null;
 				}
@@ -887,7 +887,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const runs = [...activeVerificationRuns].filter(run => run.lishID === lishID);
 		for (const run of runs) run.ac.abort();
 		const index = verificationQueue.indexOf(lishID);
-		if (index >= 0) verificationQueue.splice(index, 1);
+		if (index >= 0) {
+			verificationQueue.splice(index, 1);
+			broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, done: true, failed: true });
+		}
 		await Promise.all(runs.map(run => run.promise));
 		await destroyActiveDownloader(lishID);
 	}
