@@ -480,7 +480,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (dataServer.getUploadEnabledLishs().has(p.lishID)) enableUpload(p.lishID);
 				resumeRecovery?.();
 				dataServer.setVerifyUnsettled(p.lishID);
-				enqueueVerification(p.lishID);
+				verifyAgain(p.lishID);
 			}
 			throw error;
 		} finally {
@@ -509,7 +509,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			// The item that was to be replaced stays, and goes on with what was stopped for the new one.
 			if (opts.requireNew === false) {
 				restoreDownload?.();
-				enqueueVerification(lish.id);
+				verifyAgain(lish.id);
 			}
 			throw error;
 		} finally {
@@ -830,6 +830,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
+	/** Have a LISH verified after work on its data that failed. A verification the user stopped waits for the user. */
+	function verifyAgain(lishID: string): void {
+		if (!dataServer.isVerifyStopped(lishID)) enqueueVerification(lishID);
+	}
+
 	function processVerificationQueue(): void {
 		if (mutationAdmission.isClosed || stoppingAllVerifications || currentVerification || verificationQueue.length === 0) return;
 		const lishID = verificationQueue.shift()!;
@@ -1138,7 +1143,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					dataServer.setDownloadEnabled(p.lishID, false);
 					dataServer.setError(p.lishID, error.code, error.detail);
 					await forceDisableDownload(p.lishID);
-				} else recover = !dataServer.isVerifyStopped(p.lishID) && (wasVerifying || (wasDownloading && getDownloadEnabledLishs().has(p.lishID)) || (wasUploading && getEnabledUploads().has(p.lishID)));
+				} else recover = wasVerifying || (wasDownloading && getDownloadEnabledLishs().has(p.lishID)) || (wasUploading && getEnabledUploads().has(p.lishID));
 			}
 			if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new CodedError(ErrorCodes.FS_ALREADY_EXISTS, newDir);
 			throw error;
@@ -1146,7 +1151,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			movingLISHs.delete(p.lishID);
 			if (getBusyReason(p.lishID) === 'moving') clearBusy(p.lishID);
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
-			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) enqueueVerification(p.lishID);
+			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) verifyAgain(p.lishID);
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
 			// A lishnet the download waits for may have been joined during the move.
 			if (!committed && !recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) restartDownloadIfEnabled(p.lishID);

@@ -877,7 +877,7 @@ describe('a folder that is away while something reads it', () => {
 		}, 15_000);
 	}
 
-	for (const what of ['a peer asks for a file that is lost', 'a peer asks for a file that cannot be read', 'the data are moved', 'a move is refused'] as const) {
+	for (const what of ['a peer asks for a file that is lost', 'a peer asks for a file that cannot be read', 'the data are moved', 'a move is refused', 'a deletion of the data fails', 'an import fails to replace the LISH'] as const) {
 		it(`leaves a verification stopped until the user's resume when ${what}`, async () => {
 			await place(2);
 			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -897,15 +897,30 @@ describe('a folder that is away while something reads it', () => {
 				enableUpload(ID);
 				if (what === 'a peer asks for a file that is lost') await onceClosed(() => rm(join(own, 'film.bin')));
 				if (what === 'a peer asks for a file that cannot be read') opening.mockRejectedValue(Object.assign(new Error('input/output error'), { code: 'EIO' }));
+				const denied = new Error('permission denied');
+				// Not expect().rejects: it holds the event loop, and the worker that opens folders on Windows never starts.
+				const failure = (work: Promise<unknown>): Promise<unknown> =>
+					work.then(
+						() => undefined,
+						error => error.message
+					);
 				if (what.startsWith('a peer')) await peerAsks(3);
-				else {
+				else if (what === 'a deletion of the data fails') {
+					const holding = spyOn(data, 'holdChunkFiles').mockRejectedValueOnce(denied);
+					expect(await failure(handlers.delete({ lishID: ID, deleteLISH: false, deleteData: true }))).toBe('permission denied');
+					holding.mockRestore();
+				} else if (what === 'an import fails to replace the LISH') {
+					const { directory: _directory, chunks: _chunks, ...manifest } = data.get(ID as never)!;
+					const preparing = spyOn(SafeDataset.prototype, 'prepare').mockRejectedValueOnce(denied);
+					expect(await failure(handlers.importManifest(manifest as never, join(dir, 'new'), { overwrite: true, enableDownloading: true, acceptUnverified: true }))).toBe('permission denied');
+					preparing.mockRestore();
+				} else {
 					if (what === 'a move is refused') {
 						await mkdir(away);
 						await writeFile(join(away, 'film.bin'), 'of the user');
 					}
-					const moving = handlers.move({ lishID: ID, newDirectory: away, moveData: true, createSubdirectory: false });
-					if (what === 'a move is refused') await expect(moving).rejects.toThrow('FS_ALREADY_EXISTS');
-					else await moving;
+					const moving = failure(handlers.move({ lishID: ID, newDirectory: away, moveData: true, createSubdirectory: false }));
+					expect(await moving).toEqual(what === 'a move is refused' ? expect.stringContaining('FS_ALREADY_EXISTS') : undefined);
 				}
 				await Bun.sleep(50);
 			} finally {
