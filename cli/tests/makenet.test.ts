@@ -300,6 +300,13 @@ it('says in one line that the file could not be written', async () => {
 	expect(output).not.toContain('await Bun.write');
 });
 
+it.skipIf(process.platform !== 'win32')('does not wait for the keyboard when the network is named after the console', () => {
+	const dir = mkdtempSync(join(fixture, 'console-'));
+	const run = Bun.spawnSync([process.execPath, MAKENET, '--name', 'CON', '--bootstrap', PEER, '--output', '[NAME]'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', timeout: 10_000 });
+	expect(run.signalCode).toBeUndefined();
+	expect(readdirSync(dir)).toEqual([]);
+});
+
 it.skipIf(process.platform === 'win32')('leaves no file when it cannot be written whole, so the next run is not refused', async () => {
 	const dir = mkdtempSync(join(fixture, 'full-'));
 	// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
