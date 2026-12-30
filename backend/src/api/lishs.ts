@@ -12,7 +12,7 @@ import { readdir, stat, access } from 'fs/promises';
 import { join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { describePublisher } from '../db/lishs.ts';
-import { deleteDatasetData, directoriesOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
+import { deleteDatasetData, directoriesOf as foldersOf, moveDatasetData, type DatasetMoveProgress, type DatasetMoveResult } from '../lish/dataset-transfer.ts';
 import { basename as nameOf } from 'path';
 import { lstat, realpath as followLinks } from 'node:fs/promises';
 import { readDatasetRange } from '../lish/dataset-chunk-io.ts';
@@ -971,7 +971,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function contentOf(lish: ILISH): string {
 		const { chunkSize, checksumAlgo, files = [] } = lish;
 		const listed = files.map(file => JSON.stringify([file.path, file.size, file.checksums])).sort();
-		return JSON.stringify([chunkSize, checksumAlgo, listed, directoriesOf(lish).sort()]);
+		return JSON.stringify([chunkSize, checksumAlgo, listed, foldersOf(lish).sort()]);
 	}
 
 	/** Batches being stored that a move or a delete which begins meanwhile would cut in half. */
