@@ -2292,12 +2292,13 @@ describe('a verification that cannot read a file', () => {
 		const release = holdReads();
 		await verify(ID);
 		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
-		expect(running()).toBe(true);
+		// A run that has just begun is made ready first.
+		await until(running);
 		const stopping = handlers.stopVerify({ lishID: ID });
 		release();
 		await stopping;
 		await until(() => !isBusy(ID));
-		expect(running()).toBe(true);
+		await until(running);
 		expect(data.isVerifyPending(ID as never)).toBe(false);
 	});
 
