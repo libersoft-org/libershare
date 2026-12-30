@@ -190,6 +190,24 @@ test('a download that waits for its network is asked to go on after a move that 
 	}
 });
 
+test('a verification asked for as a move begins is made after the move has failed', async () => {
+	const f = await fixture();
+	getDownloadEnabledLishs().delete(f.id);
+	try {
+		const moved = f.start();
+		await f.stopping.promise;
+		await f.handlers.verify({ lishID: f.id });
+		f.stopped.release();
+		expect(await moved).toMatchObject({ code: 'FS_ALREADY_EXISTS' });
+		await f.settled();
+		const ended = f.events.findIndex(({ event, data }) => event === 'lishs:move:status' && !data.moving);
+		expect(f.events.slice(ended).some(({ event, data }) => event === 'lishs:verify' && data.started)).toBe(true);
+		expect(f.data.getVerifyPendingLishs()).toEqual([]);
+	} finally {
+		await f.close();
+	}
+});
+
 test('manual disable while stopping a move is not undone after collision', async () => {
 	const f = await fixture();
 	try {

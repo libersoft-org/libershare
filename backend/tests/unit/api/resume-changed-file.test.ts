@@ -940,6 +940,63 @@ for (const [when, held] of [
 		expect((await stat(join(to, 'film.bin'))).size).toBe(content.length);
 	});
 
+for (const [who, when] of [
+	['a resume', 'before its download has ended'],
+	['the user', 'before its download has ended'],
+	['the user', 'while its files are moved'],
+] as const)
+	it(`goes on only in the new folder when ${who} has a download verified during its move, ${when}`, async () => {
+		const stored = data.get(ID as never)!;
+		const [from, to] = [join(dir, 'from'), join(dir, 'to')];
+		await removeDownloadState(ID);
+		await mkdir(from);
+		await writeFile(join(from, 'film.bin'), await readFile(film));
+		data.addDataset({ ...stored, directory: from }, { kind: 'explicit', path: from });
+		for (const checksum of stored.files![0]!.checksums.slice(0, 2)) data.markChunkDownloaded(ID as never, checksum as never);
+		const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+		await transfer.enableDownload({ lishID: ID });
+		await until(downloading);
+		const [held, goOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const hold = async (): Promise<void> => {
+			held.resolve();
+			await goOn.promise;
+		};
+		const { destroy, download } = Downloader.prototype;
+		const holdChunkFiles = data.holdChunkFiles.bind(data);
+		const holding =
+			when === 'while its files are moved'
+				? spyOn(data, 'holdChunkFiles').mockImplementationOnce(lishID => hold().then(() => holdChunkFiles(lishID)))
+				: spyOn(Downloader.prototype, 'destroy').mockImplementationOnce(async function (this: Downloader) {
+						await hold();
+						return destroy.call(this);
+					});
+		const started: string[] = [];
+		const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+			started.push(this.getDownloadDirectory());
+			return download.call(this);
+		});
+		try {
+			const moving = handlers.move({ lishID: ID, newDirectory: to, moveData: true, createSubdirectory: false });
+			await held.promise;
+			if (who === 'a resume') expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
+			else await verify(ID);
+			if (when === 'while its files are moved') {
+				await until(() => getBusyReason(ID) !== 'verifying');
+				expect(getBusyReason(ID)).toBe('moving');
+			}
+			goOn.resolve();
+			await moving;
+			await until(() => !isBusy(ID) && downloading());
+		} finally {
+			goOn.resolve();
+			starting.mockRestore();
+			holding.mockRestore();
+		}
+		expect(started).toEqual([to]);
+		expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
+		expect(missing()).toBe(2);
+	});
+
 for (const moveData of [true, false])
 	it(`goes on in the new folder when a paused download is moved ${moveData ? 'with' : 'without'} its data while its files are looked at`, async () => {
 		const to = join(dir, 'to');
