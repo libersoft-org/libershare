@@ -40,6 +40,8 @@ const FAST_DELAY = 7_000; // IO_NOT_FOUND: 7 seconds (base)
 const SLOW_DELAY = 60_000; // Other errors: 60 seconds (base)
 const MAX_DELAY = 300_000; // Cap: 5 minutes
 const MAX_RECOVERY_ATTEMPTS = 5;
+/** An error this soon after a recovery can be the one before it: a failed write is retried for five minutes until it is told. */
+const SAME_ERROR = 3_600_000;
 
 function getDelay(errorCode: string, retryCount: number): number {
 	const base = errorCode === ErrorCodes.IO_NOT_FOUND ? FAST_DELAY : SLOW_DELAY;
@@ -78,7 +80,7 @@ export class ErrorRecovery {
 		// An error soon after a recovery, with nothing downloaded since, is the same one again.
 		const restarted = this.restarted.get(lishID);
 		this.restarted.delete(lishID);
-		if (restarted && (performance.now() - restarted.at > MAX_DELAY || this.missingChunks(lishID) < restarted.missing)) this.cumulativeRetries.delete(lishID);
+		if (restarted && (performance.now() - restarted.at > SAME_ERROR || this.missingChunks(lishID) < restarted.missing)) this.cumulativeRetries.delete(lishID);
 		// Check cumulative retry limit (persists across stop/restart cycles)
 		const cumulative = this.cumulativeRetries.get(lishID) ?? 0;
 		if (cumulative >= MAX_RECOVERY_ATTEMPTS) {
