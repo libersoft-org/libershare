@@ -1138,7 +1138,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					dataServer.setDownloadEnabled(p.lishID, false);
 					dataServer.setError(p.lishID, error.code, error.detail);
 					await forceDisableDownload(p.lishID);
-				} else recover = wasVerifying || (wasDownloading && getDownloadEnabledLishs().has(p.lishID)) || (wasUploading && getEnabledUploads().has(p.lishID));
+				} else recover = !dataServer.isVerifyStopped(p.lishID) && (wasVerifying || (wasDownloading && getDownloadEnabledLishs().has(p.lishID)) || (wasUploading && getEnabledUploads().has(p.lishID)));
 			}
 			if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new CodedError(ErrorCodes.FS_ALREADY_EXISTS, newDir);
 			throw error;
@@ -1152,8 +1152,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (!committed && !recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) restartDownloadIfEnabled(p.lishID);
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
 		}
-		// Afresh: one asked for during the move reads where the data were.
-		if (verifyMovedData) await verifyAdmitted({ lishID: p.lishID });
+		// Afresh: one asked for during the move reads where the data were. One the user stopped waits for the user, unless the LISH was given other data.
+		if (verifyMovedData && !(p.moveData && dataServer.isVerifyStopped(p.lishID))) await verifyAdmitted({ lishID: p.lishID });
 		return { success: true };
 	}
 
