@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { appendFile, chmod, link, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { generateKeyPair } from '@libp2p/crypto/keys';
 import { CodedError, ErrorCodes } from '@shared';
 import { encode as lpEncode } from 'it-length-prefixed';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -16,6 +17,7 @@ import { disableReplacedDownload, forceDisableDownload, getDownloadEnabledLishs,
 import { encode } from '../../../src/protocol/codec.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
+import { fixedIDOf, signFixed } from '../helpers/signing.ts';
 
 /** Holds a look at one path of the disk; anything else passes. */
 let holdLookup: ((path: string) => Promise<void>) | undefined;
@@ -320,7 +322,7 @@ it('says that a download is on when a verification overtook its resume', async (
 });
 
 /** Have the data verified to an end without a result. */
-async function verifyInVain(outcome: 'fails' | 'is stopped'): Promise<void> {
+async function verifyInVain(outcome: 'fails' | 'is stopped', lishID = ID): Promise<void> {
 	const { openFile } = SafeDataset.prototype;
 	const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
 	const { promise: gate, resolve: release } = Promise.withResolvers<void>();
@@ -331,19 +333,70 @@ async function verifyInVain(outcome: 'fails' | 'is stopped'): Promise<void> {
 		return openFile.apply(this, args);
 	});
 	try {
-		await verify(ID);
+		await verify(lishID);
 		await reached;
-		const stopping = outcome === 'is stopped' ? handlers.stopVerify({ lishID: ID }) : undefined;
+		const stopping = outcome === 'is stopped' ? handlers.stopVerify({ lishID }) : undefined;
 		release();
 		await stopping;
-		await until(() => !isBusy(ID));
+		await until(() => !isBusy(lishID));
 	} finally {
 		reading.mockRestore();
 	}
 }
 
-const told = (): string | undefined => data.listSummaries().find(({ id }) => id === ID)!.errorCode;
+const told = (lishID = ID): string | undefined => data.listSummaries().find(({ id }) => id === lishID)!.errorCode;
 const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+
+describe('a download by the path of its signed file', () => {
+	let signedID: string;
+	let checksums: string[];
+	let file: { networkID: string; lishPath: string };
+	let downloadDir: string;
+
+	/** Started once and gone again, as after a restart of the network. */
+	beforeEach(async () => {
+		const key = await generateKeyPair('Ed25519');
+		signedID = fixedIDOf(key);
+		checksums = [0, 1, 2, 3].map(index => new Bun.CryptoHasher('sha256').update(content.subarray(index * CHUNK, (index + 1) * CHUNK)).digest('hex'));
+		const signed = await signFixed({ id: signedID, name: 'signed', created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', files: [{ path: 'film.bin', size: content.length, checksums }] }, key);
+		file = { networkID: 'network-a', lishPath: join(dir, 'signed.lish') };
+		await writeFile(file.lishPath, JSON.stringify(signed));
+		({ downloadDir } = await transfer.download(file, null));
+		await until(async () => (await stat(join(downloadDir, 'film.bin')).catch(() => null))?.size === content.length);
+	});
+
+	for (const outcome of ['fails', 'is stopped'] as const)
+		it(`does not take its data for whole after a verification that ${outcome}`, async () => {
+			await transfer.clearAll();
+			transfer.resumeAll();
+			await writeFile(join(downloadDir, 'film.bin'), Buffer.alloc(content.length, 9));
+			for (const checksum of checksums) data.markChunkDownloaded(signedID as never, checksum as never);
+			await verifyInVain(outcome, signedID);
+			const error = await transfer.download(file, null).then(
+				() => undefined,
+				error => error.code
+			);
+			await Bun.sleep(100);
+			expect(error).toBe('DOWNLOAD_ERROR');
+			expect(completed).toBe(0);
+			expect(told(signedID)).toBe(outcome === 'fails' ? 'LISH_VERIFY_FAILED' : 'LISH_VERIFY_STOPPED');
+			// A resume has them verified, which finds all of them changed.
+			expect(await transfer.enableDownload({ lishID: signedID })).toEqual({ success: true });
+			await until(() => !isBusy(signedID) && downloading());
+			expect(data.getMissingChunks(signedID as never).length).toBe(4);
+			expect(await transfer.download(file, null)).toEqual({ downloadDir });
+		});
+
+	it('ends the pause by the user', async () => {
+		transfer.disableDownload({ lishID: signedID });
+		await transfer.clearAll();
+		transfer.resumeAll();
+		expect(await transfer.enableDownload({ lishID: signedID, unlessPaused: true })).toEqual({ success: false, paused: true });
+		await transfer.download(file, null);
+		await until(downloading);
+		expect(await transfer.enableDownload({ lishID: signedID, unlessPaused: true })).toEqual({ success: true });
+	});
+});
 
 for (const when of ['the resume looks at its files', 'the resume looks at its directory', 'a new start looks at its files', 'a new start is made ready', 'a new start fails', 'its whole data are looked at'] as const)
 	for (const outcome of ['fails', 'is stopped'] as const)
