@@ -434,7 +434,7 @@ libershare-cli settings set network.maxUploadSpeed 512
 libershare-cli --json lish show 3f9a                    # the answer of the backend as JSON, for scripts
 ```
 
-A path in an argument is read by the backend on its own machine; a relative one starts in the working directory of the backend. The exception is `libershare-cli network create`, which needs no backend and writes its file where it runs. `libershare-cli lish create` and `libershare-cli network create` are the LISH and network file creators, and `libershare-cli console` is the interactive console.
+A path in an argument is read by the backend on its own machine; a relative one starts in the working directory of the backend. There are two exceptions: `libershare-cli network create` needs no backend and writes its file where it runs, and `datasets.import` of the console completes a relative path with the directory the tool runs in. `libershare-cli lish create` and `libershare-cli network create` are the LISH and network file creators, and `libershare-cli console` is the interactive console.
 
 ## 3. Kiosk mode (Linux)
 

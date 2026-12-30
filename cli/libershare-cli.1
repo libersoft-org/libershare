@@ -35,9 +35,11 @@ the start of the ID is enough when no other one begins the same way.
 .Pp
 Paths are read and written by the backend on its own machine, and a relative one
 starts in its working directory.
-The exception is
-.Ic network create ,
-which needs no backend and writes its file here.
+There are two exceptions:
+.Ic network create
+needs no backend and writes its file here, and
+.Ic datasets.import
+of the console completes a relative path with the directory the tool runs in.
 .Pp
 These options are taken before a command and after it.
 .Ic network create

@@ -70,7 +70,7 @@ libershare-cli network peers
 libershare-cli download start /srv/film.lish --watch
 ```
 
-`network create` writes its file where the tool runs. Every other path is read and written by the backend on its own machine, and a relative one starts in the working directory of the backend.
+`network create` writes its file where the tool runs. Every other path is read and written by the backend on its own machine, and a relative one starts in the working directory of the backend. Only `datasets.import` of the console completes a relative path with the directory the tool runs in.
 
 `--sign` publicly links the LISH to the peer ID of the node. Without it the other side has to add `--accept-unverified`.
 
