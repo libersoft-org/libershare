@@ -2,7 +2,7 @@ import { destroyAllDownloaders, TransferTeardownError } from './transfer-teardow
 export { destroyAllDownloaders, TransferTeardownError } from './transfer-teardown.ts';
 import { type Networks } from '../lishnet/lishnets.ts';
 import { type DataServer } from '../lish/data-server.ts';
-import { type DownloadResponse, type IStoredLISH, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
+import { type DownloadResponse, type IStoredLISH, type LISHid, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { Downloader } from '../protocol/downloader.ts';
 import { conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { assertStoredDatasetOpens, storedDatasetFilesPresent, storedDatasetFoldersPresent } from '../lish/stored-dataset.ts';
@@ -1364,7 +1364,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	setUploadRecoveryHooks(
 		(lishID, errorCode, prev) => startRecoveryIfEnabled(lishID, errorCode, prev),
 		lishID => downloadEnabledLishs.has(lishID),
-		triggerVerification
+		// One that began while a peer waited for a lost file goes on: it finds the loss, or the read has noted it.
+		triggerVerification && (lishID => (getBusyReason(lishID) === 'verifying' ? dataServer.setVerifyUnsettled(lishID as LISHid) : triggerVerification(lishID)))
 	);
 
 	function getActiveTransfers(): ActiveTransfer[] {
