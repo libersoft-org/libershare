@@ -515,6 +515,41 @@ test('keeps a file of the copy that another program wrote when the copying of th
 	expect(await readFile(join(f.base, 'target', 'later.bin'), 'utf8')).toBe('written by another program');
 });
 
+for (const [when, content, stays] of [
+	['while it is copied', 'abcd and more of another program', true],
+	['while it is copied', 'x', true],
+	['before its turn comes', 'written by another program', true],
+	// As the download of another item does.
+	['before its turn comes', '\0\0\0\0efgh', false],
+] as const)
+	test(`${stays ? 'keeps' : 'removes'} a file of the copy that got ${JSON.stringify(content)} ${when} when its copying fails after a write`, async () => {
+		const f = await fixture();
+		f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+		await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+		const later = join(f.base, 'target', 'later.bin');
+		const looks = withoutLinks();
+		try {
+			await expect(
+				moveDatasetData(
+					f.manifest,
+					f.root,
+					f.target,
+					() => {},
+					event => {
+						const isCopied = event.type === 'chunk' && event.path === 'later.bin';
+						if (when === 'while it is copied' ? isCopied : event.type === 'file') writeFileSync(later, content);
+						if (isCopied) throw new Error('the source cannot be read');
+					}
+				)
+			).rejects.toThrow('the source cannot be read');
+		} finally {
+			looks.mockRestore();
+		}
+		expect(await readdir(join(f.base, 'target')).catch(() => [])).toEqual(stays ? ['later.bin'] : []);
+		if (stays) expect(await readFile(later, 'utf8')).toBe(when === 'while it is copied' ? content : `abcd${content.slice(4)}`);
+		expect(await readFile(join(f.source, 'later.bin'), 'utf8')).toBe('abcdefgh');
+	});
+
 test('leaves nothing of the copy when there is no space for the first write of a file', async () => {
 	const f = await fixture();
 	const looks = withoutLinks();
