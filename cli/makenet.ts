@@ -72,11 +72,17 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 	return true;
 }
 
+/** What is in a file. Nothing else is read: a pipe would never end, nor would the console, which "CON" and "CONIN$" are on Windows. */
+async function contentOf(path: string): Promise<Buffer<ArrayBuffer> | undefined> {
+	const there = await stat(path).catch(() => undefined);
+	return there?.isFile() ? readFile(path).catch(() => undefined) : undefined;
+}
+
 /** Remove what a failed run has written of its content, unless another run has put its own in its place. */
 async function removePart(path: string, content: Uint8Array): Promise<void> {
 	const place = await endOfLinks(path);
-	const left = await readFile(place);
-	if (left.equals(content.subarray(0, left.length))) await rm(place);
+	const left = await contentOf(place);
+	if (left?.equals(content.subarray(0, left.length))) await rm(place);
 }
 
 /** Fill the file at `path`, which this run has just made. When it cannot be written whole, it goes. */
@@ -99,8 +105,7 @@ async function write(path: string, content: Uint8Array): Promise<void> {
 		const file = await open(await endOfLinks(path), 'wx').catch(() => undefined);
 		if (file) return fill(file, path, content);
 	}
-	// A device or a pipe is only written to.
-	const before = there?.isFile() ? await readFile(path).catch(() => undefined) : undefined;
+	const before = await contentOf(path);
 	try {
 		await Bun.write(path, content);
 	} catch (error) {
@@ -184,9 +189,7 @@ async function writeNamed(path: string, name: string, content: Uint8Array): Prom
 		if (file) {
 			await fill(file, path, content);
 			// A run that was given the whole path does not wait for this one and may have written at the same time.
-			// What Windows makes of "CON" is the console, and reading that would wait for the keyboard.
-			const made = await stat(place).catch(() => undefined);
-			const left = made?.isFile() ? await readFile(place).catch(() => undefined) : undefined;
+			const left = await contentOf(place);
 			return left && !isWhole(path, left) ? writeOver(path, content) : undefined;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.

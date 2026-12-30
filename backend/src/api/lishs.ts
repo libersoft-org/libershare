@@ -886,8 +886,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					}
 					currentVerification = null;
 				}
-				// A move goes on, and its end has the data verified where they are then.
-				if (isOwner && moveRecoveryTokens.has(lishID)) {
+				// A move goes on, and its end starts the download or has the data verified again.
+				if (isOwner && movingLISHs.has(lishID)) {
 					if (!getBusyReason(lishID)) setBusy(lishID, 'moving');
 				}
 				// Resume download if enabled — no-op if download not enabled or LISH deleted.
@@ -895,6 +895,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				if (!mutationAdmission.isClosed) processVerificationQueue();
 			});
 		activeVerificationRuns.add(run);
+	}
+
+	function isVerifying(lishID: string): boolean {
+		return currentVerification?.lishID === lishID || verificationQueue.includes(lishID);
 	}
 
 	/** Verify a LISH from the beginning, also when a verification runs: that one may be past what changed since. */
@@ -906,6 +910,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const queued = verificationQueue.indexOf(lishID);
 		if (queued >= 0) verificationQueue.splice(queued, 1);
 		enqueueVerification(lishID);
+	}
+
+	/** A verification asked for during a move reads the data where they were, and would soon miss them: begin it again where they are now. */
+	function followMovedData(lishID: string): void {
+		if (!mutationAdmission.isClosed && dataServer.isVerifyPending(lishID) && !dataServer.isVerifyStopped(lishID)) restartVerification(lishID);
 	}
 
 	/** Verify a LISH before its download goes on. What is stored about its chunks is not to be relied on until that ends, also when it is stopped before it began. */
@@ -1087,8 +1096,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const recoveryToken = {};
 		const wasDownloading = getDownloadEnabledLishs().has(p.lishID);
 		const wasUploading = getEnabledUploads().has(p.lishID);
-		const isVerified = (): boolean => currentVerification?.lishID === p.lishID || verificationQueue.includes(p.lishID);
-		let wasVerifying = isVerified();
+		let wasVerifying = isVerifying(p.lishID);
 		let stopped = false;
 		let committed = false;
 		let recover = false;
@@ -1105,13 +1113,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			setBusy(p.lishID, 'moving');
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: true });
 			// What started just before the LISH was busy.
-			wasVerifying ||= isVerified();
+			wasVerifying ||= isVerifying(p.lishID);
 			await stopDatasetWork(p.lishID);
 			setBusy(p.lishID, 'moving');
 			const commit = (): void => {
 				assertOwner();
 				dataServer.relocateDataset(p.lishID, root);
 				committed = true;
+				followMovedData(p.lishID);
 			};
 			if (p.moveData && lish.directory) {
 				const result = await withChunkFilesClosed(p.lishID, () => withProgress(moveProgress(p.lishID), progress => moveDatasetData(lish, storedRoot(lish), root, commit, progress, 'source')));
@@ -1141,10 +1150,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			movingLISHs.delete(p.lishID);
-			if (getBusyReason(p.lishID) === 'moving') {
-				clearBusy(p.lishID);
-				broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
-			}
+			if (getBusyReason(p.lishID) === 'moving') clearBusy(p.lishID);
+			broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
 			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) enqueueVerification(p.lishID);
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
 			// A lishnet the download waits for may have been joined during the move.
@@ -1179,6 +1186,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 						targetRoot,
 						() => {
 							dataServer.relocateDataset(lishID, targetRoot, true);
+							followMovedData(lishID);
 						},
 						progress,
 						'manifest'
@@ -1197,8 +1205,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			return { success: false };
 		} finally {
 			movingLISHs.delete(lishID);
-			clearBusy(lishID);
+			// A verification that began before a move that failed goes on, and the user may still stop it.
+			if (getBusyReason(lishID) === 'moving') isVerifying(lishID) ? setBusy(lishID, 'verifying') : clearBusy(lishID);
 			broadcast('lishs:move:status', { lishID, moving: false });
+			// A verification that ended meanwhile and missed a chunk left the start of the download to this move.
+			if (!mutationAdmission.isClosed && dataServer.getMissingChunks(lishID as LISHid).length > 0) restartDownloadIfEnabled(lishID);
 		}
 	}
 

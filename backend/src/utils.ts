@@ -105,9 +105,8 @@ export class Utils {
 
 	/** What to tell the user of an error, with the file it is about. */
 	static failureDetail(error: any): string | undefined {
-		if (error instanceof CodedError) return error.detail;
-		const message: string = error?.message ?? String(error);
-		return error?.path ? `${error.path}: ${message}` : message;
+		const message: string | undefined = error instanceof CodedError ? error.detail : (error?.message ?? String(error));
+		return error?.path ? `${error.path}: ${message ?? error.message}` : message;
 	}
 
 	/**

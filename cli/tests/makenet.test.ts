@@ -332,9 +332,9 @@ it('says in one line that the file could not be written', async () => {
 	expect(output).not.toContain('await Bun.write');
 });
 
-it.skipIf(process.platform !== 'win32')('does not wait for the keyboard when the network is named after the console', () => {
+it.skipIf(process.platform !== 'win32').each(['CON', 'CONIN$'])('does not wait for the keyboard when the network is named %s, as the console is', name => {
 	const dir = mkdtempSync(join(fixture, 'console-'));
-	const run = Bun.spawnSync([process.execPath, MAKENET, '--name', 'CON', '--bootstrap', PEER, '--output', '[NAME]'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', timeout: 10_000 });
+	const run = Bun.spawnSync([process.execPath, MAKENET, '--name', name, '--bootstrap', PEER, '--output', '[NAME]'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', timeout: 10_000 });
 	expect(run.signalCode).toBeUndefined();
 	expect(readdirSync(dir)).toEqual([]);
 });
