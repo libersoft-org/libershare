@@ -1864,20 +1864,16 @@ describe('overwrite import of a download that is being moved to its place', () =
 			for (let waited = 0; (isBusy('part') || dataServer.isVerifyPending('part' as never)) && waited < 300; waited++) await Bun.sleep(10);
 			verifying.mockClear();
 			const removeFile = SafeDataset.prototype.removeFile;
-			let started = false;
-			const deleting = handlers.delete({ lishID: 'part', deleteLISH: true, deleteData: true });
-			running.push(deleting);
+			let deleting: Promise<unknown> | undefined;
 			removal = spyOn(SafeDataset.prototype, 'removeFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['removeFile']>) {
-				if (dataServer.getDirectory('moving' as never) && !isBusy('moving') && !started) {
-					started = true;
-					await Bun.sleep(100);
-				}
+				// Begun while the move takes its copy back, the deletion has its turn right after it, when the move looks whom to verify.
+				if (!deleting) running.push((deleting = handlers.delete({ lishID: 'part', deleteLISH: true, deleteData: true })));
+				else await Bun.sleep(100);
 				return removeFile.apply(this, args);
 			});
 			gate.resolve();
 			expect(await moving).toMatchObject({ code: 'ENOSPC' });
 			expect(await deleting).toBe(true);
-			expect(started).toBe(true);
 			expect(verifying.mock.calls.filter(([id, pending]) => (id as string) === 'part' && pending)).toEqual([]);
 		} finally {
 			gate.resolve();
