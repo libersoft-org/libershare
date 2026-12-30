@@ -22,14 +22,14 @@ function withTemp(name: string): Record<'TMPDIR' | 'TEMP' | 'TMP', string> {
 }
 
 /** Windows lets only some users make links. */
-function canLink(): boolean {
+const canLink = ((): boolean => {
 	try {
 		symlinkSync('nowhere', join(fixture, 'tried'), 'file');
 		return true;
 	} catch {
 		return false;
 	}
-}
+})();
 
 let runs = 0;
 /** Run makenet in an empty directory of its own and list what it left there. */
@@ -300,6 +300,13 @@ it('says in one line that the file could not be written', async () => {
 	expect(output).not.toContain('await Bun.write');
 });
 
+it.skipIf(process.platform !== 'win32')('does not wait for the keyboard when the network is named after the console', () => {
+	const dir = mkdtempSync(join(fixture, 'console-'));
+	const run = Bun.spawnSync([process.execPath, MAKENET, '--name', 'CON', '--bootstrap', PEER, '--output', '[NAME]'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', timeout: 10_000 });
+	expect(run.signalCode).toBeUndefined();
+	expect(readdirSync(dir)).toEqual([]);
+});
+
 it.skipIf(process.platform === 'win32')('leaves no file when it cannot be written whole, so the next run is not refused', async () => {
 	const dir = mkdtempSync(join(fixture, 'full-'));
 	// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
@@ -324,6 +331,27 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 		expect(run.exitCode).toBe(1);
 		expect(readdirSync(dir).sort()).toEqual([...left]);
 	}
+});
+
+it('leaves what another run has put in the place of a file that it could not write whole', async () => {
+	const dir = mkdtempSync(join(fixture, 'full-other-'));
+	const other = JSON.stringify({ name: 'Lab', networkID: 'other' });
+	const full = join(fixture, 'full.ts');
+	writeFileSync(
+		full,
+		`import { writeFileSync } from 'node:fs';
+		import { open } from 'node:fs/promises';
+		const file = await open(import.meta.path);
+		Object.getPrototypeOf(file).writeFile = async () => {
+			writeFileSync('Lab.lishnet', ${JSON.stringify(other)});
+			throw new Error('no space left on device');
+		};
+		await file.close();`
+	);
+	const run = Bun.spawnSync([process.execPath, '--preload', full, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
+	expect(run.stderr.toString()).toContain('no space left on device');
+	expect(run.exitCode).toBe(1);
+	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(other);
 });
 
 it.skipIf(process.platform === 'win32')('removes what it could not write whole behind a "..", and not a file of that name elsewhere', async () => {
@@ -439,9 +467,10 @@ it.skipIf(process.platform === 'win32')('waits for the same turn however the pat
 	symlinkSync('else/deep', join(dir, 'deep'));
 	const lock = await lockOf(dir, 'else/Lab.lishnet');
 	for (const output of ['else/[NAME].lishnet', './else/deep/../Lab.lishnet', join(dir, 'else/Lab.lishnet'), 'here/else/Lab.lishnet', 'link', 'here/link', 'deep/../Lab.lishnet', 'deep/../[NAME].lishnet']) expect([output, await lockOf(dir, output)]).toEqual([output, lock]);
-	expect(await lockOf(dir, 'else/Other.lishnet')).not.toBe(lock);
+	// One of them could share the lock by chance.
+	expect([await lockOf(dir, 'else/Other.lishnet'), await lockOf(dir, 'else/Field.lishnet')].some(other => other !== lock)).toBe(true);
 	expect(readdirSync(dir).sort()).toEqual(['deep', 'else', 'here', 'link']);
-	expect(readdirSync(join(dir, 'else')).sort()).toEqual(['Lab.lishnet', 'Other.lishnet', 'deep']);
+	expect(readdirSync(join(dir, 'else')).sort()).toEqual(['Field.lishnet', 'Lab.lishnet', 'Other.lishnet', 'deep']);
 });
 
 it.skipIf(process.platform === 'win32')('makes a directory after ".." where the link before it leads', async () => {
@@ -460,11 +489,13 @@ it.skipIf(process.platform === 'win32')('makes a directory after ".." where the 
 	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
 });
 
-it.skipIf(!canLink())('finds the file of a link that is in a linked directory', async () => {
+it.skipIf(!canLink)('finds the file of a link that is in a linked directory', async () => {
 	const dir = mkdtempSync(join(fixture, 'far-'));
 	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
 	symlinkSync(join('else', 'deep'), join(dir, 'link'), 'dir');
 	symlinkSync(join('..', 'shared', 'net'), join(dir, 'else', 'deep', 'Lab.lishnet'), 'file');
+	// Windows says of a link only that what it leads to is missing, not where that would be.
+	if (process.platform === 'win32') mkdirSync(join(dir, 'else', 'shared'));
 	const make = () => makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER, '--output', 'link/[NAME].lishnet');
 	expect((await make()).output).toContain(CREATED);
 	expect(written(join(dir, 'else', 'shared'), 'net')['name']).toBe('Lab');
@@ -473,6 +504,27 @@ it.skipIf(!canLink())('finds the file of a link that is in a linked directory', 
 	expect((await make()).output).toContain('is not of the network "Lab"');
 	expect(readFileSync(join(dir, 'else', 'shared', 'net'), 'utf8')).toBe(other);
 	expect(readdirSync(dir).sort()).toEqual(['else', 'link']);
+});
+
+it.skipIf(process.platform !== 'win32' || !canLink)('makes the file where Windows leads with a link in a junction', async () => {
+	const dir = mkdtempSync(join(fixture, 'junction-'));
+	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });
+	mkdirSync(join(dir, 'else', 'shared'));
+	mkdirSync(join(dir, 'shared'));
+	symlinkSync(join(dir, 'else', 'deep'), join(dir, 'junction'), 'junction');
+	symlinkSync(join('..', 'shared', 'net'), join(dir, 'else', 'deep', 'Lab.lishnet'), 'file');
+	for (const output of ['junction/[NAME].lishnet', 'junction/Lab.lishnet']) {
+		expect((await makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER, '--output', output)).output).toContain(CREATED);
+		expect(written(join(dir, 'shared'), 'net')['name']).toBe('Lab');
+		rmSync(join(dir, 'shared', 'net'));
+	}
+	expect(readdirSync(join(dir, 'else', 'shared'))).toEqual([]);
+});
+
+it('takes the file of its network for its own also with a byte order mark', async () => {
+	const dir = mkdtempSync(join(fixture, 'mark-'));
+	writeFileSync(join(dir, 'Lab.lishnet'), `\uFEFF${JSON.stringify({ name: 'Lab' })}`);
+	expect((await makenetIn(dir, {}, '--name', 'Lab', '--bootstrap', PEER)).output).toContain(CREATED);
 });
 
 it.skipIf(process.platform === 'win32')('does not follow a link in the place of its lock', async () => {

@@ -46,7 +46,8 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 		});
 		if (!content) return false;
 		try {
-			taken = JSON.parse(content.toString())?.name;
+			// Some editors put a byte order mark before the text, which the decoder leaves out.
+			taken = JSON.parse(new TextDecoder().decode(content))?.name;
 			break;
 		} catch {
 			// A run that does not share the lock may be just writing it.
@@ -57,15 +58,21 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 	return true;
 }
 
-/** Fill a file this run has just made. When it cannot be written whole, it goes, unless another run has put its own in its place. */
-async function fill(file: FileHandle, place: string, content: string): Promise<void> {
+/** Remove what a failed run has written of its content, unless another run has put its own in its place. */
+async function removePart(path: string, content: string): Promise<void> {
+	const place = await endOfLinks(path);
+	const left = await readFile(place);
+	if (Buffer.from(content).subarray(0, left.length).equals(left)) await rm(place);
+}
+
+/** Fill the file at `path`, which this run has just made. When it cannot be written whole, it goes. */
+async function fill(file: FileHandle, path: string, content: string): Promise<void> {
 	try {
 		await file.writeFile(content);
 		await file.close();
 	} catch (error) {
 		await file.close().catch(() => {});
-		const left = await readFile(place).catch(() => undefined);
-		if (left && Buffer.from(content).subarray(0, left.length).equals(left)) await rm(place, { force: true }).catch(() => {});
+		await removePart(path, content).catch(() => {});
 		throw error;
 	}
 }
@@ -75,9 +82,8 @@ async function write(path: string, content: string): Promise<void> {
 	const there = await stat(path).catch(() => undefined);
 	if (!there) {
 		// Where a link leads to no file yet, only the file is made and may go.
-		const place = await endOfLinks(path);
-		const file = await open(place, 'wx').catch(() => undefined);
-		if (file) return fill(file, place, content);
+		const file = await open(await endOfLinks(path), 'wx').catch(() => undefined);
+		if (file) return fill(file, path, content);
 	}
 	// A device or a pipe is only written to.
 	const before = there?.isFile() ? await readFile(path).catch(() => undefined) : undefined;
@@ -117,8 +123,10 @@ async function realDirectory(path: string): Promise<string> {
 	return place;
 }
 
-/** Where a path leads to, also when there is no file yet at the end of its links. */
+/** Where a path leads to, also when there is no file yet at the end of its links. Then Windows gives the link back. */
 async function endOfLinks(path: string): Promise<string> {
+	// Windows makes the file a link leads to by itself, and what a link in a junction or on another drive means is best left to it.
+	if (process.platform === 'win32') return realpath(path).catch(() => path);
 	let place = path;
 	for (let links = 0; links < 40; links++) {
 		const target = await readlink(place).catch(() => undefined);
@@ -160,9 +168,11 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 			if (error.code !== 'EEXIST') throw error;
 		});
 		if (file) {
-			await fill(file, place, content);
+			await fill(file, path, content);
 			// A run that was given the whole path does not wait for this one and may have written at the same time.
-			const left = await readFile(place).catch(() => undefined);
+			// What Windows makes of "CON" is the console, and reading that would wait for the keyboard.
+			const made = await stat(place).catch(() => undefined);
+			const left = made?.isFile() ? await readFile(place).catch(() => undefined) : undefined;
 			return left && !isWhole(left) ? writeOver(path, content) : undefined;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
