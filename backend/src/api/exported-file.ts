@@ -45,7 +45,8 @@ export async function withExportedFile(path: string, action: () => Promise<void>
 	};
 	try {
 		// An absolute path is never a LISH ID. A disk may take names that differ only in case or Unicode form for one.
-		await withLISHOwnership(place.normalize('NFC').toLowerCase(), run, signal);
+		// Capitals come last: the small sigma has two forms, and which one a name gets depends on the letters around it.
+		await withLISHOwnership(place.normalize('NFC').toLowerCase().toUpperCase(), run, signal);
 	} catch (error) {
 		if (!begun && signal?.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 		throw error;

@@ -11,6 +11,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { DEFAULT_MAX_CHUNK_SIZE, Settings } from '../../../src/settings.ts';
+import { withExportedFile } from '../../../src/api/exported-file.ts';
 import { initFsHandlers } from '../../../src/api/fs.ts';
 import { initIdentityHandlers } from '../../../src/api/identity.ts';
 import { initLISHnetsHandlers } from '../../../src/api/lishnets.ts';
@@ -177,6 +178,24 @@ it('leaves the file to another creation that waited to write it', async () => {
 	}
 	expect(JSON.parse(await readFile(lishFile, 'utf8')).name).toBe('other');
 });
+
+for (const [name, same] of [
+	['Lab', 'LAB'],
+	['caf\u00e9', 'cafe\u0301'],
+	['ΟΔΟΣ', 'οδοσ'],
+] as const)
+	it(`writes "${name}" and "${same}" one after the other, as a disk may take them for one file`, async () => {
+		const dir = await tempDir('lish-one-file-');
+		const steps: string[] = [];
+		const write = (file: string) =>
+			withExportedFile(join(dir, file), async () => {
+				steps.push('begins');
+				await Bun.sleep(20);
+				steps.push('ends');
+			});
+		await Promise.all([write(name), write(same)]);
+		expect(steps).toEqual(['begins', 'ends', 'begins', 'ends']);
+	});
 
 for (const what of ['a network', 'all networks', 'the settings', 'the identity', 'a text', 'a compressed text'] as const) {
 	it(`leaves the file to an export of ${what} that came while it was written`, async () => {
