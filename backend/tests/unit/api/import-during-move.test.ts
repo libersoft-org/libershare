@@ -2509,6 +2509,41 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	for (const moveData of [false, true]) {
+		for (const deleteLISH of [false, true]) {
+			it(`deletes the data it was asked to when ${deleteLISH ? 'their LISH' : 'an item'} is ${moveData ? 'moved' : 'given another copy of them'} while the deletion waits`, async () => {
+				const [original, backup] = [join(base, 'original'), join(base, 'backup')];
+				for (const directory of [original, backup]) {
+					await mkdir(directory);
+					await writeFile(join(directory, 'payload.bin'), PAYLOAD);
+				}
+				dataServer.addDataset({ ...manifest, directory: original, chunks: manifest.files![0]!.checksums }, { kind: 'explicit', path: original });
+				const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+				const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+					reached.resolve();
+					await gate.promise;
+				});
+				const creating = handlers.create({ dataPath: original, lishFile: join(base, 'new.lish') }, null);
+				let deleting: Promise<unknown> | undefined;
+				try {
+					await reached.promise;
+					deleting = handlers.delete({ lishID: 'moving', deleteLISH, deleteData: true });
+					await Bun.sleep(100);
+					const moving = handlers.move({ lishID: 'moving', newDirectory: moveData ? join(base, 'asked') : backup, moveData, createSubdirectory: false }).catch(error => error.detail);
+					expect(await moving).toBe('A deletion of the data is already running');
+				} finally {
+					gate.resolve();
+					await creating;
+					await deleting;
+					writing.mockRestore();
+				}
+				expect(await readFile(join(backup, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+				expect(existsSync(join(original, 'payload.bin'))).toBe(false);
+				expect(existsSync(join(base, 'asked'))).toBe(false);
+			});
+		}
+	}
+
 	it('has a deletion not wait for a creation that only the move of the item waits for', async () => {
 		const place = join(base, 'read');
 		await mkdir(place);
