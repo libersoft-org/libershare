@@ -154,6 +154,30 @@ describe('overwrite import that downloads', () => {
 		});
 	}
 
+	for (const how of ['in one request', 'one after the other without a network'] as const) {
+		it(`downloads two items that list other content for one file into two directories, when neither has it yet and they come ${how}`, async () => {
+			const directory = join(base, 'shared');
+			await mkdir(directory);
+			const file = manifest('one').files![0]!;
+			const items = [
+				{ ...manifest('one'), name: 'shared' },
+				{ ...manifest('two'), name: 'shared', files: [{ ...file, checksums: [sha256(OTHER)] }] },
+			];
+			for (const item of items) await handlers.importManifest(item, base, share);
+			await until(() => !isBusy('one') && !isBusy('two'));
+			joined = how === 'in one request';
+			try {
+				if (joined) await handlers.importFromJSON({ json: JSON.stringify(items), downloadPath: base, ...download, overwrite: true });
+				else for (const item of items) await handlers.importManifest(item, base, { ...download, overwrite: true });
+				await until(() => !isBusy('one') && !isBusy('two'));
+			} finally {
+				joined = true;
+			}
+			const places = items.map(({ id }) => dataServer.get(id as never)!.directory!);
+			expect(new Set(places).size).toBe(2);
+		});
+	}
+
 	for (const where of ['over the network', 'where its disk is mounted again'] as const) {
 		const isMissing = where === 'over the network' && !existsSync(overNetwork(tmpdir()));
 		/** Have `directory`, a folder of `base`, under another path. */

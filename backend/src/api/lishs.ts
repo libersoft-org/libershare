@@ -878,12 +878,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const dataset = await openDataset(root);
 			try {
 				await dataset.prepare(lish, { reserve: false, writable: true });
-				let found = false;
 				let present = false;
 				let missing = false;
 				for (const file of lish.files ?? []) {
 					const size = (await dataset.statFile(file.path))?.size;
-					if (size !== undefined) found = true;
 					// One the download was still making room for holds nothing yet, and is made anew by it.
 					if (size !== undefined && size !== file.size && (inPlace || size > file.size || !(await isBlank(dataset, file.path, size)))) return undefined;
 					if (file.size === 0) continue;
@@ -892,8 +890,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				}
 				// With none of them there, as before the first allocation, the whole download goes there.
 				if (inPlace && present && missing) return undefined;
-				// What looks like room for a download may be the empty file of another item.
-				if (found && (await spoilsOthers(dataset, existing, lish))) return undefined;
+				// What looks like room for a download may be the empty file of another item, or the place where the other one is to be downloaded to.
+				if (await spoilsOthers(dataset, existing, lish)) return undefined;
 				// Made here where it can be: the start of the download makes it too, but takes a network for that.
 				await dataset.prepare({ files: (lish.files ?? []).filter(file => file.size === 0) }, { reserve: true, writable: true }).catch(() => {});
 			} finally {
@@ -907,8 +905,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/**
-	 * Whether the download would write over what another item has: one that lists other content for a file
-	 * the data of `existing` have. A file that is on the disk as `lish` lists it is only read.
+	 * Whether the download would write over what another item has, or will have once it is downloaded: one that
+	 * lists other content for a file of `lish` in this place. A file that is on the disk as `lish` lists it is only read.
 	 */
 	async function spoilsOthers(dataset: Awaited<ReturnType<typeof openDataset>>, existing: IStoredLISH, lish: ILISH): Promise<boolean> {
 		type ListedFile = NonNullable<ILISH['files']>[number];
@@ -935,7 +933,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				const path = join(root, file.path);
 				for (const mine of own.get(foldedPath(path)) ?? []) {
 					if (mine.asListed || mine.content === contentIn(other!, file) || !(await isSameEntry(mine.path, path, known))) continue;
-					if (!(await isAsListed(dataset, lish, mine.file))) return true;
+					if (!(await dataset.statFile(mine.file.path)) || !(await isAsListed(dataset, lish, mine.file))) return true;
 					mine.asListed = true;
 				}
 			}
