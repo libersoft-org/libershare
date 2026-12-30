@@ -4,6 +4,7 @@ import { get } from 'svelte/store';
 type EventHandler = (data: any) => void;
 
 const handlers = new Map<string, EventHandler>();
+const subscribed = new Set<string>();
 const detail = {
 	id: 'download-bytes-test',
 	name: 'download-bytes-test',
@@ -40,7 +41,7 @@ const fakeApi = {
 	},
 	call: async () => [],
 	on: (event: string, handler: EventHandler) => handlers.set(event, handler),
-	subscribe: () => undefined,
+	subscribe: (event: string) => void subscribed.add(event),
 };
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
@@ -205,6 +206,39 @@ describe('a move of the data', () => {
 			resetMovedState(detail.id);
 			expect(item()).toEqual(before);
 			expect([before.status, before.errorCode]).toEqual([error ? 'error' : 'idling', error]);
+		});
+
+	for (const error of ['LISH_VERIFY_STOPPED', undefined])
+		test(`that is over shows again how much is downloaded${error ? ', after a check the user stopped too' : ''}`, async () => {
+			await initDownloads();
+			if (error) send('transfer.download:error', { error });
+			const { progress, files } = item();
+			expect([progress, files[0]?.progress]).toEqual([66.67, 66.67]);
+			send('lishs:move:status', { moving: true });
+			send('lishs:move:progress', { type: 'chunk', path: 'payload.bin', fileBytes: detail.totalSize, fileSize: detail.totalSize, completedBytes: detail.totalSize, totalBytes: detail.totalSize });
+			expect(item().progress).toBe(100);
+			send('lishs:move:status', { moving: false });
+			expect(item()).toMatchObject({ progress, files });
+		});
+});
+
+describe('the countdown to a recovery', () => {
+	const item = () => get(downloads).find(download => download.id === detail.id)!;
+	const send = (event: string, data: object): void => handlers.get(event)!({ lishID: detail.id, ...data });
+
+	for (const [ends, event, data] of [
+		['once the attempts are used up', 'transfer.recovery:exhausted', { errorCode: 'IO_NOT_FOUND', attempts: 5 }],
+		['with a pause of the download', 'transfer.download:disabled', {}],
+		['with a pause of sharing', 'transfer.upload:disabled', {}],
+	] as const)
+		test(`ends ${ends}, and the error stays`, async () => {
+			await initDownloads();
+			send('transfer.download:error', { error: 'IO_NOT_FOUND', errorDetail: '/gone' });
+			send('transfer.recovery:scheduled', { delayMs: 60_000, retryCount: 4 });
+			expect(item().recoveryNextAt).toBeGreaterThan(Date.now());
+			expect(subscribed).toContain(event);
+			send(event, data);
+			expect(item()).toMatchObject({ status: 'error', errorCode: 'IO_NOT_FOUND', recoveryNextAt: undefined, recoveryRetryCount: undefined });
 		});
 });
 
