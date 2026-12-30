@@ -275,18 +275,13 @@ export async function addLISH(invocation: Invocation, download: boolean, helpOf:
 		if (unverified.token) await api.lishs.answerUnverified(unverified.token, false).catch(() => {});
 		throw new Advised(`Not added: ${unverifiedReason(unverified)}`, 'To add it anyway, repeat the command with --accept-unverified.');
 	}
-		const { code, detail } = (error ?? {}) as { code?: unknown; detail?: unknown };
-		// With anything else than an ID the backend says that it moves or deletes the LISH just now.
-		if (code === 'LISH_ALREADY_EXISTS' && !invocation.has('--overwrite') && typeof detail === 'string' && !/\s/.test(detail)) {
-			throw new Advised(failureText(error), download ? `To go on with its download, run "${TOOL_NAME} download resume" with this ID; to add it anew, repeat the command with --overwrite.` : 'To replace it with what the file holds, repeat the command with --overwrite.');
-		}
 }
 
 const importLISH: Command = {
 	name: 'import',
 	summary: 'Add a LISH from a LISH file or an address, without downloading it',
 	args: ['<lish-file-or-url>'],
-	options: ADD_OPTIONS,
+	options: addOptions('Where the directory of the LISH is, or is to be created'),
 	notes: ['For data that is already on the disk: the backend checks what is there and can share it.', 'To download the data, use "download start".', PATH_NOTE],
 	run: async invocation => {
 		const added = await addLISH(invocation, false, 'lish import');
