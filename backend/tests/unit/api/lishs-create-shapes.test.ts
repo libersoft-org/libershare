@@ -570,6 +570,29 @@ it('writes over a file that cannot be read', async () => {
 	expect(JSON.parse(await readFile(lishFile, 'utf8')).id).toBe(dataServer.list()[0]!.id);
 });
 
+it('leaves a file alone while the disk cannot tell whether it is there', async () => {
+	const source = await tempDir('lish-untold-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const lishFile = join(await tempDir('lish-untold-out-'), 'out.lish');
+	await writeFile(lishFile, 'mine');
+	const look = fsPromises.stat;
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	const failing = spyOn(fsPromises, 'stat').mockImplementation(((path: string, ...rest: []) => (basename(path) === basename(lishFile) ? Promise.reject(Object.assign(new Error('input/output error'), { code: 'EIO' })) : look(path, ...rest))) as never);
+	try {
+		await expect(handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile }, {})).rejects.toThrow('input/output error');
+	} finally {
+		failing.mockRestore();
+	}
+	expect(await readFile(lishFile, 'utf8')).toBe('mine');
+	expect(dataServer.list()).toEqual([]);
+});
+
 /** Each makes its layout in the folder and returns the path of the LISH file to write. */
 const layouts = {
 	'a file': async (out: string): Promise<string> => {
