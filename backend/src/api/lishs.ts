@@ -395,7 +395,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			const write = async (): Promise<void> => {
 				// Everything but the write itself goes by this place: the typed path may lead elsewhere once its folders are made.
 				const place = await writePlaceOf(lishFilePath);
-				const info = await stat(place).catch(() => undefined);
+				// Only of a file that is not there is there nothing to give back; what is behind any other failure is not to be written over.
+				const info = await stat(place).catch(error => {
+					if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+				});
 				const old = await fileVersion(place);
 				// One that cannot be read, or is too large for that, is written over all the same and stays as written.
 				const before = info?.isFile() ? await readFile(place).catch(() => undefined) : undefined;

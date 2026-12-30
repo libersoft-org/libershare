@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
+import * as fsPromises from 'node:fs/promises';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +11,7 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { Networks } from '../../../src/lishnet/lishnets.ts';
 import { Settings } from '../../../src/settings.ts';
 import { Utils } from '../../../src/utils.ts';
+import { ErrorCodes } from '@shared';
 
 let root: string;
 let home: string;
@@ -64,7 +66,25 @@ it('finds a file in the home folder of a path with ~', async () => {
 	expect(await exists({ path: '~/one.lish' })).toEqual({ exists: true, type: 'file' });
 	expect(await exists({ path: '~' })).toEqual({ exists: true, type: 'directory' });
 	expect(await exists({ path: '~/two.lish' })).toEqual({ exists: false });
+	expect(await exists({ path: '~/one.lish/two.lish' })).toEqual({ exists: false });
 });
+
+for (const [code, told] of [
+	['EIO', ErrorCodes.FS_IO],
+	['EACCES', ErrorCodes.FS_ACCESS_DENIED],
+	['ESTALE', ErrorCodes.FS_ERROR],
+] as const) {
+	it(`does not say that a file is not there when the disk answers with ${code}`, async () => {
+		await writeFile(join(home, 'one.lish'), 'mine');
+		const { exists } = initFsHandlers();
+		const failing = spyOn(fsPromises, 'stat').mockRejectedValue(Object.assign(new Error(code), { code }));
+		try {
+			await expect(exists({ path: '~/one.lish' })).rejects.toMatchObject({ code: told });
+		} finally {
+			failing.mockRestore();
+		}
+	});
+}
 
 it('writes a text to the file in the home folder that it is asked about and read from', async () => {
 	const { exists, readCompressed, readText, writeCompressed, writeText } = initFsHandlers();

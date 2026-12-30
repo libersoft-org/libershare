@@ -1,5 +1,7 @@
 import { expect, it } from 'bun:test';
-import { posix, resolve, win32 } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, posix, resolve, win32 } from 'node:path';
 import { resolvePath, type ResolvePathDeps } from '../path-utils';
 
 /** The path rules of one operating system, with a fixed working directory and home. */
@@ -39,8 +41,28 @@ it('keeps an absolute POSIX path and resolves a relative one', () => {
 	expect(resolvePath('/tmp/link/../file.txt', linux)).toBe('/tmp/link/../file.txt');
 	expect(resolvePath('data/file.txt', linux)).toBe('/work/demo/data/file.txt');
 	expect(resolvePath('./file.txt', linux)).toBe('/work/demo/file.txt');
-	expect(resolvePath('../file.txt', linux)).toBe('/work/file.txt');
 	expect(resolvePath('', linux)).toBe('/work/demo');
+});
+
+it('leaves it to the server where a .. in a relative POSIX path leads', () => {
+	expect(resolvePath('../file.txt', linux)).toBe('/work/demo/../file.txt');
+	expect(resolvePath('link/../file.txt', linux)).toBe('/work/demo/link/../file.txt');
+	expect(resolvePath('link/..', platform(posix, '/', '/home/tester'))).toBe('/link/..');
+	// Names that only look like it.
+	expect(resolvePath('data/..file/a...txt', linux)).toBe('/work/demo/data/..file/a...txt');
+});
+
+it.skipIf(process.platform === 'win32')('names the file the user means behind a linked directory', () => {
+	const base = mkdtempSync(join(tmpdir(), 'libershare-paths-'));
+	try {
+		mkdirSync(join(base, 'real', 'inner'), { recursive: true });
+		symlinkSync('real/inner', join(base, 'link'));
+		writeFileSync(join(base, 'real', 'text'), 'meant');
+		writeFileSync(join(base, 'text'), 'other');
+		expect(readFileSync(resolvePath('link/../text', platform(posix, base, '/home/tester')), 'utf8')).toBe('meant');
+	} finally {
+		rmSync(base, { recursive: true });
+	}
 });
 
 it('treats a backslash and a drive letter as part of a POSIX file name', () => {
