@@ -734,6 +734,45 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 		});
 
+	it('takes the copy back when another item is stored under a path of another system', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const elsewhere = join(temp, 'elsewhere');
+		dataServer.add({ ...manifest, id: 'other' as never, directory: elsewhere });
+		const root = JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'films' : 'C:\\films' });
+		db.run('INSERT OR REPLACE INTO lishs_roots (lish_id, is_final, root) VALUES (?, 0, ?)', ['other', root]);
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			release();
+			expect(await moving).toEqual({ success: false });
+			expect(existsSync(join(base, 'moving'))).toBe(false);
+		} finally {
+			release();
+			await moving.catch(() => {});
+			dataServer.delete('other' as never);
+		}
+	});
+
+	it('gives another item added in the copy its files when one more is stored under a path of another system', async () => {
+		const { moving, release } = await heldBeforeCommit();
+		const finalDir = join(base, 'moving');
+		dataServer.add({ ...manifest, id: 'elsewhere' as never, directory: join(temp, 'elsewhere') });
+		db.run('INSERT OR REPLACE INTO lishs_roots (lish_id, is_final, root) VALUES (?, 0, ?)', ['elsewhere', JSON.stringify({ kind: 'explicit', path: 'films' })]);
+		try {
+			await handlers.delete({ lishID: 'moving', deleteLISH: true, deleteData: false });
+			dataServer.add({ ...manifest, id: 'other' as never, directory: finalDir });
+			release();
+			expect(await moving).toEqual({ success: false });
+			expect(await readFile(join(finalDir, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+			// The name it had before the move is of no use to anybody.
+			expect(existsSync(join(temp, 'moving', 'payload.bin'))).toBe(false);
+		} finally {
+			release();
+			await moving.catch(() => {});
+			dataServer.delete('other' as never);
+			dataServer.delete('elsewhere' as never);
+		}
+	});
+
 	it('takes the copy back without waiting for the disk of another item that does not answer', async () => {
 		const { moving, release } = await heldBeforeCommit();
 		const away = join(temp, 'away');

@@ -1309,7 +1309,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				for (;;) {
 					while (importsRunning.size > 0) await Promise.allSettled([...importsRunning.values()].flatMap(runs => [...runs]));
 					// From here to the answer without an await, unless a directory is new: an item can be added during any.
-					const others = dataServer.getDatasets().map(({ files = [], directories = [], ...other }) => ({ directory: datasetRootPath(storedRoot(other as IStoredLISH)), entries: [...files, ...directories] }));
+					const others = dataServer.getDatasets().flatMap(({ files = [], directories = [], ...other }) => {
+						const directory = directoryHere(other as IStoredLISH);
+						return directory === undefined ? [] : { directory, entries: [...files, ...directories] };
+					});
 					const unknown = others.map(other => other.directory).filter(other => !paths.has(other));
 					if (unknown.length === 0) {
 						// The item may lie in a folder of the copy, or have the copy as one of its own folders.
@@ -1330,7 +1333,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				const replaced = new Set<string>();
 				const known = new Map();
 				for (const other of dataServer.getDatasets()) {
-					const root = pathFrom(copy, await placeInTime(datasetRootPath(storedRoot(other)), known));
+					const directory = directoryHere(other);
+					if (directory === undefined) continue;
+					const root = pathFrom(copy, await placeInTime(directory, known));
 					for (const file of other.files ?? []) {
 						const mine = own.get(join(root, file.path));
 						if (mine) (mine.content === content(other, file) ? kept : replaced).add(mine.path);
@@ -1541,6 +1546,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const directory = final ? lish.finalDirectory : lish.directory;
 		if (!directory) throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'The dataset has no local directory');
 		return dataServer.getDatasetRoot(lish.id, final) ?? conservativeDatasetRoot(directory);
+	}
+
+	/** Where the data of an item are, undefined when its directory is none on this system, such as one stored on another: nothing opens them. */
+	function directoryHere(lish: IStoredLISH): string | undefined {
+		try {
+			return datasetRootPath(storedRoot(lish));
+		} catch (error) {
+			if (error instanceof CodedError) return undefined;
+			throw error;
+		}
 	}
 
 	/** An item whose data are being deleted or moved is busy with that when it is not with anything else. */
