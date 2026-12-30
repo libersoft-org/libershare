@@ -510,6 +510,54 @@ for (const when of ['the resume looks at its files', 'the resume looks at its di
 			expect(told()).toBeUndefined();
 		});
 
+for (const asked of ['a resume', '"verify all"'] as const)
+	it(`does not count old data of a file that is filled with zeros after a verification by ${asked} has read them`, async () => {
+		const own = join(dir, 'own');
+		await mkdir(own);
+		const parts = [content.subarray(0, CHUNK), content.subarray(CHUNK, 3 * CHUNK), content.subarray(3 * CHUNK)];
+		const checksumsOf = (part: Buffer): string[] => Array.from({ length: part.length / CHUNK }, (_, index) => new Bun.CryptoHasher('sha256').update(part.subarray(index * CHUNK, (index + 1) * CHUNK)).digest('hex'));
+		const files = parts.map((part, index) => ({ path: `${index}.bin`, size: part.length, checksums: checksumsOf(part) }));
+		// The first is gone, so that it is filled first, the second has something added, and the third is whole.
+		await writeFile(join(own, '1.bin'), Buffer.concat([parts[1]!, Buffer.from('more')]));
+		await writeFile(join(own, '2.bin'), parts[2]!);
+		data.add({ id: 'three', created: '2026-01-01T00:00:00Z', chunkSize: CHUNK, checksumAlgo: 'sha256', directory: own, files });
+		for (const checksum of files.flatMap(({ checksums }) => checksums)) data.markChunkDownloaded('three' as never, checksum as never);
+
+		const filling = Promise.withResolvers<void>();
+		const fill = Promise.withResolvers<void>();
+		const verified = Promise.withResolvers<void>();
+		const go = Promise.withResolvers<void>();
+		const { openFile } = SafeDataset.prototype;
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+			const [path, mode] = args;
+			if (path === '0.bin' && mode === 'write') {
+				filling.resolve();
+				await fill.promise;
+			}
+			if (path === '2.bin' && mode === 'read') {
+				verified.resolve();
+				await go.promise;
+			}
+			return openFile.apply(this, args);
+		});
+		try {
+			expect(await transfer.enableDownload({ lishID: 'three' })).toEqual({ success: true });
+			await filling.promise;
+			if (asked === 'a resume') await transfer.enableDownload({ lishID: 'three', verify: true });
+			else await handlers.verifyAll();
+			await verified.promise;
+			fill.resolve();
+			await until(async () => (await readFile(join(own, '1.bin'))).equals(Buffer.alloc(2 * CHUNK)));
+			go.resolve();
+			await until(() => !isBusy('three'));
+		} finally {
+			fill.resolve();
+			go.resolve();
+			opening.mockRestore();
+		}
+		expect(data.getMissingChunks('three' as never).map(({ fileIndex }) => fileIndex)).toEqual([0, 1, 1]);
+	});
+
 it('keeps the error of a verification that failed during the first of two resumes', async () => {
 	let second: Promise<unknown> | undefined;
 	holdLookup = async path => {

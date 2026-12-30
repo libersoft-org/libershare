@@ -1,11 +1,12 @@
 import * as fsPromises from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { type HashAlgorithm, type IInvalidEntryFields, type ILISH, type IPeerLishDetail, type IStoredLISH, type IDirectoryEntry, type IFileEntry, SUPPORTED_ALGOS, CodedError, ErrorCodes, formatUntrustedValue, isISODate, isVerifiedLISH, LISH_FORMAT_VERSION, type LISHChecks } from '@shared';
 import { type CompressionAlgorithm } from '@shared';
 import { calculateChecksum } from './checksum.ts';
 import { Utils } from '../utils.ts';
 import { type DataServer } from './data-server.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
+import { filesToBeFilled } from './files-being-allocated.ts';
 import type { DatasetFileHandle } from './safe-dataset-types.ts';
 // Embed worker source as a file asset. Bun bundler copies the file into the
 // compiled binary's bunfs and returns the runtime path (works in dev too,
@@ -569,6 +570,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 		onProgress({ lishID, filePath: '', verifiedChunks: 0, done: true });
 		return;
 	}
+	const directory = dataServer.getDataPath(lishID)!;
 	let verified = 0;
 	let failed = 0;
 	const started = Date.now();
@@ -593,6 +595,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 				continue;
 			}
 			try {
+				const path = resolve(directory, fileEntry.path);
 				const size = (await file.stat()).size;
 				let fileVerified = 0;
 				for (let index = 0; index < fileEntry.checksums.length; index++) {
@@ -605,7 +608,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 						matches = new Bun.CryptoHasher(meta.checksumAlgo as any).update(bytes).digest('hex') === fileEntry.checksums[index];
 					}
 					if (signal?.aborted) return;
-					if (matches) {
+					if (matches && !filesToBeFilled.has(path)) {
 						dataServer.markChunkVerified(row);
 						fileVerified++;
 						verified++;
