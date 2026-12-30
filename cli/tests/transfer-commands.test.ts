@@ -71,6 +71,15 @@ it('download start takes the same options as lish import', async () => {
 	expect(server.sent('lishs.importFromURL')[0]!.params).toEqual({ url: 'https://example.com/a.lish', downloadPath: '/srv', overwrite: true, enableSharing: false, enableDownloading: true, acceptUnverified: true });
 });
 
+it('refuses an empty --to, which the backend would take for its working directory', async () => {
+	for (const command of ['download start', 'lish import']) {
+		const { code, err } = await server.run(...command.split(' '), 'archive.lish', '--to', '');
+		expect(err.trim().split('\n')).toEqual(['Error: --to needs a directory, not an empty text', `See "libershare-cli ${command} --help".`]);
+		expect(code).toBe(1);
+	}
+	expect(server.sent('lishs.importFromFile')).toEqual([]);
+});
+
 it('download start says why a LISH that is not verified was not added', async () => {
 	server.answer({ 'settings.list': SETTINGS, 'lishs.importFromFile': new Failure('LISH_UNSIGNED', UNSIGNED_DETAIL), 'lishs.answerUnverified': null });
 	const { code, err } = await server.run('download', 'start', 'archive.lish');

@@ -236,6 +236,8 @@ export interface Added extends ImportLISHResponse {
  */
 export async function addLISH(invocation: Invocation, download: boolean, helpOf: string): Promise<Added> {
 	if (invocation.has('--share') && invocation.has('--no-share')) throw new Refusal('Give --share or --no-share, not both', helpOf);
+	// The backend would take its working directory.
+	if (invocation.value('--to') === '') throw new Refusal('--to needs a directory, not an empty text', helpOf);
 	const source = invocation.args[0]!;
 	const { api } = await invocation.connect();
 	let directory = invocation.value('--to');
