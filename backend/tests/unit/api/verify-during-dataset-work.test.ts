@@ -76,7 +76,9 @@ for (const work of ['a deletion of its data that stay for another LISH', 'its mo
 			await workHeld.promise;
 			verifying = true;
 			await handlers.verify({ lishID: 'x' });
-			await reading.promise;
+			// One asked for during a deletion waits for its end.
+			if (work.startsWith('a deletion')) expect(handlers.list().pendingVerification).toEqual(['x']);
+			else await reading.promise;
 			workGate.resolve();
 			// The run it stops ends only once its file is open.
 			await Promise.race([working, Bun.sleep(200)]);
