@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../../../src/db/database.ts';
@@ -2671,6 +2671,20 @@ describe('overwrite import of a download that is being moved to its place', () =
 				const { files } = dataServer.get((await creating).lishID as never)!;
 				expect(files!.map(({ size, checksums }) => ({ size, checksums }))).toEqual([{ size: PAYLOAD.length, checksums: manifest.files![0]!.checksums }]);
 			});
+
+		it.skipIf(process.platform === 'win32')('lists the whole file when the path to it goes back from where a link leads', async () => {
+			await mkdir(join(base, 'asked', 'inside'), { recursive: true });
+			await symlink(join(base, 'asked', 'inside'), join(base, 'link'));
+			const moving = move();
+			await half.promise;
+			const lishFile = join(base, 'new.lish');
+			const creating = handlers.create({ dataPath: `${base}/link/../moving/payload.bin`, lishFile, chunkSize: 1024 }, null);
+			await Promise.race([creating, Bun.sleep(300)]);
+			gate.resolve();
+			expect(await moving).toEqual({ success: true });
+			await creating;
+			expect(JSON.parse(await readFile(lishFile, 'utf8')).files).toMatchObject([{ size: PAYLOAD.length, checksums: manifest.files![0]!.checksums }]);
+		});
 
 		// A file with a second name has all files made empty before the first one is copied.
 		it('leaves no half of a file and no file not begun to an item imported meanwhile when the move ends in the middle', async () => {

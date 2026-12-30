@@ -15,8 +15,18 @@ export interface DiskPlace {
 	readonly parent: DiskPlace | undefined;
 }
 
+/** The whole path of what the user typed. The system goes back with a `..` from where a link before it leads, Windows from where the link is. */
+async function wholePath(typed: string): Promise<string> {
+	if (process.platform === 'win32' || !typed.split('/').includes('..')) return resolve(typed);
+	// Name by name: Bun before 1.4.5 drops a `..` together with a link before it when it is asked for the real path.
+	let whole = resolve(typed.startsWith('/') ? '/' : '.');
+	for (const name of typed.split('/')) whole = name === '..' ? dirname(await realpath(whole).catch(() => whole)) : join(whole, name);
+	return whole;
+}
+
 /** Find where a path really is. What does not exist keeps its name in the real path of what is above it. `known` spares looking again at directories that several paths are in. */
-export async function placeOf(path: string, known: Map<string, DiskPlace> = new Map()): Promise<DiskPlace> {
+export async function placeOf(typed: string, known: Map<string, DiskPlace> = new Map()): Promise<DiskPlace> {
+	const path = await wholePath(typed);
 	const real = await realpath(path).catch(() => undefined);
 	if (real !== undefined) return realPlaceOf(real, known);
 	if (dirname(path) === path) return { path, entry: undefined, parent: undefined };
@@ -44,7 +54,8 @@ const silent = new Set<string>();
  * for the work at hand. What is on a disk that does not answer has the path it is stored under.
  */
 export async function placeInTime(path: string, known: Map<string, DiskPlace> = new Map()): Promise<DiskPlace> {
-	const absolute = resolve(path);
+	const whole = await inTime(path, () => wholePath(path));
+	const absolute = whole === 'silent' ? resolve(path) : whole;
 	const way = [absolute];
 	while (dirname(way[0]!) !== way[0]) way.unshift(dirname(way[0]!));
 	const look = async (): Promise<DiskPlace | 'silent'> => {

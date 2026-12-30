@@ -45,6 +45,16 @@ describe('the place of a directory on the disk', () => {
 		expect(absent.entry).toBeUndefined();
 	});
 
+	it.skipIf(process.platform === 'win32')('goes back with .. from where a link leads', async () => {
+		await mkdir(join(base, 'data', 'music'), { recursive: true });
+		await symlink(join(base, 'data', 'films'), join(base, 'films-link'));
+		const [music, none] = [`${base}/films-link/../music`, `${base}/films-link/../none/../one`];
+		for (const find of [placeOf, placeInTime]) {
+			expect(await find(music)).toEqual(await placeOf(join(base, 'data', 'music')));
+			expect((await find(none)).path).toBe(join(base, 'data', 'one'));
+		}
+	});
+
 	it('looks at a directory above several others once', async () => {
 		const known = new Map<string, DiskPlace>();
 		const [one, other] = [await placeOf(join(base, 'data'), known), await placeOf(join(base, 'data', 'films'), known)];

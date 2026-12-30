@@ -326,7 +326,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		let reading: ReturnType<typeof startReading> | undefined;
 		try {
 			assert(p, ['dataPath']);
-			reading = startReading(resolve(Utils.expandHome(p.dataPath)), ac.signal);
+			if (typeof p.dataPath !== 'string') throw new CodedError(ErrorCodes.INVALID_INPUT_TYPE, 'dataPath must be a string');
+			reading = startReading(Utils.expandHome(p.dataPath), ac.signal);
 			return await createWithController(p, client, ac, reading.ready);
 		} finally {
 			reading?.end();
@@ -456,8 +457,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			dataDeletions.delete(p.lishID);
-			end();
 			if (getBusyReason(p.lishID) === 'deleting') clearBusy(p.lishID);
+			end();
 		}
 	}
 
