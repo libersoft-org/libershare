@@ -492,6 +492,16 @@ async function lockOf(cwd: string, output: string): Promise<string> {
 	return lock!;
 }
 
+it('waits for the same turn when a disk may take two names for one file', async () => {
+	const dir = mkdtempSync(join(fixture, 'alike-'));
+	for (const [name, same] of [
+		['Lab.lishnet', 'LAB.lishnet'],
+		['caf\u00e9.lishnet', 'cafe\u0301.lishnet'],
+		['ΟΔΟΣ', 'οδοσ'],
+	] as const)
+		expect([same, await lockOf(dir, same)]).toEqual([same, await lockOf(dir, name)]);
+});
+
 it.skipIf(process.platform === 'win32')('waits for the same turn however the path to the file is written', async () => {
 	const dir = mkdtempSync(join(fixture, 'spelled-'));
 	mkdirSync(join(dir, 'else', 'deep'), { recursive: true });

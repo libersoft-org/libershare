@@ -802,6 +802,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (activeDownloaders.get(lishID) === downloader) {
 					activeDownloaders.delete(lishID);
 					keptNetworks.delete(lishID);
+					// The last lishnet was left during the final look at the files: the download is whole and waits for none.
+					if (networkSuspended.delete(lishID)) {
+						downloadEnabledLishs.add(lishID);
+						send('transfer.download:enabled', { lishID });
+					}
 				}
 				send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, downloadDir, lishID));
 				if (finalize && finalizeDownloadAdmitted) {

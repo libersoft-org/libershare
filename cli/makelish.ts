@@ -249,6 +249,9 @@ async function makeLISH(args: IArgs): Promise<void> {
 	console.log('Connected.');
 	console.log('');
 
+	// Whoever reads the output may leave first, as "| head" does or a "| tee" that Ctrl+C ends too. The creation goes on, and the exit code tells how it ended.
+	process.stdout.on('error', () => {});
+
 	// Track progress. The paths are names of files in the input, which somebody else may have chosen.
 	let lastProgress = '';
 	const processedFiles = new Map<string, { size: number; chunks: number }>();

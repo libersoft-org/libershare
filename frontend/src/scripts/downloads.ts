@@ -249,7 +249,8 @@ export async function initDownloads(): Promise<void> {
 					else if (pendingVerification.includes(d.id)) entry.status = 'pending-verification';
 					const summary = summaryMap.get(d.id);
 					if (summary?.errorCode) {
-						entry.status = 'error';
+						// The work on a LISH is shown before its error, as in a window that was open when the work began.
+						if (entry.status === 'idling') entry.status = 'error';
 						entry.errorCode = summary.errorCode;
 						entry.errorMessage = summary.errorDetail;
 					}

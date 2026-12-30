@@ -147,18 +147,25 @@ async function main(): Promise<void> {
 
 	client.onLateCreation = (result, params) => say(`✓ Import complete after all. LISH ID: ${result?.lishID} (${params?.['dataPath']})`);
 
+	/** Keep an import that waited in line from being sent once the console is being left. */
+	function refuseWhenLeaving(dataPath: string): void {
+		if (leaving) throw new Error(`Not imported, the console is being left: ${dataPath}`);
+	}
+
 	/**
 	 * Create a LISH from a path and have the server keep and share it; without that the server
 	 * hashes the data and keeps nothing. Progress is asked for only so that the limit of the request
 	 * counts from the server's last sign of life, as it does in makelish; none of it is shown.
 	 */
 	async function importDataset(dataPath: string): Promise<string> {
+		refuseWhenLeaving(dataPath);
+		say(`Importing: ${dataPath}`);
 		await (progressSubscribed ??= api.subscribe(CREATE_PROGRESS_EVENT).catch(error => {
 			// The next import in line asks again.
 			progressSubscribed = undefined;
 			throw error;
 		}));
-		if (leaving) throw new Error('Not imported: the console is being left');
+		refuseWhenLeaving(dataPath);
 		return (await api.lishs.create(dataPath, undefined, true)).lishID;
 	}
 
@@ -198,6 +205,9 @@ async function main(): Promise<void> {
 		exit();
 	}
 	process.on('SIGINT', () => void leaveNow());
+
+	// Whoever reads the output may leave first, as a "| tee" does that Ctrl+C ends too. An import under way still has to be stopped then.
+	process.stdout.on('error', () => {});
 
 	const rl = readline.createInterface({
 		input: process.stdin,
@@ -435,7 +445,6 @@ async function main(): Promise<void> {
 					importTail = importTail.then(async () => {
 						try {
 							const path = await serverPath(arg);
-							say(`Importing: ${path}`);
 							say(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
 						} catch (error) {
 							say(`✗ Error: ${failureText(error)}`);
