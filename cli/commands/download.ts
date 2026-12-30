@@ -468,7 +468,8 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 					// A move that has to wait shows in neither, only the data are not in their place yet.
 					const where = settled ?? (await whereIs(connection, lishID));
 					if (where === 'temp' || reports.has(lishID, MOVE_EVENTS)) placing.add(lishID);
-					else if (where === 'place') complete = true;
+					// A check that goes on may still find something wrong. The check of the state tells.
+					else if (where === 'place' && !isChecked(lishID, sets)) complete = true;
 				}
 			}
 		} else if (kind === 'disabled' && report.data['waitsForNetwork'] === true) {

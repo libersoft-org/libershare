@@ -822,6 +822,37 @@ for (const [args, isStopped] of [
 		expect(code).toBe(isStopped ? 1 : 0);
 	});
 
+for (const [args, check, end] of [
+	[['watch', ARCHIVE.id], { verifying: ARCHIVE.id }, 'finds them whole'],
+	[['watch', ARCHIVE.id], { pendingVerification: [ARCHIVE.id] }, 'is stopped'],
+	[['watch', ARCHIVE.id], { verifying: ARCHIVE.id }, 'finds some of them lost'],
+	[['watch'], { verifying: ARCHIVE.id }, 'is stopped'],
+	[['start', 'archive.lish', '--watch'], { pendingVerification: [ARCHIVE.id] }, 'is stopped'],
+] as const)
+	it(`download ${args.join(' ')} stays with data that arrived in their place until the check of them ${end}, ${'verifying' in check ? 'which runs' : 'which waits for its turn'}`, async () => {
+		let state: 'downloading' | 'checked' | 'over' = 'downloading';
+		const after = { 'finds them whole': WHOLE, 'is stopped': { ...WHOLE, errorCode: 'LISH_VERIFY_STOPPED' }, 'finds some of them lost': ARCHIVE }[end];
+		server.answer({
+			'events.subscribe': true,
+			'settings.list': SETTINGS,
+			'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/finished/Archive' },
+			'lishs.list': () => ({ ...LIST, items: [{ downloading: ARCHIVE, checked: WHOLE, over: after }[state]], downloadEnabled: state === 'downloading' ? [ARCHIVE.id] : [], ...(state === 'checked' ? check : {}) }),
+		});
+		server.afterRequest(request => {
+			if (request.method !== 'lishs.list' || state !== 'downloading') return;
+			state = 'checked';
+			server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+			setTimeout(() => {
+				state = 'over';
+				if (end === 'is stopped') server.emit('transfer.download:error', { lishID: ARCHIVE.id, error: 'LISH_VERIFY_STOPPED' });
+			}, 1000);
+		});
+		const { code, out } = await server.run('download', ...args);
+		expect(out).toContain('Archive (bbbb2222): complete');
+		expect(state as string).toBe('over');
+		expect(code).toBe(end === 'finds them whole' ? 0 : 1);
+	}, 20_000);
+
 for (const args of [
 	['watch', ARCHIVE.id],
 	['start', 'archive.lish', '--watch'],
