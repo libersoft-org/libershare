@@ -822,6 +822,10 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 	expect(await cli.exit()).toBe(130);
 	expect(sent('lishs.stopCreate').length).toBe(1);
 	expect(sent('lishs.create').length).toBe(1);
+	for (const name of ['second', 'third']) {
+		expect(cli.output()).toContain(`Not imported, the console is being left: ${join(fixture, name)}`);
+		expect(cli.output()).not.toContain(`Importing: ${join(fixture, name)}`);
+	}
 }, 30_000);
 
 it('cli: takes no command typed after Ctrl+C, and does not warn about one', async () => {
