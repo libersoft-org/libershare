@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, link, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CodedError, ErrorCodes } from '@shared';
@@ -268,6 +268,22 @@ it('shows a download that finds a peer right after a short pause as downloading'
 		resuming.mockRestore();
 	}
 });
+
+for (const [who, begin] of [
+	['a resumed download', () => transfer.enableDownload({ lishID: ID })],
+	['a new download', () => removeDownloadState(ID).then(() => transfer.enableDownload({ lishID: ID }))],
+	['a verification', () => verify(ID)],
+] as const)
+	for (const what of who === 'a verification' ? ['a folder'] : ['a folder', 'a file with a second name'])
+		it(`names ${what} that ${who} finds in the place of a file`, async () => {
+			await rm(film);
+			if (what === 'a folder') await mkdir(film);
+			else await writeFile(film, content).then(() => link(film, join(dir, 'second')));
+			await begin();
+			const stored = () => data.listSummaries().find(({ id }) => id === ID)!;
+			await until(() => stored().errorCode !== undefined && !isBusy(ID));
+			expect(stored()).toMatchObject({ errorCode: 'LISH_UNSAFE_PATH', errorDetail: expect.stringMatching(/^film\.bin: /) });
+		});
 
 it('looks at the files again when the run before a pause ends while the resume looks at the directory', async () => {
 	await rm(film);
