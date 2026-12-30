@@ -59,9 +59,9 @@ export function detectCompression(filePath: string): CompressionAlgorithm | null
 	return null;
 }
 
-/** The path a LISH file asked for as `filePath` is written to when it is compressed: an import tells a compressed file by its ending only. The path of a folder stays one. */
+/** The path a LISH file asked for as `filePath` is written to when it is compressed: an import tells a compressed file by its ending only. One that has such an ending is compressed the way that says, and the path of a folder stays one. */
 export function compressedFilePath(filePath: string, algorithm: CompressionAlgorithm): string {
-	return /[\\/]$/.test(filePath) || detectCompression(filePath) === algorithm ? filePath : filePath + compressionExtension(algorithm);
+	return /[\\/]$/.test(filePath) || detectCompression(filePath) !== null ? filePath : filePath + compressionExtension(algorithm);
 }
 
 /** Remove a trailing compression extension, if any. Leaves other paths untouched. */
