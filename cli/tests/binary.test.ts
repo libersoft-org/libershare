@@ -19,7 +19,7 @@ it('the tests run the built binary when LIBERSHARE_CLI_BINARY names one, and the
 	expect(toolCommand({ LIBERSHARE_CLI_BINARY: '/opt/libershare-cli' })).toEqual(['/opt/libershare-cli']);
 });
 
-// Run from the sources, Bun reads both files itself; the binary is built not to.
+// Bun reads both files itself; the binary is built not to. The launch scripts have a test of their own.
 it.skipIf(!BINARY)('the binary takes neither a token nor code from the directory it is started in', async () => {
 	writeFileSync(join(dir, '.env'), 'LISH_TOKEN=token-from-dotenv\n');
 	writeFileSync(join(dir, 'bunfig.toml'), 'preload = ["./preloaded.ts"]\n');

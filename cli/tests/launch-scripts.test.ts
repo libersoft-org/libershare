@@ -1,7 +1,9 @@
 import { expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { LIST } from './samples.ts';
+import { standIn } from './stand-in.ts';
 
 /**
  * The launch scripts that lie next to the backend. Their help tells the user to call them as
@@ -11,9 +13,11 @@ import { tmpdir } from 'node:os';
 const BACKEND = join(import.meta.dir, '..', '..', 'backend');
 const windows = process.platform === 'win32';
 
-/** The environment with the running Bun first on the search path: the scripts call it by name. */
+/** The environment with the running Bun first on the search path, as the scripts call it by name, and without a backend of the user. */
 function environment(): Record<string, string> {
 	const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+	delete env['LISH_TOKEN'];
+	delete env['LISH_URL'];
 	const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
 	env[key] = dirname(process.execPath) + delimiter + (env[key] ?? '');
 	return env;
@@ -53,6 +57,34 @@ for (const script of ['makelish', 'makenet', 'cli', 'libershare-cli']) {
 		30_000
 	);
 }
+
+const server = standIn();
+const toolScript = join(BACKEND, `libershare-cli.${windows ? 'bat' : 'sh'}`);
+const inGitBash = [gitShell, '-c', `"${join(BACKEND, 'libershare-cli.sh').replaceAll('\\', '/')}" "$@"`, 'sh'];
+for (const [how, command, env, possible] of [
+	['its launch script', [...(windows ? ['cmd', '/d', '/c'] : ['sh']), toolScript], {}, true],
+	['its shell script in Git Bash', inGitBash, {}, windows && existsSync(gitShell)],
+	['its shell script in Git Bash with the path conversion turned off', inGitBash, { MSYS_NO_PATHCONV: '1' }, windows && existsSync(gitShell)],
+] as Array<[string, string[], Record<string, string>, boolean]>)
+	it.if(possible)(
+		`libershare-cli: ${how} takes neither a token nor code from the directory it is started in`,
+		async () => {
+			const cwd = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+			try {
+				writeFileSync(join(cwd, '.env'), 'LISH_TOKEN=token-from-dotenv\n');
+				writeFileSync(join(cwd, 'bunfig.toml'), 'preload = ["./preloaded.ts"]\n');
+				writeFileSync(join(cwd, 'preloaded.ts'), 'console.log("code from the working directory ran");\n');
+				server.answer({ 'lishs.list': LIST });
+				const { code, out, err } = await server.runWith({ command, cwd, env: { ...environment(), ...env } }, 'lish', 'list');
+				expect(out + err).not.toContain('code from the working directory ran');
+				expect(code).toBe(0);
+				expect(new URL(server.handshakes[0]!).searchParams.get('token')).toBeNull();
+			} finally {
+				rmSync(cwd, { recursive: true });
+			}
+		},
+		30_000
+	);
 
 it.if(windows && existsSync(gitShell)).each([
 	['makenet', ''],

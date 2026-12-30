@@ -50,6 +50,8 @@ interface Socket {
 
 /** How a test changes one run of the tool. */
 export interface RunOptions {
+	/** What starts the tool in place of {@link toolCommand}. */
+	command?: string[];
 	env?: Record<string, string>;
 	cwd?: string;
 	/** Handed the process once it runs, for a test that signals it. */
@@ -120,7 +122,7 @@ export function standIn() {
 		delete env['LISH_TOKEN'];
 		delete env['LISH_URL'];
 		Object.assign(env, options.env);
-		const proc = Bun.spawn([...toolCommand(process.env), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: options.input === undefined ? 'ignore' : new Blob([options.input]), ...(options.cwd ? { cwd: options.cwd } : {}) });
+		const proc = Bun.spawn([...(options.command ?? toolCommand(process.env)), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: options.input === undefined ? 'ignore' : new Blob([options.input]), ...(options.cwd ? { cwd: options.cwd } : {}) });
 		// A run that waits without a limit is ended here, and its exit code then fails the test.
 		options.onSpawn?.(proc);
 		const killer = setTimeout(() => proc.kill(), 20_000);
