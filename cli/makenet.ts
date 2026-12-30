@@ -4,7 +4,7 @@ import { mkdir, open, readFile, readlink, realpath, rm, stat, type FileHandle } 
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
-import { refuseUnknown, valueOf } from './arguments';
+import { filledValueOf, refuseUnknown, valueOf } from './arguments';
 
 /**
  * Characters a file name cannot hold on at least one of the systems a network file travels
@@ -235,7 +235,7 @@ function parseArgs(args: string[]): IArgs {
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		const key = argMap.get(arg);
-		if (key) (parsed as any)[key] = valueOf(args, i++, options);
+		if (key) (parsed as any)[key] = (key === 'output' ? filledValueOf : valueOf)(args, i++, options);
 		else if (arg === '--bootstrap') parsed.bootstrap!.push(valueOf(args, i++, options));
 		else if (arg !== '--help' && arg !== '-h') refuseUnknown(arg);
 	}
@@ -290,7 +290,7 @@ async function main(): Promise<void> {
 	}
 	const name = args.name;
 	const defaultOutput = '[NAME].lishnet';
-	const outputTemplate = args.output || defaultOutput;
+	const outputTemplate = args.output ?? defaultOutput;
 	const networkID = globalThis.crypto.randomUUID();
 	// A function, not the name itself: as a replacement text, "$&" and its like in a name are commands.
 	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, () => name.replace(NOT_IN_FILE_NAME, '_'));

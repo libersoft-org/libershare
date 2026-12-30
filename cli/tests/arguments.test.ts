@@ -23,6 +23,7 @@ it.each([['makenet', MAKENET, ['--name', 'Lab', '--bootstrap', PEER, '--descript
 it.each([
 	['makenet, at the end of the line', MAKENET, ['--bootstrap', PEER, '--name'], '--name'],
 	['makenet, before another option', MAKENET, ['--name', 'Lab', '--bootstrap', '--description', 'x'], '--bootstrap'],
+	['makenet, with an empty text for it', MAKENET, ['--name', 'Lab', '--bootstrap', PEER, '--output', ''], '--output'],
 ])('%s: refuses an option left without its value', async (_case, entry, args, option) => {
 	const { code, out, err } = await run(entry, ...args);
 	expect(err).toContain(`${option} needs a value`);

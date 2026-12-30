@@ -27,3 +27,10 @@ export function valueOf(args: readonly string[], index: number, options: Readonl
 	if (value === undefined || options.has(value)) refuse(args[index] + ' needs a value');
 	return value;
 }
+
+/** The same of an option that means nothing when it is empty, as from a variable that is not set: it would pass for one not given. */
+export function filledValueOf(args: readonly string[], index: number, options: ReadonlySet<string>): string {
+	const value = valueOf(args, index, options);
+	if (value === '') refuse(args[index] + ' needs a value, not an empty text');
+	return value;
+}
