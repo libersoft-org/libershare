@@ -146,13 +146,17 @@ async function main(): Promise<void> {
 	let progressSubscribed: Promise<unknown> | undefined;
 	/** Ends when the import typed last has ended: they run in the order they were typed. */
 	let importTail: Promise<unknown> = Promise.resolve();
+	/** The imports the server was not sent yet. */
+	const unsent = new Set<{ dataPath: string }>();
 	let leaving = false;
 
 	client.onLateCreation = (result, params) => console.log(`✓ Import complete after all. LISH ID: ${result?.lishID} (${params?.['dataPath']})`);
 
+	const notImported = (dataPath: string): string => `Not imported, the console is being left: ${dataPath}`;
+
 	/** Keep an import that waited in line from being sent once the console is being left. */
 	function refuseWhenLeaving(dataPath: string): void {
-		if (leaving) throw new Error(`Not imported, the console is being left: ${dataPath}`);
+		if (leaving) throw new Error(notImported(dataPath));
 	}
 
 	/**
@@ -160,7 +164,8 @@ async function main(): Promise<void> {
 	 * hashes the data and keeps nothing. Progress is asked for only so that the limit of the request
 	 * counts from the server's last sign of life, as it does in makelish; none of it is shown.
 	 */
-	async function importDataset(dataPath: string): Promise<string> {
+	async function importDataset(line: { dataPath: string }): Promise<string> {
+		const { dataPath } = line;
 		refuseWhenLeaving(dataPath);
 		console.log(`Importing: ${dataPath}`);
 		await (progressSubscribed ??= api.subscribe(CREATE_PROGRESS_EVENT).catch(error => {
@@ -169,6 +174,7 @@ async function main(): Promise<void> {
 			throw error;
 		}));
 		refuseWhenLeaving(dataPath);
+		unsent.delete(line);
 		return (await api.lishs.create(dataPath, undefined, true)).lishID;
 	}
 
@@ -197,6 +203,8 @@ async function main(): Promise<void> {
 	 */
 	async function leaveNow(): Promise<void> {
 		const exit = (): void => {
+			// Their turn did not come before the time was up.
+			for (const { dataPath } of unsent) console.log(`✗ Error: ${notImported(dataPath)}`);
 			warnUnconfirmed();
 			process.exit(INTERRUPTED_EXIT_CODE);
 		};
@@ -444,12 +452,15 @@ async function main(): Promise<void> {
 						break;
 					}
 					importsRunning++;
+					const line = { dataPath: arg };
+					unsent.add(line);
 					// Its end is told within its turn, so that whoever waits for the turn has it on the screen.
 					importTail = importTail.then(async () => {
 						try {
-							const path = await serverPath(arg);
-							console.log(`✓ Import complete. LISH ID: ${await importDataset(path)} (${path})`);
+							line.dataPath = await serverPath(arg);
+							console.log(`✓ Import complete. LISH ID: ${await importDataset(line)} (${line.dataPath})`);
 						} catch (error) {
+							unsent.delete(line);
 							console.log(`✗ Error: ${failureText(error)}`);
 						}
 						if (--importsRunning === 0) {

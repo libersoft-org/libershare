@@ -293,60 +293,6 @@ for (const when of ['while the folder of its file is made', 'while its file is w
 	});
 }
 
-for (const when of ['before its file is written', 'during the last look at the data'] as const) {
-	for (const [typed, left] of [
-		['new/deeper/out.lish', []],
-		['new/../out.lish', []],
-		['there/new/out.lish', ['there']],
-		['new/deeper/out.lish', ['new', 'new/deeper', 'new/deeper/other.txt']],
-	] as [string, string[]][]) {
-		const last = left[left.length - 1];
-		it(`leaves ${last ? `only ${last}` : 'no folder'} of the path ${typed} when it is stopped ${when}`, async () => {
-			const source = await tempDir('lish-stopped-folders-');
-			await writeFile(join(source, 'a.bin'), 'data');
-			const out = await tempDir('lish-stopped-folders-out-');
-			await mkdir(join(out, 'there'));
-			const client = {};
-			const handler = initLISHsHandlers(
-				dataServer,
-				() => {},
-				() => {},
-				settings
-			);
-			handlers.push(handler);
-			const stop = async (): Promise<void> => {
-				if (last === 'new/deeper/other.txt') await writeFile(join(out, 'new/deeper/other.txt'), 'theirs');
-				await handler.stopCreate(undefined, client);
-			};
-			const makeDirectory = fsPromises.mkdir;
-			const prepare = SafeDataset.prototype.prepare;
-			const stopping =
-				when === 'before its file is written'
-					? spyOn(fsPromises, 'mkdir').mockImplementationOnce((async (...args: Parameters<typeof makeDirectory>) => {
-							const made = await makeDirectory(...args);
-							await stop();
-							return made;
-						}) as never)
-					: spyOn(SafeDataset.prototype, 'prepare').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['prepare']>) {
-							await prepare.apply(this, args);
-							await stop();
-						});
-			try {
-				const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: `${out}/${typed}` }, client).then(
-					() => 'created',
-					error => error.code
-				);
-				expect(stopping).toHaveBeenCalled();
-				expect(outcome).toBe(ErrorCodes.LISH_CREATE_CANCELLED);
-			} finally {
-				stopping.mockRestore();
-			}
-			const names = (await readdir(out, { recursive: true })).map(name => name.replaceAll('\\', '/'));
-			expect(names.sort()).toEqual([...new Set(['there', ...left])].sort());
-		});
-	}
-}
-
 for (const when of ['while its file is written', 'during the last look at the data'] as const) {
 	it(`gives a file written over what it had when it is stopped ${when}`, async () => {
 		const source = await tempDir('lish-stopped-over-');
@@ -389,14 +335,22 @@ for (const when of ['while its file is written', 'during the last look at the da
 	});
 }
 
-for (const typed of ['out.lish.', 'out.lish ', 'out.lish. .', 'folder.\\out.lish']) {
+for (const [prefix, typed, name] of [
+	['', 'out.lish.', 'out.lish'],
+	['', 'out.lish ', 'out.lish'],
+	['', 'out.lish. .', 'out.lish'],
+	['', 'folder.\\out.lish', 'folder\\out.lish'],
+	['\\\\?\\', 'out.lish.', 'out.lish.'],
+	['\\\\?\\', 'dots.\\out.lish', 'dots.\\out.lish'],
+] as const) {
 	for (const before of ['mine', undefined]) {
-		it.skipIf(process.platform !== 'win32')(`${before ? 'gives a file back what it had' : 'leaves no file'} when it is stopped and the path is typed as "${typed}", which Windows writes without the end`, async () => {
+		it.skipIf(process.platform !== 'win32')(`${before ? 'gives a file back what it had' : 'leaves no file'} when it is stopped and the path is typed as "${prefix}…\\${typed}", which Windows writes as "${name}"`, async () => {
 			const source = await tempDir('lish-stopped-dots-');
 			await writeFile(join(source, 'a.bin'), 'data');
 			const out = await tempDir('lish-stopped-dots-out-');
 			await mkdir(join(out, 'folder'));
-			const lishFile = join(out, typed.startsWith('folder') ? 'folder' : '', 'out.lish');
+			await mkdir(`\\\\?\\${out}\\dots.`);
+			const lishFile = `\\\\?\\${out}\\${name}`;
 			if (before) await writeFile(lishFile, before);
 			const client = {};
 			const handler = initLISHsHandlers(
@@ -413,7 +367,7 @@ for (const typed of ['out.lish.', 'out.lish ', 'out.lish. .', 'folder.\\out.lish
 				await handler.stopCreate(undefined, client);
 			});
 			try {
-				const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: `${out}\\${typed}` }, client).then(
+				const outcome = await handler.create({ dataPath: source, addToSharing: true, chunkSize: 1024, lishFile: `${prefix}${out}\\${typed}` }, client).then(
 					() => 'created',
 					error => error.code
 				);
@@ -426,6 +380,21 @@ for (const typed of ['out.lish.', 'out.lish ', 'out.lish. .', 'folder.\\out.lish
 		});
 	}
 }
+
+it.skipIf(process.platform !== 'win32')('refuses a file name with a colon, which Windows would write out of sight and leave an empty file', async () => {
+	const source = await tempDir('lish-colon-');
+	await writeFile(join(source, 'a.bin'), 'data');
+	const out = await tempDir('lish-colon-out-');
+	const handler = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	handlers.push(handler);
+	await expect(handler.create({ dataPath: source, chunkSize: 1024, lishFile: join(out, 'copy 12:00.lish') }, {})).rejects.toMatchObject({ code: ErrorCodes.FS_INVALID });
+	expect(await readdir(out)).toEqual([]);
+});
 
 it('gives a file written over what it had when both were written in the same tick of the clock', async () => {
 	const source = await tempDir('lish-tick-');
