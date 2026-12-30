@@ -1309,11 +1309,17 @@ export class Downloader {
 		for (const peerID of this.turnedAway.keys()) this.endQuestion(peerID);
 	}
 
-	/** The peer has connected to announce the LISH, while its dial may go on through addresses it has left, one after another. */
-	private endDial(peerID: NodeID): void {
+	/**
+	 * Keep what the peer has just announced. Its dial may be going on through addresses it has left, one
+	 * after another. It ends when a new dial gets further: over the connection the peer has made, or at an
+	 * address it had not announced before. A connection through a relay has limits, so no dial takes it.
+	 */
+	private noteHave({ peerID, multiaddrs, chunks }: HaveAnnouncement): void {
+		const before = this.seederHave.get(peerID)?.multiaddrs;
+		this.seederHave.set(peerID, { multiaddrs, chunks });
 		this.endQuestion(peerID);
 		const place = this.offered.get(peerID);
-		if (place && !place.asks) place.attempt.abort();
+		if (place && !place.asks && (this.network.hasDirectConnection(peerID) || !multiaddrs.every(address => before?.includes(address)))) place.attempt.abort();
 	}
 
 	/** The dial of the peer is over: the place is taken by it or goes to the next one. */
@@ -1469,8 +1475,7 @@ export class Downloader {
 		this.doubtful.delete(ann.peerID);
 		if (this.disabled) {
 			// Kept for the resume; the seeder does not answer again for a minute.
-			this.seederHave.set(ann.peerID, { multiaddrs: ann.multiaddrs, chunks: ann.chunks });
-			this.endDial(ann.peerID);
+			this.noteHave(ann);
 			return;
 		}
 		const peerIDShort = ann.peerID.slice(0, 12);
@@ -1482,7 +1487,7 @@ export class Downloader {
 			return;
 		}
 		if (this.peerManager.clearDropped(ann.peerID)) console.debug(`[DL] ${peerIDShort} removed from droppedPeers (sent have)`);
-		this.seederHave.set(ann.peerID, { multiaddrs: ann.multiaddrs, chunks: ann.chunks });
+		this.noteHave(ann);
 		console.debug(`[DL] HAVE from ${peerIDShort}: ${chunks} chunks [${addrTypes.join(',')}], active=${this.downloadActive}`);
 		if (this.peerManager.has(ann.peerID)) {
 			// Update availability for already-connected peer
@@ -1494,7 +1499,6 @@ export class Downloader {
 		if (this.offered.has(ann.peerID) || !this.hasFreePlace()) {
 			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
 			this.turnAway(ann.peerID);
-			this.endDial(ann.peerID);
 			return;
 		}
 		const { signal } = this.holdPlace(ann.peerID);

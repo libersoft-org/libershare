@@ -38,6 +38,13 @@ export class MockNetwork {
 		return this.dialSuppressed.has(peerID);
 	}
 
+	/** Peers the test marks as connected without a relay. */
+	readonly direct: Set<string> = new Set<string>();
+
+	hasDirectConnection(peerID: string): boolean {
+		return this.direct.has(peerID);
+	}
+
 	/** Peers handed to {@link hangUpIfLeft}, in order. */
 	readonly hungUpIfLeft: string[] = [];
 

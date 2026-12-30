@@ -771,6 +771,7 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 		await settle(20);
 		dl.disable();
 		s.net.dialProtocol = connect;
+		s.net.direct.add('peer-moved');
 		await have();
 		await first;
 		await dl.enable();
@@ -823,12 +824,53 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			} else first = have();
 			await settle(50);
 			expect(peerManager(dl).has('peer-moved')).toBe(false);
+			s.net.direct.add('peer-moved');
 			await have();
 			await first;
 			await settle(50);
 			expect(peerManager(dl).has('peer-moved')).toBe(true);
 			expect(dials).toBe(2);
 		});
+	}
+
+	for (const during of ['a resume', 'a pause', 'the download'] as const) {
+		for (const moved of [false, true]) {
+			it(`${moved ? 'starts anew' : 'goes on with'} the dial of a seeder that announces itself over a relay ${moved ? 'at another address' : 'where it was'} during ${during}`, async () => {
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				const have = (address: string): Promise<void> => (dl as any).onHaveAnnouncement({ lishID: priv(dl!)['lishID'], peerID: 'peer-a', multiaddrs: ['/ip4/192.0.2.1/tcp/9090', address], chunks: 'all' });
+				const open = Promise.withResolvers<void>();
+				const connect = s.net.dialProtocol.bind(s.net);
+				let ended = false;
+				// The first one gets to its last address, the relay, once `open` is resolved.
+				s.net.dialProtocol = (async (addresses: unknown[], _protocol: string, signal: AbortSignal): Promise<never> => {
+					if (s.net.dials.length === 0) {
+						signal.addEventListener('abort', () => open.reject(signal.reason));
+						s.net.dials.push({ kind: 'addrs', target: String(addresses[1]) });
+						await open.promise.catch(error => {
+							ended = true;
+							throw error;
+						});
+					}
+					return connect(addresses.slice(1));
+				}) as never;
+				(dl as any).transitionTo('downloading', 'test', true);
+				if (during === 'a resume') {
+					dl.disable();
+					await have(RELAYED);
+					await dl.enable();
+				} else void have(RELAYED);
+				await settle(20);
+				if (during === 'a pause') dl.disable();
+				await have(moved ? RELAYED.replace('198.51.100.7', '198.51.100.8') : RELAYED);
+				await settle(20);
+				expect(ended).toBe(moved);
+				if (during === 'a pause') await dl.enable();
+				open.resolve();
+				await settle(50);
+				expect(peerManager(dl).has('peer-a')).toBe(true);
+			});
+		}
 	}
 
 	it('still drops a peer that has nothing and said nothing since it was asked', async () => {
