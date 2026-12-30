@@ -478,12 +478,12 @@ async function follow(connection: Connection, reports: Reports, state: ILISHStat
 		// Being moved does not make the data right whose check was stopped or failed, before the move or during it.
 		if (complete === true && placing.has(lishID)) {
 			const { items, sets } = await stateNow(connection, []);
-			// A check that goes on past the move may still find something. The check of the state tells.
-			if (isChecked(lishID, sets)) {
+			const lish = items.find(item => item.id === lishID);
+			// A check that goes on past the move may still find something lost, and one that is over may have. The check of the state tells.
+			if (isChecked(lishID, sets) || (lish && !isComplete(lish))) {
 				placing.delete(lishID);
 				continue;
 			}
-			const lish = items.find(item => item.id === lishID);
 			if (lish && isUnproven(lish) && tellKeptError(lish, asJSON, connection)) complete = false;
 		}
 		// A failure that came while the tool asked is read next, and has the last word.

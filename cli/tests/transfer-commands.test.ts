@@ -27,7 +27,7 @@ function emitAfterList(...events: [string, object][]): void {
  */
 function moveAfterDownload(others: Record<string, object>, ...end: [string, object][]): void {
 	let lists = 0;
-	server.answer({ ...others, 'events.subscribe': true, 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, moving: [ARCHIVE.id] }) });
+	server.answer({ ...others, 'events.subscribe': true, 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, items: [FILM, WHOLE, BROKEN], moving: [ARCHIVE.id] }) });
 	server.afterRequest(request => {
 		if (request.method !== 'lishs.list') return;
 		if (lists === 1) server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
@@ -801,6 +801,35 @@ for (const [args, isStopped] of [
 		expect(code).toBe(isStopped ? 1 : 0);
 	});
 
+for (const args of [
+	['watch', ARCHIVE.id],
+	['start', 'archive.lish', '--watch'],
+])
+	it(`download ${args[0]} fails when a check during the move of the data has found some of them lost`, async () => {
+		let state: 'downloading' | 'moving' | 'moved' = 'downloading';
+		server.answer({
+			'events.subscribe': true,
+			'settings.list': SETTINGS,
+			'lishs.importFromFile': { lishID: ARCHIVE.id, directory: '/data/temp/Archive' },
+			'transfer.getActiveTransfers': [],
+			'lishnets.list': [{ networkID: 'net', enabled: true }],
+			'lishs.list': () => ({ ...LIST, items: [state === 'moving' ? WHOLE : ARCHIVE], ...(state === 'moving' ? { moving: [ARCHIVE.id] } : {}), downloadEnabled: state === 'moved' ? [] : [ARCHIVE.id] }),
+		});
+		server.afterRequest(request => {
+			if (request.method !== 'lishs.list' || state !== 'downloading') return;
+			state = 'moving';
+			server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
+			setTimeout(() => {
+				state = 'moved';
+				server.emit('lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' });
+			}, 300);
+		});
+		const { code, out } = await server.run('download', ...args);
+		expect(out).toContain('Archive (bbbb2222): moved to /data/finished/Archive');
+		expect(out).toContain('Archive (bbbb2222): not downloading');
+		expect(code).toBe(1);
+	});
+
 it('download watch fails when the finished data could not be moved to its place', async () => {
 	moveAfterDownload({}, ['lishs:finalize:error', { lishID: ARCHIVE.id, error: 'IO_NOT_FOUND', errorDetail: '/data/finished is gone' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
 	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
@@ -838,7 +867,8 @@ it('download watch says what to do when something is in the place of the data', 
 });
 
 it('download watch tells of a move that ended before the tool could ask about it', async () => {
-	server.answer({ 'events.subscribe': true, 'lishs.list': LIST });
+	let lists = 0;
+	server.answer({ 'events.subscribe': true, 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, items: [FILM, WHOLE, BROKEN] }) });
 	const progress = { lishID: ARCHIVE.id, downloadedChunks: 20, totalChunks: 20, peers: 1, bytesPerSecond: 0 };
 	emitAfterList(['transfer.download:complete', { lishID: ARCHIVE.id }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: true }], ['transfer.download:progress', progress], ['lishs:finalize', { lishID: ARCHIVE.id, directory: '/data/finished/Archive' }], ['lishs:move:status', { lishID: ARCHIVE.id, moving: false }]);
 	const { code, out } = await server.run('download', 'watch', ARCHIVE.id);
@@ -1010,7 +1040,7 @@ it('download start names the LISHs the backend says it added, and reads the sour
 /** A backend whose finished download waits for its move: in its temporary directory, and not in the list of moves. */
 function waitWithMove(then: (request: { method: string }, lists: number) => void): void {
 	let lists = 0;
-	server.answer({ 'lishs.list': () => (lists++, LIST), 'lishs.get': { id: ARCHIVE.id, directory: '/data/temp/Archive', finalDirectory: '/data/finished/Archive' } });
+	server.answer({ 'lishs.list': () => (lists++ === 0 ? LIST : { ...LIST, items: [FILM, WHOLE, BROKEN] }), 'lishs.get': { id: ARCHIVE.id, directory: '/data/temp/Archive', finalDirectory: '/data/finished/Archive' } });
 	server.afterRequest(request => {
 		if (request.method === 'lishs.list' && lists === 1) server.emit('transfer.download:complete', { lishID: ARCHIVE.id });
 		then(request, lists);
