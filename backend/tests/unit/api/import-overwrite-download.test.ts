@@ -995,7 +995,8 @@ describe('overwrite import that downloads', () => {
 				await held.reached;
 				events.length = 0;
 				await handlers.verify({ lishID: lish.id });
-				await until(() => !dataServer.isVerifyPending(lish.id as never));
+				// Over, or put off until the work on the data is.
+				await until(() => !dataServer.isVerifyPending(lish.id as never) || handlers.list().pendingVerification.includes(lish.id));
 				await Bun.sleep(20);
 				await transfer.enableDownload({ lishID: lish.id });
 				expect(events).not.toContain('transfer.download:complete');
