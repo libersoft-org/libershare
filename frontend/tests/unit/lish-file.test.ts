@@ -12,6 +12,7 @@ const cases: [string, CompressionAlgorithm | null, string | null][] = [
 	['/x/plain', null, '/x/plain'],
 	['/x/plain', 'gzip', null],
 	['/x/Named.GZ', 'gzip', '/x/Named.GZ'],
+	['/x/Named.GZ', 'brotli', '/x/Named.GZ'],
 	['/x/folder', 'gzip', null],
 ];
 for (const [path, compression, existing] of cases) {

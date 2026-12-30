@@ -113,6 +113,8 @@ describe('LISH files', () => {
 			['named.lish.GZ', 'gzip'],
 			['named.lish.gzip', 'gzip'],
 			['named.lish.zstd', 'zstd'],
+			// The ending decides, as in every other export.
+			['other.lish.gz', 'brotli'],
 		] as const) {
 			const named = await handlers.create({ dataPath: data, lishFile: join(dir, name), compress: true, compressionAlgorithm }, null);
 			expect(named.lishFile).toBe(join(dir, name));
