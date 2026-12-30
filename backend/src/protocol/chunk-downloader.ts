@@ -73,7 +73,8 @@ export interface ChunkDownloaderDeps {
 	emitAllocProgress(p: AllocationProgress, totalChunks: number): void;
 	/**
 	 * The connection to a peer was lost mid-transfer (stream reset, read timeout). The peer
-	 * left the PeerManager without quarantine; the Downloader decides whether to reconnect.
+	 * is about to leave the PeerManager, without quarantine unless the Downloader, which decides
+	 * whether to reconnect, puts it there.
 	 */
 	onPeerConnectionLost?(peerID: string): void;
 	/** A chunk from this peer passed verification and was stored. */
@@ -445,16 +446,21 @@ export class ChunkDownloader {
 			 * Take the peer out of this download, once. The stream is aborted rather than half-closed:
 			 * removeAwait only half-closes it and forgets the client, so replies still in flight would
 			 * keep arriving until their timeout, out of reach of any later teardown.
-			 * Returns whether this call was the one that stopped it.
 			 */
-			const stopPeer = async (reason: 'drop' | 'ban' | 'disconnect'): Promise<boolean> => {
-				if (stopped) return false;
+			const stopPeer = async (reason: 'drop' | 'ban' | 'disconnect'): Promise<void> => {
+				if (stopped) return;
 				stopped = true;
 				stopReason = reason;
 				peerAbort.abort(new Error(`peer ${reason}`));
 				client.abort(new Error(`peer ${reason}`));
+				// Whoever took it out before has seen to the rest, and the peer may be back by another client. A ban is for that one too.
+				if (reason !== 'ban' && !peerManager.holds(peerID, client)) return;
+				if (reason === 'disconnect') {
+					console.log(`[DL] Peer ${peerID.slice(0, 12)} connection lost, reconnecting`);
+					// Before its place is free, or one that waits would get it.
+					this.deps.onPeerConnectionLost?.(peerID);
+				}
 				await peerManager.removeAwait(peerID, reason);
-				return true;
 			};
 			let skippedChunks = 0;
 			let consecutiveNotAvailable = 0;
@@ -639,10 +645,7 @@ export class ChunkDownloader {
 							// The connection died, not the peer's willingness to serve: no quarantine, the
 							// Downloader reconnects. Every pipelined request fails at once; one reports it.
 							await requeueChunk(chunk, claim);
-							if (await stopPeer('disconnect')) {
-								console.log(`[DL] Peer ${peerID.slice(0, 12)} connection lost, reconnecting`);
-								this.deps.onPeerConnectionLost?.(peerID);
-							}
+							await stopPeer('disconnect');
 							break;
 						}
 						if (result === 'drop-peer') {
@@ -920,9 +923,9 @@ export class ChunkDownloader {
 			topUpWorkers();
 			while (running.size > 0) await Promise.all([...running]);
 			if (crashed) throw crashed.error;
-			// A stopped run no longer owns the peer's entry: removeAwait already cleared it, and a
-			// new run of the same peer may have marked it active since.
-			if (!stopped) peerManager.markInactive(peerID);
+			// A run whose peer was taken out no longer owns the peer's entry: that cleared it already, and
+			// a new run of the same peer may have marked it active since.
+			if (peerManager.holds(peerID, client)) peerManager.markInactive(peerID);
 		};
 
 		// 1s periodic progress emitter \u2014 reporter owns the sliding window + emit; getSnapshot supplies

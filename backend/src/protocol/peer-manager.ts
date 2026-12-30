@@ -82,6 +82,11 @@ export class PeerManager {
 		return this.peers.has(peerID);
 	}
 
+	/** Whether the peer is connected by this very client; it may have been removed and be back by another one. */
+	holds(peerID: NodeID, client: LISHClient): boolean {
+		return this.peers.get(peerID) === client;
+	}
+
 	isBanned(peerID: NodeID): boolean {
 		return this.bannedPeers.has(peerID);
 	}

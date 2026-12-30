@@ -354,6 +354,96 @@ describe('Downloader – reconnecting a seeder after a lost connection', () => {
 			}, 10_000);
 		});
 
+		describe('and a seeder whose connection dies', () => {
+			let clients: { fail: () => void }[] = [];
+			const die = (): void => clients[0]!.fail();
+			// The end of the download waits for the requests under way.
+			afterEach(() => clients.forEach(({ fail }) => fail()));
+			/** A download that has its only place taken by a seeder it loads from. No chunk ever comes. */
+			const loading = async (): Promise<DialingNetwork> => {
+				useNetworkSettings(() => network(1));
+				const net = new DialingNetwork();
+				const ds = new MockDataServer();
+				ds.missingChunks = [makeMissingChunk('chunk-left' as ChunkID)];
+				ds.allChunkCount = 1;
+				dl = new Downloader(resumeDirectory(), net as never, ds as never, 'net-001');
+				await dl.initFromManifest(makeLISH());
+				(dl as any).missingChunks = ds.getMissingChunks('');
+				(dl as any).transitionTo('downloading', 'test', true);
+				clients = [];
+				const manager = priv(dl)['peerManager'] as { tryAdd(id: string, client: unknown, type: string): boolean };
+				const tryAdd = manager.tryAdd.bind(manager);
+				manager.tryAdd = (peerID, _client, type) => {
+					const reply = Promise.withResolvers<never>();
+					reply.promise.catch(() => {});
+					const fail = (): void => reply.reject(new CodedError(ErrorCodes.PEER_UNREACHABLE, 'circuit limit'));
+					clients.push({ fail });
+					return tryAdd(peerID, Object.assign(new MockLISHClient(), { requestChunk: () => reply.promise, abort: fail }), type);
+				};
+				joined(dl, 'peer-lost');
+				await have(dl, 'peer-waiting');
+				dl.doWork().catch(() => {});
+				await settle(50);
+				return net;
+			};
+			const targets = (net: DialingNetwork): string[] => net.dials.map(({ kind, target }) => (kind === 'id' ? target : 'peer-waiting'));
+
+			for (const order of [['its loop'], ['the network'], ['the network', 'its loop'], ['its loop', 'the network']]) {
+				it(`keeps its place for it when ${order.join(' and then ')} noticed`, async () => {
+					const net = await loading();
+					for (const who of order) {
+						if (who === 'the network') dl!.dropPeer('peer-lost');
+						else die();
+						await settle(20);
+					}
+					await settle(1100);
+					expect(targets(net)).toEqual(['peer-lost']);
+					expect(peerManager(dl!).has('peer-lost')).toBe(true);
+				});
+			}
+
+			it('gives the place to the one that waits when the dial fails', async () => {
+				const net = await loading();
+				net.unreachable = 'peer-lost';
+				die();
+				await settle(1200);
+				expect(targets(net)).toEqual(['peer-lost', 'peer-waiting']);
+				expect(peerManager(dl!).has('peer-waiting')).toBe(true);
+			});
+
+			it('gives the place to the one that waits when the new connection dies too and brought nothing', async () => {
+				const net = await loading();
+				die();
+				await settle(1100);
+				expect(peerManager(dl!).has('peer-lost')).toBe(true);
+				dl!.dropPeer('peer-lost');
+				await settle(50);
+				expect(targets(net)).toEqual(['peer-lost', 'peer-waiting']);
+			});
+
+			it('gives the place to the one that waits at once when nothing was being loaded from it', async () => {
+				useNetworkSettings(() => network(1));
+				const s = await setup(resumeDirectory());
+				dl = s.dl;
+				(dl as any).transitionTo('downloading', 'test', true);
+				joined(dl, 'peer-idle');
+				await have(dl, 'peer-waiting');
+				dl.dropPeer('peer-idle');
+				await settle(50);
+				expect(peerManager(dl).has('peer-waiting')).toBe(true);
+			});
+
+			it('leaves its new connection alone when the loop of the old one ends after it', async () => {
+				await loading();
+				dl!.dropPeer('peer-lost');
+				joined(dl!, 'peer-lost');
+				die();
+				await settle(1200);
+				expect(peerManager(dl!).has('peer-lost')).toBe(true);
+				expect(peerManager(dl!).has('peer-waiting')).toBe(false);
+			});
+		});
+
 		it('dials the peers that wait once the limit is raised', async () => {
 			let limit = 1;
 			useNetworkSettings(() => network(limit));

@@ -147,6 +147,8 @@ export class Downloader {
 	/** Recent reconnect attempts per peer, to give up on one whose connection keeps dying. */
 	private readonly reconnectAttempts = new Map<NodeID, number[]>();
 	private readonly reconnectTimers = new Map<ReturnType<typeof setTimeout>, NodeID>();
+	/** Seeders whose connection died a moment ago. Each keeps its place until it is dialed again, or one that waits would get it. */
+	private readonly returning = new Set<NodeID>();
 	/** Peers a pause cut off, connected or about to be, that no resume has brought back yet. */
 	private readonly pausedPeers = new Set<NodeID>();
 	/** Set by a resume until the run its pause interrupted has ended. That run closes every peer as it ends, so nobody is given a place before. */
@@ -555,6 +557,8 @@ export class Downloader {
 		if (this.destroyed) return;
 		if (!this.peerManager.has(peerID)) return;
 		trace(`[DL] ${this.lishID?.slice(0, 8) ?? '?'}: dropping disconnected peer ${peerID.slice(0, 12)}`);
+		// Its loop finds out later, when its place would be gone.
+		if (this.peerManager.isActive(peerID)) this.onPeerConnectionLost(peerID);
 		this.peerManager.remove(peerID, 'disconnect');
 	}
 
@@ -1082,7 +1086,7 @@ export class Downloader {
 				trace(`[DL] probe skip ${peerID.slice(0, 12)}: dialed already`);
 				continue;
 			}
-			if (!this.hasFreePlace()) {
+			if (!this.hasFreePlace(peerID)) {
 				trace(`[DL] probe skip: the dials under way hold the free places`);
 				this.probeOwed = true;
 				break;
@@ -1195,6 +1199,7 @@ export class Downloader {
 	private clearReconnectTimers(): void {
 		for (const timer of this.reconnectTimers.keys()) clearTimeout(timer);
 		this.reconnectTimers.clear();
+		this.returning.clear();
 	}
 
 	/**
@@ -1218,8 +1223,11 @@ export class Downloader {
 		}
 		recent.push(now);
 		this.reconnectAttempts.set(peerID, recent);
+		// Not after a dial that failed or a connection that brought nothing: a peer that waits may do better.
+		if (failedDials === 0 && recent.length === 1) this.returning.add(peerID);
 		const timer = setTimeout(() => {
 			this.reconnectTimers.delete(timer);
+			this.returning.delete(peerID);
 			// It came back by itself; on the list it would take the next free place from one that waits.
 			if (this.peerManager.has(peerID)) return;
 			// Through the queue of free places: dialed on its own, it would come on top of the dials that hold them.
@@ -1257,6 +1265,7 @@ export class Downloader {
 		if (this.peerManager.tryAdd(peerID, client, connectionType, have && this.havePercentOf(have.chunks))) {
 			// It may have announced itself again during its dial. Left on the list, it would come before those that wait since when it is lost.
 			this.turnedAway.delete(peerID);
+			this.returning.delete(peerID);
 			return true;
 		}
 		if (!this.peerManager.has(peerID)) this.turnAway(peerID);
@@ -1272,13 +1281,14 @@ export class Downloader {
 		return chunks === 'all' ? 100 : Math.round((chunks.length / (this.dataServer.getAllChunkCount(this.lishID) || 1)) * 100);
 	}
 
-	/** Whether one more peer can be dialed for this download now. */
-	private hasFreePlace(): boolean {
-		return !this.resuming && this.placesHeld() < this.peerManager.freePlaces();
+	/** Whether one more peer can be dialed for this download now, `peerID` also for the place it has kept itself. */
+	private hasFreePlace(peerID?: NodeID): boolean {
+		const kept = peerID !== undefined && this.returning.has(peerID) ? 1 : 0;
+		return !this.resuming && this.placesHeld() - kept < this.peerManager.freePlaces();
 	}
 
 	private placesHeld(): number {
-		return [...this.offered.values()].filter(({ holds }) => holds).length;
+		return [...this.offered.values()].filter(({ holds }) => holds).length + this.returning.size;
 	}
 
 	/** Hold a place for the peer while it is dialed, or also asked whether it has the LISH. The download or `attempt` ends that by the `signal`. */
@@ -1295,6 +1305,7 @@ export class Downloader {
 			}, Downloader.PLACE_HOLD_MS),
 		};
 		this.offered.set(peerID, place);
+		this.returning.delete(peerID);
 		return place;
 	}
 
@@ -1496,7 +1507,7 @@ export class Downloader {
 			return;
 		}
 		// The dials under way hold places too, and one of them may be to this very peer.
-		if (this.offered.has(ann.peerID) || !this.hasFreePlace()) {
+		if (this.offered.has(ann.peerID) || !this.hasFreePlace(ann.peerID)) {
 			trace(`[DL] HAVE from ${peerIDShort} put off: dialed already, or per-LISH peer cap reached`);
 			this.turnAway(ann.peerID);
 			return;
