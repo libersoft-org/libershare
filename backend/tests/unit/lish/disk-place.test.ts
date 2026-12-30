@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathFrom, placeOf, type DiskPlace } from '../../../src/lish/disk-place.ts';
-import { overNetwork } from '../helpers/network-path.ts';
+import { mountAgain, overNetwork } from '../helpers/second-path.ts';
 
 describe('the place of a directory on the disk', () => {
 	let base: string;
@@ -48,6 +48,17 @@ describe('the place of a directory on the disk', () => {
 		const known = new Map<string, DiskPlace>();
 		const [one, other] = [await placeOf(join(base, 'data'), known), await placeOf(join(base, 'data', 'films'), known)];
 		expect(other.parent).toBe(one);
+	});
+
+	it('is the same where the disk is mounted again', async () => {
+		const films = join(base, 'data', 'films');
+		const mounted = await mountAgain(join(base, 'data'), join(base, 'mounted'));
+		try {
+			expect(pathFrom(await placeOf(films), await placeOf(join(base, 'mounted', 'films', 'new')))).toBe(join(films, 'new'));
+			expect(pathFrom(await placeOf(join(base, 'mounted', 'films')), await placeOf(films))).toBe(join(base, 'mounted', 'films'));
+		} finally {
+			mounted.mockRestore();
+		}
 	});
 
 	it.skipIf(!existsSync(overNetwork(tmpdir())))('is the same over the network', async () => {
