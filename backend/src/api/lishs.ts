@@ -864,12 +864,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				} else {
 					unsafe = true;
 					const mark = markOfNoDownload(lishID);
-					dataServer.setError(lishID, error.code, error.detail);
+					const detail = Utils.failureDetail(error);
+					dataServer.setError(lishID, error.code, detail);
 					stopRecoveryForLISH(lishID);
 					disableUpload(lishID);
 					dataServer.setUploadEnabled(lishID, false);
 					dataServer.setDownloadEnabled(lishID, false);
-					broadcast('transfer.download:error', { lishID, error: error.code, errorDetail: error.detail, ...mark });
+					broadcast('transfer.download:error', { lishID, error: error.code, errorDetail: detail, ...mark });
 					await forceDisableDownload(lishID);
 				}
 			})

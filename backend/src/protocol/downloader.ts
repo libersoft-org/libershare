@@ -22,6 +22,7 @@ import type { DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { PauseController } from './pause-controller.ts';
 import { ProgressReporter, type ProgressCallback } from './progress-reporter.ts';
 import { ChunkDownloader, type RetryInfo } from './chunk-downloader.ts';
+import { Utils } from '../utils.ts';
 type NodeID = string;
 // WANT is the only message still carried on pubsub (small, broadcast by design).
 // HAVE is unicast via the LISH protocol — see LISHAnnounceHaveRequest.
@@ -711,7 +712,7 @@ export class Downloader {
 		return this.trackLifecycle(
 			this.doWorkInternal().catch(error => {
 				if (!(error instanceof CodedError && (error.code === ErrorCodes.DISK_FULL || error.code === ErrorCodes.DISK_SPACE_UNAVAILABLE || error.code === ErrorCodes.LISH_UNSAFE_PATH || error.code === ErrorCodes.IO_NOT_FOUND))) return this.endFailedRun(error);
-				if (!this.destroyed) this.setError(error.code, error.detail);
+				if (!this.destroyed) this.setError(error.code, Utils.failureDetail(error));
 			})
 		);
 	}
