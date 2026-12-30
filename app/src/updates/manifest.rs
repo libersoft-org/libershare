@@ -286,6 +286,11 @@ impl Verified {
 	}
 }
 
+/// End of the name of the file in which `replace_file` writes a new version, and the number of random
+/// characters before it.
+#[cfg(target_os = "linux")]
+const PARTIAL: (&str, usize) = (".part", 12);
+
 /// The folder in which `replace_file` writes the new version of `path`, and how the name of that file starts.
 #[cfg(target_os = "linux")]
 fn partial_file(path: &Path) -> Option<(&Path, std::ffi::OsString)> {
@@ -295,14 +300,23 @@ fn partial_file(path: &Path) -> Option<(&Path, std::ffi::OsString)> {
 	Some((path.parent()?, prefix))
 }
 
+#[cfg(target_os = "linux")]
+fn new_partial_file(dir: &Path, prefix: &std::ffi::OsStr) -> std::io::Result<tempfile::NamedTempFile> {
+	tempfile::Builder::new().prefix(prefix).rand_bytes(PARTIAL.1).suffix(PARTIAL.0).tempfile_in(dir)
+}
+
 /// Deletes what an app that was killed in `replace_file` left there. It can be as large as a package, so it
-/// has to go before the free space is checked.
+/// has to go before the free space is checked. Only a whole name counts, because the user can have a file of
+/// their own there that merely starts the same.
 #[cfg(target_os = "linux")]
 pub fn remove_partial_files(path: &Path) {
 	let Ok(path) = path.canonicalize() else { return };
 	let Some((dir, prefix)) = partial_file(&path) else { return };
 	for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-		if entry.file_name().as_encoded_bytes().starts_with(prefix.as_encoded_bytes()) {
+		let name = entry.file_name();
+		let random = name.as_encoded_bytes().strip_prefix(prefix.as_encoded_bytes()).and_then(|rest| rest.strip_suffix(PARTIAL.0.as_bytes()));
+		let ours = random.is_some_and(|random| random.len() == PARTIAL.1 && random.iter().all(u8::is_ascii_alphanumeric));
+		if ours && entry.file_type().is_ok_and(|kind| kind.is_file()) {
 			let _ = std::fs::remove_file(entry.path());
 		}
 	}
@@ -315,7 +329,7 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 	use std::io::Write;
 	let path = path.canonicalize()?;
 	let (dir, prefix) = partial_file(&path).ok_or(std::io::ErrorKind::NotFound)?;
-	let mut file = tempfile::Builder::new().prefix(&prefix).tempfile_in(dir)?;
+	let mut file = new_partial_file(dir, &prefix)?;
 	file.write_all(bytes)?;
 	file.as_file().set_permissions(path.metadata()?.permissions())?;
 	file.as_file().sync_all()?;
@@ -810,12 +824,26 @@ mod tests {
 		std::fs::hard_link(&app, &running).unwrap();
 		let link = tmp.path().join("link");
 		std::os::unix::fs::symlink(&app, &link).unwrap();
-		std::fs::write(tmp.path().join(".app.AppImage.update-killed"), "part").unwrap();
-		std::fs::write(tmp.path().join(".other.AppImage.update-running"), "part").unwrap();
+		// Named by the same call as in `replace_file`, the way a killed app leaves it.
+		let (dir, prefix) = partial_file(&app).unwrap();
+		let killed = new_partial_file(dir, &prefix).unwrap().into_temp_path().keep().unwrap();
+		let kept = [
+			".other.AppImage.update-abcdefghijkl.part",
+			".app.AppImage.update-notes.txt",
+			".app.AppImage.update-my-own-notes.part",
+			".app.AppImage.update-abcdefghijkl",
+			".app.AppImage.update-abcdefghijkl.part.txt",
+		];
+		for name in kept {
+			std::fs::write(tmp.path().join(name), "mine").unwrap();
+		}
+		let linked = tmp.path().join(".app.AppImage.update-abcdefghijkl.part");
+		std::os::unix::fs::symlink(&app, &linked).unwrap();
 
 		remove_partial_files(&link);
-		assert!(!tmp.path().join(".app.AppImage.update-killed").exists());
-		assert!(tmp.path().join(".other.AppImage.update-running").exists());
+		assert!(!killed.exists());
+		assert!(kept.iter().all(|name| tmp.path().join(name).exists()));
+		assert!(linked.is_symlink());
 
 		replace_file(&link, b"new").unwrap();
 		assert_eq!(std::fs::read(&app).unwrap(), b"new");
@@ -830,7 +858,7 @@ mod tests {
 		assert!(replace_file(&folder, b"new").is_err());
 		assert!(folder.join("kept").exists());
 		assert!(replace_file(&tmp.path().join("missing"), b"new").is_err());
-		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 5, "only the file of the other app is left");
+		assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 10, "only the files of others are left");
 	}
 
 	#[cfg(target_os = "linux")]
