@@ -1668,6 +1668,33 @@ for (const [state, list, transfers] of [
 	});
 }
 
+for (const [state, list] of [
+	['verifying', { verifying: ARCHIVE.id }],
+	['waiting to verify', { pendingVerification: [ARCHIVE.id] }],
+	['moving', { moving: [ARCHIVE.id] }],
+] as const) {
+	it(`download list does not call a LISH paused whose data are only looked at or moved (${state})`, async () => {
+		const states: string[] = [];
+		for (const downloadEnabled of [[], [ARCHIVE.id]]) {
+			server.answer({ 'lishs.list': { ...LIST, items: [ARCHIVE], downloadEnabled, ...list }, 'transfer.getActiveTransfers': [] });
+			states.push(JSON.parse((await server.run('download', 'list', '--json')).out)[0].state);
+		}
+		expect(states).toEqual([state, 'waiting']);
+	});
+}
+
+for (const [ends, item, out, err, code] of [
+	['whole', WHOLE, 'Archive (bbbb2222): complete\n', '', 0],
+	['not whole', ARCHIVE, `Archive (bbbb2222): not downloading; resume it with "libershare-cli download resume ${ARCHIVE.id}", which may write over files that were changed in its directory\n`, '', 1],
+	['with an error', { ...ARCHIVE, errorCode: 'LISH_VERIFY_FAILED' }, `Archive (bbbb2222): error LISH_VERIFY_FAILED${checkAgain(ARCHIVE.id)}\n`, '', 1],
+] as const) {
+	it(`download watch waits for the check of a LISH that is not downloading, which ends ${ends}`, async () => {
+		let asked = 0;
+		server.answer({ 'events.subscribe': true, 'lishs.list': () => (asked++ < 3 ? { ...LIST, items: [ARCHIVE], downloadEnabled: [], verifying: ARCHIVE.id } : { ...LIST, items: [item], downloadEnabled: [] }), 'lishs.get': { ...ARCHIVE_DETAIL, verifiedChunks: item.verifiedChunks } });
+		expect(await server.run('download', 'watch', ARCHIVE.id)).toMatchObject({ out, err: `Verifying the data: ${ARCHIVE.id}\n${err}`, code });
+	}, 30_000);
+}
+
 for (const [what, extra, state] of [
 	['waits', {}, 'waiting to move'],
 	['failed', { errorCode: 'LISH_ALREADY_EXISTS' }, 'error LISH_ALREADY_EXISTS, waiting to move'],

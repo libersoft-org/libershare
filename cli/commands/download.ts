@@ -683,9 +683,10 @@ function toggle(name: 'pause' | 'resume', method: string, done: string, summary:
 	};
 }
 
-/** What the backend is doing about the download of a LISH, or about its data once they are all here. */
+/** What the backend is doing about the download of a LISH, or about its data once they are all here or while it does not download them. */
 function downloadState(lish: ILISHSummary, sets: ListSets, transfer: ActiveTransfer | undefined): string {
-	const finishing = !isComplete(lish) ? undefined : sets.moving.has(lish.id) ? 'moving' : sets.verifying === lish.id ? 'verifying' : isChecked(lish.id, sets) ? 'waiting to verify' : undefined;
+	const downloads = !isComplete(lish) && (transfer !== undefined || sets.downloadEnabled.has(lish.id));
+	const finishing = downloads ? undefined : sets.moving.has(lish.id) ? 'moving' : sets.verifying === lish.id ? 'verifying' : isChecked(lish.id, sets) ? 'waiting to verify' : undefined;
 	const activity = finishing ?? (transfer ? transfer.type : isUnplaced(lish) ? 'waiting to move' : lish.diskFault && !isChecked(lish.id, sets) ? 'incomplete' : sets.downloadEnabled.has(lish.id) ? 'waiting' : 'paused');
 	return lish.errorCode ? `error ${lish.errorCode}, ${activity}` : activity;
 }
@@ -695,7 +696,7 @@ const listDownloads: Command = {
 	summary: 'List the downloads that have not ended, and what each is doing',
 	options: [CHECK_DISK],
 	// The backend answers with the speed 0 for every download; its progress reports carry the real one.
-	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified, or after a check of its data that did not come to its end, which shows an error. "paused" is one that is off, or waits for a network to be joined.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete", told only with --check-disk, is one with a file or a folder on the disk that is not as listed or cannot be looked at, or one whose data were all here and now lack a file or a folder; "${TOOL_NAME} download watch" with its ID tells what it is and what to do.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
+	notes: ['"downloading" is a download that runs, also while no peer has the data. "starting" is one whose data on the disk the backend looks at first. "waiting" is one that is on but does not run yet, as while the LISH is verified, or after a check of its data that did not come to its end, which shows an error. "paused" is one that is off, or waits for a network to be joined. "verifying", "waiting to verify" and "moving" tell what happens to the data of a LISH that is not downloading, also of one that was only added.', `"waiting to move" is one whose data are all here, but still in the temporary directory. When it also shows an error, the move failed; "${TOOL_NAME} download resume" tries it again.`, `"incomplete", told only with --check-disk, is one with a file or a folder on the disk that is not as listed or cannot be looked at, or one whose data were all here and now lack a file or a folder; "${TOOL_NAME} download watch" with its ID tells what it is and what to do.`, `The speed and the peers of a download are in "${TOOL_NAME} download watch".`],
 	run: async invocation => {
 		const { api } = await invocation.connect();
 		const transfers = await api.call<ActiveTransfer[]>('transfer.getActiveTransfers');
@@ -718,7 +719,7 @@ const watch: Command = {
 	name: 'watch',
 	summary: 'Report downloads until they end: one LISH, or everything that downloads',
 	args: ['[lish]'],
-	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused or deleted, its data could not be moved there, or the backend does not download it, as when no network is joined.', 'Without a LISH it follows every download that is on, also one whose data could not be moved, but not one that waits for a network. When there is none, it says so and ends with 0.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON; the reason of a download that stopped without a report has the event "stopped".', LISH_NOTE],
+	notes: ['Ends with 0 when everything followed is complete and its data is in its place; with 1 when a download stopped on an error, was paused or deleted, its data could not be moved there, or the backend does not download it, as when no network is joined. While the data of the LISH are verified, it waits for the result, also when the download is off.', 'Without a LISH it follows every download that is on, also one whose data could not be moved, but not one that waits for a network. When there is none, it says so and ends with 0.', CTRL_C_NOTE, 'With --json every report of the backend is printed as one line of JSON; the reason of a download that stopped without a report has the event "stopped".', LISH_NOTE],
 	run: async invocation => {
 		const connection = await invocation.connect();
 		const reports = await listen(connection);
@@ -734,6 +735,9 @@ const watch: Command = {
 			if (!list.moving.includes(lish.id) && tellKeptError(lish, invocation.json, connection)) return 1;
 			if (settled || (list.moving.includes(lish.id) && !isUnproven(lish))) tellComplete(lish, invocation.json, connection);
 			if (settled) return 0;
+		} else if (isChecked(lish.id, state.sets) && !goesOn(lish, state)) {
+			// Only the end of the check tells how much of the data is here: a LISH just added over whole data counts as empty until then.
+			console.error(connection.redact(`Verifying the data: ${clean(lish.id)}`));
 		} else if (!goesOn(lish, state) && !reports.has(lish.id)) {
 			if (!lish.errorCode && lish.diskFault) throw new Error(`${lish.id} is incomplete: ${faultAdvice(lish.id, lish.diskFault, state)}`);
 			if (!lish.errorCode && state.sets.waitingForNetwork.has(lish.id)) throw new Error(`${lish.id} is ${await whyIdle(connection, lish, state)}`);

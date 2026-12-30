@@ -282,6 +282,12 @@ is one that is on but does not run yet, as while the LISH is verified, or after
 a check of its data that did not come to its end, which shows an error.
 .Dq paused
 is one that is off, or waits for a network to be joined.
+.Dq verifying ,
+.Dq waiting to verify
+and
+.Dq moving
+tell what happens to the data of a LISH that is not downloading, also of one
+that was only added.
 .Dq incomplete ,
 told only with
 .Fl -check-disk ,
@@ -302,6 +308,8 @@ This takes long with many files.
 .It Ic download watch Op Ar lish
 Report one download, or everything that downloads, until the data is in its
 place.
+While the data of the LISH are verified, it waits for the result, also when the
+download is off.
 Without a LISH it follows every download that is on, also one whose data could
 not be moved, but not one that waits for a network.
 When there is none, it says so and ends with 0.
