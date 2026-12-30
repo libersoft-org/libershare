@@ -1011,7 +1011,7 @@ it('download start --watch follows every LISH of a file that holds several', asy
 });
 
 it.skipIf(process.platform === 'win32')(
-	'download watch ends once nobody reads its output',
+	'download watch ends once nobody reads its output, and not as if the download were whole',
 	async () => {
 		server.answer({ 'lishs.list': LIST, 'transfer.getActiveTransfers': TRANSFERS });
 		let chunks = 0;
@@ -1020,8 +1020,9 @@ it.skipIf(process.platform === 'win32')(
 		try {
 			const tool = [process.execPath, join(import.meta.dir, '..', 'libershare-cli.ts'), '--url', server.url, 'download', 'watch', ARCHIVE.id].map(word => `'${word}'`).join(' ');
 			const started = performance.now();
-			const proc = Bun.spawn(['sh', '-c', `${tool} | head -n 1`], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+			const proc = Bun.spawn(['sh', '-c', `{ ${tool}; echo "ended with $?" >&2; } | head -n 1`], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
 			expect(await new Response(proc.stdout).text()).toContain('retrying after IO_ERROR');
+			expect((await new Response(proc.stderr).text()).trim()).toBe('ended with 141');
 			await proc.exited;
 			expect(performance.now() - started).toBeLessThan(6_000);
 		} finally {

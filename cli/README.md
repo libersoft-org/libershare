@@ -187,7 +187,8 @@ Whole data are not moved over a directory that is already in their place: they s
 | --------- | ----------------------------------------------------------------------------------- |
 | 0         | The command did what it was asked; a watched download is whole and in its place     |
 | 1         | It failed, and the reason is on the error output; or a watched download was paused, deleted or stopped, or its data was not moved, and the last line about it says why |
-| 130       | `download watch`, `lish create` or `console` was ended with Ctrl+C                  |
+| 130       | `download watch`, `download start --watch`, `lish create` or `console` was ended with Ctrl+C |
+| 141       | Nobody read the reports of a watched download any more, as behind `head -n 1`; how the download ends is not known |
 
 `--json` prints one document. `download watch` and `download start --watch` print one line of JSON for every report instead.
 

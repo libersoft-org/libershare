@@ -25,9 +25,13 @@ export function cleanLines(text: string): string {
 		.join('');
 }
 
+/** Exit code of a run whose output nobody reads any more: what a shell gives a program that a closed pipe ended. */
+const UNREAD = 141;
+
 /**
- * Print one line and notice when nobody reads any more: the run then ends, as a program in a pipe
- * does. `console.log` drops such a line in silence.
+ * Print one line of a report that goes on and notice when nobody reads any more: the run then ends,
+ * as a program in a pipe does, and not with 0, which would say that what it reports ended well.
+ * `console.log` drops such a line in silence.
  */
 export function printLine(text: string): void {
 	const bytes = Buffer.from(`${text}\n`);
@@ -38,7 +42,7 @@ export function printLine(text: string): void {
 			const code = (error as NodeJS.ErrnoException).code;
 			// A full pipe of a slow reader takes the rest in a moment.
 			if (code === 'EAGAIN') Bun.sleepSync(5);
-			else if (code === 'EPIPE' || code === 'EOF') process.exit(0);
+			else if (code === 'EPIPE' || code === 'EOF') process.exit(UNREAD);
 			else throw error;
 		}
 	}
