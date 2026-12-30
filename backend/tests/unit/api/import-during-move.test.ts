@@ -2536,6 +2536,57 @@ describe('overwrite import of a download that is being moved to its place', () =
 		});
 	}
 
+	for (const deleteLISH of [true, false]) {
+		for (const [then, stop] of [['succeeds'], ['fails'], ['succeeds', 'stopVerify'], ['succeeds', 'stopVerifyAll']] as const) {
+			it(`verifies ${deleteLISH ? 'a LISH' : 'data'} only after a waiting deletion that ${then}${stop ? `, also after ${stop}` : ''}`, async () => {
+				const place = join(base, 'shared');
+				await mkdir(place);
+				await writeFile(join(place, 'payload.bin'), PAYLOAD);
+				dataServer.addDataset({ ...manifest, id: 'small', directory: place }, { kind: 'explicit', path: place });
+				const reached = Promise.withResolvers<void>();
+				const gate = Promise.withResolvers<void>();
+				const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+					reached.resolve();
+					await gate.promise;
+				});
+				const removal = spyOn(SafeDataset.prototype, 'assertPathBinding');
+				const waiting = (): unknown[] => [getBusyReason('small'), handlers.list().verifying, handlers.list().pendingVerification];
+				const creating = handlers.create({ dataPath: place, lishFile: join(base, 'new.lish') }, null);
+				let deleting: Promise<string> | undefined;
+				try {
+					await reached.promise;
+					deleting = handlers.delete({ lishID: 'small', deleteLISH, deleteData: true }).then(
+						() => 'succeeds',
+						() => 'fails'
+					);
+					while (!isBusy('small')) await Bun.sleep(1);
+					await handlers.verify({ lishID: 'small' });
+					await handlers.verifyAll();
+					await Bun.sleep(100);
+					expect(waiting()).toEqual(['deleting', null, ['small']]);
+					if (stop) {
+						await handlers[stop]({ lishID: 'small' });
+						expect(waiting()).toEqual(['deleting', null, []]);
+					}
+					if (then === 'fails') removal.mockRejectedValueOnce(new Error('the disk does not answer'));
+				} finally {
+					gate.resolve();
+					await creating;
+					expect(await deleting).toBe(then);
+					writing.mockRestore();
+					removal.mockRestore();
+				}
+				for (let waited = 0; isBusy('small') && waited < 300; waited++) await Bun.sleep(10);
+				expect(waiting()).toEqual([undefined, null, []]);
+				expect(existsSync(join(place, 'payload.bin'))).toBe(then === 'fails');
+				expect(dataServer.getDirectory('small' as never)).toBe(deleteLISH && then === 'succeeds' ? undefined : place);
+				if (deleteLISH && then === 'succeeds') return;
+				expect(dataServer.getMissingChunks('small' as never)).toHaveLength(then === 'fails' ? 0 : 1);
+				expect(dataServer.isVerifyPending('small' as never)).toBe(false);
+			});
+		}
+	}
+
 	for (const moveData of [false, true]) {
 		for (const deleteLISH of [false, true]) {
 			it(`deletes the data it was asked to when ${deleteLISH ? 'their LISH' : 'an item'} is ${moveData ? 'moved' : 'given another copy of them'} while the deletion waits`, async () => {

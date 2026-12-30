@@ -457,8 +457,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			throw error;
 		} finally {
 			dataDeletions.delete(p.lishID);
-			if (getBusyReason(p.lishID) === 'deleting') clearBusy(p.lishID);
+			// A verification asked for meanwhile has waited in the queue.
+			if (verificationQueue.includes(p.lishID)) setBusy(p.lishID, 'verifying');
+			else if (getBusyReason(p.lishID) === 'deleting') clearBusy(p.lishID);
 			end();
+			processVerificationQueue();
 		}
 	}
 
@@ -479,7 +482,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (p.deleteData) setBusy(p.lishID, 'deleting');
 			else clearBusy(p.lishID);
 			let deleted = false;
-			const forget = (): void => void (deleted = dataServer.delete(p.lishID));
+			const forget = (): void => {
+				deleted = dataServer.delete(p.lishID);
+				const queued = verificationQueue.indexOf(p.lishID);
+				if (queued >= 0) verificationQueue.splice(queued, 1);
+			};
 			if (p.deleteData && lish.directory) await deleteData(forget);
 			else forget();
 			if (deleted) {
@@ -500,11 +507,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				clearBusy(p.lishID);
 				throw error;
 			}
-			// One asked for meanwhile has counted chunks that the reset forgets, and would pass for the one below.
 			await stopDatasetWork(p.lishID);
 			dataServer.resetVerification(p.lishID);
-			// Transition directly from 'deleting' to 'verifying' — no busy gap
-			setBusy(p.lishID, 'verifying');
+			// Begins with the end of the deletion, which hands the busy state over without a gap.
 			enqueueVerification(p.lishID);
 		}
 		return true;
@@ -1202,7 +1207,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	function enqueueVerification(lishID: string): void {
 		if (currentVerification?.lishID === lishID) return;
 		if (verificationQueue.includes(lishID)) return;
-		setBusy(lishID, 'verifying');
+		setBusy(lishID, dataDeletions.has(lishID) ? 'deleting' : 'verifying');
 		dataServer.setVerifyPending(lishID, true);
 		verificationQueue.push(lishID);
 		broadcast('lishs:verify', { lishID, filePath: '', verifiedChunks: 0, queued: true });
@@ -1210,8 +1215,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	function processVerificationQueue(): void {
-		if (mutationAdmission.isClosed || stoppingAllVerifications || currentVerification || verificationQueue.length === 0) return;
-		const lishID = verificationQueue.shift()!;
+		if (mutationAdmission.isClosed || stoppingAllVerifications || currentVerification) return;
+		// Windows removes no file that a verification has open.
+		const next = verificationQueue.findIndex(queued => !dataDeletions.has(queued));
+		if (next < 0) return;
+		const lishID = verificationQueue.splice(next, 1)[0]!;
 		const ac = new AbortController();
 		const run: VerificationRun = { lishID, ac, promise: Promise.resolve() };
 		currentVerification = run;
@@ -1321,6 +1329,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		dataServer.setVerifyPending(p.lishID, false);
 		// Stop if currently running
 		if (currentVerification?.lishID === p.lishID) currentVerification.ac.abort();
+		markTaken(p.lishID);
 		// Remove from queue if pending
 		const qIDx = verificationQueue.indexOf(p.lishID);
 		if (qIDx >= 0) {
@@ -1342,6 +1351,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			clearBusy(run.lishID);
 			run.ac.abort();
 		}
+		for (const lishID of dataDeletions.keys()) markTaken(lishID);
 		while (activeVerificationRuns.size > 0) await Promise.allSettled([...activeVerificationRuns].map(run => run.promise));
 		currentVerification = null;
 		stoppingAllVerifications = false;
@@ -1386,6 +1396,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const directory = final ? lish.finalDirectory : lish.directory;
 		if (!directory) throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'The dataset has no local directory');
 		return dataServer.getDatasetRoot(lish.id, final) ?? conservativeDatasetRoot(directory);
+	}
+
+	/** An item whose data are being deleted is busy with that when it is not with anything else. */
+	function markTaken(lishID: string): void {
+		if (dataDeletions.has(lishID) && !getBusyReason(lishID)) setBusy(lishID, 'deleting');
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {
