@@ -725,6 +725,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		}
 		if (dataServer.getDataPath(lishID) !== prepared.place) return 'data moved while starting';
 		if (disabled) return undefined;
+		if (dataServer.isVerifyPending(lishID)) {
+			downloadEnabledLishs.add(lishID);
+			return 'verification failed or stopped while starting';
+		}
 		const networkIDs = prepared.downloader.getNetworkIDs();
 		if (!networkIDs.some(id => networks.isJoined(id))) {
 			const original = prepared.downloader.getOriginalNetworkIDs();
@@ -883,7 +887,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			const started = await enableDownloadAdmitted({ lishID: p.lishID, byUser, unlessPaused: p.unlessPaused === true }, client, recoveryAttempt);
 			if (!started.success && takeBack()) return { success: false };
 			// Nothing runs, but the download goes on once a lishnet is joined: a pause of all must not leave it out.
-			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, errorCleared: true });
+			if ((manual || recoveryAttempt) && !started.success && networkSuspended.has(p.lishID) && !isAnyJoined(networkSuspended.get(p.lishID))) broadcast?.('transfer.download:disabled', { lishID: p.lishID, waitsForNetwork: true, ...(dataServer.isVerifyPending(p.lishID) ? {} : { errorCleared: true }) });
 			// Another resume at the same time may have been refused and have put the pause back.
 			if (downloadEnabledLishs.has(p.lishID)) pausedByUser.delete(p.lishID);
 			if (started.success) return started;
@@ -967,7 +971,15 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			const withdrawn = (): boolean => (requestEpoch.get(p.lishID) ?? 0) !== scheduledAt;
 			if (withdrawn()) return { success: false };
 			const begun = startsBegun.get(p.lishID);
+			const wasOn = downloadEnabledLishs.has(p.lishID) || _isStoredOn(p.lishID);
 			const result = await startEnableDownload(p, client, scheduledAt, recoveryAttempt);
+			if (!result.success && !wasOn && !withdrawn() && !isBusy(p.lishID) && dataServer.isVerifyPending(p.lishID)) {
+				// Refused for a verification that failed or was stopped meanwhile, so the download is left as it was before.
+				downloadEnabledLishs.delete(p.lishID);
+				persistDownloadEnabled?.(p.lishID, false);
+				startsBegun.set(p.lishID, begun ?? 0);
+				return result;
+			}
 			if (result.success || !p.byUser || withdrawn() || getBusyReason(p.lishID) !== 'verifying') return result;
 			if (startsBegun.get(p.lishID) === begun) {
 				// Overtaken while it waited for an earlier start, so nothing has turned the download on.
@@ -1113,6 +1125,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		startRecoveryIfEnabled(lishID, code, { downloadEnabled: true, uploadEnabled: getEnabledUploads().has(lishID) });
 	}
 
+	/** Whether work on the data keeps a download from starting, or a verification of them that failed or was stopped. */
+	function isHeldBack(lishID: string): boolean {
+		return isBusy(lishID) || dataServer.isVerifyPending(lishID);
+	}
+
 	/**
 	 * The body of {@link enableDownload}: everything from the busy check to starting
 	 * the downloader. Split out so the caller can own the in-flight bookkeeping.
@@ -1124,7 +1141,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		// the one that scheduled this run: the lines below re-add the runtime flag and persist
 		// `true`, so an unchecked start writes the older request over the newer one.
 		if (lastManualIntent.get(p.lishID) === false) return { success: false };
-		if (isBusy(p.lishID)) return { success: false };
+		if (isHeldBack(p.lishID)) return { success: false };
 		startsBegun.set(p.lishID, (startsBegun.get(p.lishID) ?? 0) + 1);
 		dataServer.clearError(p.lishID);
 		downloadEnabledLishs.add(p.lishID);
@@ -1142,7 +1159,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			await forgetChangedFiles(paused, p.byUser, withdrawn);
 			if (withdrawn()) return { success: false };
 			// The download goes on by itself once its data are moved or verified. A move has destroyed the downloader.
-			if (isBusy(p.lishID)) return { success: false };
+			if (isHeldBack(p.lishID)) return { success: false };
 			dl = activeDownloaders.get(p.lishID);
 		}
 		if (dl) {
@@ -1167,6 +1184,11 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			} else {
 				if (paused) dl.recheckFiles?.();
 				await dl.enable();
+				// A verification that failed or was stopped before the download ran had nothing to pause.
+				if (!isBusy(p.lishID) && dataServer.isVerifyPending(p.lishID)) {
+					dl.disable();
+					return { success: false };
+				}
 				if (dl.getError()) {
 					const err = dl.getError()!;
 					const send = broadcast ?? ((event: string, data: any) => emit(client, event, data));
@@ -1241,6 +1263,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt && lastManualIntent.get(p.lishID) !== true) return { success: false };
 						// Deleted, moved or verified by now. The verification that a request for any of these ends with starts the download again.
 						if (isBusy(p.lishID)) return getBusyReason(p.lishID) === 'moving' ? stillOn() : { success: false };
+						if (isHeldBack(p.lishID)) return { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
 						networkSuspended.delete(p.lishID);
@@ -1266,6 +1289,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				await forgetChangedFiles(lish, p.byUser, withdrawn);
 				if (withdrawn()) return { success: false };
 			}
+			if (isHeldBack(p.lishID)) return { success: false };
 			let joinedNetworks = getJoinedEnabledNetworkIDs(networks);
 			let originalNetworkIDs = joinedNetworks;
 			const suspendedNetworkIDs = networkSuspended.get(p.lishID) ?? keptNetworks.get(p.lishID);
@@ -1307,7 +1331,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			if (stored) {
 				const failure = await directoryFailure(p.lishID, downloadDir);
 				// Moved or verified by now: the verification either ends with starts the download again.
-				if (isBusy(p.lishID)) return { success: false };
+				if (isHeldBack(p.lishID)) return { success: false };
 				if (failure) {
 					persistDownloadEnabled?.(p.lishID, false);
 					failOnDirectory(p.lishID, failure, downloadDir, client);
@@ -1336,7 +1360,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			return { success: true };
 		} catch (err: any) {
 			// A folder that a move has just emptied is no fault: the verification after the move starts the download again.
-			if (!withdrawn() && isBusy(p.lishID)) return { success: false };
+			if (!withdrawn() && isHeldBack(p.lishID)) return { success: false };
 			// That verification may be over by now, and then it left the start to this one.
 			if (!withdrawn() && dataServer.getDataPath(p.lishID) !== place) return startEnableDownload(p, client, scheduledAt, recoveryAttempt);
 			if (err instanceof DownloadStartAbandoned) {
@@ -1558,7 +1582,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			await destroyAllDownloaders(activeDownloaders, async lishID => {
 				const state = downloaderState.get(lishID);
 				if (!state) throw new Error(`Cannot restore download ${lishID}: reset snapshot is missing`);
-				return startStoredDownloader(lishID, state.networkIDs, state.originalNetworkIDs, state.disabled || getBusyReason(lishID) === 'verifying');
+				return startStoredDownloader(lishID, state.networkIDs, state.originalNetworkIDs, state.disabled || verificationOwed(lishID));
 			});
 			while (pendingDownloadLifecycles.size > 0) await Promise.allSettled([...pendingDownloadLifecycles]);
 			downloadEnabledLishs.clear();

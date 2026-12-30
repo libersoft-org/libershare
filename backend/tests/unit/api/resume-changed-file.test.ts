@@ -12,7 +12,7 @@ import { Settings } from '../../../src/settings.ts';
 import { getBusyReason, isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
-import { disableReplacedDownload, forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
+import { disableReplacedDownload, forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, isDownloadRunning, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { encode } from '../../../src/protocol/codec.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
@@ -317,6 +317,190 @@ it('says that a download is on when a verification overtook its resume', async (
 	expect(enabled).toEqual([ID]);
 	expect(getDownloadEnabledLishs().has(ID)).toBe(true);
 	await until(() => transfer.getActiveTransfers().some(({ type }) => type === 'downloading'));
+});
+
+/** Have the data verified to an end without a result. */
+async function verifyInVain(outcome: 'fails' | 'is stopped'): Promise<void> {
+	const { openFile } = SafeDataset.prototype;
+	const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+	const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+	const reading = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+		reach();
+		await gate;
+		if (outcome === 'fails') throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+		return openFile.apply(this, args);
+	});
+	try {
+		await verify(ID);
+		await reached;
+		const stopping = outcome === 'is stopped' ? handlers.stopVerify({ lishID: ID }) : undefined;
+		release();
+		await stopping;
+		await until(() => !isBusy(ID));
+	} finally {
+		reading.mockRestore();
+	}
+}
+
+const told = (): string | undefined => data.listSummaries().find(({ id }) => id === ID)!.errorCode;
+const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+
+for (const when of ['the resume looks at its files', 'the resume looks at its directory', 'a new start looks at its files', 'a new start is made ready', 'a new start fails', 'its whole data are looked at'] as const)
+	for (const outcome of ['fails', 'is stopped'] as const)
+		it(`stays paused when a verification ${outcome} while ${when}`, async () => {
+			if (when !== 'the resume looks at its files' && when !== 'the resume looks at its directory') {
+				await removeDownloadState(ID);
+				transfer.disableDownload({ lishID: ID });
+			}
+			const { enable, initFromManifest } = Downloader.prototype;
+			const { statFile } = SafeDataset.prototype;
+			let overtaking: { mockRestore: () => void } | undefined;
+			if (when === 'the resume looks at its directory')
+				overtaking = spyOn(Downloader.prototype, 'enable').mockImplementationOnce(async function (this: Downloader) {
+					await verifyInVain(outcome);
+					return enable.call(this);
+				});
+			else if (when === 'a new start is made ready' || when === 'a new start fails')
+				overtaking = spyOn(Downloader.prototype, 'initFromManifest').mockImplementationOnce(async function (this: Downloader, ...args: Parameters<typeof initFromManifest>) {
+					await verifyInVain(outcome);
+					if (when === 'a new start fails') throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+					return initFromManifest.apply(this, args);
+				});
+			else if (when === 'its whole data are looked at') {
+				await writeFile(film, content);
+				for (const checksum of data.get(ID as never)!.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+				overtaking = spyOn(SafeDataset.prototype, 'statFile').mockImplementationOnce(async function (this: SafeDataset, path) {
+					await verifyInVain(outcome);
+					return statFile.call(this, path);
+				});
+			} else
+				holdLookup = async path => {
+					if (path !== film) return;
+					holdLookup = undefined;
+					await verifyInVain(outcome);
+				};
+			enabled = [];
+			try {
+				expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false });
+			} finally {
+				holdLookup = undefined;
+				overtaking?.mockRestore();
+			}
+			expect(told()).toBe(outcome === 'fails' ? 'LISH_VERIFY_FAILED' : 'LISH_VERIFY_STOPPED');
+			expect(downloading()).toBe(false);
+			expect(enabled).toEqual([]);
+			expect(getDownloadEnabledLishs().has(ID)).toBe(false);
+			expect(data.getDownloadEnabledLishs().has(ID as never)).toBe(false);
+			leaveNetwork();
+			joinNetwork();
+			await Bun.sleep(50);
+			expect(downloading()).toBe(false);
+			expect(await transfer.enableDownload({ lishID: ID, unlessPaused: true })).toEqual({ success: false, paused: true });
+
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			await until(() => !data.isVerifyPending(ID as never) && (missing() === 0 || downloading()));
+			expect(told()).toBeUndefined();
+		});
+
+it('keeps the error of a verification that failed during the first of two resumes', async () => {
+	let second: Promise<unknown> | undefined;
+	holdLookup = async path => {
+		if (path !== film) return;
+		holdLookup = undefined;
+		second = transfer.enableDownload({ lishID: ID });
+		await verifyInVain('fails');
+	};
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false });
+	} finally {
+		holdLookup = undefined;
+	}
+	expect(await second).toEqual({ success: false, paused: true });
+	expect(told()).toBe('LISH_VERIFY_FAILED');
+	expect(downloading()).toBe(false);
+	expect(data.getDownloadEnabledLishs().has(ID as never)).toBe(false);
+});
+
+it('stays on and does not run when a verification of it fails while it is resumed once more', async () => {
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(downloading);
+	const { enable } = Downloader.prototype;
+	const resuming = spyOn(Downloader.prototype, 'enable').mockImplementationOnce(async function (this: Downloader) {
+		await verifyInVain('fails');
+		return enable.call(this);
+	});
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false });
+	} finally {
+		resuming.mockRestore();
+	}
+	expect(told()).toBe('LISH_VERIFY_FAILED');
+	expect(downloading()).toBe(false);
+	expect(data.getDownloadEnabledLishs().has(ID as never)).toBe(true);
+	await verify(ID);
+	await until(downloading);
+	expect(told()).toBeUndefined();
+});
+
+it('says nothing of a cleared error when a verification fails while the resume without a network looks at its files', async () => {
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	leaveNetwork();
+	[waiting, cleared] = [[], []];
+	holdLookup = async path => {
+		if (path !== film) return;
+		holdLookup = undefined;
+		await verifyInVain('fails');
+	};
+	try {
+		expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: false, waitsForNetwork: true });
+	} finally {
+		holdLookup = undefined;
+	}
+	expect(waiting).toEqual([true]);
+	expect(cleared).toEqual([]);
+	expect(told()).toBe('LISH_VERIFY_FAILED');
+	joinNetwork();
+	await Bun.sleep(50);
+	expect(downloading()).toBe(false);
+});
+
+it('waits for its verification when the downloads are restored after a teardown that failed', async () => {
+	expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+	await until(downloading);
+	const { openFile } = SafeDataset.prototype;
+	const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+	const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+	const reading = spyOn(SafeDataset.prototype, 'openFile').mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<typeof openFile>) {
+		reach();
+		await gate;
+		return openFile.apply(this, args);
+	});
+	const { destroy } = Downloader.prototype;
+	const failing = spyOn(Downloader.prototype, 'destroy').mockImplementationOnce(async function (this: Downloader) {
+		await destroy.call(this);
+		throw new Error('permission denied');
+	});
+	try {
+		await verify(ID);
+		await reached;
+		const stopping = stop();
+		release();
+		await stopping;
+		expect(data.isVerifyPending(ID as never)).toBe(true);
+		const failure = await transfer.clearAll().then(
+			() => undefined,
+			error => error
+		);
+		expect(failure?.runtimeRestored).toBe(true);
+	} finally {
+		reading.mockRestore();
+		failing.mockRestore();
+	}
+	expect(isDownloadRunning(ID)).toBe(false);
+	transfer.resumeAll();
+	handlers.resumePendingVerifications();
+	await until(downloading);
+	expect(data.isVerifyPending(ID as never)).toBe(false);
 });
 
 it('is not paused any more when the resume of whole data ended with an error', async () => {
