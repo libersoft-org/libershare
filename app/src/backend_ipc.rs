@@ -156,15 +156,20 @@ impl BridgeState {
 	}
 }
 
-struct Inner {
-	app: tauri::AppHandle,
+struct Inner<R: tauri::Runtime> {
+	app: tauri::AppHandle<R>,
 	state: Mutex<BridgeState>,
 	changed: Condvar,
 	child: Mutex<Child>,
 }
 
-#[derive(Clone)]
-pub struct BackendBridge(Arc<Inner>);
+pub struct BackendBridge<R: tauri::Runtime = tauri::Wry>(Arc<Inner<R>>);
+
+impl<R: tauri::Runtime> Clone for BackendBridge<R> {
+	fn clone(&self) -> Self {
+		Self(self.0.clone())
+	}
+}
 
 fn frame_session(body: &[u8]) -> u32 {
 	u32::from_be_bytes(body[1..5].try_into().expect("validated frame header"))
@@ -203,15 +208,15 @@ pub fn is_app_url(url: &tauri::Url) -> bool {
 		&& url.port().is_none()
 }
 
-pub fn require_main(window: &WebviewWindow) -> Result<(), String> {
+pub fn require_main<R: tauri::Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
 	if window.label() != "main" || !window.url().map(|url| is_app_url(&url)).unwrap_or(false) {
 		return Err("IPC_NOT_ALLOWED".into());
 	}
 	Ok(())
 }
 
-impl BackendBridge {
-	pub fn spawn(app: tauri::AppHandle, command: &mut Command, debug: bool) -> io::Result<Self> {
+impl<R: tauri::Runtime> BackendBridge<R> {
+	pub fn spawn(app: tauri::AppHandle<R>, command: &mut Command, debug: bool) -> io::Result<Self> {
 		command
 			.stdin(Stdio::piped())
 			.stdout(Stdio::piped())
@@ -574,6 +579,19 @@ impl BackendBridge {
 		}
 	}
 
+	pub fn update_readiness(&self) -> Result<(bool, bool), ()> {
+		let state = self.0.state.lock().unwrap();
+		if state.failed || state.exited || state.shutdown.is_some() {
+			return Err(());
+		}
+		Ok((state.ready, state.session.as_ref().is_some_and(|s| s.opened)))
+	}
+
+	/// The user is leaving, so a stopped backend is no failure.
+	pub fn closing(&self) -> bool {
+		self.0.state.lock().unwrap().shutdown.is_some()
+	}
+
 	pub fn shutdown_exit_code(&self) -> Option<i32> {
 		let state = self.0.state.lock().unwrap();
 		(state.shutdown.is_some() && state.exited).then_some(state.exit_code)
@@ -763,6 +781,9 @@ pub fn backend_ack(
 	bridge.0.changed.notify_all();
 	Ok(())
 }
+
+#[cfg(test)]
+mod update_tests;
 
 #[cfg(test)]
 mod tests {

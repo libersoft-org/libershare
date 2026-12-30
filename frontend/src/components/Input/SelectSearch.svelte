@@ -200,6 +200,12 @@
 		}
 	}
 
+	/** Without the list the field shows the chosen value, and typing has to replace it and not extend it. */
+	async function handleFocus(): Promise<void> {
+		await tick();
+		if (!open) inputElement?.select();
+	}
+
 	function handleFocusOut(event: FocusEvent): void {
 		// Only when focus left the component for good: moving between the field and its
 		// own list must not close it.
@@ -348,7 +354,7 @@
 	{/if}
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div class="field" onclick={handleFieldClick}>
-		<input bind:this={inputElement} type="text" role="combobox" aria-expanded={open} aria-controls={listID} aria-autocomplete="list" aria-activedescendant={open && activeIndex >= 0 ? `${listID}-${activeIndex}` : undefined} aria-label={label} value={displayValue} placeholder={open ? searchPlaceholder : ''} {disabled} autocomplete="off" spellcheck="false" oninput={handleInput} onkeydown={handleKeydown} />
+		<input bind:this={inputElement} type="text" role="combobox" aria-expanded={open} aria-controls={listID} aria-autocomplete="list" aria-activedescendant={open && activeIndex >= 0 ? `${listID}-${activeIndex}` : undefined} aria-label={label} value={displayValue} placeholder={open ? searchPlaceholder : ''} {disabled} autocomplete="off" spellcheck="false" oninput={handleInput} onfocus={handleFocus} onkeydown={handleKeydown} />
 		<button class="caret" type="button" tabindex="-1" aria-hidden="true" {disabled} onclick={handleCaretClick}>
 			<Icon img={open ? '/img/arrow-up.svg' : '/img/arrow-down.svg'} size="2vh" colorVariable={disabled ? '--disabled-background' : '--secondary-foreground'} />
 		</button>

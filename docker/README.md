@@ -7,6 +7,26 @@ This compose setup runs LiberShare as two containers:
 
 Run commands from this `docker/` directory.
 
+## Updating
+
+A server built from the release attachment `LiberShare_X.Y.Z_source.tar.gz` checks GitHub for a new version. Images built from a Git clone or tag are development builds and never check. A notice in the web interface or the CLI does not change the containers. Back up your data and configuration before updating. Use the whole source tree from the attachment, including the shared code and the Compose files. Keep the project name, `.env`, `LISH_TOKEN`, UID/GID and all existing data mounts. With relative paths, `config`, `storage` and `certs` must still point to the same folders.
+
+For an installation with local directories, run this in the `docker` folder of the existing project:
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+If you use named volumes, keep both Compose files and the volume names in `.env`, and run:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.named-volumes.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.named-volumes.yml ps
+```
+
+Check that the web interface is reachable, then check the server version and your data. Keep the backup in case you go back to the previous build. Do not use `down --volumes`.
+
 ## Defaults
 
 - Compose project name: `libershare`
@@ -376,7 +396,7 @@ to 1 MiB; beyond that the client is closed with 1011 as well.
 Run project checks inside Docker/Bun instead of relying on host Node/Bun:
 
 ```sh
-docker run --rm -v "$PWD/..:/src" -w /src/frontend oven/bun:1.3.13-debian \
+docker run --rm -v "$PWD/..:/src" -w /src/frontend oven/bun:1.4.5-debian \
   sh -lc "bun install --frozen-lockfile && bun test tests/api-url.test.ts && bun --bun run check && bun --bun run build"
 ```
 

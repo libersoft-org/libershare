@@ -457,6 +457,40 @@ describe('Downloader – progress callback', () => {
 		expect(received).toEqual({ downloadedChunks: 3, totalChunks: 10, peers: 2, bytesPerSecond: 50000 });
 	});
 
+	it('counts its peers while it downloads, and keeps how much it has when it is stopped', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'dl-progress-'));
+		const ds = new MockDataServer();
+		ds.missingChunks = [makeMissingChunk('chunk-1' as ChunkID, 0, 1)];
+		ds.allChunkCount = 3;
+		const dl = new Downloader(root, new MockNetwork() as never, ds as never, 'net-001');
+		const reported: { downloadedChunks: number; totalChunks: number; peers: number }[] = [];
+		try {
+			priv(dl)['fileAllocator'] = { findMissingFiles: async (): Promise<number[]> => [], hasMissingDirectories: async (): Promise<boolean> => false, allocateStructure: async (): Promise<void> => {} };
+			await dl.initFromManifest(makeLISH());
+			priv(dl)['state'] = 'preparing';
+			dl.setProgressCallback(info => reported.push(info));
+			(priv(dl)['peerManager'] as { peers: Map<string, MockLISHClient> }).peers.set('peer-serving-0001', new MockLISHClient());
+			expect(dl.getPeerCount()).toBe(0);
+			const running = Promise.withResolvers<number>();
+			priv(dl)['chunkDownloader'] = {
+				oversizedChunk: (): null => null,
+				run: async (): Promise<void> => {
+					running.resolve(dl.getPeerCount());
+					dl.disable();
+				},
+			};
+			const work = dl.doWork();
+			expect(await running.promise).toBe(1);
+			await dl.destroy();
+			await work;
+			expect(dl.getPeerCount()).toBe(0);
+			expect(reported[reported.length - 1]).toMatchObject({ downloadedChunks: 2, totalChunks: 3, peers: 0 });
+		} finally {
+			await dl.destroy();
+			rmSync(root, { recursive: true, force: true });
+		}
+	}, 10000);
+
 	it('setManifestImportedCallback stores the callback', () => {
 		const net = new MockNetwork();
 		const ds = new MockDataServer();

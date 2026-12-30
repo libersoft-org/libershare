@@ -1,20 +1,32 @@
+_stage_linux_package() {
+	cp -a "$PKG_STAGING/." "$1/"
+	# The copy also takes over the private mode of the mktemp directory, which would lock out normal users.
+	chmod 0755 "$1"
+	bun "$SCRIPT_DIR/scripts/package-type.ts" linux "$BUILD_ARCH" "$PKG_STAGING/usr/bin/$PRODUCT_NAME_LOWER" "$2" "$1/usr/bin/$PRODUCT_NAME_LOWER"
+}
+
 _build_deb() {
-	mkdir -p "$WORK/control"
+	mkdir -p "$WORK/control" "$WORK/data"
+	_stage_linux_package "$WORK/data" deb
+	# The updater installs with dpkg, which unpacks a package before it looks at Depends. A missing
+	# library would then leave the new version half installed. Pre-Depends refuses it in time.
 	cat >"$WORK/control/control" <<CTRL_EOF
 Package: ${PRODUCT_NAME_LOWER}
 Version: ${PRODUCT_VERSION}
 Architecture: ${PKG_DEB_ARCH}
 Maintainer: LiberSoft <info@libersoft.org>
 Installed-Size: ${PKG_INSTALLED_SIZE}
-Depends: libwebkit2gtk-4.1-0, libgtk-3-0, pkexec, libsystemd0, libasound2t64 | libasound2, libglib2.0-0t64 | libglib2.0-0
+Pre-Depends: libwebkit2gtk-4.1-0, libgtk-3-0, pkexec, libsystemd0, libasound2t64 | libasound2, libglib2.0-0t64 | libglib2.0-0
 Recommends: libpulse0
 Section: net
 Priority: optional
 Homepage: ${PRODUCT_WEBSITE}
 Description: ${PRODUCT_NAME} - peer-to-peer file sharing
 CTRL_EOF
-	tar -cf - -C "$WORK/control" . | xz $XZ_FLAGS >"$WORK/control.tar.xz"
-	tar --owner=0 --group=0 -cf - -C "$PKG_STAGING" . | xz $XZ_FLAGS >"$WORK/data.tar.xz"
+	# No pipe here: it would hide an archive that tar did not finish.
+	tar -cf "$WORK/control.tar" -C "$WORK/control" .
+	tar --owner=0 --group=0 -cf "$WORK/data.tar" -C "$WORK/data" .
+	xz $XZ_FLAGS "$WORK/control.tar" "$WORK/data.tar"
 	echo "2.0" >"$WORK/debian-binary"
 	ar rcs "$FINAL_DIR/${PRODUCT_NAME_LOWER}_${PRODUCT_VERSION}_${PKG_DEB_ARCH}.deb" \
 		"$WORK/debian-binary" \
@@ -24,7 +36,8 @@ CTRL_EOF
 
 _build_rpm() {
 	mkdir -p "$WORK/BUILD" "$WORK/RPMS" "$WORK/SOURCES" "$WORK/SPECS" "$WORK/BUILDROOT"
-	cp -a "$PKG_STAGING"/* "$WORK/BUILDROOT/"
+	_stage_linux_package "$WORK/BUILDROOT" rpm
+	_rpm_app_hash=$(sha256sum "$WORK/BUILDROOT/usr/bin/$PRODUCT_NAME_LOWER" | cut -d' ' -f1)
 	cat >"$WORK/SPECS/${PRODUCT_NAME_LOWER}.spec" <<SPEC_EOF
 Name: ${PRODUCT_NAME_LOWER}
 Version: ${PRODUCT_VERSION}
@@ -60,11 +73,17 @@ SPEC_EOF
 		--buildroot "$WORK/BUILDROOT" \
 		--target "$PKG_RPM_ARCH" \
 		"$WORK/SPECS/${PRODUCT_NAME_LOWER}.spec"
-	RPM_BUILT=$(find "$WORK/RPMS" -name "*.rpm" | head -1)
+	set -- "$WORK/RPMS"/*/*.rpm
+	[ "$#" = 1 ] && [ -s "$1" ] || { echo "Expected exactly one RPM" >&2; return 1; }
+	RPM_BUILT="$1"
 	# Proof rather than trust: compare what the package carries with what was built.
-	for _rpm_file in /usr/bin/lish-backend /usr/libexec/libershare/lish-network-helper; do
+	for _rpm_file in /usr/bin/"$PRODUCT_NAME_LOWER" /usr/bin/lish-backend /usr/libexec/libershare/lish-network-helper; do
 		_rpm_packed=$(rpm -qp --dump "$RPM_BUILT" | awk -v p="$_rpm_file" '$1 == p { print $4 }')
-		_rpm_staged=$(sha256sum "$PKG_STAGING$_rpm_file" | cut -d' ' -f1)
+		if [ "$_rpm_file" = "/usr/bin/$PRODUCT_NAME_LOWER" ]; then
+			_rpm_staged=$_rpm_app_hash
+		else
+			_rpm_staged=$(sha256sum "$PKG_STAGING$_rpm_file" | cut -d' ' -f1)
+		fi
 		if [ "$_rpm_packed" != "$_rpm_staged" ]; then
 			echo "RPM changed $_rpm_file ($_rpm_staged -> $_rpm_packed)" >&2
 			exit 1
@@ -99,14 +118,15 @@ PKGINFO_EOF
 		--format=mtree \
 		--options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
 		.
-	bsdtar --uid 0 --gid 0 -cf - -C "$WORK" .PKGINFO .MTREE -C "$PKG_STAGING" usr |
-		xz $XZ_FLAGS >"$FINAL_DIR/${PRODUCT_NAME_LOWER}-${PRODUCT_VERSION}-1-${PKG_PACMAN_ARCH}.pkg.tar.xz"
+	bsdtar --uid 0 --gid 0 -cf "$WORK/package.tar" -C "$WORK" .PKGINFO .MTREE -C "$PKG_STAGING" usr
+	xz $XZ_FLAGS "$WORK/package.tar"
+	mv "$WORK/package.tar.xz" "$FINAL_DIR/${PRODUCT_NAME_LOWER}-${PRODUCT_VERSION}-1-${PKG_PACMAN_ARCH}.pkg.tar.xz"
 }
 
 _build_appimage() {
 	AI_APPDIR="$WORK/AppDir"
 	mkdir -p "$AI_APPDIR"
-	cp -a "$PKG_STAGING"/* "$AI_APPDIR/"
+	_stage_linux_package "$AI_APPDIR" appimage
 	rm -f "$AI_APPDIR/usr/libexec/libershare/lish-network-helper"
 	rm -f "$AI_APPDIR/usr/share/polkit-1/actions/org.libersoft.libershare.network.policy"
 	rmdir "$AI_APPDIR/usr/libexec/libershare" "$AI_APPDIR/usr/libexec" "$AI_APPDIR/usr/share/polkit-1/actions" "$AI_APPDIR/usr/share/polkit-1" 2>/dev/null || true
@@ -169,6 +189,7 @@ _stage_zip_linux() {
 }
 
 _stage_zip_windows() {
+	bun "$SCRIPT_DIR/scripts/package-type.ts" windows "$BUILD_ARCH" "$BUILD_RELEASE_DIR/${PRODUCT_NAME}.exe"
 	cp "$BUILD_RELEASE_DIR/${PRODUCT_NAME}.exe" "$ZIP_STAGING/"
 	cp "$ROOT_DIR/backend/build/lish-backend.exe" "$ZIP_STAGING/lish-backend.exe"
 	# No network helper here on purpose: it may only elevate from an administrator-
@@ -179,14 +200,51 @@ _stage_zip_windows() {
 }
 
 _stage_zip_macos() {
-	APP_BUNDLE="$BUILD_RELEASE_DIR/bundle/macos/${PRODUCT_NAME}.app"
-	echo "Building .app bundle for macOS ZIP..."
-	cargo tauri build --target "$RUST_TARGET" $PLATFORM_CONFIG --config '{"bundle":{"targets":["app"]}}'
-	cp -r "$APP_BUNDLE" "$ZIP_STAGING/"
+	cp -pR "$APP_BUNDLE" "$ZIP_STAGING/"
 	_copy_debug_script
 }
 
+verify_macos_app() {
+	APP_BUNDLE="$BUILD_OUTPUT_DIR/macos/${PRODUCT_NAME}.app"
+	[ "$(plutil -extract CFBundleShortVersionString raw "$APP_BUNDLE/Contents/Info.plist")" = "$VERSION" ] || return 1
+	case "$BUILD_ARCH" in
+	universal) _slices="x86_64 arm64" ;;
+	aarch64) _slices=arm64 ;;
+	x86_64) _slices=x86_64 ;;
+	esac
+	for _bin in "$PRODUCT_NAME" lish-backend lish-network-helper; do
+		_exec="$APP_BUNDLE/Contents/MacOS/$_bin"
+		[ -x "$_exec" ] || return 1
+		# Xcode 27 treats a second architecture as another input file.
+		for _slice in $_slices; do
+			lipo "$_exec" -verify_arch "$_slice" || return 1
+		done
+		if [ "$_bin" != "$PRODUCT_NAME" ]; then
+			cmp "$_exec" "$ROOT_DIR/backend/build/$_bin" || return 1
+		fi
+	done
+	if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+		codesign --verify --strict --deep "$APP_BUNDLE" || return 1
+		# A valid signature does not prove that the Bun binaries may use their JIT.
+		for _bin in lish-backend lish-network-helper; do
+			codesign -d --entitlements - --xml "$APP_BUNDLE/Contents/MacOS/$_bin" | grep -q com.apple.security.cs.allow-jit || return 1
+		done
+	fi
+	if [ "${LISH_UPDATE_MODE:-}" = release ]; then
+		xcrun stapler validate "$APP_BUNDLE" || return 1
+	fi
+}
+
+archive_macos_app() {
+	_archive="$FINAL_DIR/${PRODUCT_NAME}_${VERSION}_macos_${ARCH}.app.tar.gz"
+	COPYFILE_DISABLE=1 tar -czf "$_archive" -C "$BUILD_OUTPUT_DIR/macos" "${PRODUCT_NAME}.app"
+	tar -tzf "$_archive" >/dev/null
+	echo "OK updater" >>"$BUILD_RESULTS_FILE"
+}
+
 build_linux_packages() {
+	bun "$SCRIPT_DIR/scripts/package-type.ts" linux "$BUILD_ARCH" "$BUILD_RELEASE_DIR/$PRODUCT_NAME_LOWER"
+	[ "$MAKE_DEB$MAKE_RPM$MAKE_PACMAN$MAKE_APPIMAGE" != "0000" ] || return 0
 	case "$BUILD_ARCH" in
 	x86_64)
 		PKG_DEB_ARCH="amd64"

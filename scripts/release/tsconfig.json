@@ -1,0 +1,9 @@
+{
+	"extends": "../../backend/tsconfig.json",
+	"compilerOptions": {
+		"isolatedDeclarations": false,
+		"typeRoots": ["../../backend/node_modules/@types"],
+		"types": ["bun", "node"]
+	},
+	"include": ["./*.ts"]
+}

@@ -2,6 +2,7 @@
 import * as readline from 'readline';
 import { join } from 'path';
 import { APIClient, withToken, redactTokens, displayURL } from './api-client';
+import { printUpdateStatus, startUpdateNotices } from './updates';
 import { API, DEFAULT_API_URL, unverifiedLISHFromError, type NetworkMutationResponse, type SetLISHNetworkEnabledResponse, type UnverifiedLISH, type UnverifiedLISHCode } from '@shared';
 
 const ACCEPT_UNVERIFIED = '--accept-unverified';
@@ -45,6 +46,7 @@ Commands:
   download [--accept-unverified] <lishPath>
                                    Download from .lish file; the flag says you agree to
                                    download a LISH that is unsigned or fails a signature check
+  update.check                      Check release versions of the CLI and server
   help                              Show this help
   quit                              Exit
 `;
@@ -128,6 +130,7 @@ async function main(): Promise<void> {
 		output: process.stdout,
 		terminal: true,
 	});
+	const stopNotices = startUpdateNotices(api, rl);
 
 	console.log('Type "help" for commands\n');
 
@@ -430,6 +433,10 @@ async function main(): Promise<void> {
 					break;
 				}
 
+				case 'update.check':
+					await printUpdateStatus(api);
+					break;
+
 				case 'help':
 				case 'h':
 				case '?':
@@ -455,6 +462,7 @@ async function main(): Promise<void> {
 	});
 
 	rl.on('close', () => {
+		stopNotices();
 		client.close();
 		process.exit(0);
 	});

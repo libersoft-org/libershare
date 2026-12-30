@@ -1,0 +1,250 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      sha_a:
+        description: First full main commit
+        required: true
+      tag_a:
+        description: First test tag (vX.Y.Z)
+        default: 'v0.0.1'
+        required: true
+      sha_b:
+        description: Second full main commit
+        required: true
+      tag_b:
+        description: Second test tag (vX.Y.Z)
+        default: 'v0.0.2'
+        required: true
+
+concurrency:
+  group: ${{ github.event_name == 'push' && 'stable-releases' || github.run_id }}
+  queue: max
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prepare:
+    if: github.event_name == 'push' && github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      oid: ${{ steps.check.outputs.oid }}
+      sha: ${{ steps.check.outputs.sha }}
+      attempt: ${{ steps.check.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: bun scripts/release/version.ts prepare
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/packages.yml
+    with:
+      label: stable
+      mode: release
+      sha: ${{ needs.prepare.outputs.sha }}
+      tag: ${{ github.ref_name }}
+      tag_oid: ${{ needs.prepare.outputs.oid }}
+      attempt: ${{ needs.prepare.outputs.attempt }}
+    # Passed by name: each job still reads them from its own environment.
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+      WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+      APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+      APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  draft:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: &release_rights
+      contents: write
+      actions: read
+    environment: release-draft
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+      digest: ${{ steps.draft.outputs.digest }}
+    env: &origin
+      BUILD_SHA: ${{ needs.prepare.outputs.sha }}
+      BUILD_ATTEMPT: ${{ needs.prepare.outputs.attempt }}
+      RELEASE_TAG: ${{ github.ref_name }}
+      TAG_OID: ${{ needs.prepare.outputs.oid }}
+      UPDATER_PUBLIC_KEY: ${{ vars.UPDATER_PUBLIC_KEY }}
+      LISH_UPDATE_MODE: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-stable-${{ needs.prepare.outputs.attempt }}
+          path: signed
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INVENTORY_DIGEST: ${{ needs.build.outputs.digest }}
+        run: bun scripts/release/publish.ts draft
+
+  upload:
+    needs: [prepare, draft]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: *release_rights
+    environment: release-draft
+    env: *origin
+    outputs:
+      approval: ${{ steps.upload.outputs.approval }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-stable-${{ needs.prepare.outputs.attempt }}
+          path: signed
+      - id: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INVENTORY_DIGEST: ${{ needs.draft.outputs.digest }}
+          DRAFT_ID: ${{ needs.draft.outputs.id }}
+        run: bun scripts/release/publish.ts upload
+
+  publish:
+    name: Publish verified draft ${{ needs.upload.outputs.approval }}
+    needs: [prepare, draft, upload]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: *release_rights
+    environment: release-approval
+    env: *origin
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-stable-${{ needs.prepare.outputs.attempt }}
+          path: signed
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          INVENTORY_DIGEST: ${{ needs.draft.outputs.digest }}
+          DRAFT_ID: ${{ needs.draft.outputs.id }}
+          APPROVED: ${{ needs.upload.outputs.approval }}
+        run: bun scripts/release/publish.ts publish
+
+  validate-test:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      attempt: ${{ steps.test.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - id: test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_A: ${{ inputs.tag_a }}
+          TAG_B: ${{ inputs.tag_b }}
+          SHA_A: ${{ inputs.sha_a }}
+          SHA_B: ${{ inputs.sha_b }}
+          UPDATER_TEST_PUBLIC_KEY: ${{ vars.UPDATER_TEST_PUBLIC_KEY }}
+          UPDATER_PUBLIC_KEY: ${{ vars.UPDATER_PUBLIC_KEY }}
+          TEST_FEED: ${{ vars.UPDATER_TEST_FEED }}
+        run: bun scripts/release/version.ts test
+
+  test-pair:
+    needs: validate-test
+    strategy:
+      matrix:
+        include:
+          - label: test-a
+            sha: ${{ inputs.sha_a }}
+            tag: ${{ inputs.tag_a }}
+          - label: test-b
+            sha: ${{ inputs.sha_b }}
+            tag: ${{ inputs.tag_b }}
+    uses: ./.github/workflows/packages.yml
+    with:
+      label: ${{ matrix.label }}
+      mode: test
+      sha: ${{ matrix.sha }}
+      tag: ${{ matrix.tag }}
+      attempt: ${{ needs.validate-test.outputs.attempt }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+  verify-pair:
+    needs: [validate-test, test-pair]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: signed-test-*-${{ needs.validate-test.outputs.attempt }}
+          path: pair
+      - name: Install locked Tauri CLI for test icons
+        working-directory: scripts/release/signer
+        run: bun install --ignore-scripts --frozen-lockfile
+      - name: Check both feeds and every new installer with the Tauri updater
+        working-directory: app
+        env:
+          TAG_A: ${{ inputs.tag_a }}
+          TAG_B: ${{ inputs.tag_b }}
+          FILES_A: ../pair/signed-test-a-${{ needs.validate-test.outputs.attempt }}/files
+          FILES_B: ../pair/signed-test-b-${{ needs.validate-test.outputs.attempt }}/files
+          TEST_FEED: ${{ vars.UPDATER_TEST_FEED }}
+          UPDATER_PUBLIC_KEY: ${{ vars.UPDATER_TEST_PUBLIC_KEY }}
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          $icons = Join-Path $env:RUNNER_TEMP 'icons'
+          node ../scripts/release/signer/node_modules/@tauri-apps/cli/tauri.js icon ../frontend/static/favicon.svg -o "$icons"
+          # The test consumes completed builds and does not bundle another backend or frontend.
+          $env:TAURI_CONFIG = @{bundle=@{resources=@();icon=@("$icons/icon.ico","$icons/icon.png")};build=@{frontendDist=@()}} | ConvertTo-Json -Compress -Depth 4
+          cargo +1.100.1 test --lib --locked signed_release_pair -- --ignored --nocapture

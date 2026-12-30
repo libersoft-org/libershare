@@ -8,6 +8,9 @@ import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { getDownloadEnabledLishs, initDownloadState, initTransferHandlers, setEnableDownloadFn } from '../../../src/api/transfer.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
+import { CodedError, ErrorCodes } from '@shared';
+
+const denied = (): Error => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
 
 /**
  * A verification interrupted by a crash or shutdown used to be forgotten: after the restart
@@ -29,20 +32,23 @@ async function setup(name: string, extraIDs: string[] = []) {
 	};
 	/** One run of the backend over the data dir: a fresh database connection, data server and handlers. */
 	// Verifications of a LISH listed here fail in openDataset the way a permission error does.
-	const failing = new Set<string>();
+	const failing = new Map<string, Error>();
+	const ended: { lishID: string; failed?: boolean }[] = [];
 	const start = async () => {
 		const db = openDatabase(base);
 		const data = new DataServer(db);
 		const openDataset = data.openDataset.bind(data);
 		data.openDataset = (async (lishID: string) => {
 			await held.get(lishID)?.promise;
-			if (failing.has(lishID)) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+			if (failing.has(lishID)) throw failing.get(lishID)!;
 			return openDataset(lishID as never);
 		}) as typeof data.openDataset;
 		const handlers = initLISHsHandlers(
 			data,
 			() => {},
-			() => {},
+			(event, payload) => {
+				if (event === 'lishs:verify' && !Array.isArray(payload) && payload.done) ended.push(payload);
+			},
 			await Settings.create(base)
 		);
 		return { db, data, handlers };
@@ -68,7 +74,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 		run.db.close();
 		await rm(base, { recursive: true, force: true });
 	};
-	return { run: () => run, id, hold, failing, settle, restart, cleanup };
+	return { run: () => run, id, hold, failing, ended, settle, restart, cleanup };
 }
 
 test('the start-up download resume leaves a LISH alone while its failed verification is still owed', async () => {
@@ -93,7 +99,7 @@ test('the start-up download resume leaves a LISH alone while its failed verifica
 	try {
 		// Left by the previous run, which stopped mid-verification.
 		run().data.setVerifyPending(id, true);
-		failing.add(id);
+		failing.set(id, denied());
 		run().handlers.resumePendingVerifications();
 		await settle();
 		// Past the moment the transfer handlers resume every download that was on before the start.
@@ -128,7 +134,7 @@ test('a network restart restores no download while a failed verification is stil
 		run().handlers.startVerification
 	);
 	try {
-		failing.add(id);
+		failing.set(id, denied());
 		await run().handlers.verify({ lishID: id });
 		await settle();
 		await transfer.restoreAll(new Set([id]));
@@ -143,7 +149,7 @@ test('a network restart restores no download while a failed verification is stil
 });
 
 test('a verification that failed on a data error resumes no download and is finished after the restart', async () => {
-	const { run, id, failing, settle, restart, cleanup } = await setup('failed');
+	const { run, id, failing, ended, settle, restart, cleanup } = await setup('failed');
 	initDownloadState(new Set([id]), () => {});
 	let resumed = 0;
 	setEnableDownloadFn(async () => {
@@ -151,11 +157,13 @@ test('a verification that failed on a data error resumes no download and is fini
 		return { success: true };
 	});
 	try {
-		failing.add(id);
+		failing.set(id, denied());
 		await run().handlers.verify({ lishID: id });
 		await settle();
 		expect(run().data.getVerifyPendingLishs()).toEqual([id]);
 		expect(resumed).toBe(0);
+		// Otherwise every window would show it as running until the next start.
+		expect(ended).toMatchObject([{ lishID: id, failed: true }]);
 
 		failing.delete(id);
 		await restart();
@@ -165,9 +173,32 @@ test('a verification that failed on a data error resumes no download and is fini
 		expect(run().data.getDetail(id)?.verifiedChunks).toBe(1);
 		expect(run().data.getVerifyPendingLishs()).toEqual([]);
 		expect(resumed).toBe(1);
+		expect(ended.map(end => end.failed)).toEqual([true, undefined]);
 	} finally {
 		initDownloadState(new Set(), () => {});
 		setEnableDownloadFn(async () => ({ success: false }));
+		await cleanup();
+	}
+});
+
+test('every verification that ends without a result says so, or it would be shown as running for good', async () => {
+	const other = 'verify-resume-no-result-b';
+	const { run, id, hold, failing, ended, settle, cleanup } = await setup('no-result', [other]);
+	try {
+		failing.set(id, new CodedError(ErrorCodes.LISH_UNSAFE_PATH));
+		await run().handlers.verify({ lishID: id });
+		await settle();
+		expect(ended).toMatchObject([{ lishID: id, failed: true }]);
+
+		// One that still waits for its turn when its LISH is deleted, moved or added again.
+		failing.clear();
+		const release = hold(id);
+		await run().handlers.verify({ lishID: id });
+		await run().handlers.verify({ lishID: other });
+		await run().handlers.delete({ lishID: other, deleteLISH: true, deleteData: false });
+		expect(ended.slice(1)).toMatchObject([{ lishID: other, failed: true }]);
+		release();
+	} finally {
 		await cleanup();
 	}
 });

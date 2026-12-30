@@ -5,6 +5,7 @@ import { type DataServer } from '../lish/data-server.ts';
 import { type Networks } from '../lishnet/lishnets.ts';
 import type { PeerCountEntry } from '../protocol/network.ts';
 import { type Settings } from '../settings.ts';
+import { UpdateChecks } from '../updates.ts';
 import { CodedError, type ErrorCode, ErrorCodes, MAX_API_MESSAGE_SIZE, MAX_UPLOAD_CHUNK_SIZE, formatBytes, type NetworkStateInfo, type SystemTimeStatus } from '@shared';
 import { unsubscribeAllPeers } from '../protocol/peer-tracker.ts';
 import { initSettingsHandlers } from './settings.ts';
@@ -310,6 +311,7 @@ export class APIServer {
 	 * controller it is never replaced by a reset or an identity restart.
 	 */
 	private readonly peerReadAbort = new AbortController();
+	private readonly updates: UpdateChecks;
 	/** Closed synchronously when the shutdown begins; no new request or upgrade gets past it. */
 	private accepting = true;
 	/** Every request accepted before the gate closed, until its handler (and reply) finished. */
@@ -334,6 +336,7 @@ export class APIServer {
 		this.apiToken = this.ipc ? '' : options.apiToken!;
 		const emitTo = (client: ClientSocket, event: string, data: any): void => this.emit(client, event, data);
 		const broadcastFn = (event: string, data: any): void => this.broadcast(event, data);
+		this.updates = new UpdateChecks(dataDir, this.ipc, status => broadcastFn('system:updateStatus', status));
 		const broadcastExceptFn = (event: string, data: any, except?: unknown): void => this.broadcast(event, data, except as ClientSocket | undefined);
 		const _events = initEventsHandlers(() => this.getCurrentPeerCounts(), emitTo);
 		const _settings = initSettingsHandlers(this.settings);
@@ -558,6 +561,8 @@ export class APIServer {
 			'system.setVolume': _system.setVolume,
 			'system.getVolume': _system.getVolume,
 			...createTimeApiHandlers(_system, this.authenticatedTransport),
+			'system.updateStatus': () => this.updates.get(),
+			'system.updateCheck': () => this.updates.check(),
 			'system.network': async (_params, client) => networkStateForClient(await _system.network(), this.authenticatedTransport, client.data.isLocalClient),
 			'system.networkApply': networkAdmin(_system.networkApply),
 			'system.network.acknowledgeInterrupted': networkAdmin(_system.acknowledgeNetwork),
@@ -607,6 +612,8 @@ export class APIServer {
 	}
 
 	start(): void {
+		this.settings.onUpdateCheckChange = enabled => this.updates.configure(enabled);
+		this.updates.configure(this.settings.get('system.updateCheck') === true);
 		this.networks.onPeerCountChange = counts => {
 			for (const client of this.clients) this.emit(client, 'peers:count', counts);
 		};
@@ -691,6 +698,8 @@ export class APIServer {
 	stop(): Promise<void> {
 		if (!this.stopping) {
 			this.accepting = false;
+			this.settings.onUpdateCheckChange = null;
+			this.updates.stop();
 			this.stdio?.beginShutdown();
 			this.peerReadAbort.abort(new Error(SHUTTING_DOWN));
 			this.networks.getNetwork().cancelRunOperations(true);

@@ -63,6 +63,15 @@ export const autoStartOnBoot = writable(true);
 export const showInTray = writable(true);
 export const minimizeToTray = writable(true);
 export const notificationTimeout = writable(5);
+/** Whether to check for updates daily, as confirmed by the server. Null until then. */
+export const updateCheck = writable<boolean | null>(null);
+let updatePreferenceRevision = 0;
+
+/** Ignore a settings read that began before a newer server event or a disconnect. */
+export function acceptUpdateCheck(value: unknown): void {
+	updatePreferenceRevision++;
+	updateCheck.set(typeof value === 'boolean' ? value : null);
+}
 export const defaultMinifyJSON = writable(false);
 export const defaultCompress = writable(false);
 export const defaultCompressionAlgorithm = writable<CompressionAlgorithm>('gzip');
@@ -94,6 +103,7 @@ async function updateSetting<T>(store: Writable<T>, path: string, value: T): Pro
 
 // Load all settings from backend
 export async function loadSettings(options: { throwOnError?: boolean } = {}): Promise<void> {
+	const updateRead = updatePreferenceRevision;
 	try {
 		const [settings, defaults] = await Promise.all([api.settings.list(), api.settings.getDefaults()]);
 		settingsDefaults = defaults;
@@ -175,7 +185,9 @@ export async function loadSettings(options: { throwOnError?: boolean } = {}): Pr
 		inputInitialDelay.set(settings.input.initialDelay);
 		inputRepeatDelay.set(settings.input.repeatDelay);
 		gamepadDeadzone.set(settings.input.gamepadDeadzone);
+		if (updateRead === updatePreferenceRevision) acceptUpdateCheck(settings.system.updateCheck);
 	} catch (error) {
+		if (updateRead === updatePreferenceRevision) acceptUpdateCheck(null);
 		console.error('[Settings] Error loading settings:', error);
 		if (options.throwOnError) throw error;
 	}
@@ -387,6 +399,25 @@ export function setMinimizeToTray(enabled: boolean): void {
 
 export function setNotificationTimeout(seconds: number): void {
 	updateSetting(notificationTimeout, 'system.notificationTimeout', Math.max(0, seconds));
+}
+
+/** Save whether to check daily. Returns false when the server did not confirm it, after showing the value it holds. */
+export async function setUpdateCheck(enabled: boolean): Promise<boolean> {
+	const path = 'system.updateCheck';
+	const write = ++updatePreferenceRevision;
+	try {
+		if ((await api.call('settings.set', { path, value: enabled }, 10000)) !== true) throw new Error('Setting not confirmed');
+		if (write === updatePreferenceRevision) acceptUpdateCheck(enabled);
+		return get(updateCheck) === enabled;
+	} catch (error) {
+		if (write === updatePreferenceRevision) {
+			// A save can fail after publishing. Only use the value read back from the server.
+			const actual = await api.call('settings.get', { path }, 5000).catch(() => null);
+			if (write === updatePreferenceRevision) acceptUpdateCheck(actual);
+		}
+		addNotification(tt('settings.applyFailed', { detail: translateError(error) }), 'error');
+		return false;
+	}
 }
 
 export function setDefaultMinifyJSON(enabled: boolean): void {

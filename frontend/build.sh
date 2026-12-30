@@ -1,4 +1,5 @@
 #!/bin/sh
+set -e
 
 VITE_CLIENT_PATH_BASE="$1"
 [ -d "./build/" ] && rm -r build

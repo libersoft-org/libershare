@@ -8,7 +8,7 @@ KIOSK_USER="kiosk"
 #   APP_CMD="/usr/local/bin/libreshare"
 #   APP_CMD="/opt/libreshare/libreshare --kiosk"
 #   APP_CMD="/home/kiosk/LiberShare.AppImage --kiosk"
-APP_CMD="/usr/bin/libershare"
+APP_CMD="/usr/bin/libershare --no-self-update"
 
 # If your app doesn't support kiosk/fullscreen via a parameter, you can send F11:
 SEND_F11_FALLBACK="no" # yes/no
