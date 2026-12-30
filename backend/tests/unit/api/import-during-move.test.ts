@@ -1641,6 +1641,42 @@ describe('overwrite import of a download that is being moved to its place', () =
 		}
 	});
 
+	for (const [what, content, stays] of [
+		['another program wrote', 'text of the user', true],
+		['another program wrote with the size that is listed', 'x'.repeat(2 * PAYLOAD.length), true],
+		['has the beginning of a download', PAYLOAD + '\0'.repeat(PAYLOAD.length), false],
+		['has a finished download', PAYLOAD.repeat(2), false],
+	] as const)
+		it(`a move that fails ${stays ? 'leaves' : 'removes'} a file that ${what} before an item left it to the move`, async () => {
+			const [source, elsewhere, place] = [join(temp, 'moving'), join(temp, 'other'), join(base, 'asked')];
+			for (const directory of [source, elsewhere]) await mkdir(directory);
+			const { size, checksums } = manifest.files![0]!;
+			const files = ['a.bin', 'b.bin'].map(path => ({ path, size: 2 * size, checksums: [...checksums, ...checksums] }));
+			for (const { path } of files) {
+				await writeFile(join(source, path), PAYLOAD.repeat(2));
+				// A file with a second name is copied.
+				await link(join(source, path), join(temp, `second-${path}`));
+			}
+			dataServer.add({ ...manifest, chunkSize: size, files, directory: source, chunks: checksums });
+			dataServer.add({ ...manifest, id: 'other', name: 'other', chunkSize: size, files, directory: elsewhere });
+			const openFile = SafeDataset.prototype.openFile;
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+				if (args[0] !== 'a.bin' || args[1] !== 'write') return openFile.apply(this, args);
+				await handlers.move({ lishID: 'other', newDirectory: place, createSubdirectory: false, moveData: false });
+				for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
+				await writeFile(join(place, 'b.bin'), content);
+				expect(await handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: true })).toBe(true);
+				throw new Error('input/output error');
+			});
+			try {
+				await expect(handlers.move({ lishID: 'moving', newDirectory: place, moveData: true, createSubdirectory: false })).rejects.toThrow('input/output error');
+			} finally {
+				opening.mockRestore();
+			}
+			expect(await readdir(place).catch(() => [])).toEqual(stays ? ['b.bin'] : []);
+			if (stays) expect(await readFile(join(place, 'b.bin'), 'utf8')).toBe(content);
+		});
+
 	for (const [what, then, content] of [
 		['the user puts in the place of one that an item has left to it', 'replaced', 'text of the user'],
 		['the user writes over one that an item has left to it', 'written', 'text of the user'],

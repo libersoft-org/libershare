@@ -64,11 +64,18 @@ async function snapshot(dataset: SafeDataset, manifest: ILISH, withFiles = true)
 /** Whether an entry of a dataset, `''` for its root, is one that has to stay for another item. */
 export type DatasetUse = (path: string) => boolean;
 
+/** A file an item left to a running move when its own files were removed: how it was then, and what the item lists for it. */
+export interface LeftFile {
+	readonly info: DatasetEntryInfo;
+	readonly file: NonNullable<ILISH['files']>[number];
+	readonly manifest: ILISH;
+}
+
 /** A removal of files from a directory: what it has to leave there. Nobody new comes to use the others until `end` is called. */
 export interface DatasetRemoval {
 	readonly isUsed: DatasetUse;
-	/** The files another item had there as well and left when its own were removed, each as it was then. */
-	readonly left?: ReadonlyMap<string, DatasetEntryInfo> | undefined;
+	/** The files another item had there as well and left when its own were removed. */
+	readonly left?: ReadonlyMap<string, LeftFile> | undefined;
 	/** Settles once the item the files are removed of is not being verified. */
 	readonly unread: () => Promise<void>;
 	readonly end: () => void;
@@ -263,6 +270,15 @@ async function isAsWritten(dataset: SafeDataset, file: NonNullable<ILISH['files'
 	} finally {
 		await handle.close();
 	}
+}
+
+/** Whether a file is as an item left it, and has only what a download puts there: the listed data, or zeros in a chunk that has not come. */
+async function isAsLeft(dataset: SafeDataset, path: string, { info, file, manifest }: LeftFile): Promise<boolean> {
+	if (info.size !== file.size || !isUnchanged(info, await dataset.statFile(path))) return false;
+	const zeros = (size: number): string => new Bun.CryptoHasher(manifest.checksumAlgo as any).update(new Uint8Array(size)).digest('hex');
+	const [empty, last] = [zeros(Math.min(manifest.chunkSize, file.size)), zeros(file.size % manifest.chunkSize || manifest.chunkSize)];
+	const checksums = file.checksums.map((_, index) => (index === file.checksums.length - 1 ? last : empty));
+	return isAsWritten(dataset, { ...file, path }, manifest, { info, checksums, at: performance.now(), unsure: checksums.length }, () => {});
 }
 
 async function checkCopySources(source: SafeDataset, files: NonNullable<ILISH['files']>, identities: ReadonlyMap<string, string>): Promise<void> {
@@ -718,12 +734,12 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					}
 				/** Whether a file of the copy is as the move left it, or an item that has left it to the move, or is gone. A look at one that was replaced fails. */
 				const isUntouched = async (target: SafeDataset, file: (typeof files)[number]): Promise<boolean> => {
-					const left = isUsed?.(file.path) ? undefined : others?.left?.get(file.path);
-					if (left && isUnchanged(left, await target.statFile(file.path))) return true;
 					const copy = copies.get(file.path);
-					if (copy) return isAsWritten(target, file, manifest, copy, () => {});
+					if (copy && (await isAsWritten(target, file, manifest, copy, () => {}))) return true;
+					const left = isUsed?.(file.path) ? undefined : others?.left?.get(file.path);
+					if (left && (await isAsLeft(target, file.path, left))) return true;
 					const before = reserved.get(file.path);
-					return !before || isUnchanged(before, await target.statFile(file.path));
+					return !copy && (!before || isUnchanged(before, await target.statFile(file.path)));
 				};
 				for (const file of files) {
 					const identity = rollbackIdentities.get(file.path);

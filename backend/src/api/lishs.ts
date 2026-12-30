@@ -6,9 +6,8 @@ import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
 import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
-import { directoriesOf, holdDatasetFiles, type DatasetRemoval, type DatasetUse } from '../lish/dataset-transfer.ts';
-import { DatasetUsage, mayOverlap, realPathOf } from '../lish/dataset-usage.ts';
-import type { DatasetEntryInfo } from '../lish/safe-dataset-types.ts';
+import { directoriesOf, holdDatasetFiles, type DatasetRemoval, type DatasetUse, type LeftFile } from '../lish/dataset-transfer.ts';
+import { DatasetUsage, comparable, mayOverlap, realPathOf } from '../lish/dataset-usage.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
@@ -191,8 +190,8 @@ interface DatasetMove extends Arrival {
 	readonly arrived: Set<string>;
 	/** The dataset whose files it puts in its destination, from the moment that is its own until its commit. From then on the stored item tells what it uses, for as long as it is stored. */
 	writes?: ILISH;
-	/** Those of its files that another item had as well when its own were removed there, each as it was then. They were left to the move, so nobody else takes them away. */
-	readonly left: Map<string, DatasetEntryInfo>;
+	/** Those of its files that another item had as well when its own were removed there. They were left to the move, so nobody else takes them away. */
+	readonly left: Map<string, LeftFile>;
 	/** The data are being deleted, so the move has nothing left to do and ends before its commit. */
 	unwanted?: boolean;
 	/** Ends a wait of the move for another one, as a deletion of its data waits for it. */
@@ -1048,12 +1047,14 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		await usage.add(place, lish);
 		const files = manifest.files?.filter(({ path }) => usage.isUsed(path));
 		if (!files?.length) return;
+		const listed = new Map(lish.files?.map(file => [comparable(join(place, file.path)), file]));
 		const dataset = await openDataset({ kind: 'explicit', path: root });
 		try {
 			await dataset.prepare({ files }, { reserve: false, writable: false });
 			for (const { path } of files) {
+				const file = listed.get(comparable(join(root, path)));
 				const info = await dataset.statFile(path);
-				if (info) move.left.set(path, info);
+				if (file && info) move.left.set(path, { info, file, manifest: lish });
 			}
 		} finally {
 			await dataset.close();

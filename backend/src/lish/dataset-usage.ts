@@ -4,7 +4,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { directoriesOf } from './dataset-transfer.ts';
 
 /** A path in the form that two names of one entry share on a disk that ignores case or Unicode form. */
-function comparable(path: string): string {
+export function comparable(path: string): string {
 	return path.normalize('NFC').toLowerCase();
 }
 
