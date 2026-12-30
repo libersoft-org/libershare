@@ -7,7 +7,8 @@ import { Utils } from '../utils.ts';
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { directoriesOf, holdDatasetFiles, type DatasetRemoval, type DatasetUse, type LeftFile } from '../lish/dataset-transfer.ts';
-import { DatasetUsage, comparable, mayOverlap, realPathOf } from '../lish/dataset-usage.ts';
+import { DatasetUsage, comparable, mayOverlap } from '../lish/dataset-usage.ts';
+import { pathFrom, placeOf, type DiskPlace } from '../lish/disk-place.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
 import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, stat, access } from 'fs/promises';
@@ -832,17 +833,17 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Imports that have begun to store their item. */
 	const storing = new Set<Arrival>();
 	/** Places files are being removed from, by a move or a deletion. */
-	const removals = new Set<{ readonly place: string; readonly over: Promise<void> }>();
+	const removals = new Set<{ readonly place: DiskPlace; readonly over: Promise<void> }>();
 	/**
 	 * Places a deletion or a move has for itself: from the moment it asks who else uses the files there until they are
 	 * removed, or while a move makes its destination. Who has one waits for no other, only for imports, creations and
 	 * items being pointed, and none of those waits for a claim.
 	 */
-	const claims = new Set<{ readonly place: string; readonly over: Promise<void> }>();
+	const claims = new Set<{ readonly place: DiskPlace; readonly over: Promise<void> }>();
 	/** Creations in progress, with the path they read. One that waits for a move to write its files is not among them. */
 	const creating = new Set<Arrival>();
 	/** Destinations of moves, from right before they are made until the commit or the end of the move. */
-	const writings = new Set<{ readonly place: string; readonly over: Promise<void> }>();
+	const writings = new Set<{ readonly place: DiskPlace; readonly over: Promise<void> }>();
 
 	function trackImport<T>(lishID: string, run: Promise<T>): Promise<T> {
 		let runs = importsRunning.get(lishID);
@@ -864,13 +865,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Wait for everything that is removing files in a directory an item is about to be given. */
 	async function untilRemoved(directory: string): Promise<void> {
-		const place = await realPathOf(directory);
+		const place = await placeOf(directory);
 		for (let other; (other = overlapping(removals, place));) await other.over;
 	}
 
 	/** Wait for every move that is writing files in a directory. */
 	async function untilWritten(directory: string): Promise<void> {
-		const place = await realPathOf(directory);
+		const place = await placeOf(directory);
 		for (let other; (other = overlapping(writings, place));) await other.over;
 	}
 
@@ -890,7 +891,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		register();
 		return {
 			ready: async () => {
-				const place = await realPathOf(path);
+				const place = await placeOf(path);
 				for (;;) {
 					if (signal.aborted) throw new CodedError(ErrorCodes.LISH_CREATE_CANCELLED);
 					const writing = overlapping(writings, place);
@@ -907,26 +908,26 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Register that a move writes to `place` once no creation reads there, until the returned function is called. */
-	async function startWritingTo(place: string): Promise<() => void> {
+	async function startWritingTo(place: DiskPlace): Promise<() => void> {
 		const looked = new Set<Arrival>();
-		for (let creation; (creation = [...creating].find(one => !looked.has(one))); looked.add(creation)) if (mayOverlap(await realPathOf(creation.places[0]!), place)) await creation.ended;
+		for (let creation; (creation = [...creating].find(one => !looked.has(one))); looked.add(creation)) if (mayOverlap(await placeOf(creation.places[0]!), place)) await creation.ended;
 		return take(writings, place);
 	}
 
 	/** Claim `place` once nobody else has a claim that overlaps it, until the returned function is called. */
-	async function claim(place: string): Promise<() => void> {
+	async function claim(place: DiskPlace): Promise<() => void> {
 		for (let other; (other = overlapping(claims, place));) await other.over;
 		// In the same step as the last look, as several may have waited for one claim to end.
 		return take(claims, place);
 	}
 
 	/** One of `taken` that overlaps `place`. */
-	function overlapping(taken: ReadonlySet<{ readonly place: string; readonly over: Promise<void> }>, place: string): { readonly over: Promise<void> } | undefined {
+	function overlapping(taken: ReadonlySet<{ readonly place: DiskPlace; readonly over: Promise<void> }>, place: DiskPlace): { readonly over: Promise<void> } | undefined {
 		return [...taken].find(one => mayOverlap(one.place, place));
 	}
 
 	/** Add `place` to `taken` until the returned function is called. */
-	function take(taken: Set<{ readonly place: string; readonly over: Promise<void> }>, place: string): () => void {
+	function take(taken: Set<{ readonly place: DiskPlace; readonly over: Promise<void> }>, place: DiskPlace): () => void {
 		const { promise: over, resolve } = Promise.withResolvers<void>();
 		const entry = { place, over };
 		taken.add(entry);
@@ -944,24 +945,25 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** Verify the items that were given `destination` while a move was still writing there, unless they were found whole anyway. */
 	async function verifyArrived({ arrived }: DatasetMove, destination: string): Promise<void> {
 		if (arrived.size === 0) return;
-		const place = await realPathOf(destination);
+		const place = await placeOf(destination);
 		const directories = new Map(dataServer.getDatasetDirectories().map(item => [item.lishID as string, item]));
 		for (const lishID of arrived) {
 			const { directory } = directories.get(lishID) ?? {};
-			if (!directory || !mayOverlap(await realPathOf(directory), place)) continue;
+			if (!directory || !mayOverlap(await placeOf(directory), place)) continue;
 			await verifyIncomplete(lishID);
 		}
 	}
 
 	/** Verify the other items that list a file of `lish`, whose move to `destination` failed: it has removed what it wrote there, maybe also a file one of them had found or completed. */
 	async function verifySharing(lishID: string, version: object | undefined, lish: ILISH, destination: string): Promise<void> {
-		const place = await realPathOf(destination);
+		const place = await placeOf(destination);
+		const known = new Map<string, DiskPlace>();
 		for (const item of dataServer.getDatasetDirectories()) {
 			if (item.lishID === lishID && itemVersions.get(lishID) === version) continue;
 			// Before the paths of the whole manifest are gone through.
-			if (!mayOverlap(await realPathOf(item.directory), place)) continue;
+			if (!mayOverlap(await placeOf(item.directory, known), place)) continue;
 			const usage = new DatasetUsage(place, lish);
-			await addStored(usage, place, item);
+			await addStored(usage, place, item, known);
 			if (lish.files?.some(({ path }) => usage.isUsed(path))) await verifyIncomplete(item.lishID, true);
 		}
 	}
@@ -986,7 +988,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * leave them to the other. The files of a failed `isCopy` are none of another move's, which makes its own.
 	 */
 	async function startRemoval(lishID: string, version: object | undefined, lish: ILISH, directory: string, isCopy = false): Promise<DatasetRemoval> {
-		const place = await realPathOf(directory);
+		const place = await placeOf(directory);
 		const release = await claim(place);
 		try {
 			// A directory the user chose is never removed itself.
@@ -1015,16 +1017,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Whether removing the files of `usage` in `place` may get in the way of an arrival. */
-	async function isInWay(arrival: Arrival, usage: DatasetUsage, place: string, withRoot: boolean): Promise<boolean> {
+	async function isInWay(arrival: Arrival, usage: DatasetUsage, place: DiskPlace, withRoot: boolean): Promise<boolean> {
 		// A creation only reads, so what the item does not list in the same directory is not in its way.
 		const isRead = creating.has(arrival);
-		const places = await Promise.all(arrival.places.map(realPathOf));
+		const places = await Promise.all(arrival.places.map(path => placeOf(path)));
 		return places.some(path => (isRead ? usage.mayDisturb(path, withRoot) : mayOverlap(path, place)));
 	}
 
-	/** Take what a stored item has in `place` into `usage`. */
-	async function addStored(usage: DatasetUsage, place: string, item: { lishID: string; directory: string }): Promise<void> {
-		const root = await realPathOf(item.directory);
+	/** Take what a stored item has in `place` into `usage`. `known` is that of {@link placeOf}. */
+	async function addStored(usage: DatasetUsage, place: DiskPlace, item: { lishID: string; directory: string }, known: Map<string, DiskPlace>): Promise<void> {
+		const root = await placeOf(item.directory, known);
 		const other = mayOverlap(root, place) ? dataServer.get(item.lishID) : null;
 		if (other) await usage.add(root, other);
 	}
@@ -1034,25 +1036,27 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	 * the way there counts as using all of them.
 	 */
 	async function lookAtUse(lishID: string, version: object | undefined, lish: ILISH, directory: string): Promise<DatasetUse> {
-		const place = await realPathOf(directory);
+		const place = await placeOf(directory);
 		const usage = new DatasetUsage(place, lish);
 		for (const arrival of arrivals()) if (await isInWay(arrival, usage, place, true)) return () => true;
-		for (const item of dataServer.getDatasetDirectories()) if (item.lishID !== lishID || itemVersions.get(lishID) !== version) await addStored(usage, place, item);
+		const known = new Map<string, DiskPlace>();
+		for (const item of dataServer.getDatasetDirectories()) if (item.lishID !== lishID || itemVersions.get(lishID) !== version) await addStored(usage, place, item, known);
 		return usage.isUsed;
 	}
 
 	/** Note how the files are now that are left to a running move which puts `manifest` in `root`, when those of `lish` in `place` are removed. */
-	async function leaveTo(move: DatasetMove, root: string, manifest: ILISH, place: string, lish: ILISH): Promise<void> {
+	async function leaveTo(move: DatasetMove, root: DiskPlace, manifest: ILISH, place: DiskPlace, lish: ILISH): Promise<void> {
 		const usage = new DatasetUsage(root, manifest);
 		await usage.add(place, lish);
 		const files = manifest.files?.filter(({ path }) => usage.isUsed(path));
 		if (!files?.length) return;
-		const listed = new Map(lish.files?.map(file => [comparable(join(place, file.path)), file]));
-		const dataset = await openDataset({ kind: 'explicit', path: root });
+		const from = pathFrom(root, place);
+		const listed = new Map(lish.files?.map(file => [comparable(join(from, file.path)), file]));
+		const dataset = await openDataset({ kind: 'explicit', path: root.path });
 		try {
 			await dataset.prepare({ files }, { reserve: false, writable: false });
 			for (const { path } of files) {
-				const file = listed.get(comparable(join(root, path)));
+				const file = listed.get(comparable(join(root.path, path)));
 				const info = await dataset.statFile(path);
 				if (file && info) move.left.set(path, { info, file, manifest: lish });
 			}
@@ -1062,7 +1066,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Ask everybody who may use the files, and register the removal in the same step in which nobody is left to ask. */
-	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: string, withRoot: boolean, isCopy: boolean): Promise<{ isUsed: DatasetUse; over: () => void }> {
+	async function registerRemoval(lishID: string, version: object | undefined, lish: ILISH, place: DiskPlace, withRoot: boolean, isCopy: boolean): Promise<{ isUsed: DatasetUse; over: () => void }> {
 		const usage = new DatasetUsage(place, lish);
 		// What was looked at. Every look takes time in which another one can come.
 		const awaited = new Set<Arrival>();
@@ -1079,7 +1083,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (written) {
 				// Its commit, which may come during the wait, takes the manifest from the move.
 				const manifest = written.writes!;
-				const root = await realPathOf(written.places[0]!);
+				const root = await placeOf(written.places[0]!);
 				await usage.add(root, isCopy ? { ...manifest, files: [], directories: directoriesOf(manifest).map(path => ({ path })) } : manifest);
 				// A file that cannot be looked at stays when the move fails.
 				if (!isCopy) await leaveTo(written, root, manifest, place, lish).catch(error => console.warn('Files left to a running move could not be looked at:', error));
@@ -1092,8 +1096,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 				.filter(item => item.lishID !== lishID || item.version !== version);
 			const unknown = items.filter(item => passed.get(item.lishID)?.directory !== item.directory || passed.get(item.lishID)?.version !== item.version);
 			if (unknown.length === 0) return { isUsed: usage.isUsed, over: take(removals, place) };
+			const known = new Map<string, DiskPlace>();
 			for (const item of unknown) {
-				await addStored(usage, place, item);
+				await addStored(usage, place, item, known);
 				passed.set(item.lishID, item);
 			}
 		}
@@ -1148,7 +1153,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			isWanted: () => !move.unwanted,
 			startWriting: async lish => {
 				// Until the destination is made, a deletion there must neither begin nor spare files for a move that may be refused.
-				const place = await realPathOf(destination);
+				const place = await placeOf(destination);
 				endClaim = await unlessUnwanted(claim(place));
 				endWriting = await unlessUnwanted(startWritingTo(place));
 				return () => {

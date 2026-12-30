@@ -1669,8 +1669,10 @@ describe('overwrite import of a download that is being moved to its place', () =
 		['a download has begun to fill with zeros', '\0'.repeat(PAYLOAD.length + 1), false],
 		['a download has only made', '', false],
 		['has a finished download', PAYLOAD.repeat(2), false],
+		['has a finished download by the path where its disk is mounted again', PAYLOAD.repeat(2), false],
 	] as const)
 		it(`a move that fails ${stays ? 'leaves' : 'removes'} a file that ${what} before an item left it to the move`, async () => {
+			const mounted = what.endsWith('mounted again') ? await mountAgain(base, join(temp, 'mounted')) : undefined;
 			const [source, elsewhere, place] = [join(temp, 'moving'), join(temp, 'other'), join(base, 'asked')];
 			for (const directory of [source, elsewhere]) await mkdir(directory);
 			const { size, checksums } = manifest.files![0]!;
@@ -1685,7 +1687,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 			const openFile = SafeDataset.prototype.openFile;
 			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
 				if (args[0] !== 'a.bin' || args[1] !== 'write') return openFile.apply(this, args);
-				await handlers.move({ lishID: 'other', newDirectory: place, createSubdirectory: false, moveData: false });
+				await handlers.move({ lishID: 'other', newDirectory: mounted ? join(temp, 'mounted', 'asked') : place, createSubdirectory: false, moveData: false });
 				for (let waited = 0; isBusy('other') && waited < 300; waited++) await Bun.sleep(10);
 				await writeFile(join(place, 'b.bin'), content);
 				expect(await handlers.delete({ lishID: 'other', deleteLISH: true, deleteData: true })).toBe(true);
@@ -1695,6 +1697,7 @@ describe('overwrite import of a download that is being moved to its place', () =
 				await expect(handlers.move({ lishID: 'moving', newDirectory: place, moveData: true, createSubdirectory: false })).rejects.toThrow('input/output error');
 			} finally {
 				opening.mockRestore();
+				mounted?.mockRestore();
 			}
 			expect(await readdir(place).catch(() => [])).toEqual(stays ? ['b.bin'] : []);
 			if (stays) expect(await readFile(join(place, 'b.bin'), 'utf8')).toBe(content);
@@ -2273,6 +2276,62 @@ describe('overwrite import of a download that is being moved to its place', () =
 			expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
 			expect(existsSync(join(place, 'own'))).toBe(false);
 			expect(dataServer.get('leaving' as never) === null).toBe(deleteLISH);
+		});
+	}
+
+	for (const where of ['over the network', 'where its disk is mounted again'] as const) {
+		const isMissing = where === 'over the network' && !existsSync(overNetwork(tmpdir()));
+		/** Have `base` under another path too, until `end` is called. */
+		const secondBase = async (): Promise<{ path: string; end: () => void }> => {
+			if (where === 'over the network') return { path: overNetwork(base), end: () => {} };
+			const mounted = await mountAgain(base, join(temp, 'mounted'));
+			return { path: join(temp, 'mounted'), end: () => mounted.mockRestore() };
+		};
+
+		for (const what of ['deletion', 'move'] as const)
+			it.skipIf(isMissing)(`the ${what} of an item leaves the files another one has under their path ${where}`, async () => {
+				const place = join(base, 'shared');
+				await mkdir(place);
+				for (const name of ['payload.bin', 'own.bin']) await writeFile(join(place, name), PAYLOAD);
+				const chunks = manifest.files![0]!.checksums;
+				const { path, end } = await secondBase();
+				try {
+					dataServer.add({ ...manifest, id: 'leaving', files: ['payload.bin', 'own.bin'].map(name => ({ ...manifest.files![0]!, path: name })), directory: place, chunks });
+					dataServer.add({ ...manifest, id: 'staying', directory: join(path, 'shared'), chunks });
+					await (what === 'deletion' ? handlers.delete({ lishID: 'leaving', deleteLISH: true, deleteData: true }) : handlers.move({ lishID: 'leaving', newDirectory: join(base, 'asked'), moveData: true }));
+				} finally {
+					end();
+				}
+				expect(await readFile(join(place, 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+				expect(existsSync(join(place, 'own.bin'))).toBe(false);
+			});
+
+		it.skipIf(isMissing)(`a deletion waits for the creation of a LISH from the path of its files ${where}`, async () => {
+			const place = join(base, 'shared');
+			await mkdir(place);
+			await writeFile(join(place, 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, id: 'small', directory: place });
+			const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+			const writing = spyOn(Utils, 'writeJSONToFile').mockImplementationOnce(async () => {
+				reached.resolve();
+				await gate.promise;
+			});
+			const { path, end } = await secondBase();
+			const creating = handlers.create({ dataPath: join(path, 'shared'), lishFile: join(base, 'new.lish') }, null);
+			let deleting: Promise<unknown> | undefined;
+			try {
+				await reached.promise;
+				deleting = handlers.delete({ lishID: 'small', deleteLISH: true, deleteData: true });
+				await Promise.race([deleting, Bun.sleep(300)]);
+				expect(existsSync(join(place, 'payload.bin'))).toBe(true);
+			} finally {
+				gate.resolve();
+				await creating;
+				await deleting;
+				writing.mockRestore();
+				end();
+			}
+			expect(existsSync(join(place, 'payload.bin'))).toBe(false);
 		});
 	}
 
