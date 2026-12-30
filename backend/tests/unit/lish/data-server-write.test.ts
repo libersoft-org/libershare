@@ -56,8 +56,17 @@ describe('DataServer.writeChunk', () => {
 		} as unknown as DatasetFileHandle;
 		const dataServer = new DataServer({} as Database, async () => ({ statDirectory: async () => ({ identity: 'root' }), prepare: async () => {}, openFile: async () => handle, close: async () => {} }) as unknown as SafeDataset);
 
-		await expect(dataServer.writeChunk('/download', lish, 0, 0, new Uint8Array(8))).rejects.toMatchObject({ code: 'ENOSPC' });
+		await expect(dataServer.writeChunk('/download', lish, 0, 0, new Uint8Array(8))).rejects.toMatchObject({ code: 'ENOSPC', path: 'file.bin' });
 		expect(calls).toBe(2);
 		expect(closed).toBe(true);
+	});
+
+	it('says which file could not be opened', async () => {
+		const denied = async (): Promise<never> => {
+			throw Object.assign(new Error('permission denied'), { code: 'EACCES', path: '/proc/self/fd/9/file.bin' });
+		};
+		const dataServer = new DataServer({} as Database, async () => ({ statDirectory: async () => ({ identity: 'root' }), prepare: async () => {}, openFile: denied, close: async () => {} }) as unknown as SafeDataset);
+
+		await expect(dataServer.writeChunk('/download', lish, 0, 0, new Uint8Array(8))).rejects.toMatchObject({ code: 'EACCES', path: 'file.bin' });
 	});
 });

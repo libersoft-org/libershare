@@ -162,8 +162,8 @@ test('a new failure re-arms a completed direction while the other still waits', 
 	}
 });
 
-for (const between of ['nothing', 'a chunk', 'ten minutes', 'a resume by the user', 'a start by the backend'] as const) {
-	const again = between === 'nothing' || between === 'a start by the backend';
+for (const between of ['nothing', 'a chunk', 'ten minutes', 'two hours', 'a resume by the user', 'a start by the backend'] as const) {
+	const again = between === 'nothing' || between === 'ten minutes' || between === 'a start by the backend';
 	test(`an error that comes back after a recovery and ${between} ${again ? 'uses up the attempts' : 'has all attempts again'}`, async () => {
 		const f = fixture();
 		const now = performance.now.bind(performance);
@@ -176,7 +176,9 @@ for (const between of ['nothing', 'a chunk', 'ten minutes', 'a resume by the use
 				await until(() => f.events.filter(event => event === 'transfer.recovery:recovered').length === round);
 				if (between === 'a chunk') f.data.missing--;
 				if (between === 'ten minutes') later += 600_000;
-				if (between === 'a resume by the user' || between === 'a start by the backend') f.recovery.completeDirection(f.id, 'download', between === 'a resume by the user');
+				if (between === 'two hours') later += 7_200_000;
+				if (between === 'a resume by the user') f.recovery.renewAttempts(f.id);
+				if (between === 'a start by the backend') f.recovery.completeDirection(f.id, 'download');
 				f.recovery.start(f.id, ErrorCodes.DISK_FULL, { downloadEnabled: true, uploadEnabled: true });
 				expect(f.recovery.getState(f.id)?.retryCount).toBe(again ? round : 0);
 			}

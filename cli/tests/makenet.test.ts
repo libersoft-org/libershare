@@ -332,6 +332,13 @@ it('says in one line that the file could not be written', async () => {
 	expect(output).not.toContain('await Bun.write');
 });
 
+it.skipIf(process.platform !== 'win32')('does not wait for the keyboard when the network is named after the console', () => {
+	const dir = mkdtempSync(join(fixture, 'console-'));
+	const run = Bun.spawnSync([process.execPath, MAKENET, '--name', 'CON', '--bootstrap', PEER, '--output', '[NAME]'], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe', timeout: 10_000 });
+	expect(run.signalCode).toBeUndefined();
+	expect(readdirSync(dir)).toEqual([]);
+});
+
 it.skipIf(process.platform === 'win32')('leaves no file when it cannot be written whole, so the next run is not refused', async () => {
 	const dir = mkdtempSync(join(fixture, 'full-'));
 	// No file may grow past zero bytes, as on a full disk; the signal that comes with it would end the program.
@@ -356,6 +363,27 @@ it.skipIf(process.platform === 'win32')('leaves no file that it made when the on
 		expect(run.exitCode).toBe(1);
 		expect(readdirSync(dir).sort()).toEqual([...left]);
 	}
+});
+
+it('leaves what another run has put in the place of a file that it could not write whole', async () => {
+	const dir = mkdtempSync(join(fixture, 'full-other-'));
+	const other = JSON.stringify({ name: 'Lab', networkID: 'other' });
+	const full = join(fixture, 'full.ts');
+	writeFileSync(
+		full,
+		`import { writeFileSync } from 'node:fs';
+		import { open } from 'node:fs/promises';
+		const file = await open(import.meta.path);
+		Object.getPrototypeOf(file).writeFile = async () => {
+			writeFileSync('Lab.lishnet', ${JSON.stringify(other)});
+			throw new Error('no space left on device');
+		};
+		await file.close();`
+	);
+	const run = Bun.spawnSync([process.execPath, '--preload', full, MAKENET, '--name', 'Lab', '--bootstrap', PEER], { cwd: dir, env, stdout: 'pipe', stderr: 'pipe' });
+	expect(run.stderr.toString()).toContain('no space left on device');
+	expect(run.exitCode).toBe(1);
+	expect(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).toBe(other);
 });
 
 it.skipIf(process.platform === 'win32')('removes what it could not write whole behind a "..", and not a file of that name elsewhere', async () => {
@@ -472,9 +500,10 @@ it.skipIf(process.platform === 'win32')('waits for the same turn however the pat
 	symlinkSync('else/deep', join(dir, 'deep'));
 	const lock = await lockOf(dir, 'else/Lab.lishnet');
 	for (const output of ['else/[NAME].lishnet', './else/deep/../Lab.lishnet', join(dir, 'else/Lab.lishnet'), 'here/else/Lab.lishnet', 'link', 'here/link', 'deep/../Lab.lishnet', 'deep/../[NAME].lishnet']) expect([output, await lockOf(dir, output)]).toEqual([output, lock]);
-	expect(await lockOf(dir, 'else/Other.lishnet')).not.toBe(lock);
+	// One of them could share the lock by chance.
+	expect([await lockOf(dir, 'else/Other.lishnet'), await lockOf(dir, 'else/Field.lishnet')].some(other => other !== lock)).toBe(true);
 	expect(readdirSync(dir).sort()).toEqual(['deep', 'else', 'here', 'link']);
-	expect(readdirSync(join(dir, 'else')).sort()).toEqual(['Lab.lishnet', 'Other.lishnet', 'deep']);
+	expect(readdirSync(join(dir, 'else')).sort()).toEqual(['Field.lishnet', 'Lab.lishnet', 'Other.lishnet', 'deep']);
 });
 
 it.skipIf(process.platform === 'win32')('makes a directory after ".." where the link before it leads', async () => {

@@ -886,8 +886,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					}
 					currentVerification = null;
 				}
+				// A move goes on, and its end has the data verified where they are then.
+				if (isOwner && moveRecoveryTokens.has(lishID)) {
+					if (!getBusyReason(lishID)) setBusy(lishID, 'moving');
+				}
 				// Resume download if enabled — no-op if download not enabled or LISH deleted.
-				if (isOwner && !unsafe && !failed && !ac.signal.aborted && !mutationAdmission.isClosed) restartDownloadIfEnabled(lishID);
+				else if (isOwner && !unsafe && !failed && !ac.signal.aborted && !mutationAdmission.isClosed) restartDownloadIfEnabled(lishID);
 				if (!mutationAdmission.isClosed) processVerificationQueue();
 			});
 		activeVerificationRuns.add(run);
@@ -1083,7 +1087,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const recoveryToken = {};
 		const wasDownloading = getDownloadEnabledLishs().has(p.lishID);
 		const wasUploading = getEnabledUploads().has(p.lishID);
-		const wasVerifying = currentVerification?.lishID === p.lishID || verificationQueue.includes(p.lishID);
+		const isVerified = (): boolean => currentVerification?.lishID === p.lishID || verificationQueue.includes(p.lishID);
+		let wasVerifying = isVerified();
 		let stopped = false;
 		let committed = false;
 		let recover = false;
@@ -1099,8 +1104,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			assertOwner();
 			setBusy(p.lishID, 'moving');
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: true });
-			// One that started just before the LISH was busy.
-			await destroyActiveDownloader(p.lishID);
+			// What started just before the LISH was busy.
+			wasVerifying ||= isVerified();
+			await stopDatasetWork(p.lishID);
+			setBusy(p.lishID, 'moving');
 			const commit = (): void => {
 				assertOwner();
 				dataServer.relocateDataset(p.lishID, root);
@@ -1144,7 +1151,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (!committed && !recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) restartDownloadIfEnabled(p.lishID);
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
 		}
-		if (verifyMovedData) enqueueVerification(p.lishID);
+		// Afresh: one asked for during the move reads where the data were.
+		if (verifyMovedData) await verifyAdmitted({ lishID: p.lishID });
 		return { success: true };
 	}
 

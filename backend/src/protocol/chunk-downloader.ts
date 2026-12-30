@@ -15,6 +15,8 @@ import { FileAllocator, type AllocationProgress } from './file-allocator.ts';
 import type { DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { DatasetWriteScope } from '../lish/dataset-write-scope.ts';
 import { checksumBytes } from '../lish/checksum.ts';
+import { resolve } from 'node:path';
+import { Utils } from '../utils.ts';
 /**
  * Bytes the in-flight budget holds for a chunk: its exact length from the manifest, or a whole
  * chunk size for one the manifest does not place. Shared by the request and by the check made
@@ -289,6 +291,9 @@ export class ChunkDownloader {
 		for (const [cs, arr] of dupTargets) if (arr.length < 2) dupTargets.delete(cs);
 		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets that lack them`);
 
+		/** The file that could not be written, or the directory when its disk is full. */
+		const placeOf = (error: any): string => (error.path && error.code !== 'ENOSPC' ? resolve(downloadDir, error.path) : downloadDir);
+
 		// Write a verified chunk to its own offset, plus every other offset that shares its checksum and lacks it.
 		// Gives the shared offsets written: a verification running beside can find another one bad meanwhile.
 		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<ChunkSlot[]> => {
@@ -328,13 +333,14 @@ export class ChunkDownloader {
 		// hand back to the normal path / ENOENT recovery), or 'abort' (fatal: limit hit, unexpected
 		// error or destroy/disable — onSetError already called where relevant). A memory-budget
 		// rejection returns 'requeue' so another peer can fetch the chunk after retained writes drain.
-		const retainedWrite = async (c: MissingChunk, payload: Uint8Array, firstCode: string): Promise<ChunkSlot[] | 'requeue' | 'abort'> => {
+		const retainedWrite = async (c: MissingChunk, payload: Uint8Array, firstCode: string, firstPlace: string): Promise<ChunkSlot[] | 'requeue' | 'abort'> => {
 			const releaseRetainedBytes = reserveRetainedWriteBytes(payload.byteLength);
 			if (!releaseRetainedBytes) {
 				console.warn(`[DL] ${lishID.slice(0, 8)}: retained-write memory limit reached; re-queuing ${payload.byteLength}B chunk`);
 				return 'requeue';
 			}
 			let code = firstCode;
+			let place = firstPlace;
 			// Classify a failed retry write. Recoverable storage errors → 'retry' (track the current code so
 			// notifications/onSetError report the live cause even if it switches, e.g. EACCES→ENOSPC).
 			// File vanished (ENOENT) → 'requeue' into the existing recovery. Anything else → fail real.
@@ -346,10 +352,11 @@ export class ChunkDownloader {
 				const rc = retryErr?.code;
 				if (rc === 'ENOSPC' || rc === 'EACCES' || rc === 'EPERM' || rc === 'EROFS') {
 					code = rc === 'ENOSPC' ? ErrorCodes.DISK_FULL : ErrorCodes.DIRECTORY_ACCESS_DENIED;
+					place = placeOf(retryErr);
 					return 'retry';
 				}
 				if (rc === 'ENOENT') return 'requeue';
-				this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, retryErr?.message ?? String(retryErr));
+				this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, Utils.failureDetail(retryErr));
 				return 'abort';
 			};
 
@@ -382,11 +389,11 @@ export class ChunkDownloader {
 							this.writeRetryCount++;
 							if (this.writeRetryCount > ChunkDownloader.MAX_WRITE_RETRIES) {
 								console.error(`[DL] Write retry limit (${ChunkDownloader.MAX_WRITE_RETRIES}) exceeded for ${lishID.slice(0, 8)}`);
-								this.deps.onSetError(code, downloadDir);
+								this.deps.onSetError(code, place);
 								return 'abort';
 							}
 							console.warn(`[DL] ${lishID.slice(0, 8)}: write failed (${code}), pausing ${ChunkDownloader.WRITE_RETRY_DELAY / 1000}s (attempt ${this.writeRetryCount}/${ChunkDownloader.MAX_WRITE_RETRIES})`);
-							notifyRetry({ errorCode: code, errorDetail: downloadDir, retryCount: this.writeRetryCount, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES });
+							notifyRetry({ errorCode: code, errorDetail: place, retryCount: this.writeRetryCount, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES });
 							await new Promise<void>(resolve => {
 								const timer = setTimeout(resolve, ChunkDownloader.WRITE_RETRY_DELAY);
 								const check = setInterval(() => {
@@ -404,7 +411,7 @@ export class ChunkDownloader {
 								if (!written) return 'abort';
 								console.log(`[DL] Write retry succeeded for ${lishID.slice(0, 8)}`);
 								this.writeRetryCount = 0;
-								notifyRetry({ errorCode: code, errorDetail: downloadDir, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
+								notifyRetry({ errorCode: code, errorDetail: place, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
 								return written;
 							} catch (retryErr: any) {
 								const action = classify(retryErr);
@@ -414,7 +421,7 @@ export class ChunkDownloader {
 								}
 								if (action === 'requeue') {
 									this.writeRetryCount = 0;
-									notifyRetry({ errorCode: code, errorDetail: downloadDir, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
+									notifyRetry({ errorCode: code, errorDetail: place, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
 								}
 								return action;
 							}
@@ -870,7 +877,7 @@ export class ChunkDownloader {
 								// whether we own the write pause or are waiting on another peer's \u2014 instead of
 								// dropping it and re-downloading the chunk from the network.
 								const firstCode = err.code === 'ENOSPC' ? ErrorCodes.DISK_FULL : ErrorCodes.DIRECTORY_ACCESS_DENIED;
-								const action = await retainedWrite(chunk, data, firstCode);
+								const action = await retainedWrite(chunk, data, firstCode, placeOf(err));
 								if (action === 'abort') break;
 								if (action === 'requeue') {
 									await requeueChunk(chunk, claim);
@@ -878,7 +885,7 @@ export class ChunkDownloader {
 								}
 								written = action;
 							} else {
-								this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, err.message);
+								this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, Utils.failureDetail(err));
 								break;
 							}
 						}

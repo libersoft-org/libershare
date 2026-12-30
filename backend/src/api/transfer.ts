@@ -808,7 +808,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				if (activeDownloaders.get(lishID) === downloader) activeDownloaders.delete(lishID);
 				if (err instanceof CodedError && err.code === ErrorCodes.DOWNLOAD_CANCELLED) return;
 				const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
-				const detail = err instanceof CodedError ? err.detail : err.message;
+				const detail = Utils.failureDetail(err);
 				dropClaim(lishID);
 				dataServer.setError(lishID, code, detail);
 				downloadEnabledLishs.delete(lishID);
@@ -831,6 +831,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		if (owed && (!byUser || p.unlessPaused === true)) return { success: false };
 		const leave = transferAdmission.tryEnter();
 		if (!leave) return { success: false };
+		if (byUser) recovery.renewAttempts(p.lishID);
 		forgetDeletedNetworks(p.lishID);
 		// Recorded BEFORE the gate below can park this call behind an in-flight attempt,
 		// which is exactly the window where the request would otherwise leave no trace.
@@ -1193,7 +1194,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				}
 				const send = broadcast ?? (() => {});
 				networkSuspended.delete(p.lishID);
-				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download', p.byUser);
+				if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
 				send('transfer.download:enabled', { lishID: p.lishID });
 				return { success: true };
 			}
@@ -1329,7 +1330,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: false };
 			}
 			networkSuspended.delete(p.lishID);
-			if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download', p.byUser);
+			if (!recoveryAttempt) recovery.completeDirection(p.lishID, 'download');
 			const send = broadcast ?? (() => {});
 			send('transfer.download:enabled', { lishID: p.lishID });
 			return { success: true };
@@ -1343,7 +1344,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				return { success: false };
 			}
 			const code = err instanceof CodedError ? err.code : ErrorCodes.DOWNLOAD_ERROR;
-			const detail = err instanceof CodedError ? err.detail : err.path ? `${err.path}: ${err.message}` : err.message;
+			const detail = Utils.failureDetail(err);
 			console.error(`[Transfer] ${p.lishID.slice(0, 8)}: enableDownload failed (${code}): ${detail}`);
 			dropClaim(p.lishID);
 			dataServer.setError(p.lishID, code, detail);

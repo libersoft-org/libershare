@@ -103,6 +103,13 @@ export class Utils {
 		return path;
 	}
 
+	/** What to tell the user of an error, with the file it is about. */
+	static failureDetail(error: any): string | undefined {
+		if (error instanceof CodedError) return error.detail;
+		const message: string = error?.message ?? String(error);
+		return error?.path ? `${error.path}: ${message}` : message;
+	}
+
 	/**
 	 * Parse JSON with a descriptive error message on failure.
 	 * Use this for user-provided or external data where the source is helpful for debugging.
