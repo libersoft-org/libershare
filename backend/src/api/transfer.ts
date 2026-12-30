@@ -636,6 +636,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			await downloader.init(p.lishPath, p.acceptUnverified === true);
 			claim = await withLISHOwnership(downloader.getLISHID(), async () => {
 				await downloader.prepareLocalDownload();
+				// The chunks on record would be taken for whole, whatever the verification did not get to.
+				if (dataServer.isVerifyPending(downloader.getLISHID())) throw new CodedError(ErrorCodes.DOWNLOAD_ERROR, 'The data of the stored LISH have to be verified first, which a resume of its download does');
 				return claimActiveDownloader(activeDownloaders, downloader.getLISHID(), downloader);
 			});
 		} catch (error) {
@@ -646,6 +648,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		const downloadDir = claim.downloader.getDownloadDirectory();
 		if (!claim.claimed) return { downloadDir };
 
+		pausedByUser.delete(lishID);
 		launchClaimedDownloader(downloader, client, dataServer.getPublisher(lishID) != null);
 		return { downloadDir };
 	}
