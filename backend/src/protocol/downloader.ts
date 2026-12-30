@@ -395,6 +395,8 @@ export class Downloader {
 			this.setError(code, this.downloadDir);
 			return;
 		}
+		// A verification during the pause may have found the data whole.
+		this.missingChunks = this.dataServer.getMissingChunks(this.lishID);
 		this.disabled = false;
 		if (this.state === 'error') this.transitionTo(this.missingChunks.length > 0 ? 'downloading' : 'preparing', 'enable() retry from error');
 		this.errorCode = undefined;

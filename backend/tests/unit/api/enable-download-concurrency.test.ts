@@ -179,4 +179,50 @@ describe('enableDownload — concurrent attempts', () => {
 			}
 		});
 	}
+
+	it('ends a download that lost its network once a verification finds its data whole', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'left-verified-'));
+		const place = join(dir, 'temp');
+		const db = openDatabase(dir);
+		const dataServer = new DataServer(db);
+		const lishs = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		try {
+			await Bun.write(join(place, 'a.bin'), 'evil');
+			dataServer.add({ id: LISH_ID, created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: place, finalDirectory: join(dir, 'final'), files: [{ path: 'a.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('safe').digest('hex')] }] });
+			initDownloadState(new Set(), (lishID, on) => dataServer.setDownloadEnabled(lishID, on));
+			let isJoined = true;
+			let onLeft = (_networkID: string): void => {};
+			const networks = {
+				getRunningNetwork: () => ({ onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true }),
+				getEnabled: () => [{ networkID: 'net-a' }],
+				isJoined: () => isJoined,
+				isJoinAnnounced: () => isJoined,
+				set onNetworkLeft(cb: typeof onLeft) {
+					onLeft = cb;
+				},
+				set onNetworkJoined(_cb: unknown) {},
+			} as unknown as Networks;
+			const handlers = initTransferHandlers(networks, dataServer, dir, () => {}, undefined, settings, undefined, lishs.finalizeDownloadAdmitted);
+			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: true });
+			isJoined = false;
+			onLeft('net-a');
+			expect(lishs.list().waitingForNetwork).toEqual([LISH_ID]);
+
+			await writeFile(join(place, 'a.bin'), 'safe');
+			await lishs.verify({ lishID: LISH_ID });
+			for (let i = 0; i < 300 && dataServer.get(LISH_ID)?.finalDirectory; i++) await Bun.sleep(10);
+			expect(dataServer.get(LISH_ID)).toMatchObject({ directory: join(dir, 'final') });
+			expect(lishs.list()).toMatchObject({ downloadEnabled: [LISH_ID], waitingForNetwork: [] });
+		} finally {
+			await lishs.stopVerifyAll();
+			initDownloadState(new Set(), () => {});
+			db.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
 });
