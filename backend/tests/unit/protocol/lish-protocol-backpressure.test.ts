@@ -54,6 +54,7 @@ const CHUNK = new Uint8Array(256 * 1024).fill(9);
 function dataServer(answer: () => Uint8Array | string = () => CHUNK): { server: DataServer; chunks: () => number; lists: () => number } {
 	let chunks = 0;
 	let lists = 0;
+	let uploadedBytes = 0;
 	const server = {
 		getChunk: async () => {
 			chunks++;
@@ -64,7 +65,8 @@ function dataServer(answer: () => Uint8Array | string = () => CHUNK): { server: 
 			return [];
 		},
 		findChunkFile: () => undefined,
-		incrementUploadedBytes: () => {},
+		incrementUploadedBytes: (_lishID: string, bytes: number) => (uploadedBytes += bytes),
+		getTransferStats: () => ({ uploadedBytes, downloadedBytes: 0 }),
 	} as unknown as DataServer;
 	return { server, chunks: () => chunks, lists: () => lists };
 }
@@ -165,13 +167,33 @@ describe('LISH upload progress', () => {
 		await until(() => progress(events, other).length > 0);
 		await Bun.sleep(50);
 		expect(progress(events, other)).toEqual([0]);
-		expect(events).toContainEqual(['transfer.upload:progress', { lishID: other, uploadedChunks: 0, bytesPerSecond: 0, peers: 1 }]);
+		expect(events).toContainEqual(['transfer.upload:progress', { lishID: other, uploadedChunks: 0, bytesPerSecond: 0, peers: 1, totalUploadedBytes: 0 }]);
 		expect(getActiveUploads().has(other)).toBe(true);
 		for (const abort of aborts) abort.abort();
 		for (const stream of streams) stream.abort(new Error('test done'));
 		await Promise.all(handlers);
 		// An upload that was reported also ends for the UI, even when its first chunk never got through.
 		expect(events.filter(([, data]) => data.lishID === other).pop()).toEqual(['transfer.upload:stopped', { lishID: other }]);
+	});
+});
+
+describe('LISH uploaded bytes', () => {
+	it('reports what was really sent, also for a chunk shorter than the others', async () => {
+		const sent = [100, 300, 7];
+		const totals: number[] = [];
+		setUploadBroadcast((event, data) => event === 'transfer.upload:progress' && totals.push(data.totalUploadedBytes));
+		const chunks = sent.map(size => new Uint8Array(size));
+		const { server } = dataServer(() => chunks.shift()!);
+		const stream = new WindowedStream();
+		const handler = handleLISHProtocol(stream, server);
+		stream.open(64 * 1024 * 1024);
+		for (const [i] of sent.entries()) {
+			stream.receive({ type: 'getChunk', lishID: LISH, chunkID: `c${i}` });
+			await until(() => totals.length === i + 2);
+		}
+		expect(totals).toEqual([0, 100, 400, 407]);
+		stream.abort(new Error('test done'));
+		await handler;
 	});
 });
 
@@ -192,6 +214,7 @@ describe('LISH upload slots', () => {
 			},
 			findChunkFile: () => undefined,
 			incrementUploadedBytes: () => {},
+			getTransferStats: () => ({ uploadedBytes: 0, downloadedBytes: 0 }),
 		} as unknown as DataServer;
 		const streams = [new WindowedStream(), new WindowedStream()];
 		const handlers = streams.map(stream => handleLISHProtocol(stream, server));
@@ -250,6 +273,7 @@ describe('LISH upload slots', () => {
 			},
 			findChunkFile: () => undefined,
 			incrementUploadedBytes: () => {},
+			getTransferStats: () => ({ uploadedBytes: 0, downloadedBytes: 0 }),
 		} as unknown as DataServer;
 		const uploading = new WindowedStream();
 		const uploadingHandler = handleLISHProtocol(uploading, server);

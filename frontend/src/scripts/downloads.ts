@@ -257,7 +257,6 @@ export function forgetTransfers(): void {
 	activeDownloads.clear();
 	activeUploadLishs.clear();
 	disabledDownloads.clear();
-	lastUploadedChunks.clear();
 	peerDetails.set(new Map());
 	peerSnapshotReceived.set(new Map());
 	transfersLoaded.set(false);
@@ -288,7 +287,6 @@ const uploadTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 const peerStaleTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 // Track explicitly disabled downloads (prevents progress events from overriding disabled state)
 const disabledDownloads = new Set<string>();
-const lastUploadedChunks = new Map<string, number>();
 
 function stopTimer(timers: Map<string, ReturnType<typeof setTimeout>>, lishID: string): void {
 	clearTimeout(timers.get(lishID));
@@ -409,7 +407,6 @@ export async function initDownloads(): Promise<void> {
 				m.delete(data.lishID);
 				return m;
 			});
-			lastUploadedChunks.delete(data.lishID);
 		});
 
 		// lishs:verify — verification progress (broadcast from backend)
@@ -692,17 +689,14 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// transfer.upload:progress — with stale timeout
-		api.on('transfer.upload:progress', (data: { lishID: string; uploadedChunks: number; bytesPerSecond: number; peers: number }) => {
+		api.on('transfer.upload:progress', (data: { lishID: string; uploadedChunks: number; bytesPerSecond: number; peers: number; totalUploadedBytes: number }) => {
 			// A chunk already on its way when the upload was switched off still reports its progress.
 			const off = get(downloads).find(d => d.id === data.lishID)?.uploadEnabled === false;
 			if (!off) activeUploadLishs.add(data.lishID);
-			const prevUlChunks = lastUploadedChunks.get(data.lishID) ?? data.uploadedChunks;
-			const deltaUlChunks = Math.max(0, data.uploadedChunks - prevUlChunks);
-			lastUploadedChunks.set(data.lishID, data.uploadedChunks);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					const totalUploadedBytes = d.totalUploadedBytes + (deltaUlChunks > 0 && d.chunkSize > 0 ? deltaUlChunks * d.chunkSize : 0);
+					const { totalUploadedBytes } = data;
 					if (off) return { ...d, totalUploadedBytes };
 					const uploadSpeed = formatSize(data.bytesPerSecond) + '/s';
 					const isDown = d.status === 'downloading' || d.status === 'downloading-uploading' || activeDownloads.has(data.lishID);

@@ -641,7 +641,7 @@ test('the result of a verification that comes during a move is shown after it', 
 	}
 });
 
-const uploading = { lishID: detail.id, uploadedChunks: 1, bytesPerSecond: 1, peers: 2 };
+const uploading = { lishID: detail.id, uploadedChunks: 1, bytesPerSecond: 1, peers: 2, totalUploadedBytes: 5000 };
 const peers = { lishID: detail.id, peers: [{ peerID: 'peer' }] };
 for (const [event, data, transfer] of [
 	['transfer.download:progress', progress, { type: 'downloading', downloadPeers: 4 }],
@@ -704,9 +704,6 @@ test('an upload from before the connection is not shown next to a later download
 	await initDownloads();
 	handlers.get('transfer.download:progress')!(progress);
 	expect(row(detail.id).status).toBe('downloading');
-	// The list already counts what was uploaded while the connection was down.
-	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 9 });
-	expect(row(detail.id).totalUploadedBytes).toBe(0);
 	forgetTransfers();
 });
 
@@ -860,10 +857,11 @@ test('a chunk that ends after its upload was switched off is counted, but the up
 	await initDownloads();
 	handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
 	handlers.get('transfer.upload:progress')!(uploading);
-	const { chunkSize, totalUploadedBytes } = row(detail.id)!;
 	handlers.get('transfer.upload:disabled')!({ lishID: detail.id });
-	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 2 });
-	expect(row(detail.id)).toMatchObject({ status: 'idling', uploadEnabled: false, uploadPeers: 0, totalUploadedBytes: totalUploadedBytes + chunkSize });
+	// Each event tells the whole amount, because a chunk can be shorter than the chunk size.
+	expect(row(detail.id).totalUploadedBytes).toBe(5000);
+	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 2, totalUploadedBytes: 5700 });
+	expect(row(detail.id)).toMatchObject({ status: 'idling', uploadEnabled: false, uploadPeers: 0, totalUploadedBytes: 5700 });
 	handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
 	handlers.get('transfer.upload:progress')!({ ...uploading, uploadedChunks: 3 });
 	expect(row(detail.id)).toMatchObject({ status: 'uploading', uploadPeers: 2 });

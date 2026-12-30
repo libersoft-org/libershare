@@ -822,7 +822,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 				if (broadcastFn && !activeUploads.has(chunkReq.lishID)) {
 					const peers = activeStreamCount.get(chunkReq.lishID) ?? 1;
 					activeUploads.set(chunkReq.lishID, { chunks: 0, startTime: Date.now(), bytes: 0, peers, speedSamples: [] });
-					broadcastFn('transfer.upload:progress', { lishID: chunkReq.lishID, uploadedChunks: 0, bytesPerSecond: 0, peers });
+					broadcastFn('transfer.upload:progress', { lishID: chunkReq.lishID, uploadedChunks: 0, bytesPerSecond: 0, peers, totalUploadedBytes: dataServer.getTransferStats(chunkReq.lishID).uploadedBytes });
 				}
 				// Send raw binary chunk — msgpack native bin type, no base64.
 				const response: LISHGetChunkResponse = { data: chunkData };
@@ -850,7 +850,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 					const oldestTime = info.speedSamples.length > 1 ? info.speedSamples[0]!.time : now;
 					const elapsed = (now - oldestTime) / 1000;
 					const bytesPerSecond = elapsed >= 0.5 ? Math.round(windowBytes / elapsed) : 0;
-					broadcastFn('transfer.upload:progress', { lishID: chunkReq.lishID, uploadedChunks: info.chunks, bytesPerSecond, peers: info.peers });
+					broadcastFn('transfer.upload:progress', { lishID: chunkReq.lishID, uploadedChunks: info.chunks, bytesPerSecond, peers: info.peers, totalUploadedBytes: dataServer.getTransferStats(chunkReq.lishID).uploadedBytes });
 				}
 			} else if (request.type === 'announceHave') {
 				// Unicast HAVE announcement from a seeder in response to our pubsub WANT.
