@@ -888,9 +888,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					currentVerification = null;
 				}
 				// A move goes on, and its end starts the download or has the data verified again.
-				if (isOwner && movingLISHs.has(lishID)) {
-					if (!getBusyReason(lishID)) setBusy(lishID, 'moving');
-				}
+				if (isOwner && movingLISHs.has(lishID)) markTaken(lishID);
 				// Resume download if enabled — no-op if download not enabled or LISH deleted.
 				else if (isOwner && !unsafe && !failed && !ac.signal.aborted && !mutationAdmission.isClosed) restartDownloadIfEnabled(lishID);
 				if (!mutationAdmission.isClosed) processVerificationQueue();
@@ -989,12 +987,13 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		clearBusy(p.lishID);
 		// Stop if currently running
 		if (currentVerification?.lishID === p.lishID) currentVerification.ac.abort();
+		markTaken(p.lishID);
 		// Remove from queue if pending
 		const qIDx = verificationQueue.indexOf(p.lishID);
 		if (qIDx >= 0) {
 			verificationQueue.splice(qIDx, 1);
 			broadcast('lishs:verify', { lishID: p.lishID, filePath: '', verifiedChunks: 0, done: true, stopped: true });
-			// A download that only waited for its end goes on; one whose data are in doubt is refused there.
+			// A download that only waited for its end goes on; one whose data are in doubt or being moved is refused there.
 			restartDownloadIfEnabled(p.lishID);
 		}
 		return { success: true };
@@ -1012,6 +1011,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			clearBusy(run.lishID);
 			run.ac.abort();
 		}
+		for (const lishID of movingLISHs) markTaken(lishID);
 		while (activeVerificationRuns.size > 0) await Promise.allSettled([...activeVerificationRuns].map(run => run.promise));
 		currentVerification = null;
 		stoppingAllVerifications = false;
@@ -1059,6 +1059,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const directory = final ? lish.finalDirectory : lish.directory;
 		if (!directory) throw new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'The dataset has no local directory');
 		return dataServer.getDatasetRoot(lish.id, final) ?? conservativeDatasetRoot(directory);
+	}
+
+	/** A LISH whose data are being moved is busy with that when it is not with anything else. */
+	function markTaken(lishID: string): void {
+		if (movingLISHs.has(lishID) && !getBusyReason(lishID)) setBusy(lishID, 'moving');
 	}
 
 	async function stopDatasetWork(lishID: string): Promise<void> {
@@ -1155,8 +1160,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			broadcast('lishs:move:status', { lishID: p.lishID, moving: false });
 			if (recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) verifyAgain(p.lishID);
 			verifyMovedData = committed && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken;
-			// A lishnet the download waits for may have been joined during the move.
-			if (!committed && !recover && !mutationAdmission.isClosed && moveRecoveryTokens.get(p.lishID) === recoveryToken) restartDownloadIfEnabled(p.lishID);
+			// A lishnet the download waits for may have been joined during the move, or the verification that was to start it stopped.
+			if (!recover && !verifyMovedData && !mutationAdmission.isClosed) restartDownloadIfEnabled(p.lishID);
 			if (moveRecoveryTokens.get(p.lishID) === recoveryToken) moveRecoveryTokens.delete(p.lishID);
 		}
 		// Afresh: one asked for during the move reads where the data were. One the user stopped waits for the user, unless the LISH was given other data.
