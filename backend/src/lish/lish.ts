@@ -556,12 +556,13 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 	if (!meta?.directory || signal?.aborted) return;
 	const files = dataServer.getFilesForVerification(lishID);
 	if (!files) return;
+	const directory = dataServer.getDataPath(lishID)!;
 	let dataset;
 	try {
 		dataset = await dataServer.openDataset(lishID);
 	} catch (error: any) {
 		// The folder may only be on a disk that is not connected now: that says nothing of the data stored as present.
-		if (error.code !== 'ENOENT' || dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length) throw Object.assign(error, { path: dataServer.getDataPath(lishID) });
+		if (error.code !== 'ENOENT' || dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length) throw Object.assign(error, { path: directory });
 		for (const fileEntry of files) {
 			if (signal?.aborted || !dataServer.get(lishID)) return;
 			dataServer.markAllFileChunksFailed(fileEntry.fileInternalID);
@@ -570,7 +571,6 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 		onProgress({ lishID, filePath: '', verifiedChunks: 0, done: true });
 		return;
 	}
-	const directory = dataServer.getDataPath(lishID)!;
 	let verified = 0;
 	let failed = 0;
 	const started = Date.now();
