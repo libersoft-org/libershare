@@ -871,6 +871,23 @@ it('cli: has the server stop the import when Ctrl+C is typed into the console, a
 	}
 }, 30_000);
 
+for (const silent of ['events.subscribe', 'lishs.stopCreate'])
+	it(`cli: names the imports it did not send when it is left while the server is silent on ${silent}`, async () => {
+		onRequest = (ws, request) => {
+			if (request.method !== 'lishs.create' && request.method !== silent) answer(ws, request, true);
+		};
+		const cli = start(CLI, ['--url', url]);
+		cli.send(`datasets.import ${input}\ndatasets.import ${join(fixture, 'second')}\ndatasets.import ${join(fixture, 'third')}`);
+		const last = silent === 'events.subscribe' ? silent : 'lishs.create';
+		for (let waited = 0; sent(last).length === 0 && waited < 1_000; waited++) await Bun.sleep(10);
+		cli.press('\x03');
+		expect(await cli.exit()).toBe(130);
+		const isSent = silent === 'lishs.stopCreate';
+		expect(cli.output().split('Not imported, the console is being left: ').length - 1).toBe(isSent ? 2 : 3);
+		for (const path of [...(isSent ? [] : [input]), join(fixture, 'second'), join(fixture, 'third')]) expect(cli.output()).toContain(`Not imported, the console is being left: ${path}`);
+		expect(cli.output().includes('may still import')).toBe(isSent);
+	}, 30_000);
+
 it('cli: has the server stop the import on Ctrl+C when nobody reads its output any more', async () => {
 	onRequest = (ws, request) => {
 		if (request.method !== 'lishs.create') answer(ws, request, true);
