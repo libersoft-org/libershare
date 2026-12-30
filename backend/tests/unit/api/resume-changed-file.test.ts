@@ -52,6 +52,8 @@ let waiting: (true | undefined)[];
 let cleared: string[];
 /** Downloads the backend said are on. */
 let enabled: string[];
+/** How many times the backend said that a download is complete. */
+let completed: number;
 /** What the backend said of the automatic recovery. */
 let recoveries: string[];
 let leaveNetwork: () => void;
@@ -97,6 +99,7 @@ beforeEach(async () => {
 	events = [];
 	enabled = [];
 	recoveries = [];
+	completed = 0;
 	waiting = [];
 	cleared = [];
 	leaveNetwork = (): void => {
@@ -120,6 +123,7 @@ beforeEach(async () => {
 		() => {},
 		(event, report) => {
 			if (event === 'transfer.download:enabled') enabled.push(report.lishID);
+			if (event === 'transfer.download:complete') completed++;
 			if (event.startsWith('transfer.recovery:')) recoveries.push(event.slice('transfer.recovery:'.length));
 			if (event === 'transfer.download:disabled') waiting.push(report.waitsForNetwork);
 			if (event === 'transfer.download:disabled' && report.errorCleared) cleared.push(report.lishID);
@@ -1004,6 +1008,65 @@ for (const [who, when] of [
 		expect(started).toEqual([to]);
 		expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
 		expect(missing()).toBe(2);
+	});
+
+for (const [what, isBad, runsOn] of [
+	['goes on once the move has failed when a verification missed a chunk meanwhile', true, false],
+	['is told of once when a verification found everything meanwhile', false, false],
+	['is whole and stays on when a verification still runs at the end of the move', false, true],
+] as const)
+	it(`a finished download that moves to its place ${what}`, async () => {
+		const stored = data.get(ID as never)!;
+		const [from, to] = [join(dir, 'from'), join(dir, 'to')];
+		await removeDownloadState(ID);
+		await mkdir(from);
+		await writeFile(join(from, 'film.bin'), isBad ? Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK)]) : content);
+		data.addDataset({ ...stored, directory: from, finalDirectory: to }, { kind: 'explicit', path: from }, { kind: 'explicit', path: to });
+		for (const checksum of stored.files![0]!.checksums) data.markChunkDownloaded(ID as never, checksum as never);
+		const downloading = (): boolean => transfer.getActiveTransfers().some(({ type }) => type === 'downloading');
+		const [held, goOn, reading, readOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+		const holdChunkFiles = data.holdChunkFiles.bind(data);
+		const holding = spyOn(data, 'holdChunkFiles').mockImplementationOnce(async lishID => {
+			held.resolve();
+			await goOn.promise;
+			return holdChunkFiles(lishID);
+		});
+		const { download } = Downloader.prototype;
+		const { openFile } = SafeDataset.prototype;
+		const started: string[] = [];
+		const starting = spyOn(Downloader.prototype, 'download').mockImplementation(function (this: Downloader) {
+			started.push(this.getDownloadDirectory());
+			return download.call(this);
+		});
+		const opening = spyOn(SafeDataset.prototype, 'openFile');
+		try {
+			expect(await transfer.enableDownload({ lishID: ID })).toEqual({ success: true });
+			await held.promise;
+			if (runsOn)
+				opening.mockImplementationOnce(async function (this: SafeDataset, ...args: Parameters<SafeDataset['openFile']>) {
+					reading.resolve();
+					await readOn.promise;
+					return openFile.apply(this, args);
+				});
+			await verify(ID);
+			await (runsOn ? reading.promise : until(() => getBusyReason(ID) === 'moving'));
+			expect(started).toEqual([]);
+			goOn.resolve();
+			if (!isBad) await until(() => data.get(ID as never)?.directory === to);
+			readOn.resolve();
+			await until(() => !isBusy(ID) && !data.isVerifyPending(ID as never) && (!isBad || downloading()));
+			if (!isBad) expect(data.listSummaries()[0]!.errorCode).toBeUndefined();
+			expect(getDownloadEnabledLishs().has(ID)).toBe(true);
+		} finally {
+			goOn.resolve();
+			readOn.resolve();
+			opening.mockRestore();
+			starting.mockRestore();
+			holding.mockRestore();
+		}
+		expect(started).toEqual(isBad ? [from] : []);
+		expect(missing()).toBe(isBad ? 1 : 0);
+		expect(completed).toBe(1);
 	});
 
 for (const moveData of [true, false])
