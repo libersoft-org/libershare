@@ -66,6 +66,16 @@ it('finds a file in the home folder of a path with ~', async () => {
 	expect(await exists({ path: '~/two.lish' })).toEqual({ exists: false });
 });
 
+it('writes a text to the file in the home folder that it is asked about and read from', async () => {
+	const { exists, readCompressed, readText, writeCompressed, writeText } = initFsHandlers();
+	await writeText({ path: '~/notes.txt', content: 'mine' });
+	await writeCompressed({ path: '~/notes.txt.gz', content: 'mine too' });
+	expect((await readdir(home)).sort()).toEqual(['notes.txt', 'notes.txt.gz']);
+	expect(await exists({ path: '~/notes.txt' })).toEqual({ exists: true, type: 'file' });
+	expect(await readText({ path: '~/notes.txt' })).toEqual({ content: 'mine' });
+	expect(await readCompressed({ path: '~/notes.txt.gz' })).toEqual({ content: 'mine too' });
+});
+
 it('exports networks into the home folder of a path with ~, and reads them from there', async () => {
 	const networks = new Networks(db, root, dataServer, settings);
 	const handlers = initLISHnetsHandlers(

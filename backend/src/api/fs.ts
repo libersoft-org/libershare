@@ -150,7 +150,7 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 	async function readText(p: { path: string }): Promise<{ content: string }> {
 		assert(p, ['path']);
 		return fsCall(p.path, async () => {
-			const file = Bun.file(p.path);
+			const file = Bun.file(Utils.expandHome(p.path));
 			return { content: await file.text() };
 		});
 	}
@@ -163,7 +163,7 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 	async function readCompressed(p: { path: string; algorithm?: CompressionAlgorithm; prettyJSON?: boolean }): Promise<{ content: string }> {
 		assert(p, ['path']);
 		return fsCall(p.path, async () => {
-			const content = await Utils.readFileCompressed(p.path, p.algorithm);
+			const content = await Utils.readFileCompressed(Utils.expandHome(p.path), p.algorithm);
 			return { content: p.prettyJSON ? prettyPrintJSON(content) : content };
 		});
 	}
@@ -222,7 +222,8 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 	async function writeText(p: { path: string; content: string }): Promise<SuccessResponse> {
 		assert(p, ['path', 'content']);
 		return fsCall(p.path, async () => {
-			await withExportedFile(p.path, async () => void (await Bun.write(p.path, p.content)));
+			const path = Utils.expandHome(p.path);
+			await withExportedFile(path, async () => void (await Bun.write(path, p.content)));
 			return { success: true };
 		});
 	}
@@ -231,7 +232,8 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 		assert(p, ['path', 'content']);
 		return fsCall(p.path, async () => {
 			const compressed = Utils.compress(Buffer.from(p.content, 'utf-8'), p.algorithm);
-			await withExportedFile(p.path, async () => void (await Bun.write(p.path, compressed)));
+			const path = Utils.expandHome(p.path);
+			await withExportedFile(path, async () => void (await Bun.write(path, compressed)));
 			return { success: true };
 		});
 	}
