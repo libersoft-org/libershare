@@ -224,7 +224,7 @@ async function checkCopySources(source: SafeDataset, contents: ILISH, identities
 	}
 }
 
-/** Remove from the source the files of `linked` that are still in the target. */
+/** Remove from the source the files of `linked` that are still in the target, and the directories when no file stays there. */
 async function removeOldNames(manifest: ILISH, sourceRoot: DatasetRoot, targetRoot: DatasetRoot, linked: ReadonlySet<string>, identities: ReadonlyMap<string, string>): Promise<void> {
 	const removed = new Map(identities);
 	const source = await openDataset(sourceRoot);
@@ -235,6 +235,9 @@ async function removeOldNames(manifest: ILISH, sourceRoot: DatasetRoot, targetRo
 		} finally {
 			await target.close();
 		}
+		const staysAny = (manifest.files ?? []).some(({ path }) => !removed.has(path));
+		// An empty directory belongs to the data that stay.
+		if (staysAny) for (const path of [...directoriesOf(manifest), '']) removed.delete(path);
 		await removeContents(source, manifest, removed, sourceRoot.kind === 'derived');
 	} finally {
 		await source.close();
