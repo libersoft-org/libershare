@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it } from 'bun:test';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { filesBeingAllocated } from '../../../src/lish/files-being-allocated.ts';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { findDiskFault, withDiskChecked } from '../../../src/lish/disk-check.ts';
+import type { DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 
 const lish = {
 	files: [
@@ -77,9 +78,49 @@ it('finds a file in the place of a folder changed, also when only a file in it i
 	await rm(join(directory, 'data'), { recursive: true });
 	await writeFile(join(directory, 'data'), '');
 	expect(await findDiskFault({ ...lish, directory })).toBe('changed');
-	// Windows says of a path through a file only that it is not there.
-	expect(await findDiskFault({ files: [{ path: 'data/a.bin', size: 4 }], directories: [], directory })).toBe(process.platform === 'win32' ? 'missing' : 'changed');
+	expect(await findDiskFault({ files: [{ path: 'data/a.bin', size: 4 }], directories: [], directory })).toBe('changed');
 });
+
+for (const [what, path, listed, isOwn, fault] of [
+	['a folder a file is in, which is not listed', 'data', false, false, 'changed'],
+	['a folder on the way to a listed one', 'spare', true, false, 'changed'],
+	['the folder of the data that the backend made', '.', true, true, 'changed'],
+	['the folder of the data that the user has chosen', '.', true, false, undefined],
+] as const) {
+	it(`finds ${fault ?? 'no fault'} when a link leads from the place of ${what}`, async () => {
+		const place = join(directory, 'item');
+		const root: DatasetRoot = isOwn ? { kind: 'derived', base: directory, component: 'item' } : { kind: 'explicit', path: place };
+		for (const { path } of lish.directories) await mkdir(join(place, path), { recursive: true });
+		for (const { path, size } of lish.files) await writeFile(join(place, path), 'x'.repeat(size));
+		const db = openDatabase(await mkdtemp(join(directory, 'db-')));
+		try {
+			const data = new DataServer(db);
+			const directories = listed ? [{ path: 'docs' }, { path: 'data' }, { path: 'spare/deep' }] : [];
+			data.addDataset({ id: 'linked' as never, created: '2026-01-01T00:00:00Z', chunkSize: 4, checksumAlgo: 'sha256', directory: place, directories, files: lish.files.map(file => ({ ...file, checksums: file.size ? ['a'] : [] })) }, root);
+			// How the backend itself gets on with the data.
+			const use = async (): Promise<string> => {
+				try {
+					const dataset = await data.openDataset('linked' as never);
+					try {
+						for (const { path } of lish.files) await dataset.statFile(path);
+						for (const { path } of directories) await dataset.statDirectory(path);
+						return 'works';
+					} finally {
+						await dataset.close();
+					}
+				} catch (error: any) {
+					return error.code;
+				}
+			};
+			expect([await data.findDiskFault('linked' as never), await use()]).toEqual([undefined, 'works']);
+			await rename(join(place, path), join(directory, 'elsewhere'));
+			await symlink(join(directory, 'elsewhere'), join(place, path), 'junction');
+			expect([await data.findDiskFault('linked' as never), await use()]).toEqual([fault, fault ? 'LISH_UNSAFE_PATH' : 'works']);
+		} finally {
+			db.close();
+		}
+	});
+}
 
 it('tells of what was changed also when more is missing', async () => {
 	await rm(join(directory, 'spare'), { recursive: true });

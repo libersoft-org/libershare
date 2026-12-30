@@ -102,7 +102,7 @@ export class DataServer {
 		const directory = this.getDataPath(lishID);
 		const entries = getLISHEntries(this.db, lishID);
 		if (directory === undefined || !entries) return undefined;
-		const fault = await findDiskFault({ ...entries, directory });
+		const fault = await findDiskFault({ ...entries, directory, isOwn: this.getDatasetRoot(lishID)?.kind !== 'explicit' });
 		// Data that were moved meanwhile are no longer where they were looked for.
 		return this.getDataPath(lishID) === directory ? fault : undefined;
 	}

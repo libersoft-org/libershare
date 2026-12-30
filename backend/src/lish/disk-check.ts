@@ -1,5 +1,5 @@
 import { lstat } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { DiskFault, ILISHDetail, ILISHListResult, ILISHSummary } from '@shared';
 import type { LISHEntries } from '../db/lishs.ts';
 import type { DataServer } from './data-server.ts';
@@ -11,10 +11,14 @@ const LOOKUPS = 32;
 /**
  * What the disk has other than the LISH lists. The files are compared by their size: a verification does
  * the rest. 'changed' wins, because a download writes over what is there; 'unreadable' wins over 'missing',
- * because more may be wrong where nothing can be looked at.
+ * because more may be wrong where nothing can be looked at. A link in the place of a folder is 'changed' too:
+ * the backend does not follow it.
+ *
+ * @param isOwn whether the backend made `directory` itself; one the user has chosen may be a link.
  */
-export async function findDiskFault({ directory, files, directories }: LISHEntries & { directory: string }): Promise<DiskFault | undefined> {
-	const wanted: { path: string; size?: number }[] = [...directories.map(({ path }) => ({ path })), ...files];
+export async function findDiskFault({ directory, isOwn, files, directories }: LISHEntries & { directory: string; isOwn?: boolean }): Promise<DiskFault | undefined> {
+	const wanted: { path: string; size?: number }[] = [...Array.from(foldersOf({ files, directories }), path => ({ path })), ...files];
+	if (isOwn && wanted.length > 0) wanted.unshift({ path: '' });
 	const found = new Set<DiskFault | undefined>();
 	for (let start = 0; start < wanted.length && !found.has('changed'); start += LOOKUPS) {
 		for (const fault of await Promise.all(wanted.slice(start, start + LOOKUPS).map(({ path, size }) => faultOf(join(directory, path), size)))) found.add(fault);
@@ -40,6 +44,15 @@ export async function listWithDiskChecked(dataServer: DataServer, list: ILISHLis
 	const items: ILISHSummary[] = [];
 	for (const item of list.items) items.push(!starts || starts.some(start => item.id.startsWith(start)) ? await withDiskChecked(dataServer, item) : item);
 	return { ...list, items };
+}
+
+/** The folders a LISH lists, and those its files and folders are in without being listed. */
+function foldersOf({ files, directories }: LISHEntries): Set<string> {
+	const folders = new Set(directories.map(({ path }) => path));
+	for (const { path } of [...directories, ...files]) {
+		for (let parent = dirname(path); parent !== '.' && !folders.has(parent); parent = dirname(parent)) folders.add(parent);
+	}
+	return folders;
 }
 
 /** What is wrong with one path: a file of that size, or a folder when no size is given. */
