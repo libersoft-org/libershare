@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import { get } from 'svelte/store';
 
 type EventHandler = (data: any) => void;
@@ -130,6 +130,56 @@ test('a check that did not end is still told after an error of sharing and its r
 	expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED', uploadEnabled: false });
 	handlers.get('transfer.upload:enabled')!({ lishID: detail.id });
 	expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED', uploadEnabled: true });
+});
+
+describe('a move of the data', () => {
+	const item = () => get(downloads).find(download => download.id === detail.id)!;
+	const send = (event: string, data: object): void => handlers.get(event)!({ lishID: detail.id, ...data });
+	const verify = (data: object): void => send('lishs:verify', { filePath: '', verifiedChunks: 0, ...data });
+
+	for (const error of ['LISH_VERIFY_STOPPED', 'LISH_VERIFY_FAILED'])
+		test(`leaves ${error} shown`, async () => {
+			await initDownloads();
+			send('transfer.download:error', { error, errorDetail: 'a.bin' });
+			send('lishs:move:status', { moving: true });
+			expect(item().status).toBe('moving');
+			send('transfer.upload:error', { error: 'IO_NOT_FOUND' });
+			send('lishs:move:status', { moving: false });
+			expect(item()).toMatchObject({ status: 'error', errorCode: error, errorMessage: 'a.bin' });
+		});
+
+	test('does not bring back the error of a check that a later one settled', async () => {
+		await initDownloads();
+		send('transfer.download:error', { error: 'LISH_VERIFY_STOPPED' });
+		verify({ started: true });
+		verify({ done: true });
+		await Bun.sleep(0);
+		expect(item().status).toBe('idling');
+		send('lishs:move:status', { moving: true });
+		send('lishs:move:status', { moving: false });
+		expect(item()).toMatchObject({ status: 'idling', errorCode: undefined, errorMessage: undefined });
+	});
+
+	test('during which a check was asked for shows that check, and not how the last one ended', async () => {
+		await initDownloads();
+		send('transfer.download:error', { error: 'LISH_VERIFY_FAILED' });
+		send('lishs:move:status', { moving: true });
+		verify({ queued: true });
+		send('lishs:move:status', { moving: false });
+		expect(item()).toMatchObject({ status: 'idling', errorCode: undefined });
+		verify({ started: true });
+		expect(item().status).toBe('verifying');
+	});
+
+	test('during which a check was stopped tells it', async () => {
+		await initDownloads();
+		send('lishs:move:status', { moving: true });
+		verify({ started: true });
+		send('transfer.download:error', { error: 'LISH_VERIFY_STOPPED' });
+		verify({ done: true, stopped: true });
+		send('lishs:move:status', { moving: false });
+		expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED' });
+	});
 });
 
 test('a download that waits for a network is shown on, a paused one is not', async () => {
