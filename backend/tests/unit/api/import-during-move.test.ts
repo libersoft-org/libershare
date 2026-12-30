@@ -2375,6 +2375,26 @@ describe('overwrite import of a download that is being moved to its place', () =
 			}
 		});
 
+	for (const what of ['deletion', 'move'] as const)
+		it(`the ${what} of an item does not wait for the disk to which another one moves and that does not answer any more`, async () => {
+			const place = join(temp, 'local');
+			await mkdir(place);
+			await writeFile(join(place, 'payload.bin'), PAYLOAD);
+			dataServer.add({ ...manifest, id: 'here', directory: place, chunks: manifest.files![0]!.checksums });
+			const { moving, release } = await heldBeforeCommit(true);
+			const disk = silence(join(base, 'moving'));
+			try {
+				const run = what === 'deletion' ? handlers.delete({ lishID: 'here', deleteLISH: true, deleteData: true }) : handlers.move({ lishID: 'here', newDirectory: join(temp, 'asked'), moveData: true });
+				expect(await Promise.race([run, Bun.sleep(4_000)])).toEqual(what === 'deletion' ? true : { success: true });
+				expect(existsSync(join(place, 'payload.bin'))).toBe(false);
+			} finally {
+				disk.answer();
+				release();
+				await moving;
+			}
+			expect(await readFile(join(base, 'moving', 'payload.bin'), 'utf8')).toBe(PAYLOAD);
+		});
+
 	it('leaves the files another item stored under a relative path when the backend runs in another folder', async () => {
 		const place = join(base, 'data', 'shared');
 		await mkdir(place, { recursive: true });

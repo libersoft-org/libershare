@@ -1083,7 +1083,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			if (written) {
 				// Its commit, which may come during the wait, takes the manifest from the move.
 				const manifest = written.writes!;
-				const root = await placeOf(written.places[0]!);
+				const root = await placeInTime(written.places[0]!);
 				await usage.add(root, isCopy ? { ...manifest, files: [], directories: directoriesOf(manifest).map(path => ({ path })) } : manifest);
 				// A file that cannot be looked at stays when the move fails.
 				if (!isCopy) await leaveTo(written, root, manifest, place, lish).catch(error => console.warn('Files left to a running move could not be looked at:', error));
