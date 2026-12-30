@@ -5,6 +5,7 @@
 	<title>Dataset move browser regressions</title>
 	<pre id="results">Running...</pre>
 	<div id="toasts"></div>
+	<div id="page"></div>
 	<script>
 		// This fixture has no backend. Vite's own websocket remains available.
 		const NativeSocket = window.WebSocket;
@@ -32,6 +33,7 @@
 		import { mount, unmount, tick } from 'svelte';
 		import { get } from 'svelte/store';
 		import NotificationContainer from '/src/components/Notification/NotificationContainer.svelte';
+		import DownloadDetailMove from '/src/pages/Download/DownloadDetailMove.svelte';
 		import { api } from '/src/scripts/api.ts';
 		import { downloads, initDownloads } from '/src/scripts/downloads.ts';
 		import { notifications } from '/src/scripts/notifications.ts';
@@ -139,6 +141,41 @@
 				]);
 				assert(item().verifiedChunks === 1 && item().files[0].verifiedChunks === 1, `Verified chunks are ${item().verifiedChunks}`);
 			});
+			await test('the move dialog leaves it to the backend whether the moved data are verified', async () => {
+				const item = () => get(downloads).find(download => download.id === detail.id);
+				const tell = (event, data) => callbacks.get(event)({ lishID: detail.id, ...data });
+				const page = document.querySelector('#page');
+				const { on } = api;
+				const { move, verify } = api.lishs;
+				let asked = 0;
+				api.on = () => () => {};
+				api.lishs.verify = async () => asked++;
+				try {
+					for (const stopped of [true, false]) {
+						if (stopped) tell('transfer.download:error', { error: 'LISH_VERIFY_STOPPED' });
+						api.lishs.move = async () => {
+							tell('lishs:move:status', { moving: true });
+							tell('lishs:move:status', { moving: false });
+							// The backend verifies the moved data by itself unless the user stopped their check.
+							if (!stopped) tell('lishs:verify', { filePath: '', verifiedChunks: 0, started: true });
+						};
+						const dialog = mount(DownloadDetailMove, { target: page, props: { areaID: 'move', lish: { id: detail.id, name: detail.name, directory: detail.directory } } });
+						await tick();
+						[...page.querySelectorAll('.button')].find(button => button.textContent.trim() === dictionary.downloads.move).click();
+						const deadline = Date.now() + 3000;
+						while (!page.textContent.includes(dictionary.downloads.moveProgress.done) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+						assert(page.textContent.includes(dictionary.downloads.moveProgress.done), 'The dialog did not tell the end of the move');
+						await unmount(dialog);
+						assert(asked === 0, 'The dialog asked for a verification of its own');
+						const { status, errorCode, verifiedChunks } = item();
+						if (stopped) assert(status === 'error' && errorCode === 'LISH_VERIFY_STOPPED' && verifiedChunks === 1, `After a stopped check: ${status} ${errorCode} ${verifiedChunks}`);
+						else assert(status === 'verifying' && !errorCode && verifiedChunks === 0, `During the verification: ${status} ${errorCode} ${verifiedChunks}`);
+					}
+				} finally {
+					api.on = on;
+					Object.assign(api.lishs, { move, verify });
+				}
+			});
 		} catch (error) {
 			results.push({ name: 'fixture setup', passed: false, error: error.message });
 		} finally {
@@ -148,7 +185,7 @@
 			api.lishs.get = originals.get;
 			document.querySelector('#results').textContent = JSON.stringify({ lang, results }, null, 2);
 			window.datasetMoveTestResults = { lang, results };
-			document.documentElement.dataset.testStatus = results.length === 6 && results.every(result => result.passed) ? 'passed' : 'failed';
+			document.documentElement.dataset.testStatus = results.length === 7 && results.every(result => result.passed) ? 'passed' : 'failed';
 		}
 	</script>
 </html>

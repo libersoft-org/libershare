@@ -45,7 +45,7 @@ const fakeApi = {
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
 
-const { downloads, initDownloads } = await import('../../src/scripts/downloads.ts');
+const { downloads, initDownloads, resetMovedState } = await import('../../src/scripts/downloads.ts');
 const { notifications } = await import('../../src/scripts/notifications.ts');
 
 test('progress uses the backend cumulative byte count after a fresh database snapshot', async () => {
@@ -180,6 +180,32 @@ describe('a move of the data', () => {
 		send('lishs:move:status', { moving: false });
 		expect(item()).toMatchObject({ status: 'error', errorCode: 'LISH_VERIFY_STOPPED' });
 	});
+
+	for (const [then, after, status] of [
+		['is verified', [{ started: true }, { queued: true }, { started: true }], 'verifying'],
+		['waits for its verification', [{ started: true }, { queued: true }], 'pending-verification'],
+	] as const)
+		test(`that ${then} counts its data from the start`, async () => {
+			await initDownloads();
+			send('lishs:verify', { filePath: 'payload.bin', verifiedChunks: 1 });
+			send('lishs:move:status', { moving: true });
+			send('lishs:move:status', { moving: false });
+			for (const told of after) verify(told);
+			resetMovedState(detail.id);
+			expect(item()).toMatchObject({ status, verifiedChunks: 0, progress: 0, errorCode: undefined });
+		});
+
+	for (const error of ['LISH_VERIFY_STOPPED', undefined])
+		test(`that is not verified ${error ? 'after a check the user stopped' : 'any more'} changes nothing shown`, async () => {
+			await initDownloads();
+			if (error) send('transfer.download:error', { error });
+			send('lishs:move:status', { moving: true });
+			send('lishs:move:status', { moving: false });
+			const before = item();
+			resetMovedState(detail.id);
+			expect(item()).toEqual(before);
+			expect([before.status, before.errorCode]).toEqual([error ? 'error' : 'idling', error]);
+		});
 });
 
 test('a download that waits for a network is shown on, a paused one is not', async () => {
