@@ -133,6 +133,11 @@ function hasSameTimes(one: DatasetEntryInfo, other: DatasetEntryInfo): boolean {
 	return one.modified === other.modified && one.changed === other.changed;
 }
 
+/** Whether a file made for a copy is still as the move left it, or gone. */
+function isUnchanged(left: DatasetEntryInfo, now: DatasetEntryInfo | null): boolean {
+	return !now || (now.size === left.size && now.modified === left.modified);
+}
+
 /** Copy a file and read the copy back. `written` is called once all of it is in the target, and `copied` is given the copy before it is read, as another program can write into it from then on. */
 async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, file: NonNullable<ILISH['files']>[number], manifest: ILISH, verification: 'manifest' | 'source', progress: (bytes: number) => void, assertWanted: () => void, copied?: (copy: WrittenFile) => void, written?: () => void): Promise<DatasetContentGuard> {
 	const info = await source.stat();
@@ -184,7 +189,11 @@ async function copyFile(source: DatasetFileHandle, target: DatasetFileHandle, fi
 			hasher.update(buffer.subarray(0, received));
 			offset += received;
 		}
-		if (hasher.digest('hex') !== checksum) throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
+		if (hasher.digest('hex') !== checksum) {
+			// Maybe written to by another program, so all of it is looked at before it is removed.
+			copy.unsure = copiedChecksums.length;
+			throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST, 'Copied file verification failed');
+		}
 	}
 	const current = await source.stat();
 	if (current.size !== info.size || current.modified !== info.modified || current.changed !== info.changed) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
@@ -600,8 +609,13 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 			const input = await source.openFile(file.path, 'read');
 			try {
 				const output = await target.openFile(file.path, createTargetsIndividually ? 'create' : 'write');
-				targetIdentities.set(file.path, (await output.stat()).identity);
+				let isOurs = false;
 				try {
+					const found = await output.stat();
+					const left = reserved.get(file.path);
+					if (left && !isUnchanged(left, found)) throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+					isOurs = true;
+					targetIdentities.set(file.path, found.identity);
 					const guard = await copyFile(
 						input,
 						output,
@@ -621,7 +635,7 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 				} finally {
 					await output.close();
 					// Asked anew: Windows may set the time of the last write only now.
-					const info = copies.has(file.path) ? undefined : await target.statFile(file.path).catch(() => undefined);
+					const info = !isOurs || copies.has(file.path) ? undefined : await target.statFile(file.path).catch(() => undefined);
 					if (info) reserved.set(file.path, info);
 				}
 			} finally {
@@ -704,15 +718,19 @@ export async function moveDatasetData(manifest: ILISH, sourceRoot: DatasetRoot, 
 					const copy = copies.get(file.path);
 					if (copy) return isAsWritten(target, file, manifest, copy, () => {});
 					const before = reserved.get(file.path);
-					const current = before && (await target.statFile(file.path));
-					return !current || (current.size === before.size && current.modified === before.modified);
+					return !before || isUnchanged(before, await target.statFile(file.path));
 				};
-				// Nor is what somebody else has put in the place of a copy, unless it was an item that has left the file to the move.
-				for (const file of files) if (!(others?.isLeft?.(file.path) && !others.isUsed(file.path)) && !(await isUntouched(target, file).catch(() => false))) rollbackIdentities.delete(file.path);
-				// A file whose copying did not end has nothing for anybody, unless the download of another item has completed it since.
-				const unfinished = new Set<string>();
-				for (const file of files) if (rollbackIdentities.has(file.path) && !finished.has(file.path) && !(isUsed?.(file.path) && (await isWhole(target, file, manifest)))) unfinished.add(file.path);
-				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, path => !unfinished.has(path) && !!isUsed?.(path));
+				for (const file of files) {
+					const identity = rollbackIdentities.get(file.path);
+					rollbackIdentities.delete(file.path);
+					if (!identity) continue;
+					// Nor is what somebody else has put in the place of a copy, unless it was an item that has left the file to the move.
+					if (!(others?.isLeft?.(file.path) && !others.isUsed(file.path)) && !(await isUntouched(target, file).catch(() => false))) continue;
+					// A file whose copying did not end has nothing for anybody, unless the download of another item has completed it since.
+					if (isUsed?.(file.path) && (finished.has(file.path) || (await isWhole(target, file, manifest)))) continue;
+					await target.removeFile(file.path, identity);
+				}
+				await removeContents(target, manifest, rollbackIdentities, targetCreated, undefined, isUsed);
 			} catch (cleanupError) {
 				console.warn('The incomplete copy could not be removed safely:', cleanupError);
 			}
