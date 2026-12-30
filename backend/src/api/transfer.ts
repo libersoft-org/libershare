@@ -153,11 +153,11 @@ export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typ
 /**
  * The downloads that go on by themselves once a lishnet they belong to is joined. One that is on
  * may still be kept for that, such as whole data that waited for a verification: it waits for nothing.
- * Neither does one whose lishnet is joined again but whose start failed.
+ * Neither does one whose lishnet is joined again but whose start failed, nor one that an error, such as one of the disk, has turned off.
  * Right after the start of the backend, one that was on before waits as well, although it is still on.
  */
 export function getNetworkSuspendedLishs(): string[] {
-	const suspended = [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound)).map(([lishID]) => lishID);
+	const suspended = [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound) && _isStoredOn(lishID)).map(([lishID]) => lishID);
 	return [...suspended, ...[...downloadEnabledLishs].filter(lishID => _waitsToResume(lishID))];
 }
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
