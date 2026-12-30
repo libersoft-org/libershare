@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, it } from 'bun:test';
-import { basename, join, parse } from 'node:path';
+import { basename, join, parse, sep } from 'node:path';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { APIClient } from '../api-client.ts';
@@ -146,7 +146,7 @@ function makelishArgs(...extra: string[]): string[] {
 
 it('cli: ends a command the server never answers and takes the next one', async () => {
 	onRequest = (ws, request) => {
-		if (request.method === 'fs.info') answer(ws, request, { platform: 'test-platform', separator: '/', home: '/home/test', roots: ['/'] });
+		if (request.method === 'fs.info') answer(ws, request, FS_INFO);
 	};
 	const cli = start(CLI, ['--url', url, '--timeout-ms', '500']);
 	await cli.waitFor('Connected!');
@@ -177,7 +177,8 @@ it('cli: reports a message it cannot read and stays at the prompt', async () => 
 	expect(cli.output()).not.toContain('SyntaxError');
 }, 30_000);
 
-const FS_INFO = { platform: 'test-platform', separator: '/', home: '/home/test', roots: ['/'] };
+/** What a server on this machine answers. */
+const FS_INFO = { platform: 'test-platform', separator: sep, home: '/home/test', roots: ['/'] };
 
 it('cli: prints the answers still on their way when the input ends', async () => {
 	onRequest = (ws, request) => void setTimeout(() => answer(ws, request, FS_INFO), 300);
@@ -215,7 +216,7 @@ it('cli: waits no longer than the limit of a command for its answer after the in
 }, 30_000);
 
 it('cli: sends datasets.import the path the user meant', async () => {
-	onRequest = (ws, request) => answer(ws, request, { lishID: 'test-item' });
+	onRequest = (ws, request) => answer(ws, request, request.method === 'fs.info' ? FS_INFO : { lishID: 'test-item' });
 	const cli = start(CLI, ['--url', url], { cwd: fixture, home: fixture });
 	await cli.waitFor('Connected!');
 	const expected: Array<[string, string]> = [
@@ -672,18 +673,23 @@ it('makelish: shows the reason the server gave for refusing the subscription', a
 	expect(sent('lishs.create')).toEqual([]);
 }, 30_000);
 
-it('cli: sends a path as typed to a server with another disk, and the reason of a failure is shown', async () => {
-	onRequest = (ws, request) => {
-		if (request.method === 'fs.info') return answer(ws, request, { ...FS_INFO, localFilesystem: false });
-		if (request.method === 'lishs.create') return void ws.send(JSON.stringify({ id: request.id, error: 'INTERNAL_ERROR', errorDetail: 'ENOENT: no such file' }));
-		answer(ws, request, true);
-	};
-	const cli = start(CLI, ['--url', url], { cwd: fixture });
-	cli.send('datasets.import /srv/data\ndatasets.import C:\\data\\x\ndatasets.import data/set');
-	expect(await cli.exit()).toBe(0);
-	expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(['/srv/data', 'C:\\data\\x', join(fixture, 'data', 'set')]);
-	expect(cli.output()).toContain('Error: INTERNAL_ERROR: ENOENT: no such file');
-}, 30_000);
+for (const [server, info] of [
+	['a server with another disk', { localFilesystem: false }],
+	// Through a tunnel it looks as if it were on this machine.
+	['a server of another system reached through a tunnel', { localFilesystem: true, separator: sep === '/' ? '\\' : '/' }],
+] as const)
+	it(`cli: sends a path as typed to ${server}, and the reason of a failure is shown`, async () => {
+		onRequest = (ws, request) => {
+			if (request.method === 'fs.info') return answer(ws, request, { ...FS_INFO, ...info });
+			if (request.method === 'lishs.create') return void ws.send(JSON.stringify({ id: request.id, error: 'INTERNAL_ERROR', errorDetail: 'ENOENT: no such file' }));
+			answer(ws, request, true);
+		};
+		const cli = start(CLI, ['--url', url], { cwd: fixture });
+		cli.send('datasets.import /srv/data\ndatasets.import C:\\data\\x\ndatasets.import data/set');
+		expect(await cli.exit()).toBe(0);
+		expect(sent('lishs.create').map(request => request.params['dataPath'])).toEqual(['/srv/data', 'C:\\data\\x', join(fixture, 'data', 'set')]);
+		expect(cli.output()).toContain('Error: INTERNAL_ERROR: ENOENT: no such file');
+	}, 30_000);
 
 it('has the server stop a creation that timed out before the next one is sent', async () => {
 	const order: string[] = [];
