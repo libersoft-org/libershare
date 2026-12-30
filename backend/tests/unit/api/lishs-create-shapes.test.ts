@@ -300,7 +300,8 @@ for (const when of ['before its file is written', 'during the last look at the d
 		['there/new/out.lish', ['there']],
 		['new/deeper/out.lish', ['new', 'new/deeper', 'new/deeper/other.txt']],
 	] as [string, string[]][]) {
-		it(`leaves ${left.length > 0 ? `only ${left.at(-1)}` : 'no folder'} of the path ${typed} when it is stopped ${when}`, async () => {
+		const last = left[left.length - 1];
+		it(`leaves ${last ? `only ${last}` : 'no folder'} of the path ${typed} when it is stopped ${when}`, async () => {
 			const source = await tempDir('lish-stopped-folders-');
 			await writeFile(join(source, 'a.bin'), 'data');
 			const out = await tempDir('lish-stopped-folders-out-');
@@ -314,7 +315,7 @@ for (const when of ['before its file is written', 'during the last look at the d
 			);
 			handlers.push(handler);
 			const stop = async (): Promise<void> => {
-				if (left.at(-1) === 'new/deeper/other.txt') await writeFile(join(out, 'new/deeper/other.txt'), 'theirs');
+				if (last === 'new/deeper/other.txt') await writeFile(join(out, 'new/deeper/other.txt'), 'theirs');
 				await handler.stopCreate(undefined, client);
 			};
 			const makeDirectory = fsPromises.mkdir;
