@@ -1093,11 +1093,14 @@ for (const isQueued of [false, true])
 			if (isQueued) await verify('other');
 			await verify(ID);
 			await reading.promise;
-			expect(await handlers.finalizeDownload(ID)).toEqual({ success: false });
+			const moving = handlers.finalizeDownload(ID);
+			// Whether it fails now or waits for the verification first.
+			await Promise.race([moving, Bun.sleep(200)]);
 			expect(getBusyReason(ID)).toBe('verifying');
 			const stopping = handlers.stopVerify({ lishID: ID });
 			readOn.resolve();
 			await stopping;
+			expect(await moving).toEqual({ success: false });
 			await until(() => !isBusy(ID) && !isBusy('other'));
 		} finally {
 			readOn.resolve();
