@@ -96,6 +96,24 @@ it('writes a text to the file in the home folder that it is asked about and read
 	expect(await readCompressed({ path: '~/notes.txt.gz' })).toEqual({ content: 'mine too' });
 });
 
+it.skipIf(process.platform !== 'win32')('takes a name with dots at its end for the one Windows gives the file', async () => {
+	const handlers = initLISHsHandlers(
+		dataServer,
+		() => {},
+		() => {},
+		settings
+	);
+	await writeFile(join(root, 'a.bin'), 'data');
+	const { lishID } = await handlers.create({ dataPath: join(root, 'a.bin'), addToSharing: true, chunkSize: 1024 }, {});
+	await handlers.exportToFile({ lishID, filePath: '~/one.lish.gz. .' });
+	expect(await readdir(home)).toEqual(['one.lish.gz']);
+	expect(await handlers.parseFromFile({ filePath: '~/one.lish.gz' })).toHaveLength(1);
+	const { exists } = initFsHandlers();
+	expect(await exists({ path: '~/one.lish.gz.' })).toEqual({ exists: true, type: 'file' });
+	expect(await exists({ path: `\\\\?\\${home}\\one.lish.gz.` })).toEqual({ exists: false });
+	await handlers.stopVerifyAll();
+});
+
 it('exports networks into the home folder of a path with ~, and reads them from there', async () => {
 	const networks = new Networks(db, root, dataServer, settings);
 	const handlers = initLISHnetsHandlers(
