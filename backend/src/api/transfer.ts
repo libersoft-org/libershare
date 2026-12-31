@@ -173,7 +173,7 @@ export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typ
  */
 export function getNetworkSuspendedLishs(): string[] {
 	const suspended = [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound) && _isStoredOn(lishID)).map(([lishID]) => lishID);
-	return [...suspended, ..._toResume()];
+	return [...new Set([...suspended, ..._toResume()])];
 }
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 	_lastManualIntent = ref;
@@ -476,9 +476,10 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		networkSuspended,
 		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID) || dataServer.isVerifyPending(lishID),
 		() => {
-			// Until the node runs again, only the database knows which downloads were on.
 			const nodeStopped = transferAdmission.isClosed;
-			return [...(nodeStopped ? dataServer.getDownloadEnabledLishs() : downloadEnabledLishs)].filter(lishID => (nodeStopped ? !networkSuspended.has(lishID) : !resumed && !isAnyJoined(undefined)) && !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID));
+			if ((resumed && !nodeStopped) || isAnyJoined(undefined)) return [];
+			// Until the node runs again, only the database knows which downloads were on.
+			return [...(nodeStopped ? dataServer.getDownloadEnabledLishs() : downloadEnabledLishs)].filter(lishID => !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID));
 		},
 		lishID => dataServer.getDownloadEnabledLishs().has(lishID)
 	);
