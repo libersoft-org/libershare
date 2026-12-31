@@ -392,7 +392,7 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	setNetworkSuspendedRef(
 		networkSuspended,
 		(lishID, bound) => (!isAnyJoined(bound) || pendingDownloads.has(lishID)) && (isBusy(lishID) || !dataServer.isVerifyPending(lishID)),
-		lishID => !resumed && !isAnyJoined(undefined) && !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID),
+		lishID => !resumed && !isAnyJoined(undefined) && !activeDownloaders.has(lishID) && !isBusy(lishID) && !dataServer.isVerifyPending(lishID) && !isStoredComplete(lishID),
 		lishID => dataServer.getDownloadEnabledLishs().has(lishID)
 	);
 
