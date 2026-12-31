@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
-import { getNetworkSuspendedLishs, initTransferHandlers, initDownloadState } from '../../../src/api/transfer.ts';
+import { getNetworkSuspendedLishs, initTransferHandlers, initDownloadState, markDownloadEnabled, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { initUploadState, getEnabledUploads } from '../../../src/protocol/lish-protocol.ts';
 import { initLISHsTables, addLISH, setDownloadEnabled, setUploadEnabled, getDownloadEnabledLishs, getUploadEnabledLishs } from '../../../src/db/lishs.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
@@ -18,6 +18,8 @@ import { setBusy, clearBusy } from '../../../src/api/busy.ts';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
+	// The list of LISHs would go on asking the closed database.
+	setNetworkSuspendedRef(new Map());
 });
 
 async function fixture() {
@@ -146,6 +148,23 @@ test('a download that a restart of the node has ended waits for a network until 
 	expect(getNetworkSuspendedLishs()).toEqual([]);
 	expect(getDownloadEnabledLishs(f.db).has(f.id)).toBe(true);
 });
+
+test('a download turned on while the node could not start again waits for a network', async () => {
+	const f = await fixture();
+	// Past the moment the downloads that were on before the start of the backend are resumed.
+	await Bun.sleep(3100);
+	const port = f.settings.list().network.incomingPort + 1;
+	f.failStart(true);
+	await expect(f.settings.set('network.incomingPort', port)).rejects.toThrow('port unavailable');
+	await mkdir(join(f.parent, 'download'), { recursive: true });
+	markDownloadEnabled(f.id);
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: false });
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
+	f.failStart(false);
+	await f.settings.set('network.incomingPort', port);
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+	expect(f.handlers.getActiveTransfers()).toMatchObject([{ lishID: f.id }]);
+}, 10_000);
 
 test('a download that the restarted node could not go on with for its missing folder waits for no network', async () => {
 	const f = await fixture();
