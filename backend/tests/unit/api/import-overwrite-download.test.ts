@@ -116,15 +116,77 @@ describe('overwrite import that downloads', () => {
 		expect(readdirSync(temp)).toEqual([]);
 	});
 
+	/** Store an item under a path of another system. */
+	const addForeign = (id: string): void => {
+		dataServer.add({ ...manifest(id), directory: join(base, id) });
+		db.run('INSERT OR REPLACE INTO lishs_roots (lish_id, is_final, root) VALUES (?, 0, ?)', [id, JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'data/films' : 'C:\\data\\films' })]);
+	};
+
 	it('goes on in place beside an item that is stored under a path of another system', async () => {
 		await mkdir(join(base, 'beside'));
 		await writeFile(join(base, 'beside', 'a.bin'), PAYLOAD);
 		await handlers.importManifest(manifest('beside'), base, share);
-		dataServer.add({ ...manifest('foreign'), directory: join(base, 'foreign') });
-		db.run('INSERT OR REPLACE INTO lishs_roots (lish_id, is_final, root) VALUES (?, 0, ?)', ['foreign', JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'data/films' : 'C:\\data\\films' })]);
+		addForeign('foreign');
 		const again = await handlers.importManifest(manifest('beside'), base, { ...download, overwrite: true });
 		expect(again.directory).toBe(join(base, 'beside'));
 		await until(() => !isBusy('beside'));
+	});
+
+	for (const several of [false, true]) {
+		it(`downloads an item that was stored under a path of another system into a new directory ${several ? 'in a batch' : 'alone'}`, async () => {
+			const lish = manifest(`foreign-replaced-${several}`);
+			addForeign(lish.id);
+			await handlers.importFromJSON({ json: JSON.stringify(several ? [manifest('foreign-with'), lish] : lish), downloadPath: base, overwrite: true, ...download });
+			expect(dataServer.get(lish.id as never)).toMatchObject({ directory: join(temp, lish.id), finalDirectory: join(base, lish.id) });
+		});
+	}
+
+	for (const deleteData of [false, true]) {
+		it(`goes on in place while a deletion of an item stored under a path of another system ${deleteData ? 'with' : 'without'} its data waits for a batch`, async () => {
+			const lish = manifest(`beside-deletion-${deleteData}`);
+			await mkdir(join(base, lish.id));
+			await writeFile(join(base, lish.id, 'a.bin'), PAYLOAD);
+			await handlers.importManifest(lish, base, share);
+			await until(() => !isBusy(lish.id));
+			addForeign('foreign-deleted');
+			const held = holdPrepare('foreign-batch-2');
+			const storing = handlers.importFromJSON({ json: JSON.stringify([manifest('foreign-batch-1'), manifest('foreign-batch-2')]), downloadPath: base, overwrite: true, ...download });
+			let deleting: Promise<string> | undefined;
+			try {
+				await held['foreign-batch-2']!.reached;
+				deleting = outcomeOf(handlers.delete({ lishID: 'foreign-deleted', deleteLISH: true, deleteData }));
+				for (const lishs of [lish, [manifest('foreign-batch-3'), lish]]) expect(await outcomeOf(handlers.importFromJSON({ json: JSON.stringify(lishs), downloadPath: base, overwrite: true, ...download }))).toBe('imported');
+			} finally {
+				held['foreign-batch-2']!.go();
+				await storing;
+				held.restore();
+			}
+			// Nothing knows where the data are to be deleted.
+			expect(await deleting).toBe(deleteData ? 'LISH_UNSAFE_PATH: Invalid stored dataset root' : 'imported');
+			expect(dataServer.get('foreign-deleted' as never) === null).toBe(!deleteData);
+			expect(dataServer.get(lish.id as never)?.directory).toBe(join(base, lish.id));
+		});
+	}
+
+	it('holds no files of an item stored under a path of another system once their deletion has failed', async () => {
+		addForeign('foreign-held');
+		const holding = spyOn(dataServer, 'holdChunkFiles');
+		const released: boolean[] = [];
+		const hold = DataServer.prototype.holdChunkFiles;
+		holding.mockImplementation(async lishID => {
+			const release = await hold.call(dataServer, lishID);
+			const index = released.push(false) - 1;
+			return () => {
+				released[index] = true;
+				release();
+			};
+		});
+		try {
+			expect(await outcomeOf(handlers.delete({ lishID: 'foreign-held', deleteLISH: true, deleteData: true }))).toBe('LISH_UNSAFE_PATH: Invalid stored dataset root');
+			expect(released).not.toContain(false);
+		} finally {
+			holding.mockRestore();
+		}
 	});
 
 	it('goes on in place when the manifest lists the same files in another order', async () => {

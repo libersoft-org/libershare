@@ -462,7 +462,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	/** What a request that has to wait is about, or nothing when no such item is stored. */
 	function placedItem(lishID: string): PlacedItem | undefined {
 		const lish = dataServer.get(lishID);
-		return lish ? { path: lish.directory ? pathOf(lish) : undefined, content: contentOf(lish), added: additions.get(lishID) ?? 0 } : undefined;
+		return lish ? { path: directoryHere(lish) ?? lish.directory, content: contentOf(lish), added: additions.get(lishID) ?? 0 } : undefined;
 	}
 
 	/**
@@ -748,9 +748,9 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		}
 	}
 
-	/** Whether the data of a stored item are those a manifest lists. */
+	/** Whether a stored item has a directory on this system and its data are those a manifest lists. */
 	function goesOnWith(existing: IStoredLISH, lish: ILISH): boolean {
-		return !!existing.directory && !isMetadataOnly(lish) && contentOf(existing) === contentOf(lish);
+		return directoryHere(existing) !== undefined && !isMetadataOnly(lish) && contentOf(existing) === contentOf(lish);
 	}
 
 	/** A path in the form that two names of one entry share on a disk that ignores case or Unicode form. */
@@ -798,8 +798,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		refuseDuringMove(existing);
 		// Those that take no files yet, as they first have the work on them stopped or wait for their turn.
 		const deleting = new Set([...askedDeletions].filter(({ takesData, waits }) => takesData && (begins || !waits)).map(({ lishID }) => lishID));
-		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...deleting])].map(id => dataServer.get(id)).filter(lish => !!lish?.directory);
-		const others = [...taken, ...starting.map(lish => ({ id: lish!.id, lish: lish!, place: placeInTime(pathOf(lish!)) }))].filter(({ id }) => id !== existing.id);
+		const starting = [...new Set([...[...movingLISHs.keys()].filter(id => isMoving(id) && !movingLISHs.get(id)!.unwanted), ...deleting])].flatMap(id => {
+			const lish = dataServer.get(id);
+			const directory = lish ? directoryHere(lish) : undefined;
+			return directory === undefined ? [] : { id, lish: lish!, place: placeInTime(directory) };
+		});
+		const others = [...taken, ...starting].filter(({ id }) => id !== existing.id);
 		if (others.length === 0) return;
 		const place = await placeOf(pathOf(existing));
 		const own = new Map<string, string[]>();
@@ -1586,8 +1590,10 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 
 	/** Run a local delete or move of a dataset's files with no chunk reader holding them open. `isGoing` is that of {@link TakenFiles}. */
 	async function withChunkFilesClosed<T>(lish: IStoredLISH, operation: () => Promise<T>, isGoing: () => boolean = () => true): Promise<T> {
+		// Throws for a path of another system, and nothing may be held then.
+		const directory = pathOf(lish);
 		const release = await dataServer.holdChunkFiles(lish.id);
-		const place = placeInTime(pathOf(lish));
+		const place = placeInTime(directory);
 		const taken = { id: lish.id, isGoing, lish, place };
 		takenFiles.add(taken);
 		for (const look of looks) look.add(taken);
