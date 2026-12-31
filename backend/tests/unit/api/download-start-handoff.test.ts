@@ -23,6 +23,7 @@ for (const batch of [false, true])
 			const networks = {
 				getRunningNetwork: () => ({ onPeerDisconnect: () => () => {} }),
 				getEnabled: () => [{ networkID: 'net-a' }],
+				isJoinAnnounced: () => joined,
 				isJoined: () => {
 					if (initialized && !queued && interruption !== 'none') {
 						queued = true;

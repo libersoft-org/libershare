@@ -169,6 +169,7 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 				error_code: string | null;
 				error_detail: string | null;
 				publisher: string | null;
+				final_directory: string | null;
 			},
 			[]
 		>(
@@ -187,7 +188,8 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 			l.total_downloaded_bytes,
 			l.error_code,
 			l.error_detail,
-			CASE WHEN l.signature_checks IS NULL THEN l.publisher END AS publisher
+			CASE WHEN l.signature_checks IS NULL THEN l.publisher END AS publisher,
+			l.final_directory
 		FROM lishs l
 		LEFT JOIN (
 			SELECT id_lishs, SUM(size) AS total_size, COUNT(*) AS file_count
@@ -225,12 +227,29 @@ export function listLISHSummaries(db: Database, sortBy?: LISHSortField, sortOrde
 		errorCode: r.error_code ?? undefined,
 		errorDetail: r.error_detail ?? undefined,
 		...(r.publisher != null ? { publisher: r.publisher } : {}),
+		...(r.final_directory != null ? { finalDirectory: r.final_directory } : {}),
 	}));
+}
+
+/** Where the data of a LISH are, and the files and folders it lists. */
+export interface LISHEntries {
+	files: { path: string; size: number }[];
+	directories: { path: string }[];
+}
+
+/** The {@link LISHEntries} of a stored LISH, or null. */
+export function getLISHEntries(db: Database, lishID: LISHid): LISHEntries | null {
+	const meta = getLISHMeta(db, lishID);
+	if (!meta) return null;
+	return {
+		files: db.query<{ path: string; size: number }, [number]>('SELECT path, size FROM lishs_files WHERE id_lishs = ?').all(meta.internalID),
+		directories: db.query<{ path: string }, [number]>('SELECT path FROM lishs_directories WHERE id_lishs = ?').all(meta.internalID),
+	};
 }
 
 /** Returns detailed view of a LISH including file-level verification progress, or null. */
 export function getLISHDetail(db: Database, lishID: LISHid): ILISHDetail | null {
-	const row = db.query<{ id: number; lish_id: string; name: string | null; description: string | null; created: string | null; chunk_size: number; checksum_algo: string; directory: string | null; total_uploaded_bytes: number; total_downloaded_bytes: number; publisher: string | null; signature_checks: number | null }, [string]>('SELECT id, lish_id, name, description, created, chunk_size, checksum_algo, directory, total_uploaded_bytes, total_downloaded_bytes, publisher, signature_checks FROM lishs WHERE lish_id = ?').get(lishID);
+	const row = db.query<{ id: number; lish_id: string; name: string | null; description: string | null; created: string | null; chunk_size: number; checksum_algo: string; directory: string | null; final_directory: string | null; total_uploaded_bytes: number; total_downloaded_bytes: number; publisher: string | null; signature_checks: number | null }, [string]>('SELECT id, lish_id, name, description, created, chunk_size, checksum_algo, directory, final_directory, total_uploaded_bytes, total_downloaded_bytes, publisher, signature_checks FROM lishs WHERE lish_id = ?').get(lishID);
 	if (!row) return null;
 
 	const files = getFiles(db, row.id);
@@ -250,6 +269,7 @@ export function getLISHDetail(db: Database, lishID: LISHid): ILISHDetail | null 
 		fileCount: files.length,
 		directoryCount: directories.length,
 		directory: row.directory ?? undefined,
+		finalDirectory: row.final_directory ?? undefined,
 		files: files.map(f => {
 			const fvp = fileVPMap.get(f.path);
 			return { path: f.path, size: f.size, permissions: f.permissions ?? undefined, modified: f.modified ?? undefined, created: f.created ?? undefined, verifiedChunks: fvp?.verifiedChunks ?? 0, totalChunks: fvp?.totalChunks ?? 0 };

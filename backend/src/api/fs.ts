@@ -6,7 +6,7 @@ import { homedir, platform } from 'os';
 import { Utils } from '../utils.ts';
 import { CodedError, ErrorCodes, type ErrorCode, type FsInfo, type FsEntry, type FsListResult, type IPathExistsResult, type SuccessResponse, type CompressionAlgorithm } from '@shared';
 import { isContainer } from '../container.ts';
-import { withExportedFile } from './exported-file.ts';
+import { withExportedFile, writePlaceOf } from './exported-file.ts';
 const assert = Utils.assertParams;
 const isWindows = platform() === 'win32';
 const nativeOpenWorker = new NativeWorkerChannel('read');
@@ -211,12 +211,17 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 
 	async function exists(p: { path: string }): Promise<IPathExistsResult> {
 		assert(p, ['path']);
-		try {
-			const s = await stat(Utils.expandHome(p.path));
-			return { exists: true, type: s.isDirectory() ? 'directory' : 'file' };
-		} catch {
-			return { exists: false };
-		}
+		return fsCall(p.path, async () => {
+			try {
+				// Where a write would end: the system finds nothing behind a folder that is not there, also when a `..` follows it.
+				const s = await stat(await writePlaceOf(Utils.expandHome(p.path)));
+				return { exists: true, type: s.isDirectory() ? 'directory' : 'file' };
+			} catch (error: any) {
+				// Whoever asks may write over what is said not to be there, so a disk that cannot tell is an error.
+				if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+				return { exists: false };
+			}
+		});
 	}
 
 	async function writeText(p: { path: string; content: string }): Promise<SuccessResponse> {

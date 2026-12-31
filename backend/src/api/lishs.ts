@@ -1,5 +1,5 @@
 import { type DataServer } from '../lish/data-server.ts';
-import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressionExtension, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
+import { type ILISH, type IStoredLISH, type ILISHFileInspection, type ILISHFileInspectionResult, type LISHid, type ILISHDetail, type ILISHListResult, type SuccessResponse, type CreateLISHResponse, type ImportLISHResponse, type LISHSortField, type SortOrder, type CompressionAlgorithm, DEFAULT_ALGO, compressedFilePath, compressionExtension, detectCompression, validateLISHStructure, checkManifestVersion, isSignedLISH, isVerifiedLISH, formatSizeOverLimit, CodedError, ErrorCodes, productName, type LISHChecks } from '@shared';
 import { datasetRootName, datasetRootPath, conservativeDatasetRoot } from '../lish/dataset-root.ts';
 import { createLISH, exportLISHToFile, importLISHFromFile, parseLISHFromJSON, readLISHFile, runVerification, summarizeManifest, validateImportedLISH, type VerifyFileProgress } from '../lish/lish.ts';
 import { DEFAULT_CHUNK_SIZE, isMetadataOnly } from '@shared';
@@ -8,7 +8,7 @@ import { exportToJSONFile, wholePathOf, withExportedFile, writePlaceOf } from '.
 import { type Settings, DEFAULT_MAX_CHUNK_SIZE } from '../settings.ts';
 import { setBusy, clearBusy, getBusyReason } from './busy.ts';
 import { getEnabledUploads, removeUploadState, enableUpload, disableUpload } from '../protocol/lish-protocol.ts';
-import { getDownloadEnabledLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
+import { getDownloadEnabledLishs, getNetworkSuspendedLishs, destroyActiveDownloader, removeDownloadState, restartDownloadIfEnabled, markDownloadEnabled, stopRecoveryForLISH, forceDisableDownload } from './transfer.ts';
 import { readdir, readFile, rm, stat, access, writeFile } from 'fs/promises';
 import { basename, join, dirname, resolve } from 'path';
 import { openDataset, createDataset, validateDatasetNamespace, type DatasetRoot } from '../lish/safe-dataset-files.ts';
@@ -228,13 +228,16 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	function list(p?: { sortBy?: LISHSortField; sortOrder?: SortOrder }): ILISHListResult {
+		const waitingForNetwork = getNetworkSuspendedLishs();
+		const waiting = new Set(waitingForNetwork);
 		return {
 			items: dataServer.listSummaries(p?.sortBy, p?.sortOrder),
 			verifying: currentVerification?.lishID ?? null,
 			pendingVerification: [...verificationQueue],
 			moving: [...movingLISHs],
 			uploadEnabled: [...getEnabledUploads()],
-			downloadEnabled: [...getDownloadEnabledLishs()],
+			downloadEnabled: [...getDownloadEnabledLishs()].filter(lishID => !waiting.has(lishID)),
+			waitingForNetwork,
 		};
 	}
 
@@ -316,7 +319,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		const threads = p.threads ?? 0; // 0 = all CPU threads
 		const minifyJSON = p.minifyJSON ?? false;
 		const compress = p.compress ?? false;
-		const compressionAlgorithm = p.compressionAlgorithm ?? 'gzip';
+		const compressionAlgorithm = p.compressionAlgorithm ?? detectCompression(p.lishFile ?? '') ?? 'gzip';
 		// Windows writes to a hidden part of the file named before the colon, and leaves that file empty.
 		if (process.platform === 'win32' && basename(p.lishFile ?? '').includes(':')) throw new CodedError(ErrorCodes.FS_INVALID, p.lishFile);
 		// TODO: check that dataPath is not already in datasets.
@@ -387,6 +390,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			} catch {
 				// Path doesn't exist yet — treat as a file path
 			}
+			if (compress) lishFilePath = compressedFilePath(lishFilePath, compressionAlgorithm);
 			// Held until the LISH is stored or given up: a second creation of the same file would take this one's for what was there before.
 			const write = async (): Promise<void> => {
 				// Everything but the write itself goes by this place: the typed path may lead elsewhere once its folders are made.
@@ -503,7 +507,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		enqueueVerification(lish.id);
 	}
 
-	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}): Promise<ImportLISHResponse> {
+	/** @param owned whether the caller owns the ID already, see {@link withLISHOwnership}. */
+	async function importCommon(lish: ILISH, downloadPath: string, opts: ImportManifestOptions = {}, owned = false): Promise<ImportLISHResponse> {
 		const overwrite = opts.overwrite ?? false;
 		// Validate structure early to fail fast before any disk operations.
 		const maxChunkSize: number = settings.get('network.maxChunkSize') ?? DEFAULT_MAX_CHUNK_SIZE;
@@ -519,7 +524,8 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		};
 		// Owning the ID from there on: the stored state is re-read and a conflicting publisher refused
 		// before any existing work is stopped or any directory prepared.
-		return admission.admit(lish, opts.acceptUnverified === true, checks => withLISHOwnership(lish.id, () => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading)), refuseStored);
+		const store = (checks: LISHChecks): Promise<ImportLISHResponse> => importOwned(lish, checks, downloadPath, overwrite, opts.enableSharing, opts.enableDownloading);
+		return admission.admit(lish, opts.acceptUnverified === true, checks => (owned ? store(checks) : withLISHOwnership(lish.id, () => store(checks))), refuseStored);
 	}
 
 	/**
@@ -587,15 +593,43 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 	}
 
 	/** Import every manifest of one request, in order. */
-	async function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
-		const opts = importOptions(p);
-		// Taken out of the request here: what waits for the answer must not keep `p`, which for an
-		// import from JSON carries the whole text next to the manifests parsed from it.
-		const { downloadPath } = p;
-		const importAll = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+	function importEach(lishs: ILISH[], p: ImportParams): Promise<ImportLISHResponse> {
+		// What waits for the answer must not keep `p`, which for an import from JSON carries the whole
+		// text next to the manifests parsed from it. It gets a function without `p` in its scope: a
+		// closure can keep a variable it does not name.
+		return importAdmitted(lishs, p.downloadPath, importOptions(p));
+	}
+
+	async function importAdmitted(lishs: ILISH[], downloadPath: string, opts: ImportManifestOptions): Promise<ImportLISHResponse> {
+		// Several are owned together: another import could otherwise store a later one after the check below.
+		const importAll = (each: ImportManifestOptions): Promise<ImportLISHResponse> =>
+			lishs.length > 1
+				? withLISHOwnership(
+						lishs.map(({ id }) => id),
+						() => importInTurn(each)
+					)
+				: importInTurn(each);
+		const importInTurn = async (each: ImportManifestOptions): Promise<ImportLISHResponse> => {
+			// One of several that would be refused later is found now, before the others are added.
+			if (lishs.length > 1 && !each.overwrite) {
+				const taken = lishs.find((lish, index) => dataServer.getNamedPublisher(lish.id) !== undefined || lishs.findIndex(other => other.id === lish.id) !== index);
+				if (taken) throw new CodedError(ErrorCodes.LISH_ALREADY_EXISTS, taken.id);
+			}
 			let lastResponse!: ImportLISHResponse;
-			for (const lish of lishs) lastResponse = await importCommon(lish, downloadPath, each);
-			return lastResponse;
+			const lishIDs = new Set<string>();
+			for (const lish of lishs) {
+				try {
+					lastResponse = await importCommon(lish, downloadPath, each, lishs.length > 1);
+				} catch (error) {
+					// The ones before it stay added, and nobody else says so.
+					if (lishIDs.size === 0) throw error;
+					const code = error instanceof CodedError ? error.code : ErrorCodes.INTERNAL_ERROR;
+					const reason = error instanceof CodedError ? error.detail : (error as Error).message;
+					throw new CodedError(code, `${reason ?? lish.id}; added before it: ${[...lishIDs].join(', ')}`);
+				}
+				lishIDs.add(lish.id);
+			}
+			return lastResponse && { ...lastResponse, lishIDs: [...lishIDs] };
 		};
 		if (lishs.length <= 1) return importAll(opts);
 		// With several in a request nothing is added before the user answers, and one question stands
@@ -660,6 +694,12 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 			else checkManifestVersion(lish);
 		}
 		return lishs;
+	}
+
+	/** {@link answerUnverified} with the LISH it added named as the other imports name theirs. */
+	async function answerUnverifiedWithIDs(p: { token: string; accept: boolean }): Promise<ImportLISHResponse | null> {
+		const added = await answerUnverified(p);
+		return added && { lishIDs: [added.lishID], ...added };
 	}
 
 	async function parseFromFile(p: { filePath: string }): Promise<ILISH[]> {
@@ -1108,5 +1148,5 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
-	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
+	return { list, get, exportToFile, exportAllToFile, backup, create, delete: del, importFromFile, importFromJSON, importFromURL, answerUnverified: answerUnverifiedWithIDs, parseFromFile, parseFromJSON, parseFromURL, inspectFile, inspectFileChecksums, verify, verifyAll, stopVerify, stopVerifyAll, cancelVerifyAll, stopCreate, stopAllCreates, move, startVerification, resumePendingVerifications, finalizeDownload, finalizeDownloadAdmitted, importManifest, importManifestAdmitted, pauseMutations, pauseForNetworkRestart, resumeMutations, runMutation };
 }

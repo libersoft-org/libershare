@@ -109,9 +109,14 @@
 				return;
 			}
 		}
-		const check = await api.fs.exists(filePath.trim());
-		if (check.exists) {
-			showOverwriteConfirm = true;
+		try {
+			const check = await api.fs.exists(filePath.trim());
+			if (check.exists) {
+				showOverwriteConfirm = true;
+				return;
+			}
+		} catch (e) {
+			errorMessage = translateError(e);
 			return;
 		}
 		await doSave();

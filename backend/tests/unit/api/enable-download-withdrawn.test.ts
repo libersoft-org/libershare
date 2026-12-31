@@ -21,6 +21,7 @@ function makeNetworks(): Networks {
 		getRunningNetwork: (): any => ({ onPeerDisconnect: (): (() => void) => () => {} }),
 		getEnabled: (): any[] => [{ networkID: 'net-a' }],
 		isJoined: (): boolean => true,
+		isJoinAnnounced: (): boolean => true,
 		set onNetworkLeft(_cb: unknown) {},
 		set onNetworkJoined(_cb: unknown) {},
 	} as unknown as Networks;

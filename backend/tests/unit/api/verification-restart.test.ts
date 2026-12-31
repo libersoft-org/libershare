@@ -1,4 +1,4 @@
-import { expect, it, spyOn } from 'bun:test';
+import { afterEach, expect, it, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,8 +9,11 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { getBusyReason } from '../../../src/api/busy.ts';
-import { initDownloadState, getDownloadEnabledLishs, initTransferHandlers } from '../../../src/api/transfer.ts';
+import { initDownloadState, getDownloadEnabledLishs, initTransferHandlers, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
+
+// The list of LISHs would go on asking the closed database of a test before.
+afterEach(() => setNetworkSuspendedRef(new Map()));
 
 function deferred() {
 	let resolve!: () => void;
@@ -200,7 +203,7 @@ it('an explicit stop-all still removes the preserved verification queue', async 
 it('real transfer restoration waits for verification and retains download intent after a failed restart', async () => {
 	const f = await fixture();
 	const node = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers: () => {}, onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => node, getRunningNetwork: () => node, getEnabled: () => [{ networkID: 'network-a' }], isJoined: (id: string) => id === 'network-a' } as never;
+	const networks = { getNetwork: () => node, getRunningNetwork: () => node, getEnabled: () => [{ networkID: 'network-a' }], isJoined: (id: string) => id === 'network-a', isJoinAnnounced: (id: string) => id === 'network-a' } as never;
 	const transferEvents: Array<{ event: string; lishID: string; busy: string | undefined }> = [];
 	const transfer = initTransferHandlers(
 		networks,

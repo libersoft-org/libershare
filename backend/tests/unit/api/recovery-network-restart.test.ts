@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
-import { initTransferHandlers, initDownloadState } from '../../../src/api/transfer.ts';
+import { getNetworkSuspendedLishs, initTransferHandlers, initDownloadState, markDownloadEnabled, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { initUploadState, getEnabledUploads } from '../../../src/protocol/lish-protocol.ts';
 import { initLISHsTables, addLISH, setDownloadEnabled, setUploadEnabled, getDownloadEnabledLishs, getUploadEnabledLishs } from '../../../src/db/lishs.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
@@ -18,6 +18,8 @@ import { setBusy, clearBusy } from '../../../src/api/busy.ts';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
+	// The list of LISHs would go on asking the closed database.
+	setNetworkSuspendedRef(new Map());
 });
 
 async function fixture() {
@@ -32,7 +34,11 @@ async function fixture() {
 	initDownloadState(new Set(), (key, enabled) => setDownloadEnabled(db, key, enabled));
 	initUploadState(new Set(), (key, enabled) => setUploadEnabled(db, key, enabled));
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [{ networkID: 'network-a' }], isJoined: () => true };
+	let running = true,
+		failStart = false;
+	const joined = new Set(['network-a']);
+	const isJoined = (networkID: string): boolean => running && joined.has(networkID);
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => ['network-a', 'network-b'].map(networkID => ({ networkID })), isJoined, isJoinAnnounced: isJoined, onNetworkLeft: (_networkID: string): void => {} };
 	let recovery!: ErrorRecovery;
 	const start = ErrorRecovery.prototype.start;
 	const capture = spyOn(ErrorRecovery.prototype, 'start').mockImplementation(function (this: ErrorRecovery, ...args: Parameters<typeof start>) {
@@ -58,8 +64,6 @@ async function fixture() {
 	await handlers.enableDownload({ lishID: id });
 	expect(getDownloadEnabledLishs(db).has(id)).toBe(false);
 	expect(recovery.getState(id)?.downloadWasEnabled).toBe(true);
-	let running = true,
-		failStart = false;
 	let applied = effectiveNetworkConfig(settings.list().network);
 	const manager = new NetworkRestartManager({
 		prepareMaintenance: async () => ({ drain: async () => {}, release() {} }),
@@ -94,6 +98,11 @@ async function fixture() {
 		failStart: (value: boolean) => {
 			failStart = value;
 		},
+		join: (networkID: string) => joined.add(networkID),
+		leave: (networkID: string) => {
+			joined.delete(networkID);
+			networks.onNetworkLeft(networkID);
+		},
 	};
 }
 
@@ -123,6 +132,68 @@ test('manual disable cancels the retry before a network restart', async () => {
 	await f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1);
 	expect(f.recovery.getState(f.id)).toBeUndefined();
 	expect(getDownloadEnabledLishs(f.db).has(f.id)).toBe(false);
+});
+
+test('a download that a restart of the node has ended waits for a network until the node runs again', async () => {
+	const f = await fixture();
+	await mkdir(join(f.parent, 'download'), { recursive: true });
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+	const port = f.settings.list().network.incomingPort + 1;
+	f.failStart(true);
+	await expect(f.settings.set('network.incomingPort', port)).rejects.toThrow('port unavailable');
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
+	f.failStart(false);
+	await f.settings.set('network.incomingPort', port);
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+	expect(getDownloadEnabledLishs(f.db).has(f.id)).toBe(true);
+});
+
+test('a download turned on while the node could not start again waits for a network', async () => {
+	const f = await fixture();
+	// Past the moment the downloads that were on before the start of the backend are resumed.
+	await Bun.sleep(3100);
+	const port = f.settings.list().network.incomingPort + 1;
+	f.failStart(true);
+	await expect(f.settings.set('network.incomingPort', port)).rejects.toThrow('port unavailable');
+	await mkdir(join(f.parent, 'download'), { recursive: true });
+	markDownloadEnabled(f.id);
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: false });
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
+	f.failStart(false);
+	await f.settings.set('network.incomingPort', port);
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+	expect(f.handlers.getActiveTransfers()).toMatchObject([{ lishID: f.id }]);
+}, 10_000);
+
+test('a download that the restarted node could not go on with for its missing folder waits for no network', async () => {
+	const f = await fixture();
+	await mkdir(join(f.parent, 'download'), { recursive: true });
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
+	// The download makes its folder again until the file is allocated.
+	const allocated = async (): Promise<boolean> => (await Bun.file(join(f.parent, 'download', 'payload.bin')).exists()) && f.handlers.getActiveTransfers()[0]?.type === 'downloading';
+	const deadline = Date.now() + 2000;
+	while (!(await allocated()) && Date.now() < deadline) await Bun.sleep(10);
+	await rm(f.parent, { recursive: true });
+	await expect(f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1)).rejects.toThrow();
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+});
+
+test('a download of a left lishnet waits for it also until a restarted node, which is in another one, has its downloads back', async () => {
+	const f = await fixture();
+	await mkdir(join(f.parent, 'download'), { recursive: true });
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
+	f.leave('network-a');
+	f.join('network-b');
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
+	const snapshot = await f.handlers.clearAll({ preserveRecovery: true });
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
+	// A restore that failed is tried again by the next restart.
+	await f.handlers.clearAll({ preserveRecovery: true });
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
+	await f.handlers.restoreAll(getDownloadEnabledLishs(f.db), snapshot);
+	f.handlers.resumeAll();
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
 });
 
 async function pendingUpload(f: Awaited<ReturnType<typeof fixture>>): Promise<void> {

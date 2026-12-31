@@ -352,6 +352,16 @@ describe('fs.readCompressed handler', () => {
 		expect((await fs.readCompressed({ path: textPath, prettyJSON: true })).content).toBe('hello');
 	});
 
+	for (const algorithm of COMPRESSION_ALGORITHMS) {
+		for (const asked of [undefined, 'gzip'] as const) {
+			it(`${algorithm}: writes a file its ending can be read by when compression is on ${asked ? 'with another algorithm' : 'without an algorithm'}`, async () => {
+				const path = tempFile(`asked-${asked ?? 'none'}.lishset${compressionExtension(algorithm)}`);
+				await Utils.writeJSONToFile({ a: 1 }, path, true, true, asked);
+				expect(await Utils.readFileCompressed(path)).toBe('{"a":1}');
+			});
+		}
+	}
+
 	it('reads a compressed file and an uncompressed one through the same handler', async () => {
 		const compressedPath = tempFile('handler.lishset.zst');
 		const plainPath = tempFile('handler.lishset');

@@ -1,4 +1,5 @@
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync, zstdDecompressSync, type ZlibOptions, constants as zlibConstants } from 'node:zlib';
+import { resolve } from 'path';
 import { type CompressionAlgorithm, detectCompression, formatBytes, CodedError, ErrorCodes, MAX_API_MESSAGE_SIZE } from '@shared';
 
 /**
@@ -101,6 +102,18 @@ export class Utils {
 			if (home) return home + path.slice(1);
 		}
 		return path;
+	}
+
+	/**
+	 * The path a write to `typed` goes to: Windows drops the dots and spaces at the end of the file name and a single
+	 * dot at the end of a folder name. `node:fs` takes such names as they are, so it would not find the file that
+	 * `Bun.write` made. After `\\?\` Windows takes them so too, as other systems do always.
+	 */
+	static writtenPath(typed: string): string {
+		if (process.platform !== 'win32') return typed;
+		const whole = resolve(typed);
+		if (whole.startsWith('\\\\?\\')) return whole;
+		return whole.replace(/(?<=[^\\. ])[. ]+$/, '').replace(/(?<=[^\\.])\.(?=\\)/g, '');
 	}
 
 	/**
@@ -292,11 +305,14 @@ export class Utils {
 	}
 
 	/**
-	 * Write JSON data to a file, optionally minified and/or compressed.
+	 * Write JSON data to a file, optionally minified and/or compressed. A name with the ending of a
+	 * compression asks for that one, as an import tells a compressed file by its ending only.
 	 */
 	static async writeJSONToFile(data: unknown, filePath: string, minifyJSON: boolean = false, compress: boolean = false, compressionAlgorithm: CompressionAlgorithm = 'gzip'): Promise<void> {
 		const jsonContent = minifyJSON ? JSON.stringify(data) : JSON.stringify(data, null, '\t');
-		if (compress) await Bun.write(filePath, Utils.compress(Buffer.from(jsonContent, 'utf-8'), compressionAlgorithm));
+		// The ending comes first: it is all that a reader goes by.
+		const algorithm = detectCompression(Utils.writtenPath(filePath)) ?? (compress ? compressionAlgorithm : null);
+		if (algorithm) await Bun.write(filePath, Utils.compress(Buffer.from(jsonContent, 'utf-8'), algorithm));
 		else await Bun.write(filePath, jsonContent);
 	}
 
