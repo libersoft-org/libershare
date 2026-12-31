@@ -1,11 +1,12 @@
 import { afterEach, expect, test, spyOn } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink, link } from 'node:fs/promises';
-import { renameSync, writeFileSync } from 'node:fs';
+import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link } from 'node:fs/promises';
+import { existsSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ILISH } from '@shared';
+import { CodedError, ErrorCodes, type ILISH } from '@shared';
 import { deleteDatasetData, moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
 import { SafeDataset, type DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
+import type { DatasetEntryInfo } from '../../../src/lish/safe-dataset-types.ts';
 
 const scratch: string[] = [];
 afterEach(async () => {
@@ -161,6 +162,48 @@ test('deleting a hardlink leaves its outside file intact', async () => {
 	expect(await readFile(join(f.base, 'outside'), 'utf8')).toBe('safe');
 });
 
+test.each(['source', 'copy'])('a move of deleted data stops within a file while it reads the %s', async side => {
+	const f = await fixture();
+	let wanted = true;
+	let reads = 0;
+	const openFile = SafeDataset.prototype.openFile;
+	const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+		const file = await openFile.call(this, path, mode);
+		if ((mode === 'read') === (side === 'source')) {
+			const read = file.read.bind(file);
+			file.read = (buffer, position) => {
+				reads++;
+				wanted = false;
+				return read(buffer, position);
+			};
+		}
+		return file;
+	});
+	// Where the files could be linked, copy them for the check of the copy.
+	const linking = side === 'copy' ? spyOn(SafeDataset.prototype, 'linkFileTo').mockRejectedValue(new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED)) : undefined;
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				() => {},
+				'manifest',
+				undefined,
+				undefined,
+				() => wanted
+			)
+		).rejects.toMatchObject({ code: 'INTERNAL_ERROR' });
+	} finally {
+		opening.mockRestore();
+		linking?.mockRestore();
+	}
+	expect(reads).toBe(1);
+	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+	await expect(stat(join(f.base, 'target'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 test('a failed database commit retains both verified copies', async () => {
 	const f = await fixture();
 	await expect(
@@ -239,3 +282,361 @@ test('a precommit native error remains the result when closing also fails', asyn
 		closing.mockRestore();
 	}
 });
+
+/** Have moves copy as between two disks, where every file is made before the first one is copied. `seen` may change what a look at a file gives. */
+function withoutLinks(seen: (path: string, info: DatasetEntryInfo) => DatasetEntryInfo = (_path, info) => info): { mockRestore: () => void } {
+	const statFile = SafeDataset.prototype.statFile;
+	return spyOn(SafeDataset.prototype, 'statFile').mockImplementation(async function (this: SafeDataset, path) {
+		const info = await statFile.call(this, path);
+		if (!info) return info;
+		const { device, ...rest } = info;
+		return seen(path, rest);
+	});
+}
+
+for (const [how, content] of [
+	['', 'EDITED by another program'],
+	[' with as many bytes', 'EDITEDgh'],
+	[' and gave its old times', 'EDITEDgh'],
+] as const)
+	for (const isRead of [true, false])
+		test(`keeps a file of the copy that another program wrote${how} ${isRead ? 'while it was read back' : 'right after it was copied'}`, async () => {
+			const f = await fixture();
+			const copy = join(f.base, 'target', 'data.bin');
+			const write = (): void => {
+				const { atime, mtime } = statSync(copy);
+				writeFileSync(copy, content, { flag: 'r+' });
+				if (how === ' and gave its old times') utimesSync(copy, atime, mtime);
+			};
+			const looks = withoutLinks();
+			const openFile = SafeDataset.prototype.openFile;
+			const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+				const file = await openFile.call(this, path, mode);
+				if (!isRead || mode === 'read') return file;
+				const read = file.read.bind(file);
+				file.read = (...args) => {
+					file.read = read;
+					write();
+					return read(...args);
+				};
+				return file;
+			});
+			try {
+				await expect(
+					moveDatasetData(
+						f.manifest,
+						f.root,
+						f.target,
+						() => {},
+						event => {
+							if (event.type !== 'file') return;
+							write();
+							throw new CodedError(ErrorCodes.LISH_INVALID_MANIFEST);
+						}
+					)
+				).rejects.toBeInstanceOf(CodedError);
+			} finally {
+				opening.mockRestore();
+				looks.mockRestore();
+			}
+			expect(await readFile(copy, 'utf8')).toBe(content);
+			expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+		});
+
+test('keeps a file of the copy whose change is found only when it is read back', async () => {
+	const f = await fixture();
+	const copy = join(f.base, 'target', 'data.bin');
+	let left: { modified?: string; changed?: string } | undefined;
+	const looks = withoutLinks((_path, info) => ({ ...info, ...left }));
+	const openFile = SafeDataset.prototype.openFile;
+	const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+		const file = await openFile.call(this, path, mode);
+		const stat = file.stat.bind(file);
+		// As on a disk whose times are too coarse to tell.
+		file.stat = async () => ({ ...(await stat()), ...left });
+		if (mode === 'read') return file;
+		const read = file.read.bind(file);
+		file.read = async (...args) => {
+			file.read = read;
+			const { modified, changed } = await stat();
+			left = { modified: modified!, changed: changed! };
+			writeFileSync(copy, 'abcdEDIT', { flag: 'r+' });
+			await Bun.sleep(60);
+			return read(...args);
+		};
+		return file;
+	});
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				() => {}
+			)
+		).rejects.toThrow('Copied file verification failed');
+	} finally {
+		opening.mockRestore();
+		looks.mockRestore();
+	}
+	expect(await readFile(copy, 'utf8')).toBe('abcdEDIT');
+});
+
+test.each(['EDITefgh', 'abcdEDIT'])('keeps %j, written by another program right after the last byte, when the move ends before that is read back', async content => {
+	const f = await fixture();
+	const copy = join(f.base, 'target', 'data.bin');
+	const looks = withoutLinks();
+	let isWanted = true;
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type !== 'chunk' || event.fileBytes !== 8) return;
+					writeFileSync(copy, content, { flag: 'r+' });
+					isWanted = false;
+				},
+				'manifest',
+				undefined,
+				undefined,
+				() => isWanted
+			)
+		).rejects.toThrow('Dataset was deleted while its move was in progress');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(await readFile(copy, 'utf8')).toBe(content);
+	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+});
+
+test('keeps a file of the copy that another program wrote when the copying of that file fails before its first write', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const looks = withoutLinks();
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type !== 'file') return;
+					writeFileSync(join(f.base, 'target', 'later.bin'), 'written by another program');
+					writeFileSync(join(f.source, 'later.bin'), 'shorter');
+				}
+			)
+		).rejects.toThrow('Source file size changed');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(await readdir(join(f.base, 'target'))).toEqual(['later.bin']);
+	expect(await readFile(join(f.base, 'target', 'later.bin'), 'utf8')).toBe('written by another program');
+});
+
+for (const [when, content, stays] of [
+	['while it is copied', 'abcd and more of another program', true],
+	['while it is copied', 'x', true],
+	['before its turn comes', 'written by another program', true],
+	// As the download of another item does.
+	['before its turn comes', '\0\0\0\0efgh', false],
+] as const)
+	test(`${stays ? 'keeps' : 'removes'} a file of the copy that got ${JSON.stringify(content)} ${when} when its copying fails after a write`, async () => {
+		const f = await fixture();
+		f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+		await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+		const later = join(f.base, 'target', 'later.bin');
+		const looks = withoutLinks();
+		try {
+			await expect(
+				moveDatasetData(
+					f.manifest,
+					f.root,
+					f.target,
+					() => {},
+					event => {
+						const isCopied = event.type === 'chunk' && event.path === 'later.bin';
+						if (when === 'while it is copied' ? isCopied : event.type === 'file') writeFileSync(later, content);
+						if (isCopied) throw new Error('the source cannot be read');
+					}
+				)
+			).rejects.toThrow('the source cannot be read');
+		} finally {
+			looks.mockRestore();
+		}
+		expect(await readdir(join(f.base, 'target')).catch(() => [])).toEqual(stays ? ['later.bin'] : []);
+		if (stays) expect(await readFile(later, 'utf8')).toBe(when === 'while it is copied' ? content : `abcd${content.slice(4)}`);
+		expect(await readFile(join(f.source, 'later.bin'), 'utf8')).toBe('abcdefgh');
+	});
+
+test('leaves nothing of the copy when there is no space for the first write of a file', async () => {
+	const f = await fixture();
+	const looks = withoutLinks();
+	const openFile = SafeDataset.prototype.openFile;
+	const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async function (this: SafeDataset, path, mode) {
+		const file = await openFile.call(this, path, mode);
+		if (mode !== 'read')
+			file.write = async () => {
+				// The system sets the time of the file though nothing was written.
+				utimesSync(join(f.base, 'target', path), new Date(0), new Date(0));
+				throw new Error('no space left on device');
+			};
+		return file;
+	});
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				() => {}
+			)
+		).rejects.toThrow('no space left on device');
+	} finally {
+		opening.mockRestore();
+		looks.mockRestore();
+	}
+	expect(existsSync(join(f.base, 'target'))).toBe(false);
+	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
+});
+
+test('looks at each file of the copy right before it is removed', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const copy = join(f.base, 'target', 'data.bin');
+	let copied = 0;
+	let edited = false;
+	const looks = withoutLinks((path, info) => {
+		if (copied === 2 && path === 'later.bin' && existsSync(copy)) {
+			writeFileSync(copy, 'EDITED by another program', { flag: 'r+' });
+			edited = true;
+		}
+		return info;
+	});
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type === 'file' && ++copied === 2) throw new Error('the disk is gone');
+				}
+			)
+		).rejects.toThrow('the disk is gone');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(existsSync(copy)).toBe(edited);
+});
+
+test('copies over a file that another item began to download before its turn came', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const looks = withoutLinks();
+	try {
+		await moveDatasetData(
+			f.manifest,
+			f.root,
+			f.target,
+			() => {},
+			event => {
+				if (event.type === 'file' && event.path === 'data.bin') writeFileSync(join(f.base, 'target', 'later.bin'), 'abcd\0\0\0\0', { flag: 'r+' });
+			}
+		);
+	} finally {
+		looks.mockRestore();
+	}
+	for (const { path } of f.manifest.files!) expect(await readFile(join(f.base, 'target', path), 'utf8')).toBe('abcdefgh');
+	expect(await readdir(f.base)).toEqual(['target']);
+});
+
+test('keeps an empty directory of the source with a file that stays there', async () => {
+	const f = await fixture();
+	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+	const fail = (): void => {
+		throw new Error('the item was deleted');
+	};
+	const isCopy = async (directory: string): Promise<boolean> => directory === join(f.base, 'target');
+	await expect(
+		moveDatasetData(
+			f.manifest,
+			f.root,
+			f.target,
+			() => {},
+			() => {},
+			'manifest',
+			fail,
+			isCopy,
+			() => true,
+			() => {},
+			async () => new Set(['data.bin'])
+		)
+	).rejects.toThrow('the item was deleted');
+	expect(await readFile(join(f.source, 'later.bin'), 'utf8')).toBe('abcdefgh');
+	expect(existsSync(join(f.source, 'empty'))).toBe(true);
+});
+
+test('removes a copy that another program gave new times but no other content', async () => {
+	const f = await fixture();
+	const looks = withoutLinks();
+	try {
+		await expect(
+			moveDatasetData(
+				f.manifest,
+				f.root,
+				f.target,
+				() => {},
+				event => {
+					if (event.type !== 'file') return;
+					utimesSync(join(f.base, 'target', 'data.bin'), new Date(0), new Date(0));
+					throw new Error('the next file cannot be read');
+				}
+			)
+		).rejects.toThrow('the next file cannot be read');
+	} finally {
+		looks.mockRestore();
+	}
+	expect(await readdir(f.base)).toEqual(['source']);
+});
+
+for (const [when, written] of [
+	['before the move came to it', 'later.bin'],
+	['after it was copied', 'data.bin'],
+] as const)
+	test(`keeps a file of the copy that another program wrote ${when} when the move then fails`, async () => {
+		const f = await fixture();
+		f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+		await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+		const looks = withoutLinks();
+		try {
+			await expect(
+				moveDatasetData(
+					f.manifest,
+					f.root,
+					f.target,
+					() => {},
+					event => {
+						if (event.type !== 'file') return;
+						writeFileSync(join(f.base, 'target', written), 'written by another program');
+						throw new Error('the next file cannot be read');
+					}
+				)
+			).rejects.toThrow('the next file cannot be read');
+		} finally {
+			looks.mockRestore();
+		}
+		expect(await readFile(join(f.base, 'target', written), 'utf8')).toBe('written by another program');
+		expect(await readdir(join(f.base, 'target'))).toEqual([written]);
+		for (const { path } of f.manifest.files!) expect(await readFile(join(f.source, path), 'utf8')).toBe('abcdefgh');
+	});

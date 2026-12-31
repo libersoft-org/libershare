@@ -81,6 +81,11 @@ export class DataServer {
 		return getLISHMeta(this.db, lishID)?.namedPublisher;
 	}
 
+	/** The directory a stored LISH has its data in (null when it has none), or undefined when the LISH is not stored. Reads one row. */
+	getDirectory(lishID: LISHid): string | null | undefined {
+		return getLISHMeta(this.db, lishID)?.directory;
+	}
+
 	list(): IStoredLISH[] {
 		return listAllStoredLISHs(this.db);
 	}
