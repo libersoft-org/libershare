@@ -4,10 +4,11 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { openDatabase } from '../../../src/db/database.ts';
 import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs } from '../../../src/api/transfer.ts';
-import { clearBusy, setBusy } from '../../../src/api/busy.ts';
+import { clearBusy, isBusy, setBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
+import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { FileAllocator } from '../../../src/protocol/file-allocator.ts';
 import { type Settings } from '../../../src/settings.ts';
@@ -279,6 +280,45 @@ describe('enableDownload — concurrent attempts', () => {
 			expect(lishs.list().waitingForNetwork).toEqual([LISH_ID]);
 		} finally {
 			running.mockRestore();
+			await handlers.clearAll();
+			initDownloadState(new Set(), () => {});
+			db.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('waits for no network once its verification has failed', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'left-unverified-'));
+		const db = openDatabase(dir);
+		const dataServer = new DataServer(db);
+		const lishs = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		const networks = { getNetwork, getEnabled: () => [], isJoined: () => false, isJoinAnnounced: () => false, set onNetworkLeft(_cb: unknown) {}, set onNetworkJoined(_cb: unknown) {} } as unknown as Networks;
+		const handlers = initTransferHandlers(networks, dataServer, dir, () => {}, undefined, settings);
+		const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockImplementation(async () => {
+			await gate;
+			throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+		});
+		try {
+			await writeFile(join(dir, 'a.bin'), 'safe');
+			dataServer.add({ id: LISH_ID, created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'a.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('safe').digest('hex')] }] });
+			initDownloadState(new Set(), (lishID, on) => dataServer.setDownloadEnabled(lishID, on));
+			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
+			await lishs.verify({ lishID: LISH_ID });
+			expect(lishs.list()).toMatchObject({ verifying: LISH_ID, waitingForNetwork: [LISH_ID] });
+			release();
+			for (let i = 0; i < 300 && isBusy(LISH_ID); i++) await Bun.sleep(10);
+			expect(dataServer.isVerifyPending(LISH_ID)).toBe(true);
+			expect(lishs.list()).toMatchObject({ verifying: null, waitingForNetwork: [] });
+		} finally {
+			release();
+			opening.mockRestore();
+			await lishs.stopVerifyAll();
 			await handlers.clearAll();
 			initDownloadState(new Set(), () => {});
 			db.close();
