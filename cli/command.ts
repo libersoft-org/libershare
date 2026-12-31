@@ -122,7 +122,7 @@ export function shellJSON(text: string): string {
 }
 
 /** What the help of a command that takes JSON adds on Windows. */
-export const JSON_NOTES: readonly string[] = process.platform === 'win32' ? ['How the quotes of JSON are typed depends on the shell:', '  cmd                       "{\\"name\\":\\"value\\"}"', '  Windows PowerShell        \'{\\"name\\":\\"value\\"}\'', '  PowerShell 7.3 and newer  \'{"name":"value"}\''] : [];
+export const JSON_NOTES: readonly string[] = process.platform === 'win32' ? ['How the quotes of JSON are typed depends on the shell:', '  cmd                       "{\\"name\\":\\"value\\"}"', '  Windows PowerShell        \'{ \\"name\\":\\"value\\" }\'', '  PowerShell 7.3 and newer  \'{"name":"value"}\'', 'Windows PowerShell splits a value at its spaces unless there is a space outside the double quotes too, as after { here.'] : [];
 
 /** What was given of {@link TOOL_OPTIONS}. */
 export interface ToolOptions {

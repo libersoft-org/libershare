@@ -187,7 +187,9 @@ How the quotes of JSON are typed depends on the shell:
 | -------------------------------------- | ---------------------------------- |
 | Linux, macOS, PowerShell 7.3 and newer | `'{"lishID":"..."}'`               |
 | cmd                                    | `"{\"lishID\":\"...\"}"`           |
-| Windows PowerShell                     | `'{\"lishID\":\"...\"}'`           |
+| Windows PowerShell                     | `'{ \"lishID\":\"...\" }'`         |
+
+Windows PowerShell splits a value at its spaces unless there is a space outside the double quotes too, as after `{` here.
 
 ## Scripts
 

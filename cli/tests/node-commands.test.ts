@@ -214,13 +214,13 @@ it.skipIf(process.platform !== 'win32')(
 					.find(row => row.startsWith(`  ${shell}  `))!
 					.slice(shell.length + 2)
 					.trim();
-				writeFileSync(join(dir, file), line(typed));
+				writeFileSync(join(dir, file), line(typed) + line(typed.replace('value', 'two words')));
 				await Bun.spawn([...command, join(dir, file)], { stdout: 'ignore', stderr: 'ignore', stdin: 'ignore' }).exited;
 			}
 		} finally {
 			rmSync(dir, { recursive: true });
 		}
-		expect(server.sent('lishs.get').map(({ params }) => params)).toEqual([{ name: 'value' }, { name: 'value' }]);
+		expect(server.sent('lishs.get').map(({ params }) => params)).toEqual([{ name: 'value' }, { name: 'two words' }, { name: 'value' }, { name: 'two words' }]);
 	},
 	30_000
 );
