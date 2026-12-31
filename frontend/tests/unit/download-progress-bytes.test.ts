@@ -36,16 +36,17 @@ const fakeApi = {
 	lishs: {
 		list: async () => ({ items: details.map(d => ({ id: d.id })), verifying: null, pendingVerification: [], moving: [], uploadEnabled: [], downloadEnabled: [detail.id] }),
 		get: async (id: string) => details.find(d => d.id === id) ?? null,
-		delete: async () => true,
+		delete: async (_id: string, _deleteLISH: boolean, _deleteData: boolean) => true,
 	},
 	call: async () => [],
 	on: (event: string, handler: EventHandler) => handlers.set(event, handler),
+	off: (event: string, handler: EventHandler) => handlers.get(event) === handler && handlers.delete(event),
 	subscribe: () => undefined,
 };
 
 mock.module('../../src/scripts/api.ts', () => ({ api: fakeApi }));
 
-const { downloads, initDownloads } = await import('../../src/scripts/downloads.ts');
+const { deleteDownload, downloads, initDownloads } = await import('../../src/scripts/downloads.ts');
 
 test('progress uses the backend cumulative byte count after a fresh database snapshot', async () => {
 	await initDownloads();
@@ -61,6 +62,24 @@ test('progress uses the backend cumulative byte count after a fresh database sna
 	expect(complete).toBeDefined();
 	complete!({ lishID: detail.id, downloadDir: detail.directory, totalDownloadedBytes: 64 * 1024 * 1024 });
 	expect(get(downloads).find(download => download.id === detail.id)?.totalDownloadedBytes).toBe(64 * 1024 * 1024);
+});
+
+test.each([
+	['its own files', detail.id, true],
+	['the files of another LISH', 'another', false],
+])('a deletion tells of files that were kept when the backend says so of %s', async (_what, lishID, filesKept) => {
+	const answer = fakeApi.lishs.delete;
+	fakeApi.lishs.delete = async () => {
+		handlers.get('lishs:delete:kept')!({ lishID });
+		return true;
+	};
+	try {
+		expect(await deleteDownload(detail.id, true, true)).toEqual({ success: true, filesKept });
+	} finally {
+		fakeApi.lishs.delete = answer;
+	}
+	expect(handlers.has('lishs:delete:kept')).toBe(false);
+	expect(await deleteDownload(detail.id, true, true)).toEqual({ success: true, filesKept: false });
 });
 
 test('a LISH that lists only folders shows as complete, a placeholder without a manifest does not', async () => {

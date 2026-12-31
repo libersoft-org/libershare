@@ -5,11 +5,11 @@ import { windowsDatasetError } from './windows-dataset-error.ts';
 import { realpath } from 'node:fs/promises';
 import { win32 } from 'node:path';
 
-type Request = { operation: 'openRoot'; path: string } | { operation: 'stat' | 'close'; handle: number } | { operation: 'openDirectory' | 'createDirectory'; handle: number; name: string } | { operation: 'openFile'; handle: number; name: string; mode: 'read' | 'write' | 'create' } | { operation: 'removeFile' | 'removeDirectory'; handle: number; name: string; identity: string; guard?: DatasetContentGuard } | { operation: 'read'; handle: number; length: number; position: number } | { operation: 'write'; handle: number; bytes: Uint8Array; position: number } | { operation: 'truncate'; handle: number; size: number };
+type Request = { operation: 'openRoot'; path: string } | { operation: 'stat' | 'close' | 'discard'; handle: number } | { operation: 'openDirectory' | 'createDirectory'; handle: number; name: string } | { operation: 'openFile'; handle: number; name: string; mode: 'read' | 'write' | 'create' } | { operation: 'removeFile' | 'removeDirectory' | 'holdFile'; handle: number; name: string; identity: string; guard?: DatasetContentGuard } | { operation: 'read'; handle: number; length: number; position: number } | { operation: 'write'; handle: number; bytes: Uint8Array; position: number } | { operation: 'truncate'; handle: number; size: number };
 
 type Reply = { id: number; value?: unknown; error?: { message: string; code?: string; operation?: string; number?: number } };
 
-const OPENS_HANDLE = new Set<Request['operation']>(['openRoot', 'openDirectory', 'createDirectory', 'openFile']);
+const OPENS_HANDLE = new Set<Request['operation']>(['openRoot', 'openDirectory', 'createDirectory', 'openFile', 'holdFile']);
 
 class WindowsIO {
 	private readonly worker = new Worker(workerPath);
@@ -53,6 +53,15 @@ class WindowsIO {
 		this.worker.addEventListener('close', fail);
 	}
 
+	/** Keep this worker also while it has no handle open, until the returned function is called. */
+	keep(): () => void {
+		this.handles++;
+		return () => {
+			this.handles--;
+			if (this.handles === 0 && this.pending.size === 0) this.end();
+		};
+	}
+
 	private end(): void {
 		if (this.retired) return;
 		this.retired = true;
@@ -82,9 +91,28 @@ class WindowsIO {
 /**
  * One worker per volume, keyed by drive letter or `\\server\share`. Its calls are synchronous,
  * so a share that stops answering would otherwise hold every other dataset's IO behind it.
- * A worker ends once it holds no open handle and has nothing pending.
+ * A worker ends once it holds no open handle and has nothing pending, unless it is kept.
  */
 const workers = new Map<string, WindowsIO>();
+
+/** The volume of a path is told by where the path really leads: a link on C: to a share must not share C:'s worker. */
+function workerOf(volume: string): WindowsIO {
+	let worker = workers.get(volume);
+	if (!worker) {
+		const created: WindowsIO = new WindowsIO(() => {
+			if (workers.get(volume) === created) workers.delete(volume);
+		});
+		workers.set(volume, (worker = created));
+	}
+	return worker;
+}
+
+const volumeOf = async (path: string): Promise<string> => windowsVolumeKey(await realpath(path).catch(() => path));
+
+/** Keep the worker of the path's volume running between handles: starting one takes far longer than a look at a file. */
+export async function keepWindowsDatasetWorker(path: string): Promise<() => void> {
+	return workerOf(await volumeOf(path)).keep();
+}
 
 class WindowsHandle {
 	protected readonly io: WindowsIO;
@@ -128,6 +156,12 @@ class WindowsFile extends WindowsHandle implements DatasetFileHandle {
 		this.active();
 		await this.io.call({ operation: 'truncate', handle: this.handle, size });
 	}
+
+	/** Remove the file once the handle is closed. */
+	async discard(): Promise<void> {
+		this.active();
+		await this.io.call({ operation: 'discard', handle: this.handle });
+	}
 }
 
 class WindowsDirectory extends WindowsHandle implements DatasetDirectoryHandle {
@@ -146,9 +180,17 @@ class WindowsDirectory extends WindowsHandle implements DatasetDirectoryHandle {
 		return new WindowsFile(this.io, await this.io.call({ operation: 'openFile', handle: this.handle, name, mode }));
 	}
 
-	async removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
+	async removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void> {
 		this.active();
-		await this.io.call({ operation: 'removeFile', handle: this.handle, name, identity: expectedIdentity, ...(guard ? { guard } : {}) });
+		const request = { handle: this.handle, name, identity: expectedIdentity, ...(guard ? { guard } : {}) };
+		if (!confirm) return this.io.call({ operation: 'removeFile', ...request });
+		const file = new WindowsFile(this.io, await this.io.call({ operation: 'holdFile', ...request }));
+		try {
+			await confirm();
+			await file.discard();
+		} finally {
+			await file.close();
+		}
 	}
 
 	async removeDirectory(name: string, expectedIdentity: string): Promise<void> {
@@ -159,16 +201,8 @@ class WindowsDirectory extends WindowsHandle implements DatasetDirectoryHandle {
 
 export async function openWindowsDatasetDirectory(path: string): Promise<DatasetDirectoryHandle> {
 	if (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch)) throw new Error('Windows dataset handles require 64-bit Windows');
-	// Keyed by where the path really leads: a link on C: to a share must not share C:'s worker.
 	// The worker resolves the root again itself; this only picks the queue.
-	const volume = windowsVolumeKey(await realpath(path).catch(() => path));
-	let worker = workers.get(volume);
-	if (!worker) {
-		const created: WindowsIO = new WindowsIO(() => {
-			if (workers.get(volume) === created) workers.delete(volume);
-		});
-		workers.set(volume, (worker = created));
-	}
+	const worker = workerOf(await volumeOf(path));
 	return new WindowsDirectory(worker, await worker.call({ operation: 'openRoot', path }));
 }
 

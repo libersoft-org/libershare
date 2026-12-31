@@ -1,5 +1,5 @@
 import { afterEach, expect, test, spyOn } from 'bun:test';
-import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, stat, symlink, link, utimes } from 'node:fs/promises';
 import { existsSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -343,6 +343,82 @@ for (const [how, content] of [
 			expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('abcdefgh');
 		});
 
+for (const [how, replaced, after, kind] of [
+	['a copied file', 'data.bin', 'later.bin', 'copy'],
+	['a file not copied yet', 'later.bin', 'data.bin', 'copy'],
+	['a linked file', 'data.bin', 'later.bin', 'link'],
+] as const)
+	for (const isWanted of [true, false])
+		test.skipIf(kind === 'link' && process.platform === 'win32')(`takes back all but ${how} that another program replaced when ${isWanted ? 'the move then fails' : 'the data are deleted'}`, async () => {
+			const f = await fixture();
+			f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
+			await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
+			const looks = kind === 'copy' ? withoutLinks() : undefined;
+			let wanted = true;
+			try {
+				await expect(
+					moveDatasetData(
+						f.manifest,
+						f.root,
+						f.target,
+						() => {},
+						event => {
+							if (event.type !== 'file' || event.path !== after) return;
+							// As an editor saves: a new file that is then given the name of the old one.
+							writeFileSync(join(f.base, 'saved'), 'saved by another program');
+							renameSync(join(f.base, 'saved'), join(f.base, 'target', replaced));
+							wanted = isWanted;
+							throw new Error('the next file cannot be read');
+						},
+						undefined,
+						undefined,
+						undefined,
+						() => wanted
+					)
+				).rejects.toBeInstanceOf(Error);
+			} finally {
+				looks?.mockRestore();
+			}
+			expect(await readdir(join(f.base, 'target'))).toEqual([replaced]);
+			expect(await readFile(join(f.base, 'target', replaced), 'utf8')).toBe('saved by another program');
+			for (const { path } of f.manifest.files!) expect(await readFile(join(f.source, path), 'utf8')).toBe('abcdefgh');
+		});
+
+test.skipIf(process.platform === 'win32')('keeps what another program writes to the source while a failed move waits to give it a file of its own', async () => {
+	const f = await fixture();
+	const file = join(f.source, 'data.bin');
+	await utimes(file, new Date(0), new Date(0));
+	const [target, waited] = [join(f.base, 'target'), { times: 0 }];
+	await expect(
+		moveDatasetData(
+			f.manifest,
+			f.root,
+			f.target,
+			() => {},
+			() => {},
+			'source',
+			() => {
+				if (existsSync(target)) throw new Error('replaced meanwhile');
+			},
+			async directory => ({
+				isUsed: path => directory === target && path === 'data.bin',
+				unread: async () => {
+					if (waited.times++ === 0) writeFileSync(file, 'EDITEDgh', { flag: 'r+' });
+				},
+				end: () => {},
+			}),
+			undefined,
+			undefined,
+			undefined,
+			async directory => path => directory === target && path === 'data.bin'
+		)
+	).rejects.toThrow('replaced meanwhile');
+	expect(waited.times).toBe(2);
+	expect(await readFile(file, 'utf8')).toBe('EDITEDgh');
+	expect((await stat(file)).nlink).toBe(1);
+	expect((await readdir(f.source)).sort()).toEqual(['data.bin', 'empty']);
+});
+
 test('keeps a file of the copy whose change is found only when it is read back', async () => {
 	const f = await fixture();
 	const copy = join(f.base, 'target', 'data.bin');
@@ -558,33 +634,6 @@ test('copies over a file that another item began to download before its turn cam
 	}
 	for (const { path } of f.manifest.files!) expect(await readFile(join(f.base, 'target', path), 'utf8')).toBe('abcdefgh');
 	expect(await readdir(f.base)).toEqual(['target']);
-});
-
-test('keeps an empty directory of the source with a file that stays there', async () => {
-	const f = await fixture();
-	f.manifest.files!.push({ ...f.manifest.files![0]!, path: 'later.bin' });
-	await writeFile(join(f.source, 'later.bin'), 'abcdefgh');
-	const fail = (): void => {
-		throw new Error('the item was deleted');
-	};
-	const isCopy = async (directory: string): Promise<boolean> => directory === join(f.base, 'target');
-	await expect(
-		moveDatasetData(
-			f.manifest,
-			f.root,
-			f.target,
-			() => {},
-			() => {},
-			'manifest',
-			fail,
-			isCopy,
-			() => true,
-			() => {},
-			async () => new Set(['data.bin'])
-		)
-	).rejects.toThrow('the item was deleted');
-	expect(await readFile(join(f.source, 'later.bin'), 'utf8')).toBe('abcdefgh');
-	expect(existsSync(join(f.source, 'empty'))).toBe(true);
 });
 
 test('removes a copy that another program gave new times but no other content', async () => {

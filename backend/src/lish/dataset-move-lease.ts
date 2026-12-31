@@ -16,9 +16,11 @@ function load() {
 	return dlopen('libc.so.6', { fcntl: { args: [FFIType.i32, FFIType.i32, FFIType.i32], returns: FFIType.i32 }, __errno_location: { args: [], returns: FFIType.ptr } }).symbols;
 }
 
-/** Existing descriptors must be excluded before a copied source can be removed. */
-export function acquireMoveLease(fd: number, links: number): { check(): void; close(): void } {
-	if (links !== 1) throw Object.assign(new Error('A copied source has other hardlinks'), { code: 'FS_MOVE_UNSUPPORTED' });
+/**
+ * Existing descriptors must be excluded before a copied source can be removed. The lease is held on the
+ * file itself, so it also covers those opened through another name of the file.
+ */
+export function acquireMoveLease(fd: number): { check(): void; close(): void } {
 	const native = (fcntl ??= load());
 	const call = native.fcntl;
 	if (call(fd, SET_LEASE, WRITE_LEASE) !== 0) {

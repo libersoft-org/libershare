@@ -250,6 +250,8 @@
 		"lishDeleted": "LISH \"{name}\" was deleted",
 		"dataDeleted": "Data for LISH \"{name}\" were deleted",
 		"lishAndDataDeleted": "LISH \"{name}\" including its data on storage was deleted",
+		"lishDeletedFilesKept": "LISH \"{name}\" was deleted. The files another LISH uses too were kept on the storage.",
+		"dataDeletedFilesKept": "Data for LISH \"{name}\" were deleted, except the files another LISH uses too.",
 		"lishExported": "LISH \"{name}\" was exported",
 		"allLishsExported": "All LISHs were exported"
 	},

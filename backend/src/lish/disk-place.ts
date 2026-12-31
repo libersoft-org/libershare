@@ -15,8 +15,18 @@ export interface DiskPlace {
 	readonly parent: DiskPlace | undefined;
 }
 
+/** The whole path of what the user typed. The system goes back with a `..` from where a link before it leads, Windows from where the link is. */
+async function wholePath(typed: string): Promise<string> {
+	if (process.platform === 'win32' || !typed.split('/').includes('..')) return resolve(typed);
+	// Name by name: Bun before 1.4.5 drops a `..` together with a link before it when it is asked for the real path.
+	let whole = resolve(typed.startsWith('/') ? '/' : '.');
+	for (const name of typed.split('/')) whole = name === '..' ? dirname(await realpath(whole).catch(() => whole)) : join(whole, name);
+	return whole;
+}
+
 /** Find where a path really is. What does not exist keeps its name in the real path of what is above it. `known` spares looking again at directories that several paths are in. */
-export async function placeOf(path: string, known: Map<string, DiskPlace> = new Map()): Promise<DiskPlace> {
+export async function placeOf(typed: string, known: Map<string, DiskPlace> = new Map()): Promise<DiskPlace> {
+	const path = await wholePath(typed);
 	const real = await realpath(path).catch(() => undefined);
 	if (real !== undefined) return realPlaceOf(real, known);
 	if (dirname(path) === path) return { path, entry: undefined, parent: undefined };
@@ -74,7 +84,8 @@ export async function placeInTime(path: string, known: Map<string, DiskPlace> = 
 	const look = async (): Promise<DiskPlace | 'silent'> => {
 		// From the root and through the links, so that all items on one silent disk meet the same directory.
 		let { root: directory } = parse(absolute);
-		const names = namesIn(absolute);
+		// With each `..` as it was typed: the directory before it is real by then, and so is the one above that.
+		const names = process.platform === 'win32' ? namesIn(absolute) : [...(path.startsWith('/') ? [] : namesIn(process.cwd())), ...path.split('/').filter(Boolean)];
 		let links = 0;
 		for (;;) {
 			if (silent.has(directory)) return 'silent';
@@ -90,7 +101,7 @@ export async function placeInTime(path: string, known: Map<string, DiskPlace> = 
 				}
 				if (found) disks.set(directory, found.disk);
 			}
-			if (names.length === 0) return inTime(directory, placeOf(absolute, known));
+			if (names.length === 0) return inTime(directory, placeOf(path, known));
 			directory = join(directory, names.shift()!);
 		}
 	};

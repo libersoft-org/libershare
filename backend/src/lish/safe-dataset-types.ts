@@ -22,6 +22,8 @@ export interface DatasetFileHandle {
 	read(buffer: Uint8Array, position: number): Promise<number>;
 	write(buffer: Uint8Array, position: number): Promise<number>;
 	truncate(size: number): Promise<void>;
+	/** Give another file the permissions of this one, where the system has such and the disk takes them. */
+	copyPermissionsTo?(target: DatasetFileHandle): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -33,7 +35,10 @@ export interface DatasetDirectoryHandle {
 	openFile(name: string, mode: 'read' | 'write' | 'create'): Promise<DatasetFileHandle>;
 	linkFileTo?(name: string, destination: DatasetDirectoryHandle, expectedIdentity: string): Promise<void>;
 	checkFileForCopyMove?(name: string, expectedIdentity: string): Promise<void>;
-	removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void>;
+	/** Give the file `by` the name of another one in the directory, which is never without a file on the way. */
+	replaceFile?(name: string, by: string, expectedIdentity: string): Promise<void>;
+	/** `confirm` is asked last, when nothing but the removal is left to do; what it throws keeps the file. */
+	removeFile(name: string, expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void>;
 	removeDirectory(name: string, expectedIdentity: string): Promise<void>;
 	close(): Promise<void>;
 }

@@ -81,6 +81,11 @@ async function nativeRoot(path: string): Promise<DatasetDirectoryHandle> {
 	return process.platform === 'win32' ? (await import('./safe-dataset-files-windows.ts')).openWindowsDatasetDirectory(path) : (await import('./safe-dataset-files-posix.ts')).openPosixDatasetDirectory(path);
 }
 
+/** Make opening a directory on the volume of `path` again and again cheap, until the returned function is called. Nothing is held open there. */
+export async function keepVolumeReady(path: string): Promise<() => void> {
+	return process.platform === 'win32' ? (await import('./safe-dataset-files-windows.ts')).keepWindowsDatasetWorker(path) : (): void => {};
+}
+
 /** Each traversal is relative to held handles; recorded identities must still match on reopening. */
 export class SafeDataset {
 	private readonly root: DatasetDirectoryHandle;
@@ -207,6 +212,13 @@ export class SafeDataset {
 			try {
 				const info = await file.stat();
 				if (mode !== 'read') writable(info);
+				const alias = this.identities.get(info.identity);
+				if (mode === 'create' && alias !== undefined && alias !== path) {
+					// What was just made cannot be there under another name: the disk gave it the number of a file removed since.
+					await file.close();
+					await parent.handle.removeFile(name, info.identity);
+					throw new CodedError(ErrorCodes.FS_FILE_CHANGED);
+				}
 				this.remember(path, info, allowAliases);
 				if (mode === 'create' && this.reserving) this.created.push({ path, info });
 				return file;
@@ -359,7 +371,27 @@ export class SafeDataset {
 		}
 	}
 
-	async removeFile(path: string, expectedIdentity: string, guard?: DatasetContentGuard): Promise<void> {
+	/** Put the file `by`, which is in the same directory, in the place of another one in a single step. */
+	async replaceFile(path: string, by: string, expectedIdentity: string): Promise<void> {
+		const parts = components(path);
+		const name = parts.pop()!;
+		const parent = await this.directory(parts, false);
+		try {
+			if (!parent.handle.replaceFile) throw new CodedError(ErrorCodes.FS_MOVE_UNSUPPORTED);
+			await parent.handle.replaceFile(name, components(by).pop()!, expectedIdentity);
+			for (const entry of [path, by]) {
+				const info = this.entries.get(entry);
+				if (info) this.identities.delete(info.identity);
+				this.entries.delete(entry);
+			}
+		} catch (error) {
+			throw normalized(error);
+		} finally {
+			if (parent.owned) await parent.handle.close();
+		}
+	}
+
+	async removeFile(path: string, expectedIdentity: string, guard?: DatasetContentGuard, confirm?: () => Promise<void>): Promise<void> {
 		const info = await this.statFile(path);
 		if (!info) return;
 		if (info.identity !== expectedIdentity) unsafe('Dataset file was replaced before removal');
@@ -367,7 +399,7 @@ export class SafeDataset {
 		const name = parts.pop()!;
 		const parent = await this.directory(parts, false);
 		try {
-			await parent.handle.removeFile(name, expectedIdentity, guard);
+			await parent.handle.removeFile(name, expectedIdentity, guard, confirm);
 			this.entries.delete(path);
 			this.identities.delete(info.identity);
 		} catch (error) {

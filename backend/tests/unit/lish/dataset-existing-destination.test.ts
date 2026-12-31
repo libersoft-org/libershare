@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdtemp, mkdir, writeFile, readFile, rm, stat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { moveDatasetData } from '../../../src/lish/dataset-transfer.ts';
+import { moveDatasetData, type DatasetRemoval } from '../../../src/lish/dataset-transfer.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import type { ILISH } from '@shared';
 const scratch: string[] = [];
@@ -23,7 +23,7 @@ async function fixture() {
 		source,
 		target,
 		manifest,
-		move: () =>
+		move: (findUsed?: () => Promise<DatasetRemoval>) =>
 			moveDatasetData(
 				manifest,
 				{ kind: 'explicit', path: source },
@@ -31,7 +31,10 @@ async function fixture() {
 				() => {
 					committed = true;
 				},
-				() => {}
+				() => {},
+				'manifest',
+				undefined,
+				findUsed
 			),
 		committed: () => committed,
 	};
@@ -51,6 +54,18 @@ test('refuses a selected nonempty directory without changing its contents', asyn
 	expect(f.committed()).toBe(false);
 	expect(await readdir(f.target)).toEqual(['other.bin']);
 	expect(await readFile(join(f.source, 'data.bin'), 'utf8')).toBe('data');
+});
+test('reads no file of another item in a directory it refuses', async () => {
+	const f = await fixture();
+	await writeFile(join(f.target, 'data.bin'), 'data');
+	const opening = spyOn(SafeDataset.prototype, 'openFile');
+	try {
+		await expect(f.move(async () => ({ isUsed: () => true, unread: async () => {}, end: () => {} }))).rejects.toMatchObject({ code: 'EEXIST' });
+		expect(opening).not.toHaveBeenCalled();
+	} finally {
+		opening.mockRestore();
+	}
+	expect(await readFile(join(f.target, 'data.bin'), 'utf8')).toBe('data');
 });
 test('a file appearing after the empty check is not opened for writing or removed', async () => {
 	const f = await fixture();
