@@ -421,8 +421,10 @@ export async function createLISH(inputPath: string, name: string | undefined, ch
 // LISH Export / Import / Validation
 // ============================================================================
 
-export async function exportLISHToFile(lish: IStoredLISH, outputFilePath: string, minifyJSON: boolean = false, compress: boolean = false, compressionAlgorithm: CompressionAlgorithm = 'gzip'): Promise<void> {
+/** Write a LISH file. What `beforeWrite` throws ends the export with the file as it was: it is called with nothing left to wait for before the write. */
+export async function exportLISHToFile(lish: IStoredLISH, outputFilePath: string, minifyJSON: boolean = false, compress: boolean = false, compressionAlgorithm: CompressionAlgorithm = 'gzip', beforeWrite?: () => void): Promise<void> {
 	await fsPromises.mkdir(dirname(outputFilePath), { recursive: true });
+	beforeWrite?.();
 	// `finalDirectory` is node-local like `directory` — an absolute path on this machine,
 	// carrying the OS user name, meaningless to whoever opens the exported file.
 	const { directory, finalDirectory, chunks, ...exportData } = lish;

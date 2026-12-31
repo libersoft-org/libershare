@@ -1249,7 +1249,7 @@ export class Networks {
 
 	// Read a file and return validated network definitions (without storing).
 	async parseFromFile(filePath: string): Promise<LISHNetworkDefinition[]> {
-		const content = await Utils.readFileCompressed(filePath);
+		const content = await Utils.readFileCompressed(Utils.expandHome(filePath));
 		return this.parseFromJSON(content);
 	}
 

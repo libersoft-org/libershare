@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { type LISHClient } from '../protocol/lish-protocol.ts';
 import { withLISHClient } from '../protocol/lish-client-session.ts';
 import { Utils } from '../utils.ts';
+import { exportToJSONFile } from './exported-file.ts';
 const assert = Utils.assertParams;
 /**
  * How a peer detail rides out the moment before the other side has processed our own
@@ -127,7 +128,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		const network = networks.get(p.networkID);
 		if (!network) throw new CodedError(ErrorCodes.NETWORK_NOT_FOUND, p.networkID);
 		const { enabled, ...definition } = network;
-		await Utils.writeJSONToFile(definition, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
+		await exportToJSONFile(definition, p);
 		console.log(`✓ Network exported to: ${p.filePath}`);
 		return { success: true };
 	}
@@ -137,7 +138,7 @@ export function initLISHnetsHandlers(networks: Networks, dataServer: DataServer,
 		const nets = networks.list();
 		if (nets.length === 0) throw new CodedError(ErrorCodes.NO_NETWORKS);
 		const exportData = nets.map(({ enabled, ...definition }) => definition);
-		await Utils.writeJSONToFile(exportData, p.filePath, p.minifyJSON, p.compress, p.compressionAlgorithm);
+		await exportToJSONFile(exportData, p);
 		console.log(`✓ All networks exported to: ${p.filePath}`);
 		return { success: true };
 	}
