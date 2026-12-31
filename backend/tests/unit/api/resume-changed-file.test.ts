@@ -13,7 +13,7 @@ import { Settings } from '../../../src/settings.ts';
 import { getBusyReason, isBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
-import { disableReplacedDownload, forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, isDownloadRunning, removeDownloadState, triggerEnableDownload } from '../../../src/api/transfer.ts';
+import { disableReplacedDownload, forceDisableDownload, getDownloadEnabledLishs, getNetworkSuspendedLishs, initDownloadState, initTransferHandlers, isDownloadRunning, removeDownloadState, setNetworkSuspendedRef, triggerEnableDownload } from '../../../src/api/transfer.ts';
 import { encode } from '../../../src/protocol/codec.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { enableUpload, getEnabledUploads, handleLISHProtocol, initUploadState } from '../../../src/protocol/lish-protocol.ts';
@@ -162,6 +162,8 @@ afterEach(async () => {
 	await stop();
 	await transfer.clearAll();
 	initDownloadState(new Set(), () => {});
+	// The list of LISHs would go on asking the closed database.
+	setNetworkSuspendedRef(new Map());
 	db.close();
 	await rm(dir, { recursive: true, force: true });
 });
