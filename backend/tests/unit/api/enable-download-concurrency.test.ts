@@ -362,6 +362,40 @@ describe('enableDownload — concurrent attempts', () => {
 		}
 	});
 
+	it('counts as on also once the verification the start of the backend went on with has failed', async () => {
+		const dir = await mkdtemp(join(tmpdir(), 'start-unverified-'));
+		const db = openDatabase(dir);
+		const dataServer = new DataServer(db);
+		const opening = spyOn(SafeDataset.prototype, 'openFile').mockRejectedValue(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+		const lishs = initLISHsHandlers(
+			dataServer,
+			() => {},
+			() => {},
+			settings
+		);
+		const networks = Object.assign(makeNetworks(), { getEnabled: () => [], isJoined: () => false, isJoinAnnounced: () => false });
+		const handlers = initTransferHandlers(networks, dataServer, dir, () => {}, undefined, settings);
+		try {
+			await writeFile(join(dir, 'a.bin'), 'safe');
+			dataServer.add({ id: LISH_ID, created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'a.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('safe').digest('hex')] }] });
+			initDownloadState(new Set([LISH_ID]), (lishID, on) => dataServer.setDownloadEnabled(lishID, on));
+			expect(lishs.list().waitingForNetwork).toEqual([LISH_ID]);
+			dataServer.setVerifyPending(LISH_ID, true);
+			lishs.resumePendingVerifications();
+			expect(lishs.list()).toMatchObject({ verifying: LISH_ID, waitingForNetwork: [] });
+			for (let i = 0; i < 300 && isBusy(LISH_ID); i++) await Bun.sleep(10);
+			expect(dataServer.isVerifyPending(LISH_ID)).toBe(true);
+			expect(lishs.list()).toMatchObject({ verifying: null, waitingForNetwork: [LISH_ID], items: [{ errorCode: ErrorCodes.LISH_VERIFY_FAILED }] });
+		} finally {
+			opening.mockRestore();
+			await lishs.stopVerifyAll();
+			await handlers.clearAll();
+			initDownloadState(new Set(), () => {});
+			db.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it('waits for no network when the last one is left during the final look at its files', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'left-finishing-'));
 		const db = openDatabase(dir);
