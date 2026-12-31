@@ -1658,7 +1658,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				const saved = snapshot.get(lishID);
 				const state = saved && { ...saved, networkIDs: saved.networkIDs.filter(isKnown), originalNetworkIDs: saved.originalNetworkIDs.filter(isKnown) };
 				if (verificationOwed(lishID)) return { kind: 'suspend', networkIDs: state ? (state.originalNetworkIDs.length > 0 ? state.originalNetworkIDs : state.networkIDs) : getJoinedEnabledNetworkIDs(networks) };
-				if (state) {
+				// One turned on while no lishnet was joined belongs to none, so it goes on in any, like one without a saved state.
+				if (state && state.originalNetworkIDs.length + state.networkIDs.length > 0) {
 					const restore = planDownloadRestore(state, isJoined);
 					if (restore.kind === 'suspend') return { kind: 'suspend', networkIDs: restore.networkIDs };
 					return { kind: 'resume', networkIDs: restore.networkIDs, originalNetworkIDs: state.originalNetworkIDs.length > 0 ? state.originalNetworkIDs : state.networkIDs };
