@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ErrorRecovery } from '../../../src/api/error-recovery.ts';
-import { initTransferHandlers, initDownloadState } from '../../../src/api/transfer.ts';
+import { getNetworkSuspendedLishs, initTransferHandlers, initDownloadState } from '../../../src/api/transfer.ts';
 import { initUploadState, getEnabledUploads } from '../../../src/protocol/lish-protocol.ts';
 import { initLISHsTables, addLISH, setDownloadEnabled, setUploadEnabled, getDownloadEnabledLishs, getUploadEnabledLishs } from '../../../src/db/lishs.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
@@ -123,6 +123,21 @@ test('manual disable cancels the retry before a network restart', async () => {
 	await f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1);
 	expect(f.recovery.getState(f.id)).toBeUndefined();
 	expect(getDownloadEnabledLishs(f.db).has(f.id)).toBe(false);
+});
+
+test('a download that a restart of the node has ended waits for a network until the node runs again', async () => {
+	const f = await fixture();
+	await mkdir(join(f.parent, 'download'), { recursive: true });
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+	const port = f.settings.list().network.incomingPort + 1;
+	f.failStart(true);
+	await expect(f.settings.set('network.incomingPort', port)).rejects.toThrow('port unavailable');
+	expect(getNetworkSuspendedLishs()).toEqual([f.id]);
+	f.failStart(false);
+	await f.settings.set('network.incomingPort', port);
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+	expect(getDownloadEnabledLishs(f.db).has(f.id)).toBe(true);
 });
 
 async function pendingUpload(f: Awaited<ReturnType<typeof fixture>>): Promise<void> {

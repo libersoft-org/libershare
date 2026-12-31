@@ -213,7 +213,7 @@ export function initFsHandlers(containerCheck: () => Promise<boolean> = isContai
 		assert(p, ['path']);
 		return fsCall(p.path, async () => {
 			try {
-				const s = await stat(Utils.expandHome(p.path));
+				const s = await stat(Utils.writtenPath(Utils.expandHome(p.path)));
 				return { exists: true, type: s.isDirectory() ? 'directory' : 'file' };
 			} catch (error: any) {
 				// Whoever asks may write over what is said not to be there, so a disk that cannot tell is an error.
