@@ -1,4 +1,195 @@
+import { constants, Database } from 'bun:sqlite';
+import { realpathSync } from 'node:fs';
+import { mkdir, open, readFile, readlink, realpath, rm, stat, type FileHandle } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { formatBytes, type ILISHNetwork } from '@shared';
+import { filledValueOf, refuseUnknown, valueOf } from './arguments';
+
+/**
+ * Characters a file name cannot hold on at least one of the systems a network file travels
+ * between. On Windows a colon would write into a stream of another, empty-looking file.
+ */
+const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
+
+/**
+ * Let one run at a time look at the file at `place` and write it, until the returned lock is closed. The system
+ * gives the lock back also when the program is ended.
+ */
+function takeTurn(place: string): Database | undefined {
+	let lock: Database | undefined;
+	try {
+		// Out of 4096, so that runs for other files seldom wait and the locks left behind stay few. "Lab" and "lab" can be one file, as can two Unicode forms of a name.
+		// Capitals come last: the small sigma has two forms, and which one a name gets depends on the letters around it.
+		const slot = BigInt(Bun.hash(place.normalize('NFC').toLowerCase().toUpperCase())) % 4096n;
+		const file = join(realpathSync(tmpdir()), `libershare-makenet-${process.getuid?.() ?? 'user'}-${slot}.lock`);
+		// Everybody can put a link of that name into a shared directory; following it would make a file wherever it leads.
+		lock = new Database(file, constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE | constants.SQLITE_OPEN_NOFOLLOW);
+		lock.run('PRAGMA busy_timeout = 10000');
+		lock.run('BEGIN EXCLUSIVE');
+		return lock;
+	} catch (error: any) {
+		lock?.close();
+		if (String(error.code).startsWith('SQLITE_BUSY')) throw new Error('another makenet has been writing its file for too long');
+		// Without a place for the lock a single run still works, and two networks still do not share a file.
+		return undefined;
+	}
+}
+
+/** Refuse a file that is not of the network `name`; tells whether there is one of that network. Two names can give one file: "A:B" and "A_B", or on Windows and macOS "Lab" and "lab". */
+async function refuseOther(path: string, name: string): Promise<boolean> {
+	let taken: unknown;
+	for (const deadline = Date.now() + 1000; ; await Bun.sleep(20)) {
+		if (!(await Bun.file(path).exists())) return false;
+		// What keeps it from being read is for the user to know.
+		const content = await readFile(path).catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'ENOENT') throw error;
+		});
+		if (!content) return false;
+		try {
+			// Some editors put a byte order mark before the text, which the decoder leaves out.
+			taken = JSON.parse(new TextDecoder().decode(content))?.name;
+			break;
+		} catch {
+			// A run that does not share the lock may be just writing it.
+			if (Date.now() >= deadline) break;
+		}
+	}
+	if (taken !== name) throw new Error(`${path} is already there and is not of the network "${name}"; choose another file with --output`);
+	return true;
+}
+
+/** What is in a file. Nothing else is read: a pipe would never end, nor would the console, which "CON" and "CONIN$" are on Windows. */
+async function contentOf(path: string): Promise<Buffer | undefined> {
+	const there = await stat(path).catch(() => undefined);
+	return there?.isFile() ? readFile(path).catch(() => undefined) : undefined;
+}
+
+/** Remove what a failed run has written of its content, unless another run has put its own in its place. */
+async function removePart(path: string, content: string): Promise<void> {
+	const place = await endOfLinks(path);
+	const left = await contentOf(place);
+	if (left && Buffer.from(content).subarray(0, left.length).equals(left)) await rm(place);
+}
+
+/** Fill the file at `path`, which this run has just made. When it cannot be written whole, it goes. */
+async function fill(file: FileHandle, path: string, content: string): Promise<void> {
+	try {
+		await file.writeFile(content);
+		await file.close();
+	} catch (error) {
+		await file.close().catch(() => {});
+		await removePart(path, content).catch(() => {});
+		throw error;
+	}
+}
+
+/** Write the file. When it cannot be written whole, what was there is put back, and a file that this run made goes. */
+async function write(path: string, content: string): Promise<void> {
+	const there = await stat(path).catch(() => undefined);
+	if (!there) {
+		// Where a link leads to no file yet, only the file is made and may go.
+		const file = await open(await endOfLinks(path), 'wx').catch(() => undefined);
+		if (file) return fill(file, path, content);
+	}
+	const before = await contentOf(path);
+	try {
+		await Bun.write(path, content);
+	} catch (error) {
+		// A full disk has room for what was there.
+		if (before) await Bun.write(path, before).catch(() => {});
+		throw error;
+	}
+}
+
+/**
+ * Write over a file until what is in it is what was written. Runs that do not share the lock can do so at once and
+ * mix their contents; the one that writes last also looks last.
+ */
+async function writeOver(path: string, content: string): Promise<void> {
+	for (let tries = 0; tries < 40; tries++) {
+		await write(path, content);
+		try {
+			// A device or a pipe does not give back what it got.
+			if (!(await stat(path)).isFile() || (await readFile(path)).equals(Buffer.from(content))) return;
+		} catch {
+			// What was written is not for this user to read, or another program has taken it away already.
+			return;
+		}
+	}
+	throw new Error(`${path} is being written by other programs`);
+}
+
+/** Where a directory really is. Name by name: Bun before 1.4.5 drops a ".." together with the name before it, also when that is a link. */
+async function realDirectory(path: string): Promise<string> {
+	// That is what Windows itself does.
+	if (process.platform === 'win32') return realpath(path);
+	let place = isAbsolute(path) ? '/' : await realpath('.');
+	for (const name of path.split('/')) place = await realpath(join(place, name));
+	return place;
+}
+
+/** Where a path leads to, also when there is no file yet at the end of its links. Then Windows gives the link back. */
+async function endOfLinks(path: string): Promise<string> {
+	// Windows makes the file a link leads to by itself, and what a link in a junction or on another drive means is best left to it.
+	if (process.platform === 'win32') return realpath(path).catch(() => path);
+	let place = path;
+	for (let links = 0; links < 40; links++) {
+		const target = await readlink(place).catch(() => undefined);
+		if (target === undefined) break;
+		// A link leads on from where it really is.
+		place = isAbsolute(target) ? target : `${await realDirectory(dirname(place))}/${target}`;
+	}
+	return place;
+}
+
+/** The file a path leads to, as every other path to it gives it. Makes its directory. */
+async function placeOf(path: string): Promise<string> {
+	const end = await endOfLinks(path);
+	// Left as it is typed: the system goes up with ".." from where a link leads, not from where the link is.
+	const dir = dirname(end);
+	// Without the directory the write fails.
+	await mkdir(dir, { recursive: true }).catch(() => {});
+	return join(await realDirectory(dir).catch(() => resolve(dir)), basename(end));
+}
+
+/** Whether a file holds one network and not a part of one or what two runs mixed. */
+function isWhole(content: Buffer): boolean {
+	try {
+		JSON.parse(content.toString());
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Write a file named after its network. Only the run that makes the file fills it, so of two networks with one
+ * file name the later one finds the file of the other, also when the runs do not share the lock.
+ */
+async function writeNamed(path: string, name: string, content: string): Promise<void> {
+	for (let tries = 0; tries < 40; tries++) {
+		const place = await endOfLinks(path);
+		const file = await open(place, 'wx').catch((error: NodeJS.ErrnoException) => {
+			if (error.code !== 'EEXIST') throw error;
+		});
+		if (file) {
+			await fill(file, path, content);
+			// A run that was given the whole path does not wait for this one and may have written at the same time.
+			const left = await contentOf(place);
+			return left && !isWhole(left) ? writeOver(path, content) : undefined;
+		}
+		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
+		const there = await stat(path).catch(() => undefined);
+		if (there && !there.isFile()) return write(path, content);
+		if (there && (await refuseOther(path, name))) return writeOver(path, content);
+		// Not there any more: the run that made it could not fill it.
+	}
+	// A link in a circle says so here.
+	await stat(path);
+	throw new Error(`${path} is being written by other programs`);
+}
+
 interface IArgs {
 	name?: string;
 	description?: string;
@@ -16,8 +207,9 @@ function showHelp(): void {
 	console.log('  --output <path>          Output network file (optional, default: [NAME].lishnet)');
 	console.log('                           Supports placeholders: [UUID], [NAME]');
 	console.log('                           [UUID] will be replaced with network UUID');
-	console.log('                           [NAME] will be replaced with network name');
-	console.log('  --help                   Show this help message');
+	console.log('                           [NAME] will be replaced with network name,');
+	console.log('                           with _ for each character a file name cannot hold');
+	console.log('  -h, --help               Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
 	console.log('  /ip4/192.168.0.10/tcp/9090/p2p/QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N');
@@ -34,16 +226,19 @@ function parseArgs(args: string[]): IArgs {
 	const parsed: IArgs = {
 		bootstrap: [],
 	};
-	const argMap: Record<string, keyof IArgs> = {
-		'--name': 'name',
-		'--description': 'description',
-		'--output': 'output',
-	};
+	// A map: "constructor" is a name every plain object answers to.
+	const argMap = new Map<string, keyof IArgs>([
+		['--name', 'name'],
+		['--description', 'description'],
+		['--output', 'output'],
+	]);
+	const options = new Set([...argMap.keys(), '--bootstrap', '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
-		const key = argMap[arg];
-		if (key && i + 1 < args.length) (parsed as any)[key] = args[++i];
-		else if (arg === '--bootstrap' && i + 1 < args.length) parsed.bootstrap!.push(args[++i]!);
+		const key = argMap.get(arg);
+		if (key) (parsed as any)[key] = (key === 'output' ? filledValueOf : valueOf)(args, i++, options);
+		else if (arg === '--bootstrap') parsed.bootstrap!.push(valueOf(args, i++, options));
+		else if (arg !== '--help' && arg !== '-h') refuseUnknown(arg);
 	}
 	return parsed;
 }
@@ -67,7 +262,7 @@ async function main(): Promise<void> {
 	console.log('=========================');
 	console.log('');
 	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help')) {
+	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
 		showHelp();
 		process.exit(0);
 	}
@@ -87,6 +282,8 @@ async function main(): Promise<void> {
 	for (const peer of args.bootstrap) {
 		if (!validateMultiaddr(peer)) {
 			console.error('Error: Invalid multiaddr format: ' + peer);
+			// Git Bash on Windows turns an argument that starts with a slash into a path under its own directory.
+			if (/^[A-Za-z]:[\\/].*\/p2p\//.test(peer)) console.error('The shell turned the address into a path. In Git Bash, start the command with MSYS_NO_PATHCONV=1.');
 			console.error('Expected format: /ip4/<address>/tcp/<port>/p2p/<peerID>');
 			console.error('See --help for examples');
 			process.exit(1);
@@ -94,14 +291,16 @@ async function main(): Promise<void> {
 	}
 	const name = args.name;
 	const defaultOutput = '[NAME].lishnet';
-	const outputTemplate = args.output || defaultOutput;
+	const outputTemplate = args.output ?? defaultOutput;
 	const networkID = globalThis.crypto.randomUUID();
-	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, name);
+	// A function, not the name itself: as a replacement text, "$&" and its like in a name are commands.
+	const outputFile = outputTemplate.replace(/\[UUID\]/g, networkID).replace(/\[NAME\]/g, () => name.replace(NOT_IN_FILE_NAME, '_'));
 	if (outputTemplate.includes('[NAME]') && !name) {
 		console.error('Error: --output contains [NAME] placeholder but --name parameter is not provided');
 		process.exit(1);
 	}
 	try {
+		const turn = takeTurn(await placeOf(outputFile));
 		const network: ILISHNetwork = {
 			networkID: networkID,
 			name: name,
@@ -122,7 +321,10 @@ async function main(): Promise<void> {
 		}
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
-		await Bun.write(outputFile, JSON.stringify(network, null, '\t'));
+		const content = JSON.stringify(network, null, '\t');
+		if (outputTemplate.includes('[NAME]')) await writeNamed(outputFile, name, content);
+		else await writeOver(outputFile, content);
+		turn?.close();
 		const endTime = Date.now();
 		const elapsedMs = endTime - startTime;
 		const networkFile = Bun.file(outputFile);
@@ -132,7 +334,8 @@ async function main(): Promise<void> {
 		console.log('');
 		console.log('\x1b[32mNetwork definition created successfully!\x1b[0m');
 	} catch (error) {
-		console.error('Error:', error);
+		// The message alone: printing the error itself adds source lines and a stack to it.
+		console.error('Error: ' + (error instanceof Error ? error.message : String(error)));
 		process.exit(1);
 	}
 }
