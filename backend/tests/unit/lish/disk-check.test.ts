@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { filesBeingAllocated } from '../../../src/lish/files-being-allocated.ts';
 import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
-import { findDiskFault, withDiskChecked } from '../../../src/lish/disk-check.ts';
+import { findDiskFault, listWithDiskChecked, withDiskChecked } from '../../../src/lish/disk-check.ts';
 import type { DatasetRoot } from '../../../src/lish/safe-dataset-files.ts';
 
 const lish = {
@@ -62,6 +62,22 @@ it('looks where the data are, also when their directory was typed as relative an
 		const looking = data.findDiskFault('typed' as never);
 		data.setDatasetRoot('typed' as never, { kind: 'explicit', path: join(directory, 'spare') });
 		expect(await looking).toBeUndefined();
+	} finally {
+		db.close();
+	}
+});
+
+it('says that the data of an item stored under a path of another system cannot be looked at, and goes on with the others', async () => {
+	const dir = await mkdtemp(join(directory, 'db-'));
+	const db = openDatabase(dir);
+	try {
+		const data = new DataServer(db);
+		const add = (id: string): void => data.addDataset({ id: id as never, created: '2026-01-01T00:00:00Z', chunkSize: 4, checksumAlgo: 'sha256', directory, files: [{ path: 'data/a.bin', size: 5, checksums: ['a', 'b'] }] }, { kind: 'explicit', path: directory });
+		for (const id of ['foreign', 'here']) add(id);
+		db.run('UPDATE lishs_roots SET root = ? WHERE lish_id = ?', [JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'data/films' : 'C:\\data\\films' }), 'foreign']);
+		expect(data.getDataPath('foreign' as never)).toBeUndefined();
+		const list = await listWithDiskChecked(data, { items: data.listSummaries() } as never);
+		expect(Object.fromEntries(list.items.map(({ id, diskFault }) => [id, diskFault]))).toEqual({ foreign: 'unreadable', here: 'changed' });
 	} finally {
 		db.close();
 	}
