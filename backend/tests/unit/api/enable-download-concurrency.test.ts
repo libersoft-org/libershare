@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, jest, spyOn } from 'bun:test';
+import { afterEach, describe, it, expect, beforeEach, jest, spyOn } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { openDatabase } from '../../../src/db/database.ts';
-import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs } from '../../../src/api/transfer.ts';
+import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { clearBusy, isBusy, setBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
@@ -61,6 +61,8 @@ describe('enableDownload — concurrent attempts', () => {
 	beforeEach(() => {
 		initDownloadState(new Set<string>(), () => {});
 	});
+	// The list of LISHs would go on asking the closed database of a test before.
+	afterEach(() => setNetworkSuspendedRef(new Map()));
 
 	it('gives the second caller the first attempt real result', async () => {
 		const handlers = initTransferHandlers(makeNetworks(), makeDataServer(), tmpdir(), () => {}, undefined, settings);

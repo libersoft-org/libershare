@@ -1,4 +1,4 @@
-import { expect, it, spyOn } from 'bun:test';
+import { afterEach, expect, it, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,8 +9,11 @@ import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { getBusyReason } from '../../../src/api/busy.ts';
-import { initDownloadState, getDownloadEnabledLishs, initTransferHandlers } from '../../../src/api/transfer.ts';
+import { initDownloadState, getDownloadEnabledLishs, initTransferHandlers, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
+
+// The list of LISHs would go on asking the closed database of a test before.
+afterEach(() => setNetworkSuspendedRef(new Map()));
 
 function deferred() {
 	let resolve!: () => void;
