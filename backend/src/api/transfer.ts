@@ -173,7 +173,7 @@ export function setNetworkSuspendedRef(ref: Map<string, Set<string>>, waits: typ
  */
 export function getNetworkSuspendedLishs(): string[] {
 	const suspended = [...(_networkSuspended ?? [])].filter(([lishID, bound]) => !downloadEnabledLishs.has(lishID) && _waitsForNetwork(lishID, bound) && _isStoredOn(lishID)).map(([lishID]) => lishID);
-	return [...suspended, ..._toResume()];
+	return [...new Set([...suspended, ..._toResume()])];
 }
 export function setLastManualIntentRef(ref: Map<string, boolean>): void {
 	_lastManualIntent = ref;
@@ -472,12 +472,15 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	const isAnyJoined = (bound: ReadonlySet<string> | undefined): boolean => [...(bound?.size ? bound : getJoinedEnabledNetworkIDs(networks))].some(id => networks.isJoinAnnounced(id));
 	/** The downloads that were on before the restart have been started, or suspended for want of a lishnet. */
 	let resumed = false;
-	/** The downloads were ended together with the node and not brought back yet: only the database knows which were on. */
-	let tornDown = false;
 	setNetworkSuspendedRef(
 		networkSuspended,
 		(lishID, bound) => !isAnyJoined(bound) || pendingDownloads.has(lishID) || isBusy(lishID) || dataServer.isVerifyPending(lishID),
-		() => [...(tornDown ? dataServer.getDownloadEnabledLishs() : downloadEnabledLishs)].filter(lishID => (tornDown ? !networkSuspended.has(lishID) : !resumed && !isAnyJoined(undefined)) && !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID)),
+		() => {
+			const nodeStopped = transferAdmission.isClosed;
+			if ((resumed && !nodeStopped) || isAnyJoined(undefined)) return [];
+			// Until the node runs again, only the database knows which downloads were on.
+			return [...(nodeStopped ? dataServer.getDownloadEnabledLishs() : downloadEnabledLishs)].filter(lishID => !activeDownloaders.has(lishID) && !isBusy(lishID) && !isStoredComplete(lishID));
+		},
 		lishID => dataServer.getDownloadEnabledLishs().has(lishID)
 	);
 
@@ -1611,7 +1614,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 			while (pendingDownloadLifecycles.size > 0) await Promise.allSettled([...pendingDownloadLifecycles]);
 			downloadEnabledLishs.clear();
 			networkSuspended.clear();
-			tornDown = true;
 			Downloader.resetDownloadSpeedLimiter();
 			if (!options.preserveRecovery) {
 				keptNetworks.clear();
@@ -1725,7 +1727,6 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 	}
 
 	function resumeAllTransfers(): void {
-		tornDown = false;
 		networks.getNetwork().resumeLISHProtocolHandlers();
 		transferAdmission.open();
 		recovery.resumeAll();

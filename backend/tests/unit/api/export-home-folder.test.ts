@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import * as fsPromises from 'node:fs/promises';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initFsHandlers } from '../../../src/api/fs.ts';
@@ -112,6 +112,16 @@ it.skipIf(process.platform !== 'win32')('takes a name with dots at its end for t
 	expect(await exists({ path: '~/one.lish.gz.' })).toEqual({ exists: true, type: 'file' });
 	expect(await exists({ path: `\\\\?\\${home}\\one.lish.gz.` })).toEqual({ exists: false });
 	await handlers.stopVerifyAll();
+});
+
+it('finds the file that a write to a path through a folder that is not there ends in', async () => {
+	const { exists, writeText } = initFsHandlers();
+	await writeFile(join(home, 'one.lish'), 'mine');
+	expect(await exists({ path: '~/not-there/../one.lish' })).toEqual({ exists: true, type: 'file' });
+	expect(await exists({ path: '~/not-there/../two.lish' })).toEqual({ exists: false });
+	expect(await exists({ path: '~/not-there/one.lish' })).toEqual({ exists: false });
+	await writeText({ path: '~/not-there/../one.lish', content: 'other' });
+	expect(await readFile(join(home, 'one.lish'), 'utf8')).toBe('other');
 });
 
 it('exports networks into the home folder of a path with ~, and reads them from there', async () => {
