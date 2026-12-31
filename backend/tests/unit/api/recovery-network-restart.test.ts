@@ -145,8 +145,9 @@ test('a download that the restarted node could not go on with for its missing fo
 	await mkdir(join(f.parent, 'download'), { recursive: true });
 	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
 	// The download makes its folder again until the file is allocated.
+	const allocated = async (): Promise<boolean> => (await Bun.file(join(f.parent, 'download', 'payload.bin')).exists()) && f.handlers.getActiveTransfers()[0]?.type === 'downloading';
 	const deadline = Date.now() + 2000;
-	while (!(await Bun.file(join(f.parent, 'download', 'payload.bin')).exists()) && Date.now() < deadline) await Bun.sleep(10);
+	while (!(await allocated()) && Date.now() < deadline) await Bun.sleep(10);
 	await rm(f.parent, { recursive: true });
 	await expect(f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1)).rejects.toThrow();
 	expect(getNetworkSuspendedLishs()).toEqual([]);
