@@ -1,4 +1,5 @@
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync, zstdDecompressSync, type ZlibOptions, constants as zlibConstants } from 'node:zlib';
+import { resolve } from 'path';
 import { type CompressionAlgorithm, detectCompression, formatBytes, CodedError, ErrorCodes, MAX_API_MESSAGE_SIZE } from '@shared';
 
 /**
@@ -107,6 +108,18 @@ export class Utils {
 	static failureDetail(error: any): string | undefined {
 		const message: string | undefined = error instanceof CodedError ? error.detail : (error?.message ?? String(error));
 		return error?.path ? `${error.path}: ${message ?? error.message}` : message;
+	}
+
+	/**
+	 * The path a write to `typed` goes to: Windows drops the dots and spaces at the end of the file name and a single
+	 * dot at the end of a folder name. `node:fs` takes such names as they are, so it would not find the file that
+	 * `Bun.write` made. After `\\?\` Windows takes them so too, as other systems do always.
+	 */
+	static writtenPath(typed: string): string {
+		if (process.platform !== 'win32') return typed;
+		const whole = resolve(typed);
+		if (whole.startsWith('\\\\?\\')) return whole;
+		return whole.replace(/(?<=[^\\. ])[. ]+$/, '').replace(/(?<=[^\\.])\.(?=\\)/g, '');
 	}
 
 	/**
@@ -304,7 +317,7 @@ export class Utils {
 	static async writeJSONToFile(data: unknown, filePath: string, minifyJSON: boolean = false, compress: boolean = false, compressionAlgorithm: CompressionAlgorithm = 'gzip'): Promise<void> {
 		const jsonContent = minifyJSON ? JSON.stringify(data) : JSON.stringify(data, null, '\t');
 		// The ending comes first: it is all that a reader goes by.
-		const algorithm = detectCompression(filePath) ?? (compress ? compressionAlgorithm : null);
+		const algorithm = detectCompression(Utils.writtenPath(filePath)) ?? (compress ? compressionAlgorithm : null);
 		if (algorithm) await Bun.write(filePath, Utils.compress(Buffer.from(jsonContent, 'utf-8'), algorithm));
 		else await Bun.write(filePath, jsonContent);
 	}
