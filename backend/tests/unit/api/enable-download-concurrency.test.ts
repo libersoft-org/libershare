@@ -344,7 +344,7 @@ describe('enableDownload — concurrent attempts', () => {
 			await writeFile(join(dir, 'a.bin'), 'safe');
 			dataServer.add({ id: LISH_ID, created: '2026-01-01', chunkSize: 4, checksumAlgo: 'sha256', directory: dir, files: [{ path: 'a.bin', size: 4, checksums: [new Bun.CryptoHasher('sha256').update('safe').digest('hex')] }] });
 			initDownloadState(new Set(), (lishID, on) => dataServer.setDownloadEnabled(lishID, on));
-			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false, waitsForNetwork: true });
+			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
 			await lishs.verify({ lishID: LISH_ID });
 			expect(lishs.list()).toMatchObject({ verifying: LISH_ID, waitingForNetwork: [LISH_ID] });
 			release();

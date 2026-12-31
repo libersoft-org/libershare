@@ -221,6 +221,15 @@ for (const stopped of [true, false]) {
 	});
 }
 
+it('ends with an error when the download is stored under a path of another system', async () => {
+	const id = 'foreign' as never;
+	data.add({ ...data.get(ID)!, id, directory: join(dir, 'foreign') });
+	db.run('INSERT OR REPLACE INTO lishs_roots (lish_id, is_final, root) VALUES (?, 0, ?)', [id, JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'data/films' : 'C:\\data\\films' })]);
+	expect(await transfer.enableDownload({ lishID: id })).toEqual({ success: false });
+	expect(data.listSummaries().find(lish => lish.id === id)?.errorCode).toBe('LISH_UNSAFE_PATH');
+	expect(handlers.list()).not.toMatchObject({ downloadEnabled: expect.arrayContaining([id]) });
+});
+
 it('downloads the chunks a changed file of the same size no longer has', async () => {
 	await writeFile(film, Buffer.concat([Buffer.alloc(CHUNK, 9), content.subarray(CHUNK, 2 * CHUNK), Buffer.alloc(2 * CHUNK)]));
 	expect(await transfer.enableDownload({ lishID: ID, verify: true })).toEqual({ success: true });
