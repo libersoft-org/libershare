@@ -99,20 +99,29 @@ export class DataServer {
 
 	/** What the disk has other than a LISH lists, see {@link findDiskFault}. */
 	async findDiskFault(lishID: LISHid): Promise<DiskFault | undefined> {
-		const directory = this.getDataPath(lishID);
 		const entries = getLISHEntries(this.db, lishID);
-		if (directory === undefined || !entries) return undefined;
+		if (!entries || !getLISHMeta(this.db, lishID)?.directory) return undefined;
+		const directory = this.getDataPath(lishID);
+		if (directory === undefined) return 'unreadable';
 		const fault = await findDiskFault({ ...entries, directory, isOwn: this.getDatasetRoot(lishID)?.kind !== 'explicit' });
 		// Data that were moved meanwhile are no longer where they were looked for.
 		return this.getDataPath(lishID) === directory ? fault : undefined;
 	}
 
-	/** The whole path the data of a LISH are at, or undefined when it has none. A directory typed as relative was meant from where the backend ran then. */
+	/**
+	 * The whole path the data of a LISH are at, or undefined when it has none on this system, such as one stored
+	 * on another. A directory typed as relative was meant from where the backend ran then.
+	 */
 	getDataPath(lishID: LISHid): string | undefined {
 		const directory = getLISHMeta(this.db, lishID)?.directory;
 		if (!directory) return undefined;
-		const root = this.getDatasetRoot(lishID);
-		return root ? datasetRootPath(root) : resolve(directory);
+		try {
+			const root = this.getDatasetRoot(lishID);
+			return root ? datasetRootPath(root) : resolve(directory);
+		} catch (error) {
+			if (error instanceof CodedError) return undefined;
+			throw error;
+		}
 	}
 
 	/**
