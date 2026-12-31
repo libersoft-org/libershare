@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { openDatabase } from '../../../src/db/database.ts';
-import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
+import { initTransferHandlers, initDownloadState, getNetworkSuspendedLishs, restartDownloadIfEnabled, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { clearBusy, isBusy, setBusy } from '../../../src/api/busy.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
 import { type Networks } from '../../../src/lishnet/lishnets.ts';
@@ -31,6 +31,7 @@ function makeDataServer(): DataServer {
 	return {
 		clearError: (): void => {},
 		isVerifyPending: () => false,
+		getDataPath: (): string => MISSING_DIR,
 		setError: (): void => {},
 		get: (): any => ({ directory: MISSING_DIR, files: [{ path: 'a.bin', size: 1 }] }),
 		getMissingChunks: (): string[] => ['chunk-0'],
@@ -105,13 +106,48 @@ describe('enableDownload — concurrent attempts', () => {
 		// Its peers are still being called.
 		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
 		announced = true;
-		setBusy(LISH_ID, 'verifying');
-		expect(getNetworkSuspendedLishs()).toEqual([]);
-		clearBusy(LISH_ID);
 		onJoined('net-a');
 		expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
 		expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
 		expect(getNetworkSuspendedLishs()).toEqual([]);
+	});
+
+	it('goes on after a verification during which its network was joined', async () => {
+		let joined = false;
+		let onJoined = (_networkID: string): void => {};
+		const networks = {
+			getRunningNetwork: (): any => ({}),
+			getEnabled: (): any[] => [{ networkID: 'net-a' }],
+			isJoined: (): boolean => joined,
+			isJoinAnnounced: (): boolean => joined,
+			set onNetworkLeft(_cb: unknown) {},
+			set onNetworkJoined(cb: typeof onJoined) {
+				onJoined = cb;
+			},
+		} as unknown as Networks;
+		const looked: string[] = [];
+		const dataServer = Object.assign(makeDataServer(), {
+			getDownloadEnabledLishs: (): Set<string> => new Set([LISH_ID]),
+			getMissingChunks: (lishID: string): string[] => {
+				looked.push(lishID);
+				return ['chunk-0'];
+			},
+		});
+		const handlers = initTransferHandlers(networks, dataServer, tmpdir(), () => {}, undefined, settings);
+		await handlers.enableDownload({ lishID: LISH_ID });
+		setBusy(LISH_ID, 'verifying');
+		try {
+			joined = true;
+			onJoined('net-a');
+			await Bun.sleep(0);
+			expect(getNetworkSuspendedLishs()).toEqual([LISH_ID]);
+		} finally {
+			clearBusy(LISH_ID);
+		}
+		looked.length = 0;
+		restartDownloadIfEnabled(LISH_ID);
+		await Bun.sleep(0);
+		expect(looked).toContain(LISH_ID);
 	});
 
 	it('waits for its network from the start of the backend, before the downloads that were on are started again', async () => {
@@ -278,7 +314,7 @@ describe('enableDownload — concurrent attempts', () => {
 			await Bun.sleep(20);
 			expect(lishs.list()).toMatchObject({ downloadEnabled: [], waitingForNetwork: [], items: [{ errorCode: ErrorCodes.DIRECTORY_ACCESS_DENIED }] });
 
-			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false });
+			expect(await handlers.enableDownload({ lishID: LISH_ID })).toEqual({ success: false, waitsForNetwork: true });
 			expect(lishs.list().waitingForNetwork).toEqual([LISH_ID]);
 		} finally {
 			running.mockRestore();
@@ -289,7 +325,7 @@ describe('enableDownload — concurrent attempts', () => {
 		}
 	});
 
-	it('waits for no network once its verification has failed', async () => {
+	it('counts as on also once its verification has failed', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'left-unverified-'));
 		const db = openDatabase(dir);
 		const dataServer = new DataServer(db);
@@ -316,7 +352,7 @@ describe('enableDownload — concurrent attempts', () => {
 			release();
 			for (let i = 0; i < 300 && isBusy(LISH_ID); i++) await Bun.sleep(10);
 			expect(dataServer.isVerifyPending(LISH_ID)).toBe(true);
-			expect(lishs.list()).toMatchObject({ verifying: null, waitingForNetwork: [] });
+			expect(lishs.list()).toMatchObject({ verifying: null, waitingForNetwork: [LISH_ID], items: [{ errorCode: ErrorCodes.LISH_VERIFY_FAILED }] });
 		} finally {
 			release();
 			opening.mockRestore();
@@ -328,7 +364,7 @@ describe('enableDownload — concurrent attempts', () => {
 		}
 	});
 
-	it('waits for no network once the verification the start of the backend went on with has failed', async () => {
+	it('counts as on also once the verification the start of the backend went on with has failed', async () => {
 		const dir = await mkdtemp(join(tmpdir(), 'start-unverified-'));
 		const db = openDatabase(dir);
 		const dataServer = new DataServer(db);
@@ -351,7 +387,7 @@ describe('enableDownload — concurrent attempts', () => {
 			expect(lishs.list()).toMatchObject({ verifying: LISH_ID, waitingForNetwork: [] });
 			for (let i = 0; i < 300 && isBusy(LISH_ID); i++) await Bun.sleep(10);
 			expect(dataServer.isVerifyPending(LISH_ID)).toBe(true);
-			expect(lishs.list()).toMatchObject({ verifying: null, waitingForNetwork: [] });
+			expect(lishs.list()).toMatchObject({ verifying: null, waitingForNetwork: [LISH_ID], items: [{ errorCode: ErrorCodes.LISH_VERIFY_FAILED }] });
 		} finally {
 			opening.mockRestore();
 			await lishs.stopVerifyAll();

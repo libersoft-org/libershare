@@ -1,5 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
-import { eachProgress, type ILISHDetail, type LISHChecks } from '@shared';
+import { ErrorCodes, eachProgress, type ILISHDetail, type LISHChecks } from '@shared';
 import { api } from './api.ts';
 import { formatSize } from './utils.ts';
 import { navigateBack } from './navigation.ts';
@@ -140,10 +140,31 @@ function detailToDownload(detail: ILISHDetail): DownloadData {
 	};
 }
 
+/** Show again how much of a LISH is downloaded, once its move is over: until then it shows how much is moved. */
+function withoutMove(row: DownloadData): DownloadData {
+	const files = row.files.map(f => (f.type === 'file' ? { ...f, progress: overallProgress(f.verifiedChunks, f.totalChunks, 1) } : f));
+	return { ...row, progress: overallProgress(row.verifiedChunks, row.totalChunks, row.files.length), files };
+}
+
 // Stores
 // Statuses that should not be overridden by transfer events
 function isStatusLocked(status: DownloadStatus): boolean {
 	return status === 'verifying' || status === 'pending-verification' || status === 'moving' || status === 'allocating' || status === 'error' || status === 'retrying';
+}
+
+/** Whether an error tells only that a check of the data did not come to its end; it stays until one does. */
+function isCheckError(code: string | undefined): boolean {
+	return code === ErrorCodes.LISH_VERIFY_FAILED || code === ErrorCodes.LISH_VERIFY_STOPPED;
+}
+
+/** Whether a request to start all LISHs takes this one: neither one that is worked on, nor one with an error, unless it is a check that did not end, which waits for the user. */
+export function isStartable({ status, errorCode }: Pick<DownloadData, 'status' | 'errorCode'>): boolean {
+	return status === 'error' ? isCheckError(errorCode) : !['moving', 'verifying', 'pending-verification', 'retrying'].includes(status);
+}
+
+/** What is shown of a LISH once a new check of its data is asked for: how the last one ended is over, as in the backend. */
+function withoutCheckError(d: DownloadData): DownloadData {
+	return isCheckError(d.errorCode) ? { ...d, errorCode: undefined, errorMessage: undefined } : d;
 }
 
 // Helper: compute combined status from download/upload activity flags
@@ -205,12 +226,13 @@ export async function initDownloads(): Promise<void> {
 	let ulEnabled: string[] = [];
 	let dlEnabled: string[] = [];
 	try {
-		const { items: summaries, verifying: v, pendingVerification: pv, moving: mv, uploadEnabled: ue, downloadEnabled: de } = await api.lishs.list(undefined, 'desc');
+		const { items: summaries, verifying: v, pendingVerification: pv, moving: mv, uploadEnabled: ue, downloadEnabled: de, waitingForNetwork: wn } = await api.lishs.list(undefined, 'desc');
 		verifying = v;
 		pendingVerification = pv;
 		moving = mv;
 		ulEnabled = ue ?? [];
-		dlEnabled = de ?? [];
+		// One that waits for a lishnet goes on by itself, so it is on: a pause of all has to turn it off too.
+		dlEnabled = [...(de ?? []), ...(wn ?? [])];
 		const ulSet = new Set(ulEnabled);
 		const dlSet = new Set(dlEnabled);
 		const summaryMap = new Map(summaries.map(s => [s.id, s]));
@@ -227,7 +249,8 @@ export async function initDownloads(): Promise<void> {
 					else if (pendingVerification.includes(d.id)) entry.status = 'pending-verification';
 					const summary = summaryMap.get(d.id);
 					if (summary?.errorCode) {
-						entry.status = 'error';
+						// The work on a LISH is shown before its error, as in a window that was open when the work began.
+						if (entry.status === 'idling') entry.status = 'error';
 						entry.errorCode = summary.errorCode;
 						entry.errorMessage = summary.errorDetail;
 					}
@@ -319,14 +342,16 @@ export async function initDownloads(): Promise<void> {
 		// lishs:verify — verification progress (broadcast from backend)
 		api.on(
 			'lishs:verify',
-			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
+			eachProgress((data: { lishID: string; filePath: string; verifiedChunks: number; done?: boolean; stopped?: boolean; reset?: boolean; queued?: boolean; started?: boolean }) => {
 				// console.log('[downloads] lishs:verify received:', data.filePath, 'verified:', data.verifiedChunks, 'done:', data.done);
 				if (data.reset) return;
 				if (data.queued) {
 					downloads.update(list =>
 						list.map(d => {
-							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-							return { ...d, status: 'pending-verification' as DownloadStatus };
+							if (d.id !== data.lishID) return d;
+							const fresh = withoutCheckError(d);
+							if (d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return fresh;
+							return { ...fresh, status: 'pending-verification' as DownloadStatus };
 						})
 					);
 					return;
@@ -334,15 +359,17 @@ export async function initDownloads(): Promise<void> {
 				if (data.started) {
 					downloads.update(list =>
 						list.map(d => {
-							if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
-							return { ...d, status: 'verifying' as DownloadStatus };
+							if (d.id !== data.lishID) return d;
+							const fresh = withoutCheckError(d);
+							if (d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return fresh;
+							return { ...fresh, status: 'verifying' as DownloadStatus };
 						})
 					);
 					return;
 				}
 				if (data.done) {
 					const lish = get(downloads).find(d => d.id === data.lishID);
-					if (lish && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
+					if (lish && !data.stopped && lish.status !== 'error' && lish.status !== 'moving' && lish.status !== 'downloading' && lish.status !== 'downloading-uploading' && lish.status !== 'allocating') addNotification(tt('downloads.verifyDone', { name: lish.name }), 'success');
 					// Refresh from backend to restore correct per-file progress after verify.
 					// Always apply fresh per-file state — a new downloader may have already started
 					// (restartDownloadIfEnabled runs after verify done) and set status=downloading,
@@ -363,7 +390,7 @@ export async function initDownloads(): Promise<void> {
 									...(fresh.downloadedSize !== undefined ? { downloadedSize: fresh.downloadedSize } : {}),
 									verifiedChunks: fresh.verifiedChunks,
 									totalChunks: fresh.totalChunks,
-									status: d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating' ? d.status : ('idling' as DownloadStatus),
+									status: d.status === 'error' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating' ? d.status : ('idling' as DownloadStatus),
 								};
 							})
 						);
@@ -372,7 +399,7 @@ export async function initDownloads(): Promise<void> {
 				}
 				downloads.update(list =>
 					list.map(d => {
-						if (d.id !== data.lishID || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
+						if (d.id !== data.lishID || d.status === 'error' || d.status === 'moving' || d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'allocating') return d;
 						let overallVerified = 0;
 						const files = d.files.map(f => {
 							const fVerified = f.name === data.filePath ? data.verifiedChunks : f.verifiedChunks;
@@ -416,7 +443,9 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: data.moving ? ('moving' as DownloadStatus) : ('idling' as DownloadStatus) };
+					// A move settles nothing about a check that did not come to its end.
+					const status: DownloadStatus = data.moving ? 'moving' : isCheckError(d.errorCode) ? 'error' : 'idling';
+					return { ...(data.moving ? d : withoutMove(d)), status };
 				})
 			);
 		});
@@ -573,14 +602,16 @@ export async function initDownloads(): Promise<void> {
 		});
 
 		// transfer.download:disabled
-		api.on('transfer.download:disabled', (data: { lishID: string }) => {
+		api.on('transfer.download:disabled', (data: { lishID: string; waitsForNetwork?: boolean; errorCleared?: boolean }) => {
 			disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					const status = isStatusLocked(d.status) ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
-					return { ...d, status, downloadEnabled: false, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
+					const over = data.errorCleared === true && d.status === 'error';
+					const status = isStatusLocked(d.status) && !over ? d.status : computeStatus(false, activeUploadLishs.has(data.lishID));
+					// The backend gives up its recovery with the download, and schedules it again where it goes on.
+					return { ...d, status, ...(over ? { errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined, downloadEnabled: data.waitsForNetwork === true, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, downloadPeers: 0 };
 				})
 			);
 		});
@@ -621,12 +652,14 @@ export async function initDownloads(): Promise<void> {
 		api.on('transfer.download:error', (data: { error: string; errorDetail?: string; lishID: string }) => {
 			const lish = get(downloads).find(d => d.id === data.lishID);
 			if (lish) addNotification(tt('downloads.downloadError', { name: lish.name, error: failureReason(data.error, data.errorDetail) }), 'error');
-			disabledDownloads.add(data.lishID);
+			// A check of the data that did not come to its end leaves the download as it was: on, it goes on after the next one.
+			const checkOnly = isCheckError(data.error);
+			if (!checkOnly) disabledDownloads.add(data.lishID);
 			activeDownloads.delete(data.lishID);
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: 'error' as DownloadStatus, downloadEnabled: false, downloadPeers: 0, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, errorCode: data.error, errorMessage: data.errorDetail || data.error };
+					return { ...d, status: 'error' as DownloadStatus, downloadEnabled: checkOnly && d.downloadEnabled, downloadPeers: 0, downloadSpeed: '0 B/s', rawDownloadSpeed: 0, errorCode: data.error, errorMessage: data.errorDetail || data.error };
 				})
 			);
 			peerDetails.update(map => {
@@ -683,7 +716,7 @@ export async function initDownloads(): Promise<void> {
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
 					const status = isStatusLocked(d.status) ? d.status : computeStatus(activeDownloads.has(data.lishID), false);
-					return { ...d, status, uploadEnabled: false, uploadSpeed: '0 B/s', rawUploadSpeed: 0, uploadPeers: 0 };
+					return { ...d, status, uploadEnabled: false, uploadSpeed: '0 B/s', rawUploadSpeed: 0, uploadPeers: 0, recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
 			peerDetails.update(map => {
@@ -693,12 +726,12 @@ export async function initDownloads(): Promise<void> {
 			});
 		});
 
-		// transfer.upload:enabled — set flag and clear error state if present
+		// transfer.upload:enabled — set flag and clear error state if present, but for one that sharing does not settle
 		api.on('transfer.upload:enabled', (data: { lishID: string }) => {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, uploadEnabled: true, ...(d.status === 'error' ? { status: 'idling' as DownloadStatus, errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
+					return { ...d, uploadEnabled: true, ...(d.status === 'error' && !isCheckError(d.errorCode) ? { status: 'idling' as DownloadStatus, errorCode: undefined, errorMessage: undefined } : {}), recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
 		});
@@ -711,7 +744,7 @@ export async function initDownloads(): Promise<void> {
 			downloads.update(list =>
 				list.map(d => {
 					if (d.id !== data.lishID) return d;
-					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, errorCode: data.error, errorMessage: data.errorDetail || data.error };
+					return { ...d, status: 'error' as DownloadStatus, uploadEnabled: false, uploadPeers: 0, uploadSpeed: '0 B/s', rawUploadSpeed: 0, ...(isCheckError(d.errorCode) ? {} : { errorCode: data.error, errorMessage: data.errorDetail || data.error }) };
 				})
 			);
 			peerDetails.update(map => {
@@ -751,6 +784,11 @@ export async function initDownloads(): Promise<void> {
 					return { ...d, recoveryRetryCount: undefined, recoveryNextAt: undefined };
 				})
 			);
+		});
+
+		// transfer.recovery:exhausted — recovery gave up, the error stays
+		api.on('transfer.recovery:exhausted', (data: { lishID: string }) => {
+			downloads.update(list => list.map(d => (d.id === data.lishID ? { ...d, recoveryRetryCount: undefined, recoveryNextAt: undefined } : d)));
 		});
 
 		// transfer.download:retrying — inline write retry in progress
@@ -854,19 +892,29 @@ export async function initDownloads(): Promise<void> {
 	api.subscribe('transfer.recovery:scheduled');
 	api.subscribe('transfer.recovery:attempting');
 	api.subscribe('transfer.recovery:recovered');
+	api.subscribe('transfer.recovery:exhausted');
 	api.subscribe('transfer.download:retrying');
 	api.subscribe('transfer.download:resumed');
 	api.subscribe('transfer.peers');
 }
 
-/** Reset verify state for a LISH in the downloads store (set all to 0, status to pending-verification). Skips if actively downloading. */
-export function resetVerifyState(lishID: string): void {
+/**
+ * Count the data of a LISH from 0 after a move. The backend verifies them by itself and tells so before it answers
+ * the move. It leaves out moved data whose last check the user stopped, and what is shown stays then.
+ */
+export function resetMovedState(lishID: string): void {
+	const status = get(downloads).find(d => d.id === lishID)?.status;
+	if (status === 'verifying' || status === 'pending-verification') resetVerifyState(lishID, status);
+}
+
+/** Reset verify state for a LISH in the downloads store (set all to 0, status to pending-verification unless told). Skips if actively downloading. */
+export function resetVerifyState(lishID: string, status: DownloadStatus = 'pending-verification'): void {
 	downloads.update(list =>
 		list.map(d => {
 			if (d.id !== lishID) return d;
 			if (d.status === 'downloading' || d.status === 'downloading-uploading' || d.status === 'uploading' || d.status === 'allocating') return d;
 			const files = d.files.map(f => (f.type !== 'file' ? f : { ...f, verifiedChunks: 0, progress: 0, downloadedSize: '0 B' }));
-			return { ...d, verifiedChunks: 0, progress: 0, status: 'pending-verification' as DownloadStatus, files, downloadedSize: '0 B', errorCode: undefined, errorMessage: undefined };
+			return { ...d, verifiedChunks: 0, progress: 0, status, files, downloadedSize: '0 B', errorCode: undefined, errorMessage: undefined };
 		})
 	);
 }

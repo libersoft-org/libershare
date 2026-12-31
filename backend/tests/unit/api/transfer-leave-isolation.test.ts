@@ -62,6 +62,21 @@ describe('leaving a lishnet — one broken download does not take the rest with 
 		expect(broadcasts).toEqual(['transfer.download:disabled']);
 	});
 
+	it('goes on telling that a download waits when its lishnet is left again before it could start', () => {
+		const told: unknown[] = [];
+		const { d } = deps({ broadcast: (_event, data) => told.push(data) });
+		d.networkSuspended.set('lish-a', new Set([NET]));
+		const a = fakeDownloader();
+		d.activeDownloaders.set('lish-a', a.dl);
+
+		handleLeftDownloader(d, NET, 'lish-a', a.dl);
+
+		expect(a.calls).toEqual(['removeNetwork', 'disable']);
+		expect(d.activeDownloaders.has('lish-a')).toBe(true);
+		expect(d.networkSuspended.get('lish-a')).toEqual(new Set([NET]));
+		expect(told).toEqual([{ lishID: 'lish-a', waitsForNetwork: true }]);
+	});
+
 	it('keeps a download running when another of its lishnets is still joined', () => {
 		const { d, broadcasts } = deps({ networks: { isJoined: (id: string) => id === OTHER } });
 		const a = fakeDownloader({ networks: [NET, OTHER] });

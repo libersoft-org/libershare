@@ -6,7 +6,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { initDownloadState, getDownloadEnabledLishs, setActiveDownloadersRef, setEnableDownloadFn, forceDisableDownload } from '../../../src/api/transfer.ts';
+import { initDownloadState, getDownloadEnabledLishs, setActiveDownloadersRef, setEnableDownloadFn, setNetworkSuspendedRef, forceDisableDownload } from '../../../src/api/transfer.ts';
 import { initUploadState, getEnabledUploads, resetUploadState } from '../../../src/protocol/lish-protocol.ts';
 import { SafeDataset } from '../../../src/lish/safe-dataset-files.ts';
 import { getBusyReason } from '../../../src/api/busy.ts';
@@ -174,6 +174,40 @@ test('a destination collision restores enabled work on the original dataset and 
 	}
 });
 
+test('a download that waits for its network is asked to go on after a move that failed', async () => {
+	const f = await fixture();
+	getDownloadEnabledLishs().delete(f.id);
+	setNetworkSuspendedRef(new Map([[f.id, new Set(['network'])]]));
+	try {
+		const moved = f.start();
+		await f.stopping.promise;
+		f.stopped.release();
+		expect(await moved).toMatchObject({ code: 'FS_ALREADY_EXISTS' });
+		expect(f.resumes()).toBe(1);
+	} finally {
+		setNetworkSuspendedRef(new Map());
+		await f.close();
+	}
+});
+
+test('a verification asked for as a move begins is made after the move has failed', async () => {
+	const f = await fixture();
+	getDownloadEnabledLishs().delete(f.id);
+	try {
+		const moved = f.start();
+		await f.stopping.promise;
+		await f.handlers.verify({ lishID: f.id });
+		f.stopped.release();
+		expect(await moved).toMatchObject({ code: 'FS_ALREADY_EXISTS' });
+		await f.settled();
+		const ended = f.events.findIndex(({ event, data }) => event === 'lishs:move:status' && !data.moving);
+		expect(f.events.slice(ended).some(({ event, data }) => event === 'lishs:verify' && data.started)).toBe(true);
+		expect(f.data.getVerifyPendingLishs()).toEqual([]);
+	} finally {
+		await f.close();
+	}
+});
+
 test('manual disable while stopping a move is not undone after collision', async () => {
 	const f = await fixture();
 	try {
@@ -284,7 +318,8 @@ test('a verification cancellation during a move revokes recovery', async () => {
 		f.stopped.release();
 		expect(await moved).toMatchObject({ code: 'INTERNAL_ERROR', detail: 'Dataset changed while its move was in progress' });
 		await f.settled();
-		expect(f.resumes()).toBe(0);
+		// Only the verification was cancelled: the download that the move stopped goes on without it.
+		expect(f.resumes()).toBe(1);
 		expect(f.events.some(item => item.event === 'lishs:verify' && item.data.started)).toBe(false);
 	} finally {
 		await f.close();

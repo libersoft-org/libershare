@@ -4,20 +4,20 @@ import { conservativeDatasetRoot, datasetRootPath } from './dataset-root.ts';
 import { DatasetWriteScope } from './dataset-write-scope.ts';
 import { findDiskFault } from './disk-check.ts';
 import type { DiskFault } from '@shared';
-import { getLISHEntries } from '../db/lishs.ts';
+import { getLISHEntries, isSlotMissing as dbIsSlotMissing, markSlotsDownloaded as dbMarkSlotsDownloaded, resetChunksOfFiles as dbResetChunksOfFiles } from '../db/lishs.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
 import type { DatasetEntryInfo, DatasetFileHandle } from './safe-dataset-types.ts';
 import { getDatasetRoot as dbGetDatasetRoot, setDatasetRoot as dbSetDatasetRoot, addDataset as dbAddDataset, relocateDataset as dbRelocateDataset } from '../db/lishs-roots.ts';
 import { clearLishData, clearLishnetData } from '../db/database.ts';
-import { clearAllVerifyPending as dbClearAllVerifyPending, getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending } from '../db/lishs.ts';
+import { getDownloadEnabledLishs as dbGetDownloadEnabledLishs, getUploadEnabledLishs as dbGetUploadEnabledLishs, getVerifyPendingLishs as dbGetVerifyPendingLishs, isVerifyPending as dbIsVerifyPending, isVerifyStopped as dbIsVerifyStopped, isVerifyUnsettled as dbIsVerifyUnsettled, setDownloadEnabled as dbSetDownloadEnabled, setUploadEnabled as dbSetUploadEnabled, setVerifyPending as dbSetVerifyPending, setVerifyStopped as dbSetVerifyStopped, setVerifyUnsettled as dbSetVerifyUnsettled } from '../db/lishs.ts';
 import { resolve } from 'node:path';
 import { type ILISH, type IStoredLISH, type ILISHSummary, type ILISHDetail, type LISHid, type ChunkID, type LISHSortField, type SortOrder, CodedError, ErrorCodes, isMetadataOnly } from '@shared';
 import { type AddLISHOptions, type MissingChunk, type VerificationProgress, type FileVerificationProgress, type ChunkSlot, type FileForVerification, type TransferStats, getLISH, getLISHMeta, addLISH, deleteLISH as dbDeleteLISH, updateLISHDirectory as dbUpdateLISHDirectory, updateLISHFinalDirectory as dbUpdateLISHFinalDirectory, listLISHSummaries, getLISHDetail, listAllStoredLISHs, getDatasets as dbGetDatasets, isChunkDownloaded as dbIsChunkDownloaded, markChunkDownloaded as dbMarkChunkDownloaded, isComplete as dbIsComplete, getHaveChunks as dbGetHaveChunks, getMissingChunks as dbGetMissingChunks, getAllChunkSlots as dbGetAllChunkSlots, findChunkLocation, getVerificationProgress as dbGetVerificationProgress, getFileVerificationProgress as dbGetFileVerificationProgress, markChunkVerified as dbMarkChunkVerified, markChunkFailed as dbMarkChunkFailed, markAllFileChunksFailed as dbMarkAllFileChunksFailed, resetVerification as dbResetVerification, isVerified as dbIsVerified, getFilesForVerification as dbGetFilesForVerification, incrementUploadedBytes as dbIncrementUploadedBytes, incrementDownloadedBytes as dbIncrementDownloadedBytes, getTransferStats as dbGetTransferStats, setLISHError as dbSetLISHError, clearLISHError as dbClearLISHError, resetFileChunks as dbResetFileChunks, getFileInternalID as dbGetFileInternalID } from '../db/lishs.ts';
 
-export type { MissingChunk };
+export type { ChunkSlot, MissingChunk };
 
 /** What reading one chunk can come back with. */
-export type ChunkReadResult = Uint8Array | 'lish_not_found' | 'chunk_not_found' | 'file_missing' | 'io_error';
+export type ChunkReadResult = Uint8Array | 'lish_not_found' | 'chunk_not_found' | 'file_missing' | 'folder_missing' | 'io_error';
 
 /** Reads chunks for one stream, keeping their files open between reads; see DataServer.createChunkReader. */
 export interface ChunkReader {
@@ -175,14 +175,29 @@ export class DataServer {
 		dbSetVerifyPending(this.db, lishID, pending);
 	}
 
+	/** Marks a LISH whose stored progress may be wrong until a verification comes to its end. */
+	setVerifyUnsettled(lishID: LISHid): void {
+		dbSetVerifyUnsettled(this.db, lishID);
+	}
+
+	/** Whether the stored progress of a LISH may be wrong. */
+	isVerifyUnsettled(lishID: LISHid): boolean {
+		return dbIsVerifyUnsettled(this.db, lishID);
+	}
+
+	/** Marks a LISH whose verification the user stopped: it stays owed, and only their next resume runs it. */
+	setVerifyStopped(lishID: LISHid): void {
+		dbSetVerifyStopped(this.db, lishID);
+	}
+
 	/** Whether a LISH still owes a verification that has not run to its end. */
 	isVerifyPending(lishID: LISHid): boolean {
 		return dbIsVerifyPending(this.db, lishID);
 	}
 
-	/** Forgets every pending verification, as when the user stops them all. */
-	clearAllVerifyPending(): void {
-		dbClearAllVerifyPending(this.db);
+	/** Whether the verification a LISH owes is one the user stopped. */
+	isVerifyStopped(lishID: LISHid): boolean {
+		return dbIsVerifyStopped(this.db, lishID);
 	}
 
 	/** LISHs whose verification was interrupted before it finished, oldest first. */
@@ -206,6 +221,10 @@ export class DataServer {
 
 	markChunkDownloaded(lishID: LISHid, chunkID: ChunkID): void {
 		dbMarkChunkDownloaded(this.db, lishID, chunkID);
+	}
+
+	markSlotsDownloaded(rowIDs: readonly number[]): void {
+		dbMarkSlotsDownloaded(this.db, rowIDs);
 	}
 
 	incrementUploadedBytes(lishID: LISHid, bytes: number): void {
@@ -239,6 +258,10 @@ export class DataServer {
 
 	getAllChunkSlots(lishID: LISHid): ChunkSlot[] {
 		return dbGetAllChunkSlots(this.db, lishID);
+	}
+
+	isSlotMissing(rowID: number): boolean {
+		return dbIsSlotMissing(this.db, rowID);
 	}
 
 	getAllChunkCount(lishID: LISHid): number {
@@ -291,8 +314,9 @@ export class DataServer {
 		dbSetLISHError(this.db, lishID, errorCode, errorDetail);
 	}
 
-	clearError(lishID: LISHid): void {
-		dbClearLISHError(this.db, lishID);
+	/** Forget the stored error; with `only`, just when that is its code. */
+	clearError(lishID: LISHid, only?: string): boolean {
+		return dbClearLISHError(this.db, lishID, only);
 	}
 
 	/** Reset have=FALSE for all chunks of a specific file. Returns count of reset chunks. */
@@ -300,6 +324,11 @@ export class DataServer {
 		const fileInternalID = dbGetFileInternalID(this.db, lishID, fileIndex);
 		if (fileInternalID === null) return 0;
 		return dbResetFileChunks(this.db, fileInternalID);
+	}
+
+	/** Reset have=FALSE for all chunks of many files at once. */
+	resetChunksOfFiles(lishID: LISHid, fileIndexes: readonly number[]): void {
+		dbResetChunksOfFiles(this.db, lishID, fileIndexes);
 	}
 
 	// Chunk I/O
@@ -526,6 +555,16 @@ export class DataServer {
 		}
 	}
 
+	/** Whether nothing is at the place of the dataset folder. One that cannot be opened for another reason is there. */
+	private async isFolderGone(lishID: LISHid): Promise<boolean> {
+		try {
+			await (await this.openDataset(lishID)).close();
+			return false;
+		} catch (error: any) {
+			return error.code === 'ENOENT';
+		}
+	}
+
 	private async readChunk(lishID: LISHid, chunkID: ChunkID, open: (lishID: LISHid, filePath: string) => Promise<{ file: DatasetFileHandle; size: number; done(failed: boolean): Promise<void> }>): Promise<ChunkReadResult> {
 		const meta = getLISHMeta(this.db, lishID);
 		if (!meta) {
@@ -557,6 +596,11 @@ export class DataServer {
 		} catch (error: any) {
 			if (error.code === ErrorCodes.LISH_UNSAFE_PATH) throw error;
 			if (error.code === 'ENOENT') {
+				// Without the whole folder nothing is known of the file: its disk may only be disconnected.
+				if (await this.isFolderGone(lishID)) {
+					console.warn(`[DataServer] folder of ${lishID.slice(0, 8)} not found, keeping what is stored of its data`);
+					return 'folder_missing';
+				}
 				// The backing file vanished from disk. Stop claiming its chunks: reset them so
 				// further requests answer chunk_not_found (honest partial seeder). Report
 				// file_missing so the protocol layer can kick verify/recovery right away —
@@ -579,16 +623,20 @@ export class DataServer {
 		const writes = scope ?? new DatasetWriteScope();
 		try {
 			await writes.write(typeof downloadDir === 'string' ? conservativeDatasetRoot(downloadDir) : downloadDir, lish, this.openRoot, async dataset => {
-				const fd = await dataset.openFile(file.path, 'write');
 				try {
-					let bytesWritten = 0;
-					while (bytesWritten < data.length) {
-						const count = await fd.write(data.subarray(bytesWritten), offset + bytesWritten);
-						if (!Number.isInteger(count) || count <= 0 || count > data.length - bytesWritten) throw Object.assign(new Error('File write made no progress'), { code: 'EIO' });
-						bytesWritten += count;
+					const fd = await dataset.openFile(file.path, 'write');
+					try {
+						let bytesWritten = 0;
+						while (bytesWritten < data.length) {
+							const count = await fd.write(data.subarray(bytesWritten), offset + bytesWritten);
+							if (!Number.isInteger(count) || count <= 0 || count > data.length - bytesWritten) throw Object.assign(new Error('File write made no progress'), { code: 'EIO' });
+							bytesWritten += count;
+						}
+					} finally {
+						await fd.close();
 					}
-				} finally {
-					await fd.close();
+				} catch (error) {
+					throw Object.assign(error as Error, { path: file.path });
 				}
 			});
 		} finally {

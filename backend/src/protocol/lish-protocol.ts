@@ -795,7 +795,7 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 					if (triggerVerifyFn) triggerVerifyFn(chunkReq.lishID);
 					continue;
 				}
-				if (chunkResult === 'io_error') {
+				if (chunkResult === 'io_error' || chunkResult === 'folder_missing') {
 					// Track consecutive I/O errors per LISH
 					const count = (ioErrorCounts.get(chunkReq.lishID) ?? 0) + 1;
 					ioErrorCounts.set(chunkReq.lishID, count);
@@ -805,12 +805,14 @@ export async function handleLISHProtocol(stream: Stream, dataServer: DataServer,
 						console.error(`[Upload] ${chunkReq.lishID.slice(0, 8)}: ${count} consecutive I/O errors — auto-disabling upload`);
 						const wasDownloadEnabled = isDownloadEnabled?.(chunkReq.lishID) ?? false;
 						disableUpload(chunkReq.lishID);
-						dataServer.setError(chunkReq.lishID as LISHid, ErrorCodes.IO_NOT_FOUND, `Upload I/O error`);
+						// The reason why a verification is owed stays: sharing neither settles it nor takes its place.
+						if (!dataServer.isVerifyPending(chunkReq.lishID as LISHid)) dataServer.setError(chunkReq.lishID as LISHid, ErrorCodes.IO_NOT_FOUND, `Upload I/O error`);
 						broadcastFn?.('transfer.upload:error', { lishID: chunkReq.lishID, error: ErrorCodes.IO_NOT_FOUND, errorDetail: 'Upload source directory not accessible' });
 						// Trigger recovery — includes download re-enable if was enabled, or just verify if not
 						if (startRecoveryFn) startRecoveryFn(chunkReq.lishID, ErrorCodes.IO_NOT_FOUND, { downloadEnabled: wasDownloadEnabled, uploadEnabled: true });
-						// Always trigger verification to update DB state (even without download)
-						if (triggerVerifyFn) triggerVerifyFn(chunkReq.lishID);
+						// Always trigger verification to update DB state (even without download), except without the
+						// folder: it would fail, and one that failed keeps recovery from going on once the folder is back.
+						if (triggerVerifyFn && chunkResult !== 'folder_missing') triggerVerifyFn(chunkReq.lishID);
 					}
 					continue;
 				}

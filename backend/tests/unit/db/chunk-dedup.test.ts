@@ -48,7 +48,7 @@ describe('getAllChunkSlots — cross/intra-file checksum dedup (download corrupt
 		const slots = getAllChunkSlots(db, LISH_B);
 		expect(slots).toHaveLength(3);
 		const dupSlots = slots.filter(s => s.checksum === DUP);
-		expect(dupSlots).toEqual([
+		expect(dupSlots).toMatchObject([
 			{ fileIndex: 0, chunkIndex: 1, checksum: DUP },
 			{ fileIndex: 1, chunkIndex: 0, checksum: DUP },
 		]);

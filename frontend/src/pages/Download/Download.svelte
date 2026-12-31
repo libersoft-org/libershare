@@ -3,7 +3,7 @@
 	import { CONTENT_POSITIONS } from '../../scripts/navigationLayout.ts';
 	import { t } from '../../scripts/language.ts';
 	import { navigateTo } from '../../scripts/navigation.ts';
-	import { downloads, downloadsLoading, DOWNLOAD_TABLE_COLUMNS, type DownloadStatus, computeEnabledMode } from '../../scripts/downloads.ts';
+	import { downloads, downloadsLoading, DOWNLOAD_TABLE_COLUMNS, computeEnabledMode, isStartable } from '../../scripts/downloads.ts';
 	import { api } from '../../scripts/api.ts';
 	import Spinner from '../../components/Spinner/Spinner.svelte';
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
@@ -30,12 +30,10 @@
 	let allDownloadDisabled = $derived(!anyDownloadEnabled);
 	let allUploadDisabled = $derived(!anyUploadEnabled);
 
-	const busyStatuses: DownloadStatus[] = ['moving', 'verifying', 'pending-verification', 'error', 'retrying'];
-
 	function toggleAllDownloads(): void {
 		if (allDownloadDisabled) {
 			for (const d of $downloads) {
-				if (!d.downloadEnabled && !busyStatuses.includes(d.status)) {
+				if (!d.downloadEnabled && isStartable(d)) {
 					api.call('transfer.enableDownload', { lishID: d.id });
 				}
 			}
@@ -51,7 +49,7 @@
 	function toggleAllUploads(): void {
 		if (allUploadDisabled) {
 			for (const d of $downloads) {
-				if (!d.uploadEnabled && !busyStatuses.includes(d.status)) {
+				if (!d.uploadEnabled && isStartable(d)) {
 					api.call('transfer.enableUpload', { lishID: d.id });
 				}
 			}

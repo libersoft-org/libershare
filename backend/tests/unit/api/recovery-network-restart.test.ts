@@ -166,6 +166,25 @@ test('a download turned on while the node could not start again waits for a netw
 	expect(f.handlers.getActiveTransfers()).toMatchObject([{ lishID: f.id }]);
 }, 10_000);
 
+test('a download turned on while no lishnet was joined goes on once a restarted node is in one', async () => {
+	const f = await fixture();
+	const id = 'without-lishnet';
+	const directory = join(f.parent, id);
+	await mkdir(directory, { recursive: true });
+	addLISH(f.db, { id, name: 'Late', created: '2026-01-01T00:00:00Z', chunkSize: 65536, checksumAlgo: 'sha256', directory, files: [{ path: 'payload.bin', size: 1, checksums: [`sha256:${'b'.repeat(64)}`] }] } as never);
+	f.leave('network-a');
+	expect(await f.handlers.enableDownload({ lishID: id })).toMatchObject({ success: false });
+	expect(getNetworkSuspendedLishs()).toEqual([id]);
+	// The restart joins the lishnet while no download can be resumed yet, and says so only then.
+	f.join('network-a');
+	await f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1);
+	expect(getNetworkSuspendedLishs()).toEqual([]);
+	expect(f.handlers.getActiveTransfers()).toMatchObject([{ lishID: id }]);
+	// The file is allocated by now, so that Windows lets go of its folder.
+	const deadline = Date.now() + 2000;
+	while (f.handlers.getActiveTransfers()[0]?.type !== 'downloading' && Date.now() < deadline) await Bun.sleep(10);
+});
+
 test('a download that the restarted node could not go on with for its missing folder waits for no network', async () => {
 	const f = await fixture();
 	await mkdir(join(f.parent, 'download'), { recursive: true });
@@ -175,7 +194,8 @@ test('a download that the restarted node could not go on with for its missing fo
 	const deadline = Date.now() + 2000;
 	while (!(await allocated()) && Date.now() < deadline) await Bun.sleep(10);
 	await rm(f.parent, { recursive: true });
-	await expect(f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1)).rejects.toThrow();
+	await f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1);
+	expect(f.recovery.getState(f.id)?.downloadWasEnabled).toBe(true);
 	expect(getNetworkSuspendedLishs()).toEqual([]);
 });
 

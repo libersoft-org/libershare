@@ -63,7 +63,11 @@ export class MockDataServer {
 
 	// One slot per missing chunk — enough for run()'s duplicate-checksum grouping in tests.
 	getAllChunkSlots(_lishID: LISHid): ChunkSlot[] {
-		return this.missingChunks.map(c => ({ fileIndex: c.fileIndex, chunkIndex: c.chunkIndex, checksum: c.chunkID }));
+		return this.missingChunks.map((c, rowID) => ({ fileIndex: c.fileIndex, chunkIndex: c.chunkIndex, checksum: c.chunkID, rowID }));
+	}
+
+	isSlotMissing(_rowID: number): boolean {
+		return true;
 	}
 
 	getFileVerificationProgress(_lishID: LISHid): FileVerificationProgress[] {
@@ -116,6 +120,10 @@ export class MockDataServer {
 			}
 		}
 		return resetCount;
+	}
+
+	resetChunksOfFiles(lishID: LISHid, fileIndexes: readonly number[]): void {
+		for (const fileIndex of fileIndexes) this.resetFileChunks(lishID, fileIndex);
 	}
 
 	add(lish: IStoredLISH): void {

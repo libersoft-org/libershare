@@ -4,8 +4,7 @@
 	import { type Position } from '../../scripts/navigationLayout.ts';
 	import { LAYOUT } from '../../scripts/navigationLayout.ts';
 	import { normalizePath } from '../../scripts/utils.ts';
-	import { api } from '../../scripts/api.ts';
-	import { resetVerifyState, setMovingStatus } from '../../scripts/downloads.ts';
+	import { resetMovedState, setMovingStatus } from '../../scripts/downloads.ts';
 	import { createNavArea } from '../../scripts/navArea.svelte.ts';
 	import { createSubPage } from '../../scripts/subPage.svelte.ts';
 	import ButtonBar from '../../components/Buttons/ButtonBar.svelte';
@@ -53,12 +52,6 @@
 		progressSubPage.enter($t('downloads.moveProgress.title'), () => void handleProgressClose());
 	}
 
-	function handleMoveComplete(): void {
-		// Start verification immediately after successful move
-		resetVerifyState(lish.id);
-		api.lishs.verify(lish.id).catch(err => console.error('Verification after move failed:', err));
-	}
-
 	async function handleProgressClose(): Promise<void> {
 		await progressSubPage.exit();
 		onBack?.();
@@ -94,7 +87,7 @@
 {#if browseSubPage.active}
 	<FileBrowser {areaID} {position} initialPath={newDirectory || lish.directory || ''} showPath directoriesOnly selectDirectoryButton onSelect={handleDirectorySelect} onBack={() => void browseSubPage.exit()} />
 {:else if progressSubPage.active}
-	<DownloadDetailMoveProgress {areaID} {position} params={{ lishID: lish.id, newDirectory: newDirectory.trim(), moveData, createSubdirectory }} onBack={() => void handleProgressClose()} onComplete={handleMoveComplete} />
+	<DownloadDetailMoveProgress {areaID} {position} params={{ lishID: lish.id, newDirectory: newDirectory.trim(), moveData, createSubdirectory }} onBack={() => void handleProgressClose()} onComplete={() => resetMovedState(lish.id)} />
 {:else}
 	<div class="move">
 		<div class="container">

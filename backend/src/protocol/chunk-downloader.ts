@@ -1,6 +1,6 @@
 import { Mutex } from 'async-mutex';
 import { type ChunkID, type IStoredLISH, type LISHid, CodedError, ErrorCodes, expectedChunkLength } from '@shared';
-import { DataServer, type MissingChunk } from '../lish/data-server.ts';
+import { DataServer, type ChunkSlot, type MissingChunk } from '../lish/data-server.ts';
 import { LISHClient, type HaveChunks } from './lish-protocol.ts';
 import { downloadLimiter } from './speed-limiter.ts';
 import { ByteBudget, chunkInflightBudget } from './inflight-budget.ts';
@@ -15,6 +15,8 @@ import { FileAllocator, type AllocationProgress } from './file-allocator.ts';
 import type { DatasetRoot } from '../lish/safe-dataset-files.ts';
 import { DatasetWriteScope } from '../lish/dataset-write-scope.ts';
 import { checksumBytes } from '../lish/checksum.ts';
+import { resolve } from 'node:path';
+import { Utils } from '../utils.ts';
 /**
  * Bytes the in-flight budget holds for a chunk: its exact length from the manifest, or a whole
  * chunk size for one the manifest does not place. Shared by the request and by the check made
@@ -33,6 +35,12 @@ export function pipelineDepth(chunkSize: number): number {
 	const configured = networkSetting('chunkWindowBytes');
 	const windowBytes = typeof configured === 'number' && Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_CHUNK_WINDOW_BYTES;
 	return Math.max(1, Math.min(CHUNK_WINDOW_MAX_REQUESTS, Math.floor(windowBytes / Math.max(1, chunkSize))));
+}
+
+/** Each content once: it is written to all the places that lack it, and a file of zeros can list the same chunk a million times. */
+function oncePerContent(chunks: readonly MissingChunk[]): MissingChunk[] {
+	const seen = new Set<ChunkID>();
+	return chunks.filter(({ chunkID }) => !seen.has(chunkID) && seen.add(chunkID));
 }
 
 export interface RetryInfo {
@@ -149,17 +157,18 @@ export class ChunkDownloader {
 	 * when either all chunks are downloaded, all peers are exhausted/removed,
 	 * or Downloader is disabled/destroyed. Does NOT schedule retry \u2014 the
 	 * orchestrator (doWork) decides what to do on partial completion.
+	 * The peers are let go of at the end; with `keepPeers`, those left stay when no chunk is missing.
 	 */
-	async run(): Promise<void> {
+	async run(keepPeers = false): Promise<void> {
 		const writes = new DatasetWriteScope();
 		try {
-			await this.runWithWrites(writes);
+			await this.runWithWrites(writes, keepPeers);
 		} finally {
 			await writes.close();
 		}
 	}
 
-	private async runWithWrites(writes: DatasetWriteScope): Promise<void> {
+	private async runWithWrites(writes: DatasetWriteScope, keepPeers: boolean): Promise<void> {
 		const { lishID, downloadDir, dataServer, peerManager, pauseController, progressReporter, fileAllocator } = this.deps;
 		// Snapshot lish once per run — manifest is only mutated by the orchestrator in doWork Phase 1 BEFORE run() is called.
 		const lish = this.deps.getLish();
@@ -173,7 +182,7 @@ export class ChunkDownloader {
 		if (peerManager.size() === 0) return;
 
 		// Shared queue \u2014 peers pull chunks concurrently
-		const queue = [...missingChunks];
+		const queue = oncePerContent(missingChunks);
 		let queueIdx = 0;
 		// Chunks checked out by a peer loop (pulled, not yet resolved or requeued).
 		// A peer that finds nothing servable must NOT exit or drop while this is
@@ -270,38 +279,44 @@ export class ChunkDownloader {
 
 		// Duplicate-checksum slot map. A chunk's content can legitimately appear at multiple
 		// (fileIndex, chunkIndex) offsets (shared content across files, or repeated blocks within one).
-		// markChunkDownloaded flips `have` for ALL slots sharing a checksum, but writeChunk writes only
-		// the requested offset — so a downloaded chunk MUST be written to every shared offset, otherwise
-		// the others stay zero-filled from allocation while reported complete (silent corruption).
+		// The queue asks for each content once and writeChunk writes only the requested offset — so a
+		// downloaded chunk MUST be written to every shared offset that lacks it.
 		// Build checksum → all-slots once; keep only checksums that occur in more than one slot.
-		const dupTargets = new Map<string, Array<{ fileIndex: number; chunkIndex: number }>>();
+		const dupTargets = new Map<string, ChunkSlot[]>();
 		for (const slot of dataServer.getAllChunkSlots(lishID)) {
 			const arr = dupTargets.get(slot.checksum);
-			if (arr) arr.push({ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex });
-			else dupTargets.set(slot.checksum, [{ fileIndex: slot.fileIndex, chunkIndex: slot.chunkIndex }]);
+			if (arr) arr.push(slot);
+			else dupTargets.set(slot.checksum, [slot]);
 		}
 		for (const [cs, arr] of dupTargets) if (arr.length < 2) dupTargets.delete(cs);
-		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets`);
+		if (dupTargets.size > 0) console.log(`[DL] ${lishID.slice(0, 8)}: ${dupTargets.size} duplicate-checksum group(s); chunks written to all shared offsets that lack them`);
 
-		// Write a verified chunk to its own offset, plus every other offset sharing its checksum.
-		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<void> => {
+		/** The file that could not be written, or the directory when its disk is full. */
+		const placeOf = (error: any): string => (error.path && error.code !== 'ENOSPC' ? resolve(downloadDir, error.path) : downloadDir);
+
+		// Write a verified chunk to its own offset, plus every other offset that shares its checksum and lacks it.
+		// Gives the shared offsets written: a verification running beside can find another one bad meanwhile.
+		const writeChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<ChunkSlot[]> => {
+			const written: ChunkSlot[] = [];
 			const targets = dupTargets.get(c.chunkID);
 			if (!targets) {
 				await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, c.fileIndex, c.chunkIndex, payload, writes);
-				return;
+				return written;
 			}
 			for (const t of targets) {
-				if (this.deps.isDestroyed() || this.deps.isDisabled()) return;
+				if (this.deps.isDestroyed() || this.deps.isDisabled()) return written;
+				if (!dataServer.isSlotMissing(t.rowID)) continue;
 				await dataServer.writeChunk(this.deps.datasetRoot ?? downloadDir, lish, t.fileIndex, t.chunkIndex, payload, writes);
+				written.push(t);
 			}
+			return written;
 		};
 
-		const writeRetainedChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<boolean> => {
+		const writeRetainedChunkToAllSlots = async (c: MissingChunk, payload: Uint8Array): Promise<ChunkSlot[] | null> => {
 			const release = await writeRecoveryMutex.acquire();
 			try {
-				if (this.deps.isDestroyed() || this.deps.isDisabled()) return false;
-				await writeChunkToAllSlots(c, payload);
-				return true;
+				if (this.deps.isDestroyed() || this.deps.isDisabled()) return null;
+				return await writeChunkToAllSlots(c, payload);
 			} finally {
 				release();
 			}
@@ -314,32 +329,34 @@ export class ChunkDownloader {
 		//   - pause held  → wait for the owner to lift it, then retry OUR buffer; loop back to either
 		//                    land the write, become the owner (pause now free), or wait again.
 		// Only the owner increments writeRetryCount, so concurrent peers can't burn the shared limit
-		// against each other. Returns 'written' (fall through to mark), 'requeue' (file vanished →
+		// against each other. Returns the shared offsets written (fall through to mark), 'requeue' (file vanished →
 		// hand back to the normal path / ENOENT recovery), or 'abort' (fatal: limit hit, unexpected
 		// error or destroy/disable — onSetError already called where relevant). A memory-budget
 		// rejection returns 'requeue' so another peer can fetch the chunk after retained writes drain.
-		const retainedWrite = async (c: MissingChunk, payload: Uint8Array, firstCode: string): Promise<'written' | 'requeue' | 'abort'> => {
+		const retainedWrite = async (c: MissingChunk, payload: Uint8Array, firstCode: string, firstPlace: string): Promise<ChunkSlot[] | 'requeue' | 'abort'> => {
 			const releaseRetainedBytes = reserveRetainedWriteBytes(payload.byteLength);
 			if (!releaseRetainedBytes) {
 				console.warn(`[DL] ${lishID.slice(0, 8)}: retained-write memory limit reached; re-queuing ${payload.byteLength}B chunk`);
 				return 'requeue';
 			}
 			let code = firstCode;
+			let place = firstPlace;
 			// Classify a failed retry write. Recoverable storage errors → 'retry' (track the current code so
 			// notifications/onSetError report the live cause even if it switches, e.g. EACCES→ENOSPC).
 			// File vanished (ENOENT) → 'requeue' into the existing recovery. Anything else → fail real.
 			const classify = (retryErr: any): 'retry' | 'requeue' | 'abort' => {
 				if (retryErr instanceof CodedError && retryErr.code === ErrorCodes.LISH_UNSAFE_PATH) {
-					this.deps.onSetError(retryErr.code, retryErr.detail);
+					this.deps.onSetError(retryErr.code, Utils.failureDetail(retryErr));
 					return 'abort';
 				}
 				const rc = retryErr?.code;
 				if (rc === 'ENOSPC' || rc === 'EACCES' || rc === 'EPERM' || rc === 'EROFS') {
 					code = rc === 'ENOSPC' ? ErrorCodes.DISK_FULL : ErrorCodes.DIRECTORY_ACCESS_DENIED;
+					place = placeOf(retryErr);
 					return 'retry';
 				}
 				if (rc === 'ENOENT') return 'requeue';
-				this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, retryErr?.message ?? String(retryErr));
+				this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, Utils.failureDetail(retryErr));
 				return 'abort';
 			};
 
@@ -356,8 +373,7 @@ export class ChunkDownloader {
 						// that ENOENT recovery is re-allocating and verifying — go back to waiting.
 						if (pauseController.writePaused) continue;
 						try {
-							if (!(await writeRetainedChunkToAllSlots(c, payload))) return 'abort';
-							return 'written';
+							return (await writeRetainedChunkToAllSlots(c, payload)) ?? 'abort';
 						} catch (retryErr: any) {
 							const action = classify(retryErr);
 							if (action === 'retry') continue; // loop: become owner if free, else wait again
@@ -373,11 +389,11 @@ export class ChunkDownloader {
 							this.writeRetryCount++;
 							if (this.writeRetryCount > ChunkDownloader.MAX_WRITE_RETRIES) {
 								console.error(`[DL] Write retry limit (${ChunkDownloader.MAX_WRITE_RETRIES}) exceeded for ${lishID.slice(0, 8)}`);
-								this.deps.onSetError(code, downloadDir);
+								this.deps.onSetError(code, place);
 								return 'abort';
 							}
 							console.warn(`[DL] ${lishID.slice(0, 8)}: write failed (${code}), pausing ${ChunkDownloader.WRITE_RETRY_DELAY / 1000}s (attempt ${this.writeRetryCount}/${ChunkDownloader.MAX_WRITE_RETRIES})`);
-							notifyRetry({ errorCode: code, errorDetail: downloadDir, retryCount: this.writeRetryCount, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES });
+							notifyRetry({ errorCode: code, errorDetail: place, retryCount: this.writeRetryCount, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES });
 							await new Promise<void>(resolve => {
 								const timer = setTimeout(resolve, ChunkDownloader.WRITE_RETRY_DELAY);
 								const check = setInterval(() => {
@@ -391,11 +407,12 @@ export class ChunkDownloader {
 							});
 							if (this.deps.isDestroyed() || this.deps.isDisabled()) return 'abort';
 							try {
-								if (!(await writeRetainedChunkToAllSlots(c, payload))) return 'abort';
+								const written = await writeRetainedChunkToAllSlots(c, payload);
+								if (!written) return 'abort';
 								console.log(`[DL] Write retry succeeded for ${lishID.slice(0, 8)}`);
 								this.writeRetryCount = 0;
-								notifyRetry({ errorCode: code, errorDetail: downloadDir, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
-								return 'written';
+								notifyRetry({ errorCode: code, errorDetail: place, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
+								return written;
 							} catch (retryErr: any) {
 								const action = classify(retryErr);
 								if (action === 'retry') {
@@ -404,7 +421,7 @@ export class ChunkDownloader {
 								}
 								if (action === 'requeue') {
 									this.writeRetryCount = 0;
-									notifyRetry({ errorCode: code, errorDetail: downloadDir, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
+									notifyRetry({ errorCode: code, errorDetail: place, retryCount: 0, maxRetries: ChunkDownloader.MAX_WRITE_RETRIES, resolved: true });
 								}
 								return action;
 							}
@@ -712,13 +729,14 @@ export class ChunkDownloader {
 						// Recovery verified the files from disk and may have found this chunk intact.
 						if (dataServer.isChunkDownloaded(lishID, chunk.chunkID)) continue;
 
+						let written: ChunkSlot[];
 						try {
-							await writeChunkToAllSlots(chunk, data);
+							written = await writeChunkToAllSlots(chunk, data);
 							if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 						} catch (err: any) {
 							if (this.deps.abortSignal.aborted || this.deps.isDestroyed()) break;
 							if (err instanceof CodedError && err.code === ErrorCodes.LISH_UNSAFE_PATH) {
-								this.deps.onSetError(err.code, err.detail);
+								this.deps.onSetError(err.code, Utils.failureDetail(err));
 								break;
 							}
 							if (err.code === 'ENOENT') {
@@ -780,7 +798,13 @@ export class ChunkDownloader {
 										const totalMissingBytes = missingFiles.reduce((sum, fi) => sum + (lish.files?.[fi]?.size ?? 0), 0);
 										console.log(`[DL] ${missingFiles.length} files missing (${Math.round(totalMissingBytes / 1024 / 1024)}MB), allocating`);
 										progressReporter.emit({ downloadedChunks: 0, totalChunks, peers: 0, bytesPerSecond: 0, filePath: '__allocating__', fileDownloadedChunks: 0 });
-										await fileAllocator.allocateFiles(lish, missingFiles, (p: AllocationProgress) => this.deps.emitAllocProgress(p, totalChunks), this.deps.abortSignal);
+										await fileAllocator.allocateFiles(
+											lish,
+											missingFiles,
+											(p: AllocationProgress) => this.deps.emitAllocProgress(p, totalChunks),
+											this.deps.abortSignal,
+											indexes => dataServer.resetChunksOfFiles(lishID, indexes)
+										);
 									}
 
 									// Step 3: Full verification of ALL files \u2014 checksum every chunk
@@ -827,7 +851,7 @@ export class ChunkDownloader {
 									await lock.runExclusive(() => {
 										releaseClaim(abandoned, claim);
 										queue.length = queueIdx;
-										for (const mc of allMissing) queue.push(mc);
+										for (const mc of oncePerContent(allMissing)) queue.push(mc);
 										requeueVersion++;
 									});
 									progressReporter.emit({ downloadedChunks: downloadedCount, totalChunks: allTotal, peers: peerManager.size(), bytesPerSecond: 0 });
@@ -853,30 +877,39 @@ export class ChunkDownloader {
 								// whether we own the write pause or are waiting on another peer's \u2014 instead of
 								// dropping it and re-downloading the chunk from the network.
 								const firstCode = err.code === 'ENOSPC' ? ErrorCodes.DISK_FULL : ErrorCodes.DIRECTORY_ACCESS_DENIED;
-								const action = await retainedWrite(chunk, data, firstCode);
+								const action = await retainedWrite(chunk, data, firstCode, placeOf(err));
 								if (action === 'abort') break;
 								if (action === 'requeue') {
 									await requeueChunk(chunk, claim);
 									continue;
 								}
-								// 'written' \u2192 fall through to markChunkDownloaded (chunk written from retained memory)
+								written = action;
 							} else {
-								this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, err.message);
+								this.deps.onSetError(ErrorCodes.DOWNLOAD_ERROR, Utils.failureDetail(err));
 								break;
 							}
 						}
 						if (this.deps.abortSignal.aborted || this.deps.isDestroyed() || this.deps.isDisabled()) break;
-						dataServer.markChunkDownloaded(lishID, chunk.chunkID);
+						// Asked for once, but had from now on in every place it was written to.
+						const shared = dupTargets.has(chunk.chunkID) ? written.filter(slot => dataServer.isSlotMissing(slot.rowID)) : undefined;
+						const places = shared ?? [chunk];
+						downloadedCount += places.length;
+						if (shared) dataServer.markSlotsDownloaded(shared.map(slot => slot.rowID));
+						else dataServer.markChunkDownloaded(lishID, chunk.chunkID);
 						dataServer.incrementDownloadedBytes(lishID, data.length);
 						recordDownloadBytes(lishID, peerID, data.length, lish.files?.[chunk.fileIndex]?.path);
 						this.deps.onChunkVerified?.(peerID);
-						downloadedCount++;
 						// A write that started before another peer acquired the recovery pause may
 						// finish while that peer is still retrying. It does not prove the active
 						// retained write recovered and must not reset its shared retry budget.
 						if (!pauseController.writePaused && this.writeRetryCount > 0) this.writeRetryCount = 0;
 						const fIdx = chunk.fileIndex;
-						progressReporter.recordChunk(data.length, fIdx, lish.files?.[fIdx]?.path);
+						progressReporter.recordChunk(
+							data.length,
+							fIdx,
+							lish.files?.[fIdx]?.path,
+							places.map(place => place.fileIndex)
+						);
 						if (downloadedCount % 50 === 0 || downloadedCount === totalChunks) {
 							const bytesPerSecond = progressReporter.bytesPerSecond();
 							console.log(`[DL] ${downloadedCount}/${totalChunks} verified, ${peerManager.size()} peers, ${Math.round(bytesPerSecond / 1024)}KB/s`);
@@ -950,7 +983,7 @@ export class ChunkDownloader {
 			progressReporter.stopTicker();
 			// Unwire spawn BEFORE closing \u2014 avoids spawning a loop for a peer we're about to tear down.
 			peerManager.clearCallbacks();
-			await peerManager.closeAllAwait('downloadChunks finally');
+			if (!keepPeers || this.deps.isDestroyed() || this.deps.isDisabled() || dataServer.getMissingChunks(lishID).length > 0) await peerManager.closeAllAwait('downloadChunks finally');
 			// Reset frontend peers/speed immediately when all peer loops finish
 			progressReporter.emit({ downloadedChunks: downloadedCount, totalChunks, peers: 0, bytesPerSecond: 0 });
 		}

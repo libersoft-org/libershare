@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { tmpdir } from 'os';
 import { initDownloadState, initTransferHandlers } from '../../../src/api/transfer.ts';
 import { restoreTransferBatch, TransferRestoreRollbackError, type PreparedRestore, type RestorePlan } from '../../../src/api/transfer-restore.ts';
@@ -82,6 +82,7 @@ describe('restoreAll through the real transfer handlers', () => {
 		initDownloadState(new Set<string>(), (lishID, enabled) => persisted.push({ lishID, enabled }));
 	});
 	afterEach(() => destroy.mockClear());
+	afterAll(() => destroy.mockRestore());
 
 	it('starts none of the batch and writes no intent when one download cannot come back', async () => {
 		const networks = {
@@ -95,6 +96,7 @@ describe('restoreAll through the real transfer handlers', () => {
 		// A is an ordinary unfinished download; B's LISH is gone.
 		const dataServer = {
 			clearError: () => {},
+			getDownloadEnabledLishs: () => new Set([A, B]),
 			isVerifyPending: () => false,
 			setError: () => {},
 			getTransferStats: () => ({ downloadedBytes: 0, uploadedBytes: 0 }),
@@ -103,6 +105,7 @@ describe('restoreAll through the real transfer handlers', () => {
 			isCompleteLISH: () => false,
 			getMissingChunks: () => ['chunk-0'],
 			getDatasetRoot: (): null => null,
+			getDataPath: (): undefined => undefined,
 			resetVerification: () => {},
 		} as unknown as DataServer;
 		const events: string[] = [];

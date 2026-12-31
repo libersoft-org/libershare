@@ -85,17 +85,18 @@ export class ProgressReporter {
 
 	/**
 	 * Record a successfully downloaded+written chunk: push a speed sample, bump
-	 * the per-file counter, and update the last-served pointer. The next ticker
+	 * the per-file counters, and update the last-served pointer. The next ticker
 	 * emission will reflect all three.
+	 *
+	 * @param writtenTo the file of each place the chunk was written to: a repeated chunk has several, in one file or more
 	 */
-	recordChunk(byteLen: number, fileIndex: number, filePath: string | undefined): void {
+	recordChunk(byteLen: number, fileIndex: number, filePath: string | undefined, writtenTo: readonly number[] = [fileIndex]): void {
 		const now = Date.now();
 		this.speedSamples.push({ time: now, bytes: byteLen });
 		this.trimSamples(now);
-		const count = (this.fileChunks.get(fileIndex) ?? 0) + 1;
-		this.fileChunks.set(fileIndex, count);
+		for (const index of writtenTo) this.fileChunks.set(index, (this.fileChunks.get(index) ?? 0) + 1);
 		this.lastFilePath = filePath;
-		this.lastFileChunks = count;
+		this.lastFileChunks = this.fileChunks.get(fileIndex) ?? 0;
 	}
 
 	/**

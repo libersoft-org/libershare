@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { resolve } from 'node:path';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 import { ChunkDownloader, type ChunkDownloaderDeps, type RetryInfo } from '../../../src/protocol/chunk-downloader.ts';
 import { PeerManager } from '../../../src/protocol/peer-manager.ts';
@@ -531,6 +532,35 @@ describe('ChunkDownloader — write-retry retains chunk in memory (no re-downloa
 		expect(h.errors).toHaveLength(1);
 		expect(h.errors[0]!.code).toBe(ErrorCodes.DISK_FULL);
 		expect(h.ds.downloadedChunks.has(h.chunkID)).toBe(false);
+	});
+
+	it('names the file it cannot write, or the directory on a full disk, also when that changes between the retries', async () => {
+		const failed = (code: string, path: string): Error => Object.assign(new Error(code), { code, path });
+		const h = harness(0);
+		h.ds.writeChunkOutcomes = [failed('EACCES', 'a.bin'), failed('ENOSPC', 'a.bin'), ...Array(4).fill(failed('EACCES', 'folder/b.bin'))];
+		await h.cd.run();
+
+		const [first, second, last] = [resolve(h.deps.downloadDir, 'a.bin'), h.deps.downloadDir, resolve(h.deps.downloadDir, 'folder/b.bin')];
+		expect(h.retries.map(({ errorDetail }) => errorDetail)).toEqual([first, second, last, last, last]);
+		expect(h.errors).toEqual([{ code: ErrorCodes.DIRECTORY_ACCESS_DENIED, detail: last }]);
+	});
+
+	it.each([false, true])('names the file whose write failed for another reason, during a retry: %s', async retained => {
+		const h = harness(0);
+		const failure = Object.assign(new Error('input/output error'), { code: 'EIO', path: 'a.bin' });
+		h.ds.writeChunkOutcomes = retained ? [Object.assign(new Error('full'), { code: 'ENOSPC' }), failure] : [failure];
+		await h.cd.run();
+
+		expect(h.errors).toEqual([{ code: ErrorCodes.DOWNLOAD_ERROR, detail: 'a.bin: input/output error' }]);
+	});
+
+	it.each([false, true])('names the file that is not safe to write, during a retry: %s', async retained => {
+		const h = harness(0);
+		const failure = Object.assign(new CodedError(ErrorCodes.LISH_UNSAFE_PATH, 'has two links'), { path: 'a.bin' });
+		h.ds.writeChunkOutcomes = retained ? [Object.assign(new Error('full'), { code: 'ENOSPC' }), failure] : [failure];
+		await h.cd.run();
+
+		expect(h.errors).toEqual([{ code: ErrorCodes.LISH_UNSAFE_PATH, detail: 'a.bin: has two links' }]);
 	});
 
 	it('error changes to ENOENT mid-retry → re-queues (re-downloads), never mis-reports DISK_FULL', async () => {

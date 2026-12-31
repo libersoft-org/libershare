@@ -102,6 +102,7 @@ function makeDataServer(duringInit: () => void = () => {}, directory: string | n
 		},
 		clearError: (): void => {},
 		isVerifyPending: () => false,
+		getDownloadEnabledLishs,
 		setError: (): void => {},
 		getTransferStats: (): { downloadedBytes: number; uploadedBytes: number } => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 		// A null directory keeps the start on the no-pre-flight path; a real one makes both
@@ -109,6 +110,7 @@ function makeDataServer(duringInit: () => void = () => {}, directory: string | n
 		// a switch-off has to be able to land inside.
 		get: (): any => ({ id: LISH_ID, name: 'x', directory, files: [] }),
 		getDatasetRoot: (): null => null,
+		getDataPath: (): string | undefined => directory ?? undefined,
 		getAllChunkCount: (): number => 4,
 		isCompleteLISH: (): boolean => false,
 		getMissingChunks: (): string[] => {
@@ -138,12 +140,14 @@ function makeCompleteDataServer(duringCheck: () => void): DataServer & { forget(
 		},
 		clearError: (): void => {},
 		isVerifyPending: () => false,
+		getDownloadEnabledLishs,
 		setError: (): void => {},
 		getTransferStats: (): { downloadedBytes: number; uploadedBytes: number } => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 		// An empty file list keeps the on-disk check trivially satisfied: the branch under
 		// test is the one that answers "complete", not the one that re-verifies bytes.
 		get: (): any => (present ? { id: LISH_ID, name: 'x', directory: tmpdir(), files: [] } : null),
 		getDatasetRoot: () => ({ kind: 'explicit', path: tmpdir() }),
+		getDataPath: (): string => tmpdir(),
 		getAllChunkCount: (): number => 4,
 		isCompleteLISH: (): boolean => true,
 		getMissingChunks: (): string[] => {
@@ -194,7 +198,7 @@ describe('download start — the lishnet window', () => {
 
 		const result = await handlers.enableDownload({ lishID: LISH_ID });
 
-		expect(result).toEqual({ success: false });
+		expect(result).toEqual({ success: false, paused: true });
 		expect(handlers.getActiveTransfers()).toEqual([]);
 		// The rejoin must find nothing to resume.
 		net.join(NET_A);
@@ -297,7 +301,7 @@ describe('download start — the lishnet window', () => {
 			handlers.disableDownload({ lishID: LISH_ID });
 			release();
 
-			expect(await enabling).toEqual({ success: false });
+			expect(await enabling).toEqual({ success: false, paused: true });
 			expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 			const writes = persisted.filter(e => e.lishID === LISH_ID);
 			expect(writes[writes.length - 1]).toEqual({ lishID: LISH_ID, enabled: false });
@@ -375,7 +379,7 @@ describe('download start — the lishnet window', () => {
 			net.announceLeave(NET_A);
 			release();
 
-			expect(await enabling).toEqual({ success: false });
+			expect(await enabling).toEqual({ success: false, waitsForNetwork: true });
 			expect(handlers.getActiveTransfers()).toEqual([]);
 
 			// The claim survived, so coming back resumes it.
@@ -419,7 +423,7 @@ describe('download start — the lishnet window', () => {
 
 			const result = await handlers.enableDownload({ lishID: LISH_ID });
 
-			expect(result).toEqual({ success: false });
+			expect(result).toEqual({ success: false, waitsForNetwork: true });
 			expect(events.filter(e => e.event === 'transfer.download:enabled')).toEqual([]);
 
 			// The claim survived, so coming back actually resumes the download.
@@ -473,7 +477,7 @@ describe('download start — the lishnet window', () => {
 		const result = await handlers.enableDownload({ lishID: LISH_ID });
 
 		expect(leftOnAnnounce).toBe(true);
-		expect(result).toEqual({ success: false });
+		expect(result).toEqual({ success: false, waitsForNetwork: true });
 		expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 	});
 
@@ -594,9 +598,11 @@ describe('download start — the lishnet window', () => {
 		try {
 			const dataServer = makeDataServer();
 			const HUGE = 2 * defaultChunkInflightBudgetBytes(); // above the default budget, whatever this machine's memory makes it
-			const store = dataServer as unknown as { get: () => unknown; getMissingChunks: () => unknown[] };
+			const store = dataServer as unknown as { get: () => unknown; getDataPath: () => string; getMissingChunks: () => unknown[]; resetChunksOfFiles: () => void };
 			store.get = () => ({ id: LISH_ID, name: 'x', directory, chunkSize: HUGE, checksumAlgo: 'sha256', files: [{ path: 'f.bin', size: HUGE, checksums: ['chunk-0'] }] });
+			store.getDataPath = () => directory;
 			store.getMissingChunks = () => [{ chunkID: 'chunk-0', fileIndex: 0, chunkIndex: 0 }];
+			store.resetChunksOfFiles = () => {};
 			const handlers = initTransferHandlers(
 				net.networks,
 				dataServer,
@@ -633,7 +639,7 @@ describe('download start — the lishnet window', () => {
 		const enabling = handlers.enableDownload({ lishID: LISH_ID });
 		expect(handlers.disableDownload({ lishID: LISH_ID })).toEqual({ success: true });
 
-		expect(await enabling).toEqual({ success: false });
+		expect(await enabling).toEqual({ success: false, paused: true });
 		expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 		const writes = persisted.filter(e => e.lishID === LISH_ID);
 		expect(writes[writes.length - 1]).toEqual({ lishID: LISH_ID, enabled: false });
@@ -646,10 +652,10 @@ describe('download start — the lishnet window', () => {
 		const net = makeNetworks([NET_A]);
 		const handlers = initTransferHandlers(net.networks, makeDataServer(), tmpdir(), () => {}, undefined, settings);
 
-		const resuming = (handlers.enableDownload as (p: { lishID: string }, client?: any, manual?: boolean) => Promise<{ success: boolean }>)({ lishID: LISH_ID }, undefined, false);
+		const resuming = (handlers.enableDownload as (p: { lishID: string }, client?: any, manual?: boolean) => Promise<{ success: boolean; paused?: true }>)({ lishID: LISH_ID }, undefined, false);
 		handlers.disableDownload({ lishID: LISH_ID });
 
-		expect(await resuming).toEqual({ success: false });
+		expect(await resuming).toEqual({ success: false, paused: true });
 		expect(getDownloadEnabledLishs().has(LISH_ID)).toBe(false);
 		const writes = persisted.filter(e => e.lishID === LISH_ID);
 		expect(writes[writes.length - 1]).toEqual({ lishID: LISH_ID, enabled: false });
@@ -682,7 +688,7 @@ describe('download start — the lishnet window', () => {
 		// disable arriving last must not be undone by the re-ask.
 		const net = makeNetworks([NET_A]);
 		let handlers!: ReturnType<typeof initTransferHandlers>;
-		let second: Promise<{ success: boolean }> | null = null;
+		let second: Promise<{ success: boolean; paused?: true }> | null = null;
 		const dataServer = makeDataServer(() => {
 			second = handlers.enableDownload({ lishID: LISH_ID });
 			handlers.disableDownload({ lishID: LISH_ID });
@@ -691,7 +697,7 @@ describe('download start — the lishnet window', () => {
 
 		await handlers.enableDownload({ lishID: LISH_ID });
 
-		expect(await second!).toEqual({ success: false });
+		expect(await second!).toEqual({ success: false, paused: true });
 		expect(handlers.getActiveTransfers()).toEqual([]);
 	});
 

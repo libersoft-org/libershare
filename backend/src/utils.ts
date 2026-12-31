@@ -104,6 +104,12 @@ export class Utils {
 		return path;
 	}
 
+	/** What to tell the user of an error, with the file it is about. */
+	static failureDetail(error: any): string | undefined {
+		const message: string | undefined = error instanceof CodedError ? error.detail : (error?.message ?? String(error));
+		return error?.path ? `${error.path}: ${message ?? error.message}` : message;
+	}
+
 	/**
 	 * The path a write to `typed` goes to: Windows drops the dots and spaces at the end of the file name and a single
 	 * dot at the end of a folder name. `node:fs` takes such names as they are, so it would not find the file that

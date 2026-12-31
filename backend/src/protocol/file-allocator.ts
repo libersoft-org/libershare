@@ -1,10 +1,10 @@
 import { resolve } from 'node:path';
-import { type IStoredLISH } from '@shared';
+import { CodedError, ErrorCodes, type IStoredLISH } from '@shared';
 import { trace } from '../logger.ts';
 import { openDataset, datasetPath, validateDatasetNamespace, type DatasetRoot, type SafeDataset } from '../lish/safe-dataset-files.ts';
 import { checkDatasetSpace } from '../lish/dataset-space.ts';
 import { datasetCopyBytes } from '../lish/dataset-transfer.ts';
-import { filesBeingAllocated } from '../lish/files-being-allocated.ts';
+import { filesBeingAllocated, filesToBeFilled } from '../lish/files-being-allocated.ts';
 
 /**
  * Progress event emitted while zero-filling files.
@@ -51,9 +51,15 @@ const PROGRESS_EMIT_INTERVAL = 50 * 1024 * 1024; // emit progress every 50MB
 export class FileAllocator {
 	private readonly downloadDir: string;
 	private readonly root: DatasetRoot | string;
+	private readonly hasData: () => boolean;
 
-	constructor(root: DatasetRoot | string) {
+	/**
+	 * @param hasData whether some data are stored as present. Their folder is not made when it is gone, as it
+	 * may be on a disk that is not connected just now: an allocation then fails with IO_NOT_FOUND.
+	 */
+	constructor(root: DatasetRoot | string, hasData: () => boolean = () => false) {
 		this.root = root;
+		this.hasData = hasData;
 		this.downloadDir = datasetPath(root);
 	}
 
@@ -115,14 +121,15 @@ export class FileAllocator {
 	 *
 	 * Files that already exist with correct size are skipped (counted).
 	 *
+	 * @param beforeFill see {@link allocateFiles}
 	 * @returns counts of newly created and skipped files
 	 */
-	async allocateStructure(lish: IStoredLISH, onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal): Promise<IAllocationResult> {
+	async allocateStructure(lish: IStoredLISH, onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal, beforeFill?: (fileIndexes: number[]) => void): Promise<IAllocationResult> {
 		const startTime = Date.now();
 
 		const allIndexes: number[] = [];
 		for (let i = 0; i < (lish.files?.length ?? 0); i++) allIndexes.push(i);
-		const result = await this.allocateFilesInternal(lish, allIndexes, onProgress, signal);
+		const result = await this.allocateFilesInternal(lish, allIndexes, onProgress, signal, beforeFill);
 		console.log(`[FA] Allocated structure: ${lish.files?.length ?? 0} files in ${this.downloadDir} (created=${result.created}, skipped=${result.skipped}, ${Date.now() - startTime}ms)`);
 		return result;
 	}
@@ -131,22 +138,27 @@ export class FileAllocator {
 	 * Allocate a specific subset of files (mid-download recovery when some files
 	 * are detected missing). Validate and reserve the complete manifest first,
 	 * so aliases outside this subset cannot redirect an allocation.
+	 *
+	 * @param beforeFill gets the files about to be filled with zeros, once nothing but the writing can fail:
+	 * their chunks must not count as downloaded from then on, however the allocation ends.
 	 */
-	async allocateFiles(lish: IStoredLISH, fileIndexes: readonly number[], onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal): Promise<void> {
+	async allocateFiles(lish: IStoredLISH, fileIndexes: readonly number[], onProgress?: (p: AllocationProgress) => void, signal?: AbortSignal, beforeFill?: (fileIndexes: number[]) => void): Promise<void> {
 		if (fileIndexes.length === 0) return;
-		await this.allocateFilesInternal(lish, fileIndexes, onProgress, signal);
+		await this.allocateFilesInternal(lish, fileIndexes, onProgress, signal, beforeFill);
 	}
 
 	/**
 	 * Re-allocate a single file (after mid-download deletion). Emits no progress
 	 * — used for fast sequential re-allocation in doWork Phase 3. Logs one
 	 * INFO-level "re-allocated" line on completion.
+	 *
+	 * @param beforeFill see {@link allocateFiles}
 	 */
-	async allocateFile(lish: IStoredLISH, fileIndex: number, signal?: AbortSignal): Promise<void> {
+	async allocateFile(lish: IStoredLISH, fileIndex: number, signal?: AbortSignal, beforeFill?: (fileIndexes: number[]) => void): Promise<void> {
 		const file = lish.files?.[fileIndex];
 		if (!file) return;
 		if (signal?.aborted) return;
-		const result = await this.allocateFilesInternal(lish, [fileIndex], undefined, signal);
+		const result = await this.allocateFilesInternal(lish, [fileIndex], undefined, signal, beforeFill);
 		if (result.created > 0) console.log(`[FA] Re-allocated file: ${file.path} (${file.size} bytes)`);
 	}
 
@@ -172,12 +184,26 @@ export class FileAllocator {
 		await checkDatasetSpace(this.downloadDir, needed, completion);
 	}
 
-	private async allocateFilesInternal(lish: IStoredLISH, fileIndexes: readonly number[], onProgress: ((p: AllocationProgress) => void) | undefined, signal: AbortSignal | undefined): Promise<IAllocationResult> {
+	private async allocateFilesInternal(lish: IStoredLISH, fileIndexes: readonly number[], onProgress: ((p: AllocationProgress) => void) | undefined, signal: AbortSignal | undefined, beforeFill: ((fileIndexes: number[]) => void) | undefined): Promise<IAllocationResult> {
 		let created = 0;
 		let skipped = 0;
 		if (signal?.aborted) return { created, skipped };
 		validateDatasetNamespace(lish);
-		const dataset = await openDataset(this.root, true);
+		const dataset = await openDataset(this.root).catch(error => {
+			if (error?.code !== 'ENOENT') throw error;
+			if (this.hasData()) throw new CodedError(ErrorCodes.IO_NOT_FOUND, this.downloadDir);
+			return openDataset(this.root, true);
+		});
+		const toFill = new Map<number, string>();
+		/** Nothing in these files counts as downloaded any more, also when a verification still finds their old data. */
+		const giveUp = (files: Iterable<[number, string]>): void => {
+			const indexes: number[] = [];
+			for (const [fi, path] of files) {
+				indexes.push(fi);
+				filesToBeFilled.add(path);
+			}
+			if (indexes.length > 0) beforeFill?.(indexes);
+		};
 		try {
 			await dataset.prepare(lish, signal ? { signal } : {});
 			// Aggregate totals across the requested subset — allows per-batch progress
@@ -188,9 +214,14 @@ export class FileAllocator {
 			const present = new Set<string>();
 			for (const fi of fileIndexes) {
 				const file = lish.files?.[fi];
-				if (file && (await dataset.statFile(file.path))) present.add(file.path);
+				if (!file) continue;
+				const info = await dataset.statFile(file.path);
+				if (info) present.add(file.path);
+				if (info?.size !== file.size) toFill.set(fi, resolve(this.downloadDir, file.path));
 			}
 			await dataset.prepare(lish, signal ? { reserve: true, signal } : { reserve: true });
+			if (signal?.aborted) return { created, skipped };
+			giveUp(toFill);
 			let totalBytesWritten = 0;
 			let nextProgressAt = PROGRESS_EMIT_INTERVAL;
 			for (const fi of fileIndexes) {
@@ -208,6 +239,8 @@ export class FileAllocator {
 						continue;
 					}
 					if (signal?.aborted) return { created, skipped };
+					// It was whole when the others were looked at, and has lost its data while they were filled.
+					if (!toFill.has(fi)) giveUp([[fi, path]]);
 					await fd.truncate(0);
 					let remaining = file.size;
 					let fileBytesWritten = 0;
@@ -242,6 +275,7 @@ export class FileAllocator {
 					if (unfinished) await fd.truncate(0).catch(error => console.warn(`[FA] ${file.path} stays shorter than listed:`, error));
 					filesBeingAllocated.delete(path);
 					await fd.close();
+					filesToBeFilled.delete(path);
 				}
 				created++;
 				trace(`[FA] created file: ${file.path} (${file.size}B)`);
@@ -251,6 +285,7 @@ export class FileAllocator {
 			if (signal?.aborted) return { created, skipped };
 			throw error;
 		} finally {
+			for (const path of toFill.values()) filesToBeFilled.delete(path);
 			await dataset.close();
 		}
 	}

@@ -1,11 +1,12 @@
 import * as fsPromises from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { type HashAlgorithm, type IInvalidEntryFields, type ILISH, type IPeerLishDetail, type IStoredLISH, type IDirectoryEntry, type IFileEntry, SUPPORTED_ALGOS, CodedError, ErrorCodes, formatUntrustedValue, isISODate, isVerifiedLISH, LISH_FORMAT_VERSION, type LISHChecks } from '@shared';
 import { type CompressionAlgorithm } from '@shared';
 import { calculateChecksum } from './checksum.ts';
 import { Utils } from '../utils.ts';
 import { type DataServer } from './data-server.ts';
 import { readDatasetRange } from './dataset-chunk-io.ts';
+import { filesToBeFilled } from './files-being-allocated.ts';
 import type { DatasetFileHandle } from './safe-dataset-types.ts';
 // Embed worker source as a file asset. Bun bundler copies the file into the
 // compiled binary's bunfs and returns the runtime path (works in dev too,
@@ -546,7 +547,8 @@ export function resetVerification(dataServer: DataServer, lishID: string): void 
 
 /**
  * Run verification of all chunks (call after resetVerification).
- * Unsafe paths abort verification; callers must preserve that error.
+ * Unsafe paths abort verification; callers must preserve that error. So does a dataset folder
+ * that is gone while some of its chunks are stored as present.
  * Pass an AbortSignal to allow cancellation.
  */
 export async function runVerification(dataServer: DataServer, lishID: string, onProgress: (progress: VerifyFileProgress) => void, signal?: AbortSignal): Promise<void> {
@@ -554,11 +556,13 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 	if (!meta?.directory || signal?.aborted) return;
 	const files = dataServer.getFilesForVerification(lishID);
 	if (!files) return;
+	const directory = dataServer.getDataPath(lishID)!;
 	let dataset;
 	try {
 		dataset = await dataServer.openDataset(lishID);
 	} catch (error: any) {
-		if (error.code !== 'ENOENT') throw error;
+		// The folder may only be on a disk that is not connected now: that says nothing of the data stored as present.
+		if (error.code !== 'ENOENT' || dataServer.getAllChunkCount(lishID) > dataServer.getMissingChunks(lishID).length) throw Object.assign(error, { path: directory });
 		for (const fileEntry of files) {
 			if (signal?.aborted || !dataServer.get(lishID)) return;
 			dataServer.markAllFileChunksFailed(fileEntry.fileInternalID);
@@ -581,7 +585,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 			if (signal?.aborted || !dataServer.get(lishID)) return;
 			let file: DatasetFileHandle;
 			try {
-				file = await dataset.openFile(fileEntry.path, 'read');
+				file = await dataset.openFile(fileEntry.path, 'read').catch(error => Promise.reject(Object.assign(error, { path: fileEntry.path })));
 			} catch (error: any) {
 				if (error.code !== 'ENOENT') throw error;
 				if (signal?.aborted || !dataServer.get(lishID)) return;
@@ -591,6 +595,7 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 				continue;
 			}
 			try {
+				const path = resolve(directory, fileEntry.path);
 				const size = (await file.stat()).size;
 				let fileVerified = 0;
 				for (let index = 0; index < fileEntry.checksums.length; index++) {
@@ -599,15 +604,11 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 					const offset = index * meta.chunkSize;
 					let matches = false;
 					if (offset < size) {
-						try {
-							const bytes = await readDatasetRange(file, offset, Math.min(meta.chunkSize, size - offset));
-							matches = new Bun.CryptoHasher(meta.checksumAlgo as any).update(bytes).digest('hex') === fileEntry.checksums[index];
-						} catch (error: any) {
-							if (error.code === ErrorCodes.LISH_UNSAFE_PATH) throw error;
-						}
+						const bytes = await readDatasetRange(file, offset, Math.min(meta.chunkSize, size - offset));
+						matches = new Bun.CryptoHasher(meta.checksumAlgo as any).update(bytes).digest('hex') === fileEntry.checksums[index];
 					}
 					if (signal?.aborted) return;
-					if (matches) {
+					if (matches && !filesToBeFilled.has(path)) {
 						dataServer.markChunkVerified(row);
 						fileVerified++;
 						verified++;
@@ -617,6 +618,9 @@ export async function runVerification(dataServer: DataServer, lishID: string, on
 					}
 					onProgress({ lishID, filePath: fileEntry.path, verifiedChunks: fileVerified });
 				}
+			} catch (error: any) {
+				// Data that cannot be read are not known to be wrong, and must not be downloaded over.
+				throw Object.assign(error, { path: fileEntry.path });
 			} finally {
 				await file.close();
 			}

@@ -45,12 +45,14 @@ for (const batch of [false, true])
 			const data = {
 				get: () => ({ id, name: 'download', directory: null, files: [] }),
 				getDatasetRoot: (): null => null,
+				getDataPath: (): undefined => undefined,
 				getAllChunkCount: () => 4,
 				getMissingChunks: () => ['chunk-0'],
 				isCompleteLISH: () => false,
 				getTransferStats: () => ({ downloadedBytes: 0, uploadedBytes: 0 }),
 				clearError: () => {},
 				isVerifyPending: () => false,
+				getDownloadEnabledLishs: () => new Set(),
 				setError: () => {},
 			} as unknown as DataServer;
 			const originalInit = Downloader.prototype.initFromManifest;
@@ -76,7 +78,7 @@ for (const batch of [false, true])
 			);
 			try {
 				if (batch) await handlers.restoreAll(new Set([id]));
-				else expect(await handlers.enableDownload({ lishID: id })).toEqual({ success: interruption === 'none' });
+				else expect(await handlers.enableDownload({ lishID: id })).toEqual({ success: interruption === 'none', ...(interruption === 'leave' ? { waitsForNetwork: true } : {}) });
 				await interrupted;
 				if (interruption === 'none') {
 					expect(start).toHaveBeenCalledTimes(1);

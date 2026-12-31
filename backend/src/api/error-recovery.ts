@@ -13,6 +13,10 @@ export interface RecoveryState {
 
 interface RecoveryLISHRef {
 	directory?: string;
+	/** Some data are already in the directory. An empty one in its place would have them all downloaded again. */
+	hasData?: boolean;
+	/** How many chunks are still to be downloaded. */
+	missing?: number;
 	id: string;
 }
 
@@ -25,7 +29,10 @@ interface RecoveryDeps {
 	attemptRecover: (lishID: string, downloadWasEnabled: boolean, uploadWasEnabled: boolean, isCurrentAttempt: () => boolean) => Promise<boolean | 'deferred'>;
 	broadcast: (event: string, data: any) => void;
 	getLISH: (lishID: string) => RecoveryLISHRef | null;
-	checkAccess: (path: string) => Promise<void>;
+	/** Fails while the directory, or with `downloadID` a file or folder of that download in it, cannot be opened. */
+	checkAccess: (path: string, downloadID?: string) => Promise<void>;
+	/** Whether the download waits for the user: the verification of its data failed or was stopped. */
+	isDownloadHeld?: (lishID: string) => boolean;
 }
 
 /** Only these error codes trigger auto-recovery (IO-related, may self-resolve). */
@@ -35,6 +42,8 @@ const FAST_DELAY = 7_000; // IO_NOT_FOUND: 7 seconds (base)
 const SLOW_DELAY = 60_000; // Other errors: 60 seconds (base)
 const MAX_DELAY = 300_000; // Cap: 5 minutes
 const MAX_RECOVERY_ATTEMPTS = 5;
+/** An error this soon after a recovery can be the one before it: a failed write is retried for five minutes until it is told. */
+const SAME_ERROR = 3_600_000;
 
 function getDelay(errorCode: string, retryCount: number): number {
 	const base = errorCode === ErrorCodes.IO_NOT_FOUND ? FAST_DELAY : SLOW_DELAY;
@@ -44,6 +53,8 @@ function getDelay(errorCode: string, retryCount: number): number {
 export class ErrorRecovery {
 	private readonly entries = new Map<string, RecoveryState>();
 	private readonly cumulativeRetries = new Map<string, number>(); // persists across stop/restart cycles
+	/** Downloads started again after an error: when, and how many chunks they missed then. */
+	private readonly restarted = new Map<string, { at: number; missing: number }>();
 	private readonly lishGenerations = new Map<string, number>();
 	private generation = 0;
 	private paused = false;
@@ -61,13 +72,26 @@ export class ErrorRecovery {
 
 	start(lishID: string, errorCode: string, prev: { downloadEnabled: boolean; uploadEnabled: boolean }): void {
 		if (!RECOVERABLE_CODES.has(errorCode as any)) return;
-		// Independent failures share a retry without losing either direction's intent.
 		const pending = this.entries.get(lishID);
+		if (prev.downloadEnabled && this.deps.isDownloadHeld?.(lishID)) {
+			if (!prev.uploadEnabled && !pending) {
+				this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode, attempts: this.cumulativeRetries.get(lishID) ?? 0 });
+				return;
+			}
+			prev = { ...prev, downloadEnabled: false };
+		}
+		// Independent failures share a retry without losing either direction's intent.
 		if (pending) {
 			pending.downloadWasEnabled ||= prev.downloadEnabled;
 			pending.uploadWasEnabled ||= prev.uploadEnabled;
+			// Whoever shows the errors took the direction that failed now for switched off, and its recovery for over.
+			this.deps.broadcast('transfer.recovery:scheduled', { lishID, delayMs: Math.max(0, pending.nextRetryDelay - (Date.now() - pending.scheduledAt)), retryCount: pending.retryCount });
 			return;
 		}
+		// An error soon after a recovery, with nothing downloaded since, is the same one again.
+		const restarted = this.restarted.get(lishID);
+		this.restarted.delete(lishID);
+		if (restarted && (performance.now() - restarted.at > SAME_ERROR || this.missingChunks(lishID) < restarted.missing)) this.cumulativeRetries.delete(lishID);
 		// Check cumulative retry limit (persists across stop/restart cycles)
 		const cumulative = this.cumulativeRetries.get(lishID) ?? 0;
 		if (cumulative >= MAX_RECOVERY_ATTEMPTS) {
@@ -96,6 +120,28 @@ export class ErrorRecovery {
 		this.removeEntry(lishID);
 	}
 
+	/**
+	 * Stop the recovery for something that may fail.
+	 *
+	 * @returns schedules it again, unless something else has stopped it since.
+	 */
+	suspend(lishID: string): () => void {
+		const pending = this.entries.get(lishID);
+		this.stop(lishID);
+		const { generation } = this;
+		const lishGeneration = this.lishGenerations.get(lishID)!;
+		return () => {
+			if (pending && this.isCurrent(lishID, generation, lishGeneration)) this.start(lishID, pending.errorCode, { downloadEnabled: pending.downloadWasEnabled, uploadEnabled: pending.uploadWasEnabled });
+		};
+	}
+
+	/** Give all attempts anew to what the user starts, whether or not that start succeeds. */
+	renewAttempts(lishID: string): void {
+		this.cumulativeRetries.delete(lishID);
+		const pending = this.entries.get(lishID);
+		if (pending) pending.retryCount = 0;
+	}
+
 	/** Completing one direction must not discard the other direction's pending retry. */
 	completeDirection(lishID: string, direction: 'download' | 'upload'): void {
 		const pending = this.entries.get(lishID);
@@ -106,6 +152,14 @@ export class ErrorRecovery {
 			this.stop(lishID);
 			this.cumulativeRetries.delete(lishID);
 		}
+	}
+
+	/** Give up a download that waits for the user from now on. The sharing is still recovered. */
+	giveUpDownload(lishID: string): void {
+		const pending = this.entries.get(lishID);
+		if (!pending?.downloadWasEnabled) return;
+		this.completeDirection(lishID, 'download');
+		if (!this.entries.has(lishID)) this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode: pending.errorCode, attempts: pending.retryCount });
 	}
 
 	private removeEntry(lishID: string): void {
@@ -142,6 +196,10 @@ export class ErrorRecovery {
 		if (!this.paused) return;
 		this.paused = false;
 		for (const [lishID, entry] of this.entries) this.schedule(lishID, Math.max(0, entry.nextRetryDelay - (Date.now() - entry.scheduledAt)));
+	}
+
+	private missingChunks(lishID: string): number {
+		return this.deps.getLISH(lishID)?.missing ?? 0;
 	}
 
 	getState(lishID: string): RecoveryState | undefined {
@@ -182,14 +240,6 @@ export class ErrorRecovery {
 		this.cumulativeRetries.set(lishID, entry.retryCount);
 		entry.timer = null;
 
-		// Max retries: stop permanently after exhausting attempts
-		if (entry.retryCount >= MAX_RECOVERY_ATTEMPTS) {
-			console.error(`[Recovery] ${lishID.slice(0, 8)}: max recovery attempts (${MAX_RECOVERY_ATTEMPTS}) exceeded for ${entry.errorCode}, giving up`);
-			this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode: entry.errorCode, attempts: entry.retryCount });
-			this.stop(lishID);
-			return;
-		}
-
 		const lish = this.deps.getLISH(lishID);
 		if (!lish || !lish.directory) {
 			console.debug(`[Recovery] ${lishID.slice(0, 8)}: LISH deleted or no directory, stopping recovery`);
@@ -197,8 +247,8 @@ export class ErrorRecovery {
 			return;
 		}
 
-		// For IO_NOT_FOUND: try to recreate directory before checking
-		if (entry.errorCode === ErrorCodes.IO_NOT_FOUND) {
+		// For IO_NOT_FOUND: try to recreate directory before checking, unless data are to come back with it
+		if (entry.errorCode === ErrorCodes.IO_NOT_FOUND && !lish.hasData) {
 			try {
 				await mkdir(lish.directory, { recursive: true });
 			} catch {
@@ -209,7 +259,7 @@ export class ErrorRecovery {
 
 		let accessFailed = false;
 		try {
-			await this.deps.checkAccess(lish.directory);
+			await this.deps.checkAccess(lish.directory, entry.downloadWasEnabled ? lishID : undefined);
 		} catch {
 			accessFailed = true;
 		}
@@ -218,6 +268,12 @@ export class ErrorRecovery {
 			// Maintenance interrupted this attempt before it could restore any work.
 			entry.retryCount = retriesBeforeAttempt;
 			this.cumulativeRetries.set(lishID, retriesBeforeAttempt);
+			return;
+		}
+		if (accessFailed && entry.retryCount >= MAX_RECOVERY_ATTEMPTS) {
+			console.error(`[Recovery] ${lishID.slice(0, 8)}: still inaccessible after ${entry.retryCount} attempts for ${entry.errorCode}, giving up`);
+			this.stop(lishID);
+			this.deps.broadcast('transfer.recovery:exhausted', { lishID, errorCode: entry.errorCode, attempts: entry.retryCount });
 			return;
 		}
 		if (accessFailed) {
@@ -239,7 +295,9 @@ export class ErrorRecovery {
 		const success = await this.deps.attemptRecover(lishID, downloadWasEnabled, uploadWasEnabled, () => this.isCurrent(lishID, generation, lishGeneration));
 		if (!this.isCurrent(lishID, generation, lishGeneration)) return;
 		if (success === true) {
-			this.cumulativeRetries.delete(lishID);
+			// A download that started may still fail at once on what stopped it before.
+			if (downloadWasEnabled) this.restarted.set(lishID, { at: performance.now(), missing: this.missingChunks(lishID) });
+			else this.cumulativeRetries.delete(lishID);
 			console.log(`[Recovery] ${lishID.slice(0, 8)}: recovered successfully`);
 			this.deps.broadcast('transfer.recovery:recovered', { lishID });
 		} else {

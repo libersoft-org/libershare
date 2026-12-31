@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-function createHandlers(dataServer: unknown = {}): ReturnType<typeof initLISHsHandlers> {
+function createHandlers(dataServer: unknown = { getVerifyPendingLishs: () => [] }): ReturnType<typeof initLISHsHandlers> {
 	return initLISHsHandlers(
 		dataServer as never,
 		() => {},
@@ -88,10 +88,14 @@ describe('LISH factory-reset mutation drain', () => {
 					fileInternalID: 3,
 				},
 			],
+			getDataPath: () => '/tmp/verify-reset',
 			markAllFileChunksFailed: () => writes.push('file-failed'),
 			markChunkVerified: () => writes.push('chunk-verified'),
 			markChunkFailed: () => writes.push('chunk-failed'),
 			setVerifyPending: (_id: string, pending: boolean) => pendingWrites.push(pending),
+			setVerifyUnsettled: () => {},
+			getVerifyPendingLishs: () => [],
+			clearError: () => {},
 		};
 		const handlers = createHandlers(dataServer);
 
@@ -124,7 +128,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('cancels a create still checking its path, so the gate can drain', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getVerifyPendingLishs: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub
@@ -301,7 +305,7 @@ describe('stopping a creation that has not reached its hashing pass', () => {
 
 	it('cancels every creation under way for maintenance, not just the last one', async () => {
 		const handlers = initLISHsHandlers(
-			{} as never,
+			{ getVerifyPendingLishs: () => [] } as never,
 			() => {},
 			() => {},
 			settingsStub

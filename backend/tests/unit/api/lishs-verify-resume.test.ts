@@ -267,3 +267,33 @@ test('a verification the user stopped is not resumed', async () => {
 		await cleanup();
 	}
 });
+
+for (const all of [false, true]) {
+	test(`after a restart only a verification that ever began leaves an error when the user stops ${all ? 'all' : 'each'}`, async () => {
+		const [began, waited] = ['verify-resume-began', 'verify-resume-waited'];
+		const { run, id, hold, restart, cleanup } = await setup(`stop-after-restart-${all}`, [began, waited]);
+		try {
+			const release = hold(began);
+			for (const lishID of [began, id, waited]) await run().handlers.verify({ lishID });
+			const stopping = restart();
+			release();
+			await stopping;
+			// The oldest one is first now, and the other two wait.
+			const releaseFirst = hold(id);
+			run().handlers.resumePendingVerifications();
+			expect(run().handlers.list()).toMatchObject({ verifying: id, pendingVerification: [began, waited] });
+			const stopped = all ? run().handlers.cancelVerifyAll() : Promise.all([waited, began, id].map(lishID => run().handlers.stopVerify({ lishID })));
+			releaseFirst();
+			await stopped;
+			const errors = Object.fromEntries(
+				run()
+					.data.listSummaries()
+					.map(item => [item.id, item.errorCode])
+			);
+			expect(errors).toEqual({ [id]: 'LISH_VERIFY_STOPPED', [began]: 'LISH_VERIFY_STOPPED', [waited]: undefined });
+			expect(run().data.isVerifyPending(waited)).toBe(false);
+		} finally {
+			await cleanup();
+		}
+	});
+}
