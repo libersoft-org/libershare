@@ -69,6 +69,10 @@ it('finds a file in the home folder of a path with ~', async () => {
 	expect(await exists({ path: '~/one.lish/two.lish' })).toEqual({ exists: false });
 });
 
+it('finds nothing at an empty path', async () => {
+	expect(await initFsHandlers().exists({ path: '' })).toEqual({ exists: false });
+});
+
 for (const [code, told] of [
 	['EIO', ErrorCodes.FS_IO],
 	['EACCES', ErrorCodes.FS_ACCESS_DENIED],

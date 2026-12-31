@@ -22,8 +22,9 @@ async function writePlace(path: string, hops = { left: 40 }): Promise<string> {
 }
 
 /** Where a write to the path the user typed ends. Windows drops a `..` with the name before it, other systems follow a link there first. */
-export function writePlaceOf(typed: string): Promise<string> {
-	return writePlace(Utils.writtenPath(typed));
+export async function writePlaceOf(typed: string): Promise<string> {
+	// Made whole, an empty path would lead to the working directory; a write to it fails.
+	return typed && (await writePlace(Utils.writtenPath(typed)));
 }
 
 /** The whole path of what the user typed, with the links in it, except those before a `..`: it goes back from the folder they lead to, as in {@link writePlaceOf}. */
