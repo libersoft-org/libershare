@@ -400,7 +400,8 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 		(lishID, bound) => (!isAnyJoined(bound) || pendingDownloads.has(lishID)) && (isBusy(lishID) || !dataServer.isVerifyPending(lishID)),
 		() => {
 			const ended = [...endedWithNode].filter(([lishID, bound]) => !isAnyJoined(bound) && isStoredOn(lishID) && isToStart(lishID)).map(([lishID]) => lishID);
-			return resumed || isAnyJoined(undefined) ? ended : [...ended, ...[...downloadEnabledLishs].filter(isToStart)];
+			// The rest of those that are on wait only as long as none is started: before that, and while the node does not run.
+			return (resumed && !transferAdmission.isClosed) || isAnyJoined(undefined) ? ended : [...ended, ...[...downloadEnabledLishs].filter(isToStart)];
 		},
 		isStoredOn
 	);
