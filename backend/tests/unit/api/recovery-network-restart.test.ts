@@ -32,7 +32,9 @@ async function fixture() {
 	initDownloadState(new Set(), (key, enabled) => setDownloadEnabled(db, key, enabled));
 	initUploadState(new Set(), (key, enabled) => setUploadEnabled(db, key, enabled));
 	const network = { pauseLISHProtocolHandlersAndDrain: async () => {}, resumeLISHProtocolHandlers() {}, onPeerDisconnect: () => () => {}, broadcast: async () => {}, getTopicPeers: () => [], isRunning: () => true };
-	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [{ networkID: 'network-a' }], isJoined: () => true, isJoinAnnounced: () => true };
+	let running = true,
+		failStart = false;
+	const networks = { getNetwork: () => network, getRunningNetwork: () => network, getEnabled: () => [{ networkID: 'network-a' }], isJoined: () => running, isJoinAnnounced: () => running };
 	let recovery!: ErrorRecovery;
 	const start = ErrorRecovery.prototype.start;
 	const capture = spyOn(ErrorRecovery.prototype, 'start').mockImplementation(function (this: ErrorRecovery, ...args: Parameters<typeof start>) {
@@ -58,8 +60,6 @@ async function fixture() {
 	await handlers.enableDownload({ lishID: id });
 	expect(getDownloadEnabledLishs(db).has(id)).toBe(false);
 	expect(recovery.getState(id)?.downloadWasEnabled).toBe(true);
-	let running = true,
-		failStart = false;
 	let applied = effectiveNetworkConfig(settings.list().network);
 	const manager = new NetworkRestartManager({
 		prepareMaintenance: async () => ({ drain: async () => {}, release() {} }),
@@ -138,6 +138,18 @@ test('a download that a restart of the node has ended waits for a network until 
 	await f.settings.set('network.incomingPort', port);
 	expect(getNetworkSuspendedLishs()).toEqual([]);
 	expect(getDownloadEnabledLishs(f.db).has(f.id)).toBe(true);
+});
+
+test('a download that the restarted node could not go on with for its missing folder waits for no network', async () => {
+	const f = await fixture();
+	await mkdir(join(f.parent, 'download'), { recursive: true });
+	expect(await f.handlers.enableDownload({ lishID: f.id })).toEqual({ success: true });
+	// The download makes its folder again until the file is allocated.
+	const deadline = Date.now() + 2000;
+	while (!(await Bun.file(join(f.parent, 'download', 'payload.bin')).exists()) && Date.now() < deadline) await Bun.sleep(10);
+	await rm(f.parent, { recursive: true });
+	await expect(f.settings.set('network.incomingPort', f.settings.list().network.incomingPort + 1)).rejects.toThrow();
+	expect(getNetworkSuspendedLishs()).toEqual([]);
 });
 
 async function pendingUpload(f: Awaited<ReturnType<typeof fixture>>): Promise<void> {
