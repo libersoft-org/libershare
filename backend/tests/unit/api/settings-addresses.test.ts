@@ -148,6 +148,12 @@ for (const value of [null, 'text', 5, []]) {
 	});
 }
 
+it('an import counts no address as saved when it leaves out the list it belongs to', async () => {
+	const { applyImported } = initSettingsHandlers(settings);
+	expect(await applyImported({ data: { network: { 'announceAddresses.0': '203.0.113.5' } } })).toEqual({ applied: 0, skipped: ['network.announceAddresses'] });
+	expect(settings.get('network.announceAddresses')).toEqual([]);
+});
+
 it('saves the other values of a group of which one is left out', async () => {
 	expect(
 		await settings.setMany([

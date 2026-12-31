@@ -429,7 +429,8 @@ export class Settings {
 				}
 				Settings.repairDraft(draft);
 			});
-			return { draft: change.draft, applied: change.applied.filter(path => !refused.has(path)), skipped: [...change.skipped, ...refused] };
+			// An entry may name a part of what was refused, such as one address of the list.
+			return { draft: change.draft, applied: change.applied.filter(path => ![...refused].some(left => `${path}.`.startsWith(`${left}.`))), skipped: [...change.skipped, ...refused] };
 		});
 		return { applied: prepared.applied.length, skipped: prepared.skipped };
 	}
