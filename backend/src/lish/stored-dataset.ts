@@ -19,24 +19,28 @@ async function checkStoredDataset(dataServer: DataServer, lish: IStoredLISH, pre
 	}
 }
 
-/** Completion in the DB does not authorize following links on disk. */
+/**
+ * Whether every file with data is on disk. Completion in the DB does not authorize following links on disk.
+ * An empty file has no data to lose: {@link storedDatasetFoldersPresent} asks about it.
+ */
 export function storedDatasetFilesPresent(dataServer: DataServer, lish: IStoredLISH): Promise<boolean> {
 	return checkStoredDataset(dataServer, lish, async dataset => {
 		for (const file of lish.files ?? []) {
 			const info = await dataset.statFile(file.path);
-			if (!info || info.size !== file.size) return false;
+			if (info ? info.size !== file.size : file.size > 0) return false;
 		}
 		return true;
 	});
 }
 
 /**
- * Whether every folder the manifest declares is on disk. Asked apart from the files: a missing
- * folder is simply created again, while a missing file means its content has to be checked anew.
+ * Whether every folder and empty file the manifest declares is on disk. Asked apart from the files
+ * with data: these are simply created again, while a missing file means its content has to be checked anew.
  */
 export function storedDatasetFoldersPresent(dataServer: DataServer, lish: IStoredLISH): Promise<boolean> {
 	return checkStoredDataset(dataServer, lish, async dataset => {
 		for (const directory of lish.directories ?? []) if (!(await dataset.statDirectory(directory.path))) return false;
+		for (const file of lish.files ?? []) if (file.size === 0 && !(await dataset.statFile(file.path))) return false;
 		return true;
 	});
 }

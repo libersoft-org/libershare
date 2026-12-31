@@ -33,7 +33,8 @@ export interface DatasetMoveProgress {
 	files?: { path: string; size: number }[];
 }
 
-function directoriesOf(manifest: ILISH): string[] {
+/** The directories a dataset consists of, those only its files name included, the deepest first. */
+export function directoriesOf(manifest: ILISH): string[] {
 	const paths = new Set<string>((manifest.directories ?? []).map(entry => entry.path));
 	for (const entry of [...(manifest.files ?? []), ...(manifest.directories ?? [])]) {
 		const parts = entry.path.split('/');

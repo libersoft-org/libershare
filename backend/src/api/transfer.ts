@@ -348,7 +348,7 @@ export function handleLeftDownloader(deps: LeftDownloaderDeps, networkID: string
 	return cleanup;
 }
 
-export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>): TransferHandlers {
+export function initTransferHandlers(networks: Networks, dataServer: DataServer, dataDir: string, emit: EmitFn, broadcast?: BroadcastFn, settings?: Settings, triggerVerification?: (lishID: string) => void, finalizeDownloadAdmitted?: (lishID: string) => Promise<{ success: boolean }>, isFinalMoveWaiting?: (lishID: string) => boolean): TransferHandlers {
 	const activeDownloaders = new Map<string, Downloader>();
 	const transferAdmission = new TransferAdmissionGate();
 	const pendingDownloaderCleanups = new Set<Promise<void>>();
@@ -866,17 +866,45 @@ export function initTransferHandlers(networks: Networks, dataServer: DataServer,
 				// DB says complete — but verify files and folders actually exist on disk
 				if (lish.directory) {
 					const diskOk = await storedDatasetFilesPresent(dataServer, lish);
+					const foldersOk = diskOk && (await storedDatasetFoldersPresent(dataServer, lish));
+					// The disk was asked about an item that may have been moved, or added again to another place, since. A final
+					// move that waited for an import leaves on what the user turned on again meanwhile, and nothing else would say so.
+					const stillOn = (): { success: boolean } => {
+						const success = lastManualIntent.get(p.lishID) === true && downloadEnabledLishs.has(p.lishID);
+						if (success) broadcast?.('transfer.download:enabled', { lishID: p.lishID });
+						return { success };
+					};
+					const now = dataServer.get(p.lishID);
+					if (now?.directory !== lish.directory) return now && now.directory === lish.finalDirectory ? stillOn() : { success: false };
 					if (!diskOk) {
 						// Files missing on disk — reset ALL chunks and start fresh download
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but files missing on disk, resetting for re-download`);
 						dataServer.resetVerification(p.lishID);
 						// Fall through to start download — verify in ENOENT recovery will set accurate per-file state
-					} else if (!(await storedDatasetFoldersPresent(dataServer, lish))) {
+					} else if (!foldersOk) {
 						// Only a folder is gone: fall through, the download creates it again and the files keep their state.
 						console.warn(`[Transfer] ${p.lishID.slice(0, 8)}: DB says complete but a folder is missing on disk, creating it again`);
 					} else {
+						if (!isStoredComplete(p.lishID)) return { success: false };
+						// A pause that came during the look is the last word: neither say that the download is on nor move the data.
+						if (lastManualIntent.get(p.lishID) === false) return { success: false };
+						// The item may be on its way out with all its state, though its data are still being deleted. A download turned off and on again goes on.
+						if ((requestEpoch.get(p.lishID) ?? 0) !== scheduledAt && lastManualIntent.get(p.lishID) !== true) return { success: false };
+						// Deleted, moved or verified by now. The verification that a request for any of these ends with starts the download again.
+						if (isBusy(p.lishID)) return getBusyReason(p.lishID) === 'moving' ? stillOn() : { success: false };
 						const send = broadcast ?? (() => {});
 						send('transfer.download:enabled', { lishID: p.lishID });
+						networkSuspended.delete(p.lishID);
+						// Whole, yet still in the temporary directory: no download will run to end with the move.
+						if (lish.finalDirectory && finalizeDownloadAdmitted && !isFinalMoveWaiting?.(p.lishID)) {
+							send('transfer.download:complete', buildDownloadCompleteEvent(dataServer, lish.directory, p.lishID));
+							trackDownloadLifecycle(
+								finalizeDownloadAdmitted(p.lishID).then(
+									() => {},
+									err => console.error(`[Transfer] ${p.lishID.slice(0, 8)}: finalizeDownload failed`, err)
+								)
+							);
+						}
 						return { success: true };
 					}
 				} else {

@@ -58,7 +58,7 @@ function acquire(mutex: Mutex, signal: AbortSignal | undefined): Promise<() => v
 	});
 }
 
-/** Owner plus waiters for one LISH ID; lets tests confirm an operation is queued on the lock. */
+/** Owner plus waiters for one LISH ID: with none, the next {@link withLISHOwnership} runs before anything else can own it. */
 export function lishOwnershipUsers(lishID: string): number {
 	return owners.get(lishID)?.users ?? 0;
 }

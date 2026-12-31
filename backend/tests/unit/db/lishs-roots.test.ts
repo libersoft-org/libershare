@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { resolve } from 'node:path';
-import { getDatasetRoot, setDatasetRoot, relocateDataset, addDataset } from '../../../src/db/lishs-roots.ts';
+import { getDatasetDirectories, getDatasetRoot, setDatasetRoot, relocateDataset, addDataset } from '../../../src/db/lishs-roots.ts';
 import { addLISH, deleteLISH, getLISH } from '../../../src/db/lishs.ts';
 import { createTestDB, createTestLISH, TEST_LISH_ID } from '../helpers/fixtures.ts';
 
@@ -32,6 +32,15 @@ describe('local dataset roots', () => {
 		expect(getDatasetRoot(db, TEST_LISH_ID)).toEqual(root);
 		deleteLISH(db, TEST_LISH_ID);
 		expect(getDatasetRoot(db, TEST_LISH_ID)).toBeNull();
+	});
+
+	it('finds the directories of the others when one is of another system', () => {
+		const db = fixture();
+		const root = { kind: 'explicit' as const, path: resolve('kept') };
+		for (const id of ['here', 'foreign']) addDataset(db, { ...createTestLISH(id as never), directory: root.path }, root);
+		db.run('UPDATE lishs_roots SET root = ? WHERE lish_id = ?', [JSON.stringify({ kind: 'explicit', path: process.platform === 'win32' ? 'data/kept' : 'C:\\data\\kept' }), 'foreign']);
+		expect(getDatasetDirectories(db).filter(({ lishID }) => lishID !== TEST_LISH_ID)).toEqual([{ lishID: 'here' as never, directory: root.path }]);
+		expect(() => getDatasetRoot(db, 'foreign')).toThrow('Invalid stored dataset root');
 	});
 
 	it('rejects unsafe local roots and corrupt persisted choices', () => {
