@@ -35,6 +35,8 @@ it.each([
 	['makelish, at the end of the line', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--name'], '--name'],
 	['makelish, before another option', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--output', '--add-to-sharing'], '--output'],
 	['makelish, the compression', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--compression'], '--compression'],
+	['makelish, with an empty text for the file', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--output', ''], '--output'],
+	['makelish, with an empty text for the algorithm', MAKELISH, ['--url', NOWHERE, '--input', 'data', '--add-to-sharing', '--algo', ''], '--algo'],
 	['makenet, at the end of the line', MAKENET, ['--bootstrap', PEER, '--name'], '--name'],
 	['makenet, before another option', MAKENET, ['--name', 'Lab', '--bootstrap', '--description', 'x'], '--bootstrap'],
 	['makenet, with an empty text for it', MAKENET, ['--name', 'Lab', '--bootstrap', PEER, '--output', ''], '--output'],
@@ -66,10 +68,16 @@ it.each([
 	['--chunk', '2097152', 'Chunk size:\x1b[0m           2 MB'],
 	['--threads', '0', 'Threads:\x1b[0m              0 (auto detect)'],
 	['--threads', '8', 'Threads:\x1b[0m              8\n'],
+	['--output', 'film.lish.br', 'Compress:\x1b[0m              brotli\n'],
 ])('makelish: takes %s %s', async (option, value, printed) => {
 	const { out } = await run(MAKELISH, '--url', NOWHERE, '--input', 'data', '--add-to-sharing', option, value);
 	expect(out).toContain(printed);
 	expect(out).toContain('Connecting to');
+});
+
+it('makelish: says the compression that the name of the file asks for, not another one that is typed', async () => {
+	const { out } = await run(MAKELISH, '--url', NOWHERE, '--input', 'data', '--output', 'film.lish.br', '--compression', 'gzip');
+	expect(out).toContain('Compress:\x1b[0m              brotli\n');
 });
 
 it.each([

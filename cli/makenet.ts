@@ -3,14 +3,29 @@ import { realpathSync } from 'node:fs';
 import { mkdir, open, readFile, readlink, realpath, rm, stat, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { formatBytes, type ILISHNetwork } from '@shared';
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, zstdDecompressSync } from 'node:zlib';
+import { detectCompression, formatBytes, type CompressionAlgorithm, type ILISHNetwork } from '@shared';
 import { filledValueOf, refuseUnknown, valueOf } from './arguments';
+import { ADDRESS_TURNED_PATH, isAddressTurnedPath } from './path-utils.ts';
 
 /**
  * Characters a file name cannot hold on at least one of the systems a network file travels
  * between. On Windows a colon would write into a stream of another, empty-looking file.
  */
 const NOT_IN_FILE_NAME = /[<>:"/\\|?*\x00-\x1f]/g;
+
+/** The way the backend reads them: the functions of Bun leave out what follows the end of the compressed data. */
+const DECOMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => Uint8Array> = {
+	gzip: data => gunzipSync(data),
+	brotli: data => brotliDecompressSync(data),
+	zstd: data => zstdDecompressSync(data),
+};
+
+/** Read a network file. A byte order mark, which some editors put before the text, is left out. */
+function parse(path: string, bytes: Uint8Array<ArrayBuffer>): any {
+	const algorithm = detectCompression(path);
+	return JSON.parse(new TextDecoder().decode(algorithm ? DECOMPRESS[algorithm](bytes) : bytes));
+}
 
 /**
  * Let one run at a time look at the file at `place` and write it, until the returned lock is closed. The system
@@ -47,8 +62,7 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 		});
 		if (!content) return false;
 		try {
-			// Some editors put a byte order mark before the text, which the decoder leaves out.
-			taken = JSON.parse(new TextDecoder().decode(content))?.name;
+			taken = parse(path, content)?.name;
 			break;
 		} catch {
 			// A run that does not share the lock may be just writing it.
@@ -60,20 +74,20 @@ async function refuseOther(path: string, name: string): Promise<boolean> {
 }
 
 /** What is in a file. Nothing else is read: a pipe would never end, nor would the console, which "CON" and "CONIN$" are on Windows. */
-async function contentOf(path: string): Promise<Buffer | undefined> {
+async function contentOf(path: string): Promise<Buffer<ArrayBuffer> | undefined> {
 	const there = await stat(path).catch(() => undefined);
 	return there?.isFile() ? readFile(path).catch(() => undefined) : undefined;
 }
 
 /** Remove what a failed run has written of its content, unless another run has put its own in its place. */
-async function removePart(path: string, content: string): Promise<void> {
+async function removePart(path: string, content: Uint8Array): Promise<void> {
 	const place = await endOfLinks(path);
 	const left = await contentOf(place);
-	if (left && Buffer.from(content).subarray(0, left.length).equals(left)) await rm(place);
+	if (left?.equals(content.subarray(0, left.length))) await rm(place);
 }
 
 /** Fill the file at `path`, which this run has just made. When it cannot be written whole, it goes. */
-async function fill(file: FileHandle, path: string, content: string): Promise<void> {
+async function fill(file: FileHandle, path: string, content: Uint8Array): Promise<void> {
 	try {
 		await file.writeFile(content);
 		await file.close();
@@ -85,7 +99,7 @@ async function fill(file: FileHandle, path: string, content: string): Promise<vo
 }
 
 /** Write the file. When it cannot be written whole, what was there is put back, and a file that this run made goes. */
-async function write(path: string, content: string): Promise<void> {
+async function write(path: string, content: Uint8Array): Promise<void> {
 	const there = await stat(path).catch(() => undefined);
 	if (!there) {
 		// Where a link leads to no file yet, only the file is made and may go.
@@ -106,12 +120,12 @@ async function write(path: string, content: string): Promise<void> {
  * Write over a file until what is in it is what was written. Runs that do not share the lock can do so at once and
  * mix their contents; the one that writes last also looks last.
  */
-async function writeOver(path: string, content: string): Promise<void> {
+async function writeOver(path: string, content: Uint8Array): Promise<void> {
 	for (let tries = 0; tries < 40; tries++) {
 		await write(path, content);
 		try {
 			// A device or a pipe does not give back what it got.
-			if (!(await stat(path)).isFile() || (await readFile(path)).equals(Buffer.from(content))) return;
+			if (!(await stat(path)).isFile() || (await readFile(path)).equals(content)) return;
 		} catch {
 			// What was written is not for this user to read, or another program has taken it away already.
 			return;
@@ -153,10 +167,10 @@ async function placeOf(path: string): Promise<string> {
 	return join(await realDirectory(dir).catch(() => resolve(dir)), basename(end));
 }
 
-/** Whether a file holds one network and not a part of one or what two runs mixed. */
-function isWhole(content: Buffer): boolean {
+/** Whether what is in the file at `path` is one network and not a part of one or what two runs mixed. */
+function isWhole(path: string, content: Uint8Array<ArrayBuffer>): boolean {
 	try {
-		JSON.parse(content.toString());
+		parse(path, content);
 		return true;
 	} catch {
 		return false;
@@ -167,7 +181,7 @@ function isWhole(content: Buffer): boolean {
  * Write a file named after its network. Only the run that makes the file fills it, so of two networks with one
  * file name the later one finds the file of the other, also when the runs do not share the lock.
  */
-async function writeNamed(path: string, name: string, content: string): Promise<void> {
+async function writeNamed(path: string, name: string, content: Uint8Array): Promise<void> {
 	for (let tries = 0; tries < 40; tries++) {
 		const place = await endOfLinks(path);
 		const file = await open(place, 'wx').catch((error: NodeJS.ErrnoException) => {
@@ -177,7 +191,7 @@ async function writeNamed(path: string, name: string, content: string): Promise<
 			await fill(file, path, content);
 			// A run that was given the whole path does not wait for this one and may have written at the same time.
 			const left = await contentOf(place);
-			return left && !isWhole(left) ? writeOver(path, content) : undefined;
+			return left && !isWhole(path, left) ? writeOver(path, content) : undefined;
 		}
 		// Something that is no file is not read: a pipe would never end, and of a directory the write complains.
 		const there = await stat(path).catch(() => undefined);
@@ -197,8 +211,21 @@ interface IArgs {
 	output?: string;
 }
 
-function showHelp(): void {
-	console.log('Usage: ./makenet.sh --name <network-name> --bootstrap <multiaddr> [options]');
+const COMPRESS: Record<CompressionAlgorithm, (data: Uint8Array<ArrayBuffer>) => Uint8Array> = {
+	gzip: data => Bun.gzipSync(data),
+	brotli: data => brotliCompressSync(data),
+	zstd: data => Bun.zstdCompressSync(data),
+};
+
+/** The content of a network file. An import tells a compressed file by the ending of its name only, so a name with such an ending gets one. */
+function contentFor(file: string, network: ILISHNetwork): Uint8Array {
+	const text = new TextEncoder().encode(JSON.stringify(network, null, '\t'));
+	const algorithm = detectCompression(file);
+	return algorithm ? COMPRESS[algorithm](text) : text;
+}
+
+function showHelp(program: string): void {
+	console.log('Usage: ' + program + ' --name <network-name> --bootstrap <multiaddr> [options]');
 	console.log('');
 	console.log('Options:');
 	console.log('  --name <text>            Network name (required)');
@@ -209,6 +236,7 @@ function showHelp(): void {
 	console.log('                           [UUID] will be replaced with network UUID');
 	console.log('                           [NAME] will be replaced with network name,');
 	console.log('                           with _ for each character a file name cannot hold');
+	console.log('                           A name that ends with .gz, .br or .zst gets a compressed file.');
 	console.log('  -h, --help               Show this help message');
 	console.log('');
 	console.log('Multiaddr format examples:');
@@ -217,10 +245,13 @@ function showHelp(): void {
 	console.log('  /ip6/fd00::1/tcp/5050/p2p/QmV9wRyYzP8bNcMjDkLqTnWsXvZpRmLkJhGfTxPuOnXwYq');
 	console.log('');
 	console.log('Examples:');
-	console.log('  ./makenet.sh --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
-	console.log('  ./makenet.sh --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
-	console.log('  ./makenet.sh --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
+	console.log('  ' + program + ' --name "Open source network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..."');
+	console.log('  ' + program + ' --name "Research network" --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.11/tcp/7070/p2p/Qm..." --description "Private research network"');
+	console.log('  ' + program + ' --name "Lab network" --bootstrap "/dns4/bootstrap.example.com/tcp/9090/p2p/Qm..." --bootstrap "/ip4/192.168.0.10/tcp/9090/p2p/Qm..." --output [UUID].lishnet');
 }
+
+/** The options that take a value. */
+export const MAKENET_VALUED: readonly string[] = ['--name', '--description', '--output', '--bootstrap'];
 
 function parseArgs(args: string[]): IArgs {
 	const parsed: IArgs = {
@@ -232,7 +263,7 @@ function parseArgs(args: string[]): IArgs {
 		['--description', 'description'],
 		['--output', 'output'],
 	]);
-	const options = new Set([...argMap.keys(), '--bootstrap', '--help', '-h']);
+	const options = new Set([...MAKENET_VALUED, '--help', '-h']);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		const key = argMap.get(arg);
@@ -255,25 +286,30 @@ function validateMultiaddr(multiaddr: string): boolean {
 	return hasTransport && hasTcp && hasP2p;
 }
 
-async function main(): Promise<void> {
+/**
+ * Run the program on a command line.
+ *
+ * @param program how the help names the program: the launch script, or the command of the tool that runs it.
+ */
+export async function runMakenet(argv: string[], program = './makenet.sh'): Promise<void> {
 	console.log('');
 	console.log('=========================');
 	console.log('LISH network file creator');
 	console.log('=========================');
 	console.log('');
-	const args = parseArgs(Bun.argv.slice(2));
-	if (Bun.argv.includes('--help') || Bun.argv.includes('-h')) {
-		showHelp();
+	const args = parseArgs(argv);
+	if (argv.includes('--help') || argv.includes('-h')) {
+		showHelp(program);
 		process.exit(0);
 	}
 	if (!args.name) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: --name parameter is required');
 		process.exit(1);
 	}
 	if (!args.bootstrap || args.bootstrap.length === 0) {
-		showHelp();
+		showHelp(program);
 		console.log();
 		console.error('Error: At least one --bootstrap parameter is required');
 		process.exit(1);
@@ -282,8 +318,7 @@ async function main(): Promise<void> {
 	for (const peer of args.bootstrap) {
 		if (!validateMultiaddr(peer)) {
 			console.error('Error: Invalid multiaddr format: ' + peer);
-			// Git Bash on Windows turns an argument that starts with a slash into a path under its own directory.
-			if (/^[A-Za-z]:[\\/].*\/p2p\//.test(peer)) console.error('The shell turned the address into a path. In Git Bash, start the command with MSYS_NO_PATHCONV=1.');
+			if (isAddressTurnedPath(peer)) console.error(ADDRESS_TURNED_PATH);
 			console.error('Expected format: /ip4/<address>/tcp/<port>/p2p/<peerID>');
 			console.error('See --help for examples');
 			process.exit(1);
@@ -321,7 +356,7 @@ async function main(): Promise<void> {
 		}
 		console.log('\x1b[33mOutput file:\x1b[0m          ' + outputFile);
 		console.log('');
-		const content = JSON.stringify(network, null, '\t');
+		const content = contentFor(outputFile, network);
 		if (outputTemplate.includes('[NAME]')) await writeNamed(outputFile, name, content);
 		else await writeOver(outputFile, content);
 		turn?.close();
@@ -340,4 +375,4 @@ async function main(): Promise<void> {
 	}
 }
 
-main();
+if (import.meta.main) void runMakenet(Bun.argv.slice(2));

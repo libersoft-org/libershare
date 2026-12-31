@@ -837,6 +837,11 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		processVerificationQueue();
 	}
 
+	/** What the report of a check that did not end well says of a LISH whose download is off: whoever follows downloads has nothing to do with it. */
+	function markOfNoDownload(lishID: string): { downloadWasOff?: true } {
+		return getDownloadEnabledLishs().has(lishID) || isDownloadRunning(lishID) || getNetworkSuspendedLishs().includes(lishID) ? {} : { downloadWasOff: true };
+	}
+
 	/** Have a LISH verified after work on its data that failed. A verification the user stopped waits for the user. */
 	function verifyAgain(lishID: string): void {
 		if (!dataServer.isVerifyStopped(lishID)) enqueueVerification(lishID);
@@ -864,19 +869,21 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 					// What is stored about the chunks is from before, and says nothing of the data as they are now.
 					const reason = error instanceof Error ? error.message : String(error);
 					const detail = error?.path ? `${error.path}: ${reason}` : reason;
+					const mark = markOfNoDownload(lishID);
 					holdDownload(lishID);
 					dataServer.setError(lishID, ErrorCodes.LISH_VERIFY_FAILED, detail);
-					broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_FAILED, errorDetail: detail });
+					broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_FAILED, errorDetail: detail, ...mark });
 					giveUpDownloadRecovery(lishID);
 				} else {
 					unsafe = true;
+					const mark = markOfNoDownload(lishID);
 					const detail = Utils.failureDetail(error);
 					dataServer.setError(lishID, error.code, detail);
 					stopRecoveryForLISH(lishID);
 					disableUpload(lishID);
 					dataServer.setUploadEnabled(lishID, false);
 					dataServer.setDownloadEnabled(lishID, false);
-					broadcast('transfer.download:error', { lishID, error: error.code, errorDetail: detail });
+					broadcast('transfer.download:error', { lishID, error: error.code, errorDetail: detail, ...mark });
 					await forceDisableDownload(lishID);
 				}
 			})
@@ -979,7 +986,7 @@ export function initLISHsHandlers(dataServer: DataServer, emit: EmitFn, broadcas
 		if ((!getBusyReason(lishID) && !movingLISHs.has(lishID)) || !dataServer.isVerifyPending(lishID) || dataServer.isVerifyStopped(lishID)) return;
 		if (isDownloadRunning(lishID) || !dataServer.isVerifyUnsettled(lishID)) return dataServer.setVerifyPending(lishID, false);
 		dataServer.setVerifyStopped(lishID);
-		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED });
+		broadcast('transfer.download:error', { lishID, error: ErrorCodes.LISH_VERIFY_STOPPED, ...markOfNoDownload(lishID) });
 		giveUpDownloadRecovery(lishID);
 	}
 

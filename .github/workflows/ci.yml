@@ -246,6 +246,8 @@ jobs:
           exit 1
       - name: Verify read-only network and time APIs in the actual image
         run: docker exec lish-backend-ci /native-smoke
+      - name: Reach the API with the client the image ships
+        run: docker exec lish-backend-ci libershare-cli --url ws://127.0.0.1:1158 lish list
       - name: Remove the container
         if: always()
         run: |

@@ -6,7 +6,7 @@ import { openDatabase } from '../../../src/db/database.ts';
 import { DataServer } from '../../../src/lish/data-server.ts';
 import { Settings } from '../../../src/settings.ts';
 import { initLISHsHandlers } from '../../../src/api/lishs.ts';
-import { getDownloadEnabledLishs, initDownloadState, initTransferHandlers, setEnableDownloadFn } from '../../../src/api/transfer.ts';
+import { getDownloadEnabledLishs, initDownloadState, initTransferHandlers, setActiveDownloadersRef, setEnableDownloadFn, setNetworkSuspendedRef } from '../../../src/api/transfer.ts';
 import { Downloader } from '../../../src/protocol/downloader.ts';
 
 /**
@@ -30,6 +30,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 	/** One run of the backend over the data dir: a fresh database connection, data server and handlers. */
 	// Verifications of a LISH listed here fail in openDataset the way a permission error does.
 	const failing = new Set<string>();
+	const reports: { event: string; data: any }[] = [];
 	const start = async () => {
 		const db = openDatabase(base);
 		const data = new DataServer(db);
@@ -42,7 +43,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 		const handlers = initLISHsHandlers(
 			data,
 			() => {},
-			() => {},
+			(event, data) => reports.push({ event, data }),
 			await Settings.create(base)
 		);
 		return { db, data, handlers };
@@ -68,7 +69,7 @@ async function setup(name: string, extraIDs: string[] = []) {
 		run.db.close();
 		await rm(base, { recursive: true, force: true });
 	};
-	return { run: () => run, id, hold, failing, settle, restart, cleanup };
+	return { run: () => run, id, hold, failing, reports, settle, restart, cleanup };
 }
 
 test('the start-up download resume leaves a LISH alone while its failed verification is still owed', async () => {
@@ -267,6 +268,36 @@ test('a verification the user stopped is not resumed', async () => {
 		await cleanup();
 	}
 });
+
+for (const error of ['LISH_VERIFY_FAILED', 'LISH_VERIFY_STOPPED'])
+	for (const download of ['on', 'running without being on', 'waiting for its network', 'off'])
+		test(`the report of ${error} says that the download was off only when it was: ${download}`, async () => {
+			const { run, id, hold, failing, reports, settle, cleanup } = await setup('off-mark');
+			initDownloadState(new Set(download === 'on' ? [id] : []), () => {});
+			setActiveDownloadersRef(new Map(download === 'running without being on' ? [[id, { isDisabled: () => false, getError: () => undefined, disable: () => {} }]] : []));
+			setNetworkSuspendedRef(new Map(download === 'waiting for its network' ? [[id, new Set(['network-a'])]] : []));
+			try {
+				if (error === 'LISH_VERIFY_FAILED') {
+					failing.add(id);
+					await run().handlers.verify({ lishID: id });
+					await settle();
+				} else {
+					const release = hold(id);
+					await run().handlers.verify({ lishID: id });
+					const stopping = run().handlers.stopVerify({ lishID: id });
+					release();
+					await stopping;
+				}
+				// A download that runs just goes on when its check is stopped, so there is no error to report.
+				const none = error === 'LISH_VERIFY_STOPPED' && download === 'running without being on';
+				expect(reports.filter(({ event }) => event === 'transfer.download:error').map(({ data }) => [data.error, data.downloadWasOff])).toEqual(none ? [] : [[error, download === 'off' ? true : undefined]]);
+			} finally {
+				initDownloadState(new Set(), () => {});
+				setActiveDownloadersRef(new Map());
+				setNetworkSuspendedRef(new Map());
+				await cleanup();
+			}
+		});
 
 for (const all of [false, true]) {
 	test(`after a restart only a verification that ever began leaves an error when the user stops ${all ? 'all' : 'each'}`, async () => {

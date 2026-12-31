@@ -1,7 +1,9 @@
 import { afterAll, expect, it } from 'bun:test';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 /** makenet as a real process: it talks to no backend and leaves one file behind. */
 
@@ -69,6 +71,21 @@ it('writes the network into a file named after it', async () => {
 	expect(Object.keys(network).sort()).toEqual(['bootstrapPeers', 'created', 'description', 'name', 'networkID']);
 });
 
+for (const [ending, unpack] of [
+	['gz', Bun.gunzipSync],
+	['GZIP', Bun.gunzipSync],
+	['br', brotliDecompressSync],
+	['zst', Bun.zstdDecompressSync],
+	['zstd', Bun.zstdDecompressSync],
+] as const) {
+	it(`compresses a file whose name ends with .${ending}, as an import expects`, async () => {
+		const { code, dir } = await makenet('--name', 'Packed', '--bootstrap', PEER, '--output', `packed.lishnet.${ending}`);
+		expect(code).toBe(0);
+		const content = new TextDecoder().decode(unpack(new Uint8Array(readFileSync(join(dir, `packed.lishnet.${ending}`)))));
+		expect(JSON.parse(content)).toMatchObject({ name: 'Packed', bootstrapPeers: [PEER] });
+	});
+}
+
 it('leaves the description out when none is given', async () => {
 	const { code, dir } = await makenet('--name', 'Plain', '--bootstrap', PEER);
 	expect(code).toBe(0);
@@ -114,6 +131,15 @@ it('does not write over the file of a network whose name gives the same file', a
 	expect(same.code).toBe(0);
 });
 
+for (const ending of ['gz', 'br', 'zst']) {
+	it(`writes the compressed file of a network again, and refuses it to another, with .${ending}`, async () => {
+		const output = join(fixture, `again-${ending}`, `[NAME].lishnet.${ending}`);
+		const codes: number[] = [];
+		for (const name of ['A:B', 'A:B', 'A_B']) codes.push((await makenet('--name', name, '--bootstrap', PEER, '--output', output)).code);
+		expect(codes).toEqual([0, 0, 1]);
+	});
+}
+
 for (const linked of [false, true]) {
 	it.skipIf(linked && process.platform === 'win32')(
 		`lets only one of two networks with the same file name write it when they run at once${linked ? ', also where a link of that name leads to no file yet' : ''}`,
@@ -145,15 +171,21 @@ for (const output of ['[NAME].lishnet', 'Lab.lishnet'])
 		}
 	}, 120_000);
 
-it('leaves a whole file when a run that names it after the network and one given its path, which do not share a temporary directory, make it at once', async () => {
-	for (let round = 0; round < 40; round++) {
-		const dir = mkdtempSync(join(fixture, 'both-'));
-		// Of different length, so what is mixed of them cannot be read.
-		const runs = await Promise.all([makenetIn(dir, withTemp('temp-named'), '--name', 'Lab', '--bootstrap', PEER, '--output', '[NAME].lishnet'), makenetIn(dir, withTemp('temp-given'), '--name', 'Lab', '--bootstrap', PEER, '--description', 'x'.repeat(3000), '--output', 'Lab.lishnet')]);
-		expect(runs.map(({ code }) => code)).toEqual([0, 0]);
-		expect(written(dir, 'Lab.lishnet')['name']).toBe('Lab');
-	}
-}, 120_000);
+for (const [ending, read] of [
+	['', (file: string) => readFileSync(file, 'utf8')],
+	// As an import reads it, which refuses what follows the end of the compressed data.
+	['.gz', (file: string) => gunzipSync(readFileSync(file)).toString()],
+] as const)
+	it(`leaves a whole file${ending && ` ${ending}`} when a run that names it after the network and one given its path, which do not share a temporary directory, make it at once`, async () => {
+		// Of different length, also when it is compressed, so what is mixed of them cannot be read.
+		const long = randomBytes(1500).toString('hex');
+		for (let round = 0; round < 40; round++) {
+			const dir = mkdtempSync(join(fixture, 'both-'));
+			const runs = await Promise.all([makenetIn(dir, withTemp('temp-named'), '--name', 'Lab', '--bootstrap', PEER, '--output', `[NAME].lishnet${ending}`), makenetIn(dir, withTemp('temp-given'), '--name', 'Lab', '--bootstrap', PEER, '--description', long, '--output', `Lab.lishnet${ending}`)]);
+			expect(runs.map(({ code }) => code)).toEqual([0, 0]);
+			expect(JSON.parse(read(join(dir, `Lab.lishnet${ending}`))).name).toBe('Lab');
+		}
+	}, 120_000);
 
 it.skipIf(process.platform === 'win32')(
 	'does not wait for a run that cannot finish another file',
@@ -373,24 +405,25 @@ it.skipIf(process.platform === 'win32')('leaves a link that leads in a circle', 
 	expect(readlinkSync(join(dir, 'Lab.lishnet'))).toBe('Lab.lishnet');
 });
 
-for (const output of ['[NAME].lishnet', 'Lab.lishnet']) {
+for (const output of ['[NAME].lishnet', 'Lab.lishnet', '[NAME].lishnet.gz']) {
 	it(`writes ${output} once also when another program takes it away at once`, async () => {
 		const dir = mkdtempSync(join(fixture, 'taken-away-'));
+		const file = join(dir, output.replace('[NAME]', 'Lab'));
 		const taken: string[] = [];
 		for (let run = 0; run < 5; run++) {
 			let ended = false;
 			const code = Bun.spawn([process.execPath, MAKENET, '--name', 'Lab', '--bootstrap', PEER, '--output', output], { cwd: dir, env, stdout: 'ignore', stderr: 'ignore' }).exited.finally(() => (ended = true));
 			while (!ended) {
 				try {
-					taken.push(JSON.parse(readFileSync(join(dir, 'Lab.lishnet'), 'utf8')).networkID);
-					rmSync(join(dir, 'Lab.lishnet'));
+					taken.push(JSON.parse(output.endsWith('.gz') ? Buffer.from(Bun.gunzipSync(readFileSync(file))).toString() : readFileSync(file, 'utf8')).networkID);
+					rmSync(file);
 				} catch {
 					// Not there, or not whole yet.
 				}
 				await new Promise(resolve => setImmediate(resolve));
 			}
 			expect(await code).toBe(0);
-			rmSync(join(dir, 'Lab.lishnet'), { force: true });
+			rmSync(file, { force: true });
 			expect(taken.length).toBeLessThanOrEqual(run + 1);
 		}
 		expect(taken.length).toBeGreaterThan(0);

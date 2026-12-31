@@ -1,7 +1,9 @@
 import { expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { LIST } from './samples.ts';
+import { standIn } from './stand-in.ts';
 
 /**
  * The launch scripts that lie next to the backend. Their help tells the user to call them as
@@ -11,10 +13,11 @@ import { tmpdir } from 'node:os';
 const BACKEND = join(import.meta.dir, '..', '..', 'backend');
 const windows = process.platform === 'win32';
 
-/** The environment with the running Bun first on the search path, as the scripts call it by name, and without a token of the user. */
+/** The environment with the running Bun first on the search path, as the scripts call it by name, and without a backend of the user. */
 function environment(): Record<string, string> {
 	const env: Record<string, string> = { ...(process.env as Record<string, string>) };
 	delete env['LISH_TOKEN'];
+	delete env['LISH_URL'];
 	const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
 	env[key] = dirname(process.execPath) + delimiter + (env[key] ?? '');
 	return env;
@@ -31,7 +34,7 @@ function launch(script: string, cwd: string, ...args: string[]): Promise<{ code:
 }
 
 // The interactive client has a shell script only.
-const scripts: Array<[string, string]> = [['makelish', 'Usage: ./makelish.sh'], ['makenet', 'Usage: ./makenet.sh'], ...(windows ? [] : ([['cli', 'Usage: bun cli.ts']] as Array<[string, string]>))];
+const scripts: Array<[string, string]> = [['makelish', 'Usage: ./makelish.sh'], ['makenet', 'Usage: ./makenet.sh'], ['libershare-cli', 'Usage: libershare-cli [options] <command>'], ...(windows ? [] : ([['cli', 'Usage: bun cli.ts']] as Array<[string, string]>))];
 
 for (const [script, usage] of scripts) {
 	it(`${script}: its launch script starts the program from its own directory and from another one`, async () => {
@@ -95,6 +98,19 @@ for (const [script, usage] of scripts) {
 	);
 }
 
+it.skipIf(windows)('build.sh refuses a --target without a value instead of building for this machine', async () => {
+	// In a directory of its own: what is built there stays when it does build.
+	const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+	try {
+		cpSync(join(import.meta.dir, '..', 'build.sh'), join(dir, 'build.sh'));
+		const { code, output } = await run(['sh', join(dir, 'build.sh'), '--target'], dir);
+		expect(output).toBe('--target needs a value\n');
+		expect(code).toBe(1);
+	} finally {
+		rmSync(dir, { recursive: true });
+	}
+});
+
 it('makelish: its launch script sends no token from the directory it is started in', async () => {
 	const cwd = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
 	const asked: string[] = [];
@@ -117,7 +133,7 @@ it('makelish: its launch script sends no token from the directory it is started 
 }, 30_000);
 
 const gitShell = join(process.env['ProgramFiles'] ?? '', 'Git', 'bin', 'sh.exe');
-for (const script of ['makelish', 'makenet', 'cli']) {
+for (const script of ['makelish', 'makenet', 'cli', 'libershare-cli']) {
 	it.if(windows && existsSync(gitShell))(
 		`${script}: its shell script starts the program in Git Bash with the path conversion turned off`,
 		async () => {
@@ -130,9 +146,40 @@ for (const script of ['makelish', 'makenet', 'cli']) {
 	);
 }
 
-it.if(windows && existsSync(gitShell))(
-	'makenet: its shell script keeps Git Bash from rewriting a peer address',
-	async () => {
+const server = standIn();
+const toolScript = join(BACKEND, `libershare-cli.${windows ? 'bat' : 'sh'}`);
+const inGitBash = [gitShell, '-c', `"${join(BACKEND, 'libershare-cli.sh').replaceAll('\\', '/')}" "$@"`, 'sh'];
+for (const [how, command, env, possible] of [
+	['its launch script', [...(windows ? ['cmd', '/d', '/c'] : ['sh']), toolScript], {}, true],
+	['its shell script in Git Bash', inGitBash, {}, windows && existsSync(gitShell)],
+	['its shell script in Git Bash with the path conversion turned off', inGitBash, { MSYS_NO_PATHCONV: '1' }, windows && existsSync(gitShell)],
+] as Array<[string, string[], Record<string, string>, boolean]>)
+	it.if(possible)(
+		`libershare-cli: ${how} takes neither a token nor code from the directory it is started in`,
+		async () => {
+			const cwd = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
+			try {
+				writeFileSync(join(cwd, '.env'), 'LISH_TOKEN=token-from-dotenv\n');
+				writeFileSync(join(cwd, 'bunfig.toml'), 'preload = ["./preloaded.ts"]\n');
+				writeFileSync(join(cwd, 'preloaded.ts'), 'console.log("code from the working directory ran");\n');
+				server.answer({ 'lishs.list': LIST });
+				const { code, out, err } = await server.runWith({ command, cwd, env: { ...environment(), ...env } }, 'lish', 'list');
+				expect(out + err).not.toContain('code from the working directory ran');
+				expect(code).toBe(0);
+				expect(new URL(server.handshakes[0]!).searchParams.get('token')).toBeNull();
+			} finally {
+				rmSync(cwd, { recursive: true });
+			}
+		},
+		30_000
+	);
+
+it.if(windows && existsSync(gitShell)).each([
+	['makenet', ''],
+	['libershare-cli', ' network create'],
+])(
+	'%s: its shell script keeps Git Bash from rewriting a peer address',
+	async (name, action) => {
 		const dir = mkdtempSync(join(tmpdir(), 'libershare-launch-'));
 		try {
 			const id = 'QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N';
@@ -141,9 +188,9 @@ it.if(windows && existsSync(gitShell))(
 			const env: Record<string, string> = { ...environment(), TEMP: dir, TMP: dir };
 			delete env['MSYS_NO_PATHCONV'];
 			delete env['MSYS2_ARG_CONV_EXCL'];
-			const script = join(BACKEND, 'makenet.sh').replaceAll('\\', '/');
+			const script = join(BACKEND, `${name}.sh`).replaceAll('\\', '/');
 			// Called from a command line of the shell, as typed: only there would the addresses be rewritten.
-			const command = `"${script}" --name Lab ${peers.map(peer => `--bootstrap ${peer}`).join(' ')} --output net.lishnet`;
+			const command = `"${script}"${action} --name Lab ${peers.map(peer => `--bootstrap ${peer}`).join(' ')} --output net.lishnet`;
 			const { code, output } = await run([gitShell, '-c', command], dir, env);
 			expect(output).toContain('created successfully');
 			expect(code).toBe(0);

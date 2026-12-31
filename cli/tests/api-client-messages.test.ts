@@ -174,3 +174,22 @@ it('tells a request made after the server closed the connection that it is close
 	await expect(client.call('lishs.list')).rejects.toThrow('Connection closed');
 	await expect(client.call('lishs.list')).rejects.toThrow('Connection closed');
 }, 5_000);
+
+it('tells whoever only listens that the connection is gone, with the reason', async () => {
+	onRequest = ws => (ws as unknown as { close(): void }).close();
+	const client = await connected();
+	const lost = new Promise<Error>(resolve => client.onLost(resolve));
+	client.call('lishs.list').catch(() => {});
+	expect((await lost).message).toBe('Connection closed');
+	// Asked after the loss, the answer is the same one.
+	expect((await new Promise<Error>(resolve => client.onLost(resolve))).message).toBe('Connection closed');
+}, 5_000);
+
+it('does not call its own close() a loss', async () => {
+	const client = await connected();
+	let lost = 0;
+	client.onLost(() => lost++);
+	client.close();
+	await Bun.sleep(50);
+	expect(lost).toBe(0);
+}, 5_000);

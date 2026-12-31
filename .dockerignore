@@ -8,7 +8,7 @@ backend/data/
 backend/tests/
 data/
 app/
-cli/
+cli/tests/
 docker/config/
 docker/storage/
 docker/certs/
